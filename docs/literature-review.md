@@ -57,6 +57,12 @@
 | 39 | Ryan et al. (2006) | 實驗 | 包裝 | ✅ |
 | 40 | Shute (2011) | 方法 | 遊戲設計（評量） | ✅ |
 | 41 | Wouters & van Oostendorp (2013) | 統合分析 | 遊戲設計 | ✅ |
+| 42 | Abramovich et al. (2013) | 實驗 | 獎章 | ✅ |
+| 43 | Bull & Kay (2007) | 設計框架 | 歷史紀錄 | ☑️ |
+| 44 | Bull & Kay (2013) | 回顧 | 歷史紀錄 | ✅ |
+| 45 | Denny (2013) | 實驗 | 獎章 | ✅ |
+| 46 | Hamari (2017) | 田野實驗 | 獎章 | ✅ |
+| 47 | Sailer et al. (2017) | 實驗 | 積分、獎章、圖表 | ✅ |
 
 ---
 
@@ -587,6 +593,61 @@
 | Warsch, W., Hague, A., & Vickers, J. (2019). *Wavelength* [Board game]. Palm Court. | 刻度猜測 |
 | ZA/UM. (2019). *Disco Elysium* [Video game]. ZA/UM. | 思維內化 |
 
+## 九之一、積分、獎章與歷史紀錄
+
+### Hamari (2017)：獎章能提高使用者活動嗎
+
+**APA**：Hamari, J. (2017). Do badges increase user activity? A field experiment on the effects of gamification. *Computers in Human Behavior, 71*, 469–478. https://doi.org/10.1016/j.chb.2015.03.036
+
+- **類型**：兩年田野實驗（點對點交易平台，加入前 1,410 人、加入後 1,579 人）。
+- **論文提出的方法**：在服務中加入獎章系統，比較加入前一年與加入後一年的使用行為（刊登、交易、留言、整體活動）。
+- **主要發現**：加入獎章後，使用者在各項活動上都明顯更活躍；作者較早的研究則發現，主動關注獎章的使用者效果最明顯。
+- **本系統應用**：支持加入獎章；但獎章條件要綁定學習行為，避免只提高「活動量」。
+
+### Denny (2013)：虛擬成就對學生參與的影響
+
+**APA**：Denny, P. (2013). The effect of virtual achievements on student engagement. In *Proceedings of the SIGCHI Conference on Human Factors in Computing Systems* (pp. 763–772). Association for Computing Machinery. https://doi.org/10.1145/2470654.2470763
+
+- **類型**：大規模隨機實驗（PeerWise：學生互相出選擇題、答題、評論的平台）。
+- **論文提出的方法**：部分學生看得到獎章（虛擬成就），部分看不到，比較出題、答題數量與活躍天數。
+- **主要發現**：看得到獎章的學生答題數與活躍天數顯著較多；作者也提醒，參與量增加不一定都是正面效果。
+- **本系統應用**：情境與「互相提問」非常接近；我們的提問獎章要求「問題要被回答」且排除無關問題，避免只追求數量。
+
+### Sailer et al. (2017)：遊戲化如何產生動機
+
+**APA**：Sailer, M., Hense, J. U., Mayr, S. K., & Mandl, H. (2017). How gamification motivates: An experimental study of the effects of specific game design elements on psychological need satisfaction. *Computers in Human Behavior, 69*, 371–380. https://doi.org/10.1016/j.chb.2016.12.033
+
+- **類型**：隨機對照實驗（線上模擬任務）。
+- **論文提出的方法**：把遊戲元素分組操弄——（1）獎章、排行榜、表現圖表；（2）虛擬角色、有意義的故事、隊友——並以自我決定論測量三種心理需求。
+- **主要發現**：獎章、排行榜與**表現圖表**提升勝任感與任務意義感；角色、故事、隊友提升關係感。遊戲化不是整體有效，而是特定元素產生特定效果。
+- **本系統應用**：用「表現圖表」（校準曲線、能力雷達圖）取代全域排行榜提供勝任感；用隊伍與港城故事提供關係感。
+
+### Abramovich et al. (2013)：獎章在教育中有用嗎
+
+**APA**：Abramovich, S., Schunn, C., & Higashi, R. M. (2013). Are badges useful in education?: It depends upon the type of badge and expertise of learner. *Educational Technology Research and Development, 61*(2), 217–232. https://doi.org/10.1007/s11423-013-9289-2
+
+- **類型**：實驗（國中生使用數學智慧家教系統）。
+- **論文提出的方法**：比較兩種獎章模型——**功績獎章**（證明學會某項能力）與**電玩式成就**（完成某些行為），並依學生先備知識分組分析。
+- **主要發現**：不同程度的學生取得獎章的模式不同，不同類型的獎章對動機的影響也不同；設計者必須依學習者的能力與動機選擇獎章。
+- **本系統應用**：獎章分銅銀金三級；多數獎章是「功績型」（代表學會什麼）。
+
+### Bull & Kay (2007)：SMILI 開放學習者模型框架
+
+**APA**：Bull, S., & Kay, J. (2007). Student models that invite the learner in: The SMILI:() open learner modelling framework. *International Journal of Artificial Intelligence in Education, 17*(2), 89–120.
+
+- **類型**：設計框架。
+- **論文提出的方法**：系統內部對學習者知識的估計（學習者模型）**開放給學習者本人看**，並依呈現方式、可否互動、目的（反思、規劃、監控、協商）等面向分類設計。
+- **本系統應用**：「我的學習歷程」頁就是開放學習者模型：群島精熟度、校準曲線、能力雷達圖。
+
+### Bull & Kay (2013)：開放學習者模型驅動後設認知
+
+**APA**：Bull, S., & Kay, J. (2013). Open learner models as drivers for metacognitive processes. In R. Azevedo & V. Aleven (Eds.), *International handbook of metacognition and learning technologies* (pp. 349–365). Springer. https://doi.org/10.1007/978-1-4419-5546-3_23（頁碼待核對）
+
+- **類型**：回顧章節。
+- **論文提出的方法**：說明開放學習者模型如何支持後設認知：讓學習者面對系統對自己理解的呈現，進而反思、規劃與監控學習，並討論學習者控制權的設計。
+- **主要發現**：開放學習者模型能促進反思與自我調整學習。
+- **本系統應用**：歷史紀錄不只是流水帳；教訓碑清單附「再挑戰」、複習行事曆附到期日，讓紀錄能直接轉成下一步行動。
+
 ## 十、六步法與文獻對照
 
 | 步驟 | 核心文獻（內文引用寫法） |
@@ -601,6 +662,7 @@
 | 遊戲設計 | (Arnab et al., 2015; Clark et al., 2016; Habgood & Ainsworth, 2011; Hunicke et al., 2004; Mayer, 2019; Plass et al., 2015; Shute, 2011; Wouters & van Oostendorp, 2013) |
 | 3D 環境 | (Harp & Mayer, 1998; Krokos et al., 2019; Makransky et al., 2019; Merchant et al., 2014) |
 | 角色輪替 | (Palincsar & Brown, 1984) |
+| 積分、獎章、歷史紀錄 | (Abramovich et al., 2013; Bull & Kay, 2007, 2013; Denny, 2013; Hamari, 2017; Sailer et al., 2017) |
 
 ## 十一、待補充的方向
 
@@ -639,4 +701,8 @@
 - [Bai et al. (2020) – 摘要](https://www.gbl.uzh.ch/quartz/references/Bai-et-al.-(2020))
 - [Harp & Mayer (1998) – 全文 PDF](https://escholarship.org/content/qt0zr8z7sx/qt0zr8z7sx.pdf?t=sgikv4)
 - [Plass et al. (2015) – 全文 PDF](https://twiki.di.uniroma1.it/pub/CSeduD/WebHome/EJ1090277-_game_based_learning_fouindations.pdf)
-- [Ursina 引擎 – PyPI](https://pypi.org/project/ursina)
+- [Hamari (2017) – 圖爾庫大學](https://research.utu.fi/converis/portal/detail/Publication/27336812?lang=en_US)
+- [Denny (2013) – PeerWise 說明](https://peerwise.cs.auckland.ac.nz/docs/community/do_badges_work)
+- [Sailer et al. (2017) – 全文 PDF](https://opus.bibliothek.uni-augsburg.de/opus4/files/109059/109059.pdf)
+- [Abramovich et al. (2013) – 全文 PDF](https://www.lrdc.pitt.edu/Schunn/papers/Abramovich-Schunn-Higashi.pdf)
+- [Bull & Kay (2013) – Springer](https://link.springer.com/10.1007/978-1-4419-5546-3_23)
