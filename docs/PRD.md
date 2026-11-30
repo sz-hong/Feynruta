@@ -29,7 +29,7 @@
 
 本系統是以**費曼學習法**與**哈柏露塔學習法**為核心的即時多人學習平台：學習者用自己的話講解概念，由夥伴或 AI 追問；AI 導師只在學習者明確求救時補充，並在整場結束後回顧錯誤。
 
-本專案為網路程式設計期末專題，兩人一組，以 Python 實作 Server 與 Client 兩個模組：Server 採 FastAPI（REST + WebSocket），Client 採圖形化介面。
+本專案為網路程式設計期末專題，兩人一組，實作 Server 與 Client 兩個模組：Server 以 Python 採 FastAPI（REST + WebSocket），Client 採網頁圖形化介面（Three.js 3D，見 [3D 遊戲設計](3d-game-design.md)）。
 
 | 比較項目 | Kahoot | 直接用 ChatGPT 學習 | 本系統 |
 | --- | --- | --- | --- |
@@ -401,7 +401,7 @@ Server 採 **FastAPI**（以 uvicorn 執行），通訊分兩種管道：
 | 成員離線（進行中） | **任何成員**的 WebSocket 斷線，場次即暫停並廣播 `SESSION_PAUSED`；10 秒內重新連線並 `AUTH` 則恢復，並送 `SESSION_SYNC` 給重連者；超過 10 秒則結束場次，仍產生賽後回顧並標註異常場次。10 秒從 Server 偵測到斷線起算。暫停期間若 AI 回應抵達，結果保留到恢復後再送出 |
 | 主動離開（進行中） | `LEAVE_SESSION` 或 `POST /auth/logout` 視同離線超過 10 秒，立即結束場次並產生異常回顧 |
 | 成員離線（大廳） | 一般成員離線或離開 → 移出大廳並更新 `LOBBY_STATUS`；建立者離線或離開 → 解散場次 |
-| Server 連線中斷 | Client 以 WebSocket 斷線事件或 ping 逾時偵測，提示使用者並嘗試重連，介面不卡死（WebSocket 接收迴圈不得在 GUI 主執行緒上執行） |
+| Server 連線中斷 | Client 以 WebSocket `close` 事件偵測，提示使用者並嘗試重連，介面不卡死（瀏覽器 WebSocket 為事件驅動，不會阻塞畫面）。瀏覽器無法自行送 ping，Server 端的 ping/pong 仍負責偵測 Client 離線 |
 | 資料儲存 | SQLite 保存帳號（密碼雜湊）、場次與對話紀錄，永久保留 |
 | 金鑰 | 只存在 Server 端設定（`.env`），不放進 Client 或版本控制 |
 | AI 成本 | 小白追問 ≤ 題數 × 追問次數；導師補充 = 求救次數（不設上限）；賽後回顧 1 次；概念生成 = 建立者按下生成的次數 |
@@ -520,3 +520,9 @@ Server 採 **FastAPI**（以 uvicorn 執行），通訊分兩種管道：
 | LLM | Claude Sonnet 5.5（模型 ID `claude-sonnet-5-5`），以官方 Python SDK `anthropic` 的 `AsyncAnthropic` 呼叫；四個 AI 函式（§7.4）皆使用此模型 |
 | AI 提示詞 | 由後端撰寫（原由前端負責），§12 分工同步調整 |
 | API 金鑰 | 由後端提供，存於 Server 的 `.env` |
+
+2026-11-30：
+
+| 問題 | 決定 |
+| --- | --- |
+| Client 技術 | 改為網頁（Three.js 3D），由 FastAPI 提供靜態頁面；原 Python 圖形介面的要求取消（已確認 Client 可以是網頁） |
