@@ -37,6 +37,8 @@
 | `GET /packs` | 主題包清單 | — | `200 [{pack_id, title, concepts:[{concept_id, title}]}]` | `401` |
 | `GET /me/history`（M3） | 場次列表 | — | `200 [...]` | `401` |
 | `GET /sessions/{id}/replay`（M3） | 重播資料（依權限過濾） | — | `200 {...}` | `403`、`404` |
+| `GET /me/profile`（M3） | 學習歷程：光點、校準曲線、獎章、階段 | — | `200 {...}` | `401` |
+| `GET /me/review`（M3） | 錯題本與到期複習 | — | `200 {...}` | `401` |
 
 ## 3. WebSocket 基本規則
 
@@ -80,7 +82,7 @@
 | --- | --- | --- | --- |
 | `AUTH` | 認證（含重連） | `token` | `{user}`；若在場次中另推送 `SESSION_SYNC` |
 | `LIST_ROOMS` | 場次清單 | — | `{rooms:[{code, pack_title, members, capacity, status, current_step}]}` |
-| `CREATE_ROOM` | 建立場次（建立者自動加入 A 隊） | `pack_id`、`concept_ids`（1–3）、`team_size`（1–2）、`ai_fill`（M2）、`feedback`（`immediate`／`delayed`） | `{code}` |
+| `CREATE_ROOM` | 建立場次（建立者自動加入 A 隊） | `pack_id`、`concept_ids`（1–3）、`team_size`（1–2）、`ai_fill`（M2）、`feedback`（`immediate`／`delayed`）、`mode`（`group`／`solo`，M3）、`probe`（M3） | `{code}` |
 | `JOIN_ROOM` | 加入並選隊 | `code`、`team`（`A`／`B`） | `{room}` |
 | `LEAVE_ROOM` | 離開場次 | — | — |
 | `START_GAME` | 建立者開始 | — | — |
@@ -116,6 +118,7 @@
 | `FLAGS_LOCKED` | 全場 | 插旗完成狀態 | `done_users`（不含位置） |
 | `CHAT` | 全場 | 討論訊息 | `from`、`text` |
 | `AI_STATUS` | 全場 | AI 處理狀態 | `request_id`、`kind`、`attempt`、`state`（`working`／`retrying`／`fallback`） |
+| `LEARNING_UPDATE`（M3） | 本人 | 場次寫入後的學習更新 | `xp_awarded`、`new_badges`、`lesson_added`、`stage_changes`（interfaces §5.1） |
 | `MARK_REQUEST` | 全場 | 進入對照模式 | `answer_card:{points:[{point_id, name, content, source}]}` |
 | `REVEAL` | 全場（私有欄位分送） | 揭曉 | `order:[stone_id]`、`verdicts:[{stone_id, verdict, point_id, note, correction, flag_count}]`、`fog:{sentences:[{sentence_id, is_error, correction}]}`、`unwritten_answers`（本人，問答答對但橋上沒寫的重點） |
 | `INTERLEAVE_ITEM` | 本人 | 交錯複習題 | `item_id`、`prompt` |
