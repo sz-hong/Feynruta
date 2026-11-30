@@ -633,7 +633,7 @@
 
 ### Bull & Kay (2007)：SMILI 開放學習者模型框架
 
-**APA**：Bull, S., & Kay, J. (2007). Student models that invite the learner in: The SMILI:() open learner modelling framework. *International Journal of Artificial Intelligence in Education, 17*(2), 89–120.
+**APA**：Bull, S., & Kay, J. (2007). Student models that invite the learner in: The SMILI☺ open learner modelling framework. *International Journal of Artificial Intelligence in Education, 17*(2), 89–120.
 
 - **類型**：設計框架。
 - **論文提出的方法**：系統內部對學習者知識的估計（學習者模型）**開放給學習者本人看**，並依呈現方式、可否互動、目的（反思、規劃、監控、協商）等面向分類設計。
