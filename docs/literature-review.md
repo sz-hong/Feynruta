@@ -278,7 +278,7 @@
   3. **再投票**同一題 Q1。
   4. 再個別作答一題**考同一概念的新題** Q2。
 - **主要發現**：討論後正確率提升，且在新題 Q2 也表現更好——代表是真的理解，不只是跟著答對的人改答案；**即使討論組中原本沒有人答對**也有效。
-- **本系統應用**：v4 的標記步驟：先各自暗插紅旗、只公布「有無分歧」（避免從眾，Perez et al., 2010 的提醒）、討論、再插。v1 的「鑑定隊投票」已移除。
+- **本系統應用**：v4 的標記步驟：先各自暗插紅旗、不公布分布（避免從眾，Perez et al., 2010 的提醒）、討論、可移動一次。v1 的「鑑定隊投票」已移除。
 
 ### Crouch & Mazur (2001)：同儕教學法十年成果
 
@@ -291,7 +291,7 @@
   3. 若正確率約在 30%–70%，請學生**說服鄰座**自己的答案。
   4. 重新作答，教師再解說。
 - **主要發現**：概念理解測驗（Force Concept Inventory）與傳統解題能力都提升；正確率太低或太高時討論效益較小。
-- **本系統應用**：與 Smith et al. (2009) 一起支持「先獨立判斷、再討論、再判斷」；v4 不公布分布、只公布有無分歧，以降低從眾。
+- **本系統應用**：與 Smith et al. (2009) 一起支持「先獨立判斷、再討論、再判斷」；v5 不公布任何分布，以降低從眾。
 
 ---
 
@@ -650,7 +650,7 @@
 
 ## 九之二、第一輪評估後補充的文獻
 
-以下文獻依教育科技教授角色的審查意見補充，用於規則書 v2、v3。**已於 2026-11-30 以網路搜尋逐一核對作者、年份、期刊與 DOI（✅）**；Tippett (2010) 只取得摘要，卷期頁碼依期刊資料。Shute (2008) 的「立即回饋對新手較有利」為常見的二手歸納，搜尋結果未直接顯示該段，引用前請核對原文。
+以下文獻依教育科技教授角色的審查意見補充，用於規則書 v2 至 v5。**已於 2026-11-30 以網路搜尋逐一核對作者、年份、期刊與 DOI（✅）**；Tippett (2010) 只取得摘要，卷期頁碼依期刊資料。Shute (2008) 的「立即回饋對新手較有利」為常見的二手歸納，搜尋結果未直接顯示該段，引用前請核對原文。
 
 | 文獻（APA） | 提出的方法或發現 | 本系統的應用（v4） |
 | --- | --- | --- |
@@ -663,9 +663,9 @@
 | Slavin, R. E. (1996). Research on cooperative learning and achievement: What we know, what we need to know. *Contemporary Educational Psychology, 21*(1), 43–69. https://doi.org/10.1006/ceps.1996.0004 | 合作學習有效的關鍵是**團體目標 + 個人責任** | 島嶼亮度（團體目標）+ 每人至少一塊石頭、作者回答（個人責任）（§4.3、§6.1） |
 | Edmondson, A. (1999). Psychological safety and learning behavior in work teams. *Administrative Science Quarterly, 44*(2), 350–383. https://doi.org/10.2307/2666999 | **心理安全**：團隊成員相信承認錯誤不會被懲罰時，學習行為較多 | 心理安全規則（§8） |
 | Shute, V. J. (2008). Focus on formative feedback. *Review of Educational Research, 78*(1), 153–189. https://doi.org/10.3102/0034654307313795 | 形成性回饋的設計原則：具體、聚焦任務、適時；對低成就或處理新內容的學習者，立即回饋通常較有利 | 改為過橋時立即回饋（§4.7） |
-| Große, C. S., & Renkl, A. (2007). Finding and fixing errors in worked examples: Can this foster learning outcomes? *Learning and Instruction, 17*(6), 612–634. https://doi.org/10.1016/j.learninstruc.2007.09.008 | 錯誤範例對先備知識較高的學習者有利；對先備知識低者，錯誤需要被**標明** | 迷霧講法前兩場顯示錯句數量（v4 §3.2） |
-| Perez, K. E., Strauss, E. A., Downey, N., Galbraith, A., Jeanne, R., & Cooper, S. (2010). Does displaying the class results affect student discussion during peer instruction? *CBE—Life Sciences Education, 9*(2), 133–140. https://doi.org/10.1187/cbe.09-11-0080 | 同儕教學中先顯示全班作答分布，學生較傾向改選多數答案 | 標記步驟只公布「有無分歧」（v4 §4.7） |
-| Settles, B., & Meeder, B. (2016). A trainable spaced repetition model for language learning. In *Proceedings of the 54th Annual Meeting of the Association for Computational Linguistics* (pp. 1848–1858). https://doi.org/10.18653/v1/P16-1174 | 半衰期迴歸：依學習者表現預測遺忘並安排複習 | 適性間隔：答對延長、答錯重置；後續可改為半衰期模型（§5.3） |
+| Große, C. S., & Renkl, A. (2007). Finding and fixing errors in worked examples: Can this foster learning outcomes? *Learning and Instruction, 17*(6), 612–634. https://doi.org/10.1016/j.learninstruc.2007.09.008 | 錯誤範例對先備知識較高的學習者有利；對先備知識低者，錯誤需要被**標明** | 新手場的迷霧講法**直接標出錯句位置**，任務是寫出為什麼錯；熟練後才改為自行搜尋（v5 §5.5） |
+| Perez, K. E., Strauss, E. A., Downey, N., Galbraith, A., Jeanne, R., & Cooper, S. (2010). Does displaying the class results affect student discussion during peer instruction? *CBE—Life Sciences Education, 9*(2), 133–140. https://doi.org/10.1187/cbe.09-11-0080 | 同儕教學中先顯示全班作答分布，學生較傾向改選多數答案 | 插旗後**不公布任何分布**，各自暗插、討論後可移動一次（v5 §5.5） |
+| Settles, B., & Meeder, B. (2016). A trainable spaced repetition model for language learning. In *Proceedings of the 54th Annual Meeting of the Association for Computational Linguistics* (pp. 1848–1858). https://doi.org/10.18653/v1/P16-1174 | 半衰期迴歸：依學習者表現預測遺忘並安排複習 | v5 採**固定間隔**（不稱為適性）；半衰期迴歸列為後續版本的候選，且需評估是否適用於概念解釋（其原始研究為語言詞彙） |
 
 ## 十、六步法與文獻對照
 
