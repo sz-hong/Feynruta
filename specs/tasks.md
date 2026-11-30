@@ -67,13 +67,19 @@
 
 | 任務 | 對應 | 完成條件 | 狀態 |
 | --- | --- | --- | --- |
-| T2.1 `ai/client.py`：逾時、3 次重試、`AI_STATUS`、假 AI | ai §2、§3；IFACE §4.2 | 測試：假 AI 失敗 3 次後切換對照模式 | ⬜ |
-| T2.2 `verify_bridge`、`verify_repair` 與提示詞 | FR-JUDGE-2；IFACE §4.3 | 5 組測試輸入結果合理 | ⬜ |
-| T2.3 背景驗證（石頭送出即開始） | game-rules §13.1 | 討論結束時結果已到則直接揭曉 | ⬜ |
-| T2.4 `judge_question`、`generate_fog`（`hint` 維持主題包） | ai §1 | 有備案 | ⬜ |
-| T2.5 AI 學徒補位（寫、問、答；範本實作） | game-rules §5.10；IFACE §4.5、§4.7 | 1 對 1 加學徒補成 2 對 2 可完成一場 | ⬜ |
-| T2.6 3D 揭曉：`reveal.html` + `QWebChannel` | client-ui §5；IFACE §4.9 | 離線可播放；可切回 2D | ⬜ |
-| T2.7 申訴 `APPEAL` | FR-JUDGE-4；IFACE §4.6 | 第三次回 `APPEAL_LIMIT` | ⬜ |
+| T2.1 `ai/client.py`：逾時、3 次重試、`AI_STATUS`、假 AI | ai §2、§3；IFACE §4.2 | 測試：假 AI 失敗 3 次後切換對照模式 | ✅ |
+| T2.2 `verify_bridge`、`verify_repair` 與提示詞 | FR-JUDGE-2；IFACE §4.3 | 5 組測試輸入結果合理 | 🟨（程式、提示詞與每份 5 組測試輸入已完成；需金鑰以 `python -m backend.ai.eval_prompts` 實跑檢查） |
+| T2.3 背景驗證（石頭送出即開始） | game-rules §13.1 | 討論結束時結果已到則直接揭曉 | ✅ |
+| T2.4 `judge_question`、`generate_fog`（`hint` 維持主題包） | ai §1 | 有備案 | ✅ |
+| T2.5 AI 學徒補位（寫、問、答；範本實作） | game-rules §5.10；IFACE §4.5、§4.7 | 1 對 1 加學徒補成 2 對 2 可完成一場 | ✅ |
+| T2.6 3D 揭曉：`reveal.html` + `QWebChannel` | client-ui §5；IFACE §4.9 | 離線可播放；可切回 2D | ✅ |
+| T2.7 申訴 `APPEAL` | FR-JUDGE-4；IFACE §4.6 | 第三次回 `APPEAL_LIMIT` | ✅ |
+
+### M2 實作說明
+
+- 判定模式：Server 設定了 AI（`FEYNRUTA_AI=claude` 或有 `ANTHROPIC_API_KEY`）時所有場次採 AI 驗橋，否則維持對照模式。AI 失敗一律退回對照模式。
+- 燈塔提示維持主題包內建；AI 學徒以範本實作（ai.md §1）。
+- 3D 揭曉在沒有 WebGL 的電腦上顯示文字說明，可切回 2D。
 
 ## M3、M4
 

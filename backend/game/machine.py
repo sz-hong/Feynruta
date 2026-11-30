@@ -1,17 +1,19 @@
 """遊戲狀態機（純邏輯，specs/interfaces.md §2.7）。
 
 M1：所有玩家為新手階段；判定採對照模式（作者自評、對手可質疑）。
+M2（interfaces §4.3–4.6）：judge="ai" 時產生 AIRequest 交給傳輸層呼叫 AI；AI 學徒補位；申訴。
 狀態機不碰網路：每個操作回傳 Outbound 清單，由傳輸層依 audience 分送。
 """
 from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from typing import Literal, Optional
+from typing import Iterable, Literal, Optional
 
 from shared.protocol import (
     MAX_CODE_CHARS,
     MAX_STONE_CHARS,
+    DEEP_CARDS,
     Card,
     ErrorCode,
     ProtocolError,
@@ -20,7 +22,7 @@ from shared.protocol import (
     server_message,
 )
 
-from ..packs.schema import Concept, FogSegment, Pack
+from ..packs.schema import Concept, FogSegment, FogSentence, Pack
 from . import scoring
 from .scoring import PointStatus
 
@@ -65,6 +67,18 @@ class Outbound:
     message: dict
 
 
+@dataclass(frozen=True)
+class AIRequest:
+    request_id: str
+    kind: str
+    data: dict
+
+
+CONFIDENCE_MIN = 0.6
+REPAIR_PENDING = "verify_repair"
+BRIDGE_PENDING = "verify_bridge"
+
+
 @dataclass
 class Stone:
     stone_id: str
@@ -93,6 +107,7 @@ class Question:
     line: Optional[int]
     answer: Optional[str] = None
     answerer: Optional[str] = None
+    judgement: Optional[dict] = None      # AI：{"targeted", "deep"}
 
 
 @dataclass
@@ -117,6 +132,8 @@ class ConceptPlay:
     reveal_private: dict[str, dict] = field(default_factory=dict)
     point_status: dict[tuple[str, str], PointStatus] = field(default_factory=dict)  # (team, point) -> status
     user_point_ok: dict[tuple[str, str], bool] = field(default_factory=dict)  # (user, point) -> success
+    ai_verdicts: Optional[dict[str, dict]] = None   # stone_id -> AI 判定（已正規化）
+    ai_state: Optional[str] = None                  # None / "waiting" / "done" / "failed"
 
 
 class GameMachine:
@@ -129,6 +146,9 @@ class GameMachine:
         rng: Optional[random.Random] = None,
         grace_sec: float = 60,
         hints_per_game: int = 2,
+        judge: Literal["manual", "ai"] = "manual",
+        apprentices: Iterable[str] = (),
+        appeals_per_game: int = 2,
     ) -> None:
         self.pack = pack
         self.concept_ids = list(concept_ids)
@@ -138,6 +158,21 @@ class GameMachine:
         self.grace_sec = grace_sec
         self.hints_per_game = hints_per_game
         self.members = [u for t in TEAMS for u in self.teams[t]]
+        self.apprentices: set[str] = set(apprentices)
+        self.humans = [u for u in self.members if u not in self.apprentices]
+        self.judge = judge
+        self.appeals_per_game = appeals_per_game
+        self.appeals: dict[str, set[str]] = {u: set() for u in self.members}
+        self._appeal_seq = 0
+        self._ai_seq = 0
+        self._ai_queue: list[AIRequest] = []
+        self._ai_open: dict[str, tuple[str, int]] = {}   # request_id -> (kind, concept_index)
+        self._waiting: Optional[str] = None              # AI_PENDING 等待中的請求
+        self._waiting_kind: Optional[str] = None
+        self._deferred: list[tuple[str, Optional[dict]]] = []
+        self.ai_fog: dict[str, FogSegment] = {}
+        self.repair_submissions: dict[str, list] = {}
+        self._question_rid: dict[str, str] = {}
         self.team_of = {u: t for t in TEAMS for u in self.teams[t]}
         self.active: set[str] = set(self.members)
         self.disconnected: set[str] = set()
@@ -162,7 +197,7 @@ class GameMachine:
 
     @property
     def concept_id(self) -> Optional[str]:
-        if self.step in CONCEPT_STEPS:
+        if self.step in CONCEPT_STEPS or (self.step == Step.AI_PENDING and self._waiting_kind == BRIDGE_PENDING):
             return self.concept_ids[self.concept_index]
         return None
 
@@ -171,7 +206,12 @@ class GameMachine:
         return self.plays[self.concept_index]
 
     def actors(self) -> list[str]:
-        return [u for u in self.members if u in self.active]
+        if self.step == Step.AI_PENDING:
+            return []
+        return [u for u in self.humans if u in self.active]
+
+    def active_humans(self) -> list[str]:
+        return [u for u in self.humans if u in self.active]
 
     def opponent(self, team: str) -> str:
         return "B" if team == "A" else "A"
@@ -179,10 +219,10 @@ class GameMachine:
     def recipients(self, outbound: Outbound) -> set[str]:
         a = outbound.audience
         if a.kind == "all":
-            return set(self.members)
+            return set(self.humans)
         if a.kind == "team":
-            return set(self.teams.get(a.key or "", []))
-        return {a.key} if a.key in self.members else set()
+            return {u for u in self.teams.get(a.key or "", []) if u not in self.apprentices}
+        return {a.key} if a.key in self.humans else set()
 
     def _step_msg(self) -> Outbound:
         return Outbound(ALL, server_message("STEP", {
@@ -205,6 +245,15 @@ class GameMachine:
             "teams": self.teams,
             "order": self.concept_ids,
         }))]
+        if self.judge == "ai":
+            for i, play in enumerate(self.plays):
+                c = play.concept
+                self._request("generate_fog", {
+                    "concept_id": c.concept_id,
+                    "answer_card": self._answer_card(play),
+                    "misconceptions": [{"id": m.id, "wrong": m.wrong, "correct": m.correct} for m in c.misconceptions],
+                    "stage": "novice",
+                }, i)
         out += self._enter_concept()
         return out
 
@@ -219,7 +268,7 @@ class GameMachine:
             for i, pid in enumerate(points):
                 user = members[i % len(members)]
                 play.assignments.setdefault(user, []).append(pid)
-        for user in self.members:
+        for user in self.humans:
             pts = play.assignments.get(user, [])
             out.append(Outbound(to_user(user), server_message("ASSIGNMENT", {
                 "concept_id": play.concept.concept_id,
@@ -234,7 +283,7 @@ class GameMachine:
     # ------------------------------------------------------------------ dispatch
 
     def handle(self, user: str, msg_type: str, payload) -> tuple[dict, list[Outbound]]:
-        if self.finished and msg_type != "COMPARE":
+        if self.finished and msg_type not in ("COMPARE", "APPEAL"):
             raise ProtocolError(ErrorCode.WRONG_STEP, "game finished")
         if self.paused:
             raise ProtocolError(ErrorCode.SESSION_PAUSED)
@@ -243,7 +292,11 @@ class GameMachine:
         if msg_type == "ADVANCE":
             if user != self.creator:
                 raise ProtocolError(ErrorCode.NOT_CREATOR)
+            if self.step == Step.AI_PENDING and self._waiting is not None:
+                return {}, self._fail(self._waiting)
             return {}, self._advance()
+        if msg_type == "APPEAL":
+            return self._on_appeal(user, payload)
         if msg_type not in ALLOWED.get(self.step, set()):
             raise ProtocolError(ErrorCode.WRONG_STEP)
         cid = getattr(payload, "concept_id", None)
@@ -300,18 +353,22 @@ class GameMachine:
                 raise ProtocolError(ErrorCode.STONE_TOO_LONG)
         if len(p.chain) > MAX_STONE_CHARS:
             raise ProtocolError(ErrorCode.STONE_TOO_LONG)
-        team = self.team_of[user]
         pasted = set(p.input.pasted_stones)
-        ids = []
         entries = [(s.kind, s.text, False, i in pasted) for i, s in enumerate(p.stones)]
         entries.append(("text", p.chain, True, -1 in pasted))
+        ids = self._add_stones(user, entries)
+        self.done.add(user)
+        return {"stone_ids": ids}, self._maybe_complete()
+
+    def _add_stones(self, user: str, entries) -> list[str]:
+        team = self.team_of[user]
+        ids = []
         for kind, text, is_chain, was_pasted in entries:
             sid = f"{self.play.concept.concept_id}-{team}-{len(self.play.order[team]) + 1}"
             self.play.stones[sid] = Stone(sid, team, user, kind, text, is_chain, was_pasted)
             self.play.order[team].append(sid)
             ids.append(sid)
-        self.done.add(user)
-        return {"stone_ids": ids}, self._maybe_complete()
+        return ids
 
     def _reveal_stones(self) -> list[Outbound]:
         out = []
@@ -353,14 +410,26 @@ class GameMachine:
             if user in self.play.own_done:
                 raise ProtocolError(ErrorCode.ALREADY_SUBMITTED)
             self.play.own_done.add(user)
+        out = self._post_question(user, stone, p.card, p.text, p.line)
+        return {"question_id": out[0].message["payload"]["question_id"]}, out + self._maybe_complete()
+
+    def _post_question(self, user: str, stone: Stone, card: Card, text: str, line) -> list[Outbound]:
         self._qseq += 1
         qid = f"q{self._qseq}"
-        self.play.questions[qid] = Question(qid, user, stone.stone_id, stone.team, p.card, p.text, p.line)
+        q = Question(qid, user, stone.stone_id, stone.team, card, text, line)
+        self.play.questions[qid] = q
         out = [Outbound(ALL, server_message("QUESTION_POSTED", {
-            "question_id": qid, "target_stone_id": stone.stone_id, "card": p.card.value,
-            "text": p.text, "from_team": my_team, "line": p.line,
+            "question_id": qid, "target_stone_id": stone.stone_id, "card": card.value,
+            "text": text, "from_team": self.team_of[user], "line": line,
         }))]
-        return {"question_id": qid}, out + self._maybe_complete()
+        if self.judge == "ai" and user not in self.apprentices:
+            self._question_rid[qid] = self._request("judge_question", {
+                "question_id": qid, "card": card.value, "text": text, "target_text": stone.text,
+            })
+        if stone.author in self.apprentices:
+            q.answer, q.answerer = f"我的意思是：{stone.text}", stone.author
+            out.append(Outbound(ALL, server_message("ANSWER_POSTED", {"question_id": qid, "text": q.answer})))
+        return out
 
     def _on_answer(self, user, p) -> tuple[dict, list[Outbound]]:
         q = self.play.questions.get(p.question_id)
@@ -390,8 +459,9 @@ class GameMachine:
     def _deal_fog(self) -> list[Outbound]:
         out = []
         segments = [f for f in self.play.concept.fog if f.stage == "novice"] or self.play.concept.fog
-        for user in self.members:
-            seg = self.rng.choice(segments)
+        ai_seg = self.ai_fog.get(self.play.concept.concept_id)
+        for user in self.humans:
+            seg = ai_seg or self.rng.choice(segments)
             self.play.fog[user] = seg
             err = next((s.id for s in seg.sentences if s.is_error), None)
             out.append(Outbound(to_user(user), server_message("FOG", {
@@ -440,8 +510,8 @@ class GameMachine:
 
     # ------------------------------------------------------------------ MARK
 
-    def _answer_card(self) -> dict:
-        c = self.play.concept
+    def _answer_card(self, play: Optional[ConceptPlay] = None) -> dict:
+        c = (play or self.play).concept
         return {
             "concept_id": c.concept_id,
             "points": [{"point_id": p.point_id, "name": p.name, "content": p.content, "source": p.source} for p in c.points],
@@ -479,7 +549,10 @@ class GameMachine:
         play = self.play
         concept = play.concept
         for sid, stone in play.stones.items():
-            if sid in play.disputed:
+            if play.ai_state == "done":
+                v = (play.ai_verdicts or {}).get(sid)
+                play.verdicts[sid] = (v["point_id"], v["verdict"]) if v else (None, Verdict.PENDING)
+            elif sid in play.disputed:
                 play.verdicts[sid] = (play.marks.get(sid, (None, Verdict.PENDING))[0], Verdict.PENDING)
             elif sid in play.marks:
                 play.verdicts[sid] = play.marks[sid]
@@ -487,7 +560,7 @@ class GameMachine:
                 play.verdicts[sid] = (None, Verdict.PENDING)
 
         flag_counts: dict[str, int] = {}
-        for user in self.members:
+        for user in self.humans:
             f = self._final_flags(user)
             if f and f.get("opponent_stone_id"):
                 flag_counts[f["opponent_stone_id"]] = flag_counts.get(f["opponent_stone_id"], 0) + 1
@@ -496,11 +569,17 @@ class GameMachine:
         for team in TEAMS:
             if not self.teams[team]:
                 continue
+            human_points = {pid for u in self.teams[team] if u not in self.apprentices
+                            for pid in play.assignments.get(u, [])}
             for pt in concept.points:
+                if pt.point_id not in human_points:
+                    continue
                 status = PointStatus.NONE
                 for sid in play.order[team]:
                     stone = play.stones[sid]
                     pid, v = play.verdicts[sid]
+                    if stone.author in self.apprentices:
+                        continue
                     if stone.is_chain or stone.pasted or pid != pt.point_id or v != Verdict.OK:
                         continue
                     hinted = pt.point_id in play.hinted.get(stone.author, set())
@@ -511,7 +590,7 @@ class GameMachine:
                 self.brightness += scoring.point_brightness(status)
 
         # per user: own points, bets, chain, flags, fog, questions
-        for user in self.members:
+        for user in self.humans:
             team = self.team_of[user]
             own = [play.stones[sid] for sid in play.order[team] if play.stones[sid].author == user]
             hinted = play.hinted.get(user, set())
@@ -550,7 +629,14 @@ class GameMachine:
                 self.brightness += 1
                 self._xp(user, "fog", 2)
         for q in play.questions.values():
-            amount = scoring.question_xp(q.card, q.answer is not None, None)
+            if q.asker in self.apprentices:
+                continue
+            deep_ok = None
+            if q.judgement is not None:
+                if not q.judgement.get("targeted", True):
+                    continue
+                deep_ok = bool(q.judgement.get("deep"))
+            amount = scoring.question_xp(q.card, q.answer is not None, deep_ok)
             if amount:
                 self._xp(q.asker, "question", amount)
 
@@ -563,17 +649,18 @@ class GameMachine:
         verdicts = []
         for sid in order:
             pid, v = play.verdicts[sid]
-            correction = None
-            if v in (Verdict.WRONG, Verdict.PARTIAL) and pid:
+            ai = (play.ai_verdicts or {}).get(sid) if play.ai_state == "done" else None
+            correction = ai["correction"] if ai else None
+            if correction is None and v in (Verdict.WRONG, Verdict.PARTIAL) and pid:
                 correction = concept.point(pid).content
             verdicts.append({
                 "stone_id": sid, "team": play.stones[sid].team, "verdict": v.value, "point_id": pid,
-                "note": "", "correction": correction, "flag_count": flag_counts.get(sid, 0),
+                "note": ai["note"] if ai else "", "correction": correction, "flag_count": flag_counts.get(sid, 0),
                 "pasted": play.stones[sid].pasted,
             })
         play.reveal_public = {"concept_id": concept.concept_id, "order": order, "verdicts": verdicts}
         out = []
-        for user in self.members:
+        for user in self.humans:
             seg = play.fog.get(user)
             fog = None
             if seg:
@@ -598,7 +685,7 @@ class GameMachine:
         if not pool:
             pool = [(p.concept.concept_id, it) for p in self.plays for it in p.concept.interleave]
         out = []
-        for user in self.members:
+        for user in self.humans:
             cid, item = self.rng.choice(pool)
             payload = {"item_id": f"{cid}:{item.item_id}", "prompt": item.prompt}
             self.interleave_items[user] = payload
@@ -614,7 +701,7 @@ class GameMachine:
 
     def _deal_repair(self) -> list[Outbound]:
         out = []
-        for user in self.members:
+        for user in self.humans:
             team = self.team_of[user]
             items, flags_on_me = [], []
             for play in self.plays:
@@ -631,7 +718,7 @@ class GameMachine:
                     if s.is_chain and play.verdicts.get(s.stone_id, (None, Verdict.PENDING))[1] != Verdict.OK:
                         items.append({"concept_id": play.concept.concept_id, "point_id": None, "chain": True,
                                       "original": s.text, "needs_why": False})
-                for flagger in self.members:
+                for flagger in self.humans:
                     f = play.flags_final.get(flagger) or play.flags_initial.get(flagger)
                     if f and f.get("opponent_stone_id") and play.stones[f["opponent_stone_id"]].author == user:
                         flags_on_me.append({"flag_id": f"{play.concept.concept_id}:{flagger}", "stone_id": f["opponent_stone_id"]})
@@ -643,35 +730,58 @@ class GameMachine:
     def _on_repair(self, user, p) -> tuple[dict, list[Outbound]]:
         self._check_once(user)
         todo = self.repair_todo.get(user, {"items": []})
-        team = self.team_of[user]
+        matched = []
         for item in p.items:
-            match = next((t for t in todo["items"]
-                          if (item.chain and t["chain"]) or (not item.chain and t["point_id"] == item.point_id)), None)
-            if match is None or match.get("_done"):
+            match = next((t for t in todo["items"] if not t.get("_done")
+                          and ((item.chain and t["chain"]) or (not item.chain and t["point_id"] == item.point_id))), None)
+            if match is None:
                 continue
             match["_done"] = True
+            key = f"{user}|{match['concept_id']}|{match['point_id'] or 'chain'}"
+            matched.append({"key": key, "user": user, "todo": match, "text": item.text,
+                            "why_wrong": item.why_wrong})
+        self.repair_submissions[user] = matched
+        self.done.add(user)
+        return {}, self._maybe_complete()
+
+    def _repair_entries(self) -> list[dict]:
+        return [e for u in self.humans for e in self.repair_submissions.get(u, [])]
+
+    def _apply_repairs(self, judgements: Optional[dict[str, dict]]) -> None:
+        for e in self._repair_entries():
+            match = e["todo"]
             if match["chain"]:
                 continue
-            play = next(pl for pl in self.plays if pl.concept.concept_id == match["concept_id"])
-            with_why = match["needs_why"] and bool((item.why_wrong or "").strip())
+            user = e["user"]
+            with_why = match["needs_why"] and bool((e["why_wrong"] or "").strip())
+            j = (judgements or {}).get(e["key"])
+            if j is not None:
+                if j.get("verdict") != "ok" or j.get("too_similar"):
+                    continue
+                with_why = with_why and bool(j.get("why_ok"))
             status = PointStatus.REPAIRED_WITH_WHY if with_why else PointStatus.REPAIRED
             self._xp(user, "repair", scoring.point_brightness(status))
-            key = (team, match["point_id"])
+            play = next(pl for pl in self.plays if pl.concept.concept_id == match["concept_id"])
+            key = (self.team_of[user], match["point_id"])
             if play.point_status.get(key, PointStatus.NONE) == PointStatus.NONE:
                 play.point_status[key] = status
                 self.brightness += scoring.point_brightness(status)
-        self.done.add(user)
-        return {}, self._maybe_complete()
 
     def _on_compare(self, user, p) -> tuple[dict, list[Outbound]]:
         return {}, []
 
     def brightness_max(self) -> int:
-        bridges = [len(p.concept.points) for p in self.plays for t in TEAMS if self.teams[t]]
-        return scoring.brightness_max(bridges, len(self.members) * len(self.plays))
+        bridges = []
+        for p in self.plays:
+            for t in TEAMS:
+                humans = [u for u in self.teams[t] if u not in self.apprentices]
+                if humans:
+                    bridges.append(len({pid for u in humans for pid in p.assignments.get(u, [])})
+                                   if p.assignments else len(p.concept.points))
+        return scoring.brightness_max(bridges, len(self.humans) * len(self.plays))
 
     def final_xp(self) -> dict[str, int]:
-        return {u: scoring.clamp_total_xp([a for _, a in self.xp_items[u]]) for u in self.members}
+        return {u: scoring.clamp_total_xp([a for _, a in self.xp_items[u]]) for u in self.humans}
 
     def _summary(self) -> list[Outbound]:
         maximum = self.brightness_max()
@@ -679,7 +789,7 @@ class GameMachine:
         self.score_public = {"brightness": bright, "max": maximum, "stars": scoring.stars(bright, maximum)}
         out = [Outbound(ALL, server_message("SCORE_REPORT", dict(self.score_public)))]
         xp = self.final_xp()
-        for user in self.members:
+        for user in self.humans:
             out.append(Outbound(to_user(user), server_message("SCORE_REPORT", {
                 "xp": xp[user],
                 "xp_items": [{"reason": r, "amount": a} for r, a in self.xp_items[user]],
@@ -697,9 +807,23 @@ class GameMachine:
         s = self.step
         if s == Step.BET:
             self.step = Step.EXPLAIN
+            self._apprentices_write()
         elif s == Step.EXPLAIN:
             out += self._reveal_stones()
+            if self.judge == "ai":
+                self.play.ai_state = "waiting"
+                self.play.ai_verdicts = None
+                self._request(BRIDGE_PENDING, {
+                    "concept_id": self.play.concept.concept_id,
+                    "answer_card": self._answer_card(),
+                    "stones": [{"stone_id": sid, "kind": self.play.stones[sid].kind,
+                                "text": self.play.stones[sid].text, "chain": self.play.stones[sid].is_chain}
+                               for t in TEAMS for sid in self.play.order[t]],
+                })
             self.step = Step.QA
+            out.append(self._step_msg())
+            out += self._apprentices_ask()
+            return out + self._maybe_complete()
         elif s == Step.QA:
             self.step = Step.REBET
         elif s == Step.REBET:
@@ -711,33 +835,261 @@ class GameMachine:
             out.append(Outbound(ALL, server_message("FLAGS_LOCKED", {"concept_id": self.concept_id})))
             self.step = Step.DISCUSS
         elif s == Step.DISCUSS:
-            self.step = Step.MARK
-            out.append(self._step_msg())
-            out.append(Outbound(ALL, server_message("MARK_REQUEST", {"answer_card": self._answer_card()})))
-            return out
+            if self.judge == "ai" and self.play.ai_state == "done":
+                return self._finish_concept()
+            if self.judge == "ai" and self.play.ai_state == "waiting":
+                rid = next((r for r, (k, ci) in self._ai_open.items()
+                            if k == BRIDGE_PENDING and ci == self.concept_index), None)
+                if rid is not None:
+                    return self._wait_for(rid, BRIDGE_PENDING)
+            return self._enter_mark()
         elif s == Step.MARK:
-            out += self._reveal()
-            if self.concept_index + 1 < len(self.plays):
-                self.concept_index += 1
-                return out + self._enter_concept()
-            self.step = Step.INTERLEAVE
-            out.append(self._step_msg())
-            out += self._deal_interleave()
-            return out
+            return self._finish_concept()
         elif s == Step.INTERLEAVE:
             self.step = Step.REPAIR
             out.append(self._step_msg())
             out += self._deal_repair()
             return out
         elif s == Step.REPAIR:
-            self.step = Step.SUMMARY
-            out.append(self._step_msg())
-            out += self._summary()
+            entries = self._repair_entries()
+            if self.judge == "ai" and entries:
+                c_points = {(p.concept.concept_id, pt.point_id): pt.content for p in self.plays for pt in p.concept.points}
+                rid = self._request(REPAIR_PENDING, {"items": [{
+                    "key": e["key"], "concept_id": e["todo"]["concept_id"], "point_id": e["todo"]["point_id"],
+                    "chain": e["todo"]["chain"], "text": e["text"], "why_wrong": e["why_wrong"],
+                    "original": e["todo"]["original"],
+                    "point_content": c_points.get((e["todo"]["concept_id"], e["todo"]["point_id"])),
+                } for e in entries]})
+                return self._wait_for(rid, REPAIR_PENDING)
+            self._apply_repairs(None)
+            return self._enter_summary()
+        elif s == Step.AI_PENDING:
+            if self._waiting is not None:
+                return self._fail(self._waiting)
             return out
         else:
             return out
         out.append(self._step_msg())
         return out
+
+    # ------------------------------------------------------------------ step helpers
+
+    def _enter_mark(self) -> list[Outbound]:
+        self.step = Step.MARK
+        return [self._step_msg(),
+                Outbound(ALL, server_message("MARK_REQUEST", {"answer_card": self._answer_card()}))]
+
+    def _finish_concept(self) -> list[Outbound]:
+        out = self._reveal()
+        if self.concept_index + 1 < len(self.plays):
+            self.concept_index += 1
+            return out + self._enter_concept()
+        self.step = Step.INTERLEAVE
+        out.append(self._step_msg())
+        out += self._deal_interleave()
+        return out
+
+    def _enter_summary(self) -> list[Outbound]:
+        self.step = Step.SUMMARY
+        return [self._step_msg()] + self._summary()
+
+    # ------------------------------------------------------------------ AI（interfaces §4.3）
+
+    def take_ai_requests(self) -> list[AIRequest]:
+        out, self._ai_queue = self._ai_queue, []
+        return out
+
+    def _request(self, kind: str, data: dict, concept_index: Optional[int] = None) -> str:
+        self._ai_seq += 1
+        rid = f"ai{self._ai_seq}"
+        ci = self.concept_index if concept_index is None else concept_index
+        self._ai_open[rid] = (kind, ci)
+        self._ai_queue.append(AIRequest(rid, kind, data))
+        return rid
+
+    def _status(self, rid: str, kind: str, attempt: int, state: str) -> Outbound:
+        return Outbound(ALL, server_message("AI_STATUS", {
+            "request_id": rid, "kind": kind, "attempt": attempt, "state": state}))
+
+    def _wait_for(self, rid: str, kind: str) -> list[Outbound]:
+        self.step = Step.AI_PENDING
+        self._waiting, self._waiting_kind = rid, kind
+        return [self._step_msg(), self._status(rid, kind, 1, "working")]
+
+    def on_ai_retry(self, request_id: str, attempt: int) -> list[Outbound]:
+        if request_id not in self._ai_open or self.finished:
+            return []
+        kind, _ = self._ai_open[request_id]
+        return [self._status(request_id, kind, attempt, "retrying")]
+
+    def on_ai_result(self, request_id: str, result: dict) -> list[Outbound]:
+        if request_id not in self._ai_open or self.finished:
+            return []
+        if self.paused:
+            self._deferred.append((request_id, result))
+            return []
+        kind, ci = self._ai_open[request_id]
+        try:
+            ok = self._apply_result(kind, ci, request_id, result)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            ok = False
+        if not ok:
+            return self._fail(request_id)
+        self._ai_open.pop(request_id, None)
+        if self._waiting == request_id:
+            return self._resume_after(kind, None)
+        return []
+
+    def on_ai_failed(self, request_id: str) -> list[Outbound]:
+        if request_id not in self._ai_open or self.finished:
+            return []
+        if self.paused:
+            self._deferred.append((request_id, None))
+            return []
+        return self._fail(request_id)
+
+    def _fail(self, request_id: str) -> list[Outbound]:
+        kind, ci = self._ai_open.pop(request_id)
+        out = [self._status(request_id, kind, 0, "fallback")]
+        if kind == BRIDGE_PENDING:
+            self.plays[ci].ai_state = "failed"
+        if self._waiting == request_id:
+            out += self._resume_after(kind, "failed")
+        return out
+
+    def _resume_after(self, kind: str, failure: Optional[str]) -> list[Outbound]:
+        self._waiting = self._waiting_kind = None
+        self.done = set()
+        if kind == BRIDGE_PENDING:
+            if failure:
+                return self._enter_mark()
+            return self._finish_concept()
+        # verify_repair：成功時已在 _apply_result 套用
+        if failure:
+            self._apply_repairs(None)
+        return self._enter_summary()
+
+    def _apply_deferred(self) -> list[Outbound]:
+        out: list[Outbound] = []
+        deferred, self._deferred = self._deferred, []
+        for rid, result in deferred:
+            out += self.on_ai_failed(rid) if result is None else self.on_ai_result(rid, result)
+        return out
+
+    def _apply_result(self, kind: str, ci: int, rid: str, result: dict) -> bool:
+        play = self.plays[ci]
+        if kind == BRIDGE_PENDING:
+            valid_points = {p.point_id for p in play.concept.points}
+            verdicts: dict[str, dict] = {}
+            for item in result["stones"]:
+                sid = item.get("stone_id")
+                if sid not in play.stones:
+                    continue
+                pid = item.get("point_id")
+                if pid not in valid_points:
+                    pid = None
+                try:
+                    v = Verdict(item.get("verdict"))
+                except ValueError:
+                    v = Verdict.PENDING
+                conf = item.get("confidence")
+                if not isinstance(conf, (int, float)) or conf < CONFIDENCE_MIN:
+                    v = Verdict.PENDING
+                verdicts[sid] = {"point_id": pid, "verdict": v, "note": item.get("note") or "",
+                                 "correction": item.get("correction")}
+            play.ai_verdicts = verdicts
+            play.ai_state = "done"
+            return True
+        if kind == REPAIR_PENDING:
+            judgements = {it["key"]: it for it in result["items"] if isinstance(it, dict) and "key" in it}
+            self._apply_repairs(judgements)
+            return True
+        if kind == "judge_question":
+            judgement = {"targeted": bool(result["targeted"]), "deep": bool(result["deep"])}
+            for pl in self.plays:
+                for q in pl.questions.values():
+                    if self._question_rid.get(q.question_id) == rid:
+                        q.judgement = judgement
+            return True
+        if kind == "generate_fog":
+            sentences = result["sentences"]
+            choices = result["reason_choices"]
+            correct = result["correct_choice"]
+            if not (3 <= len(sentences) <= 4) or sum(1 for x in sentences if x["is_error"]) != 1:
+                return False
+            if len(choices) != 3 or not isinstance(correct, int) or not 0 <= correct < 3:
+                return False
+            known = {m.id for m in play.concept.misconceptions}
+            seg = FogSegment(
+                fog_id=f"{play.concept.concept_id}-ai",
+                stage="novice",
+                sentences=[FogSentence(id=f"ai{i + 1}", text=str(x["text"]), is_error=bool(x["is_error"]),
+                                       misconception=x.get("misconception") if x.get("misconception") in known else None)
+                           for i, x in enumerate(sentences)],
+                reason_choices=[str(c) for c in choices],
+                correct_choice=correct,
+            )
+            self.ai_fog[play.concept.concept_id] = seg
+            return True
+        return False
+
+    # ------------------------------------------------------------------ AI 學徒（interfaces §4.5）
+
+    def _apprentices_write(self) -> None:
+        play = self.play
+        for user in self.members:
+            if user not in self.apprentices:
+                continue
+            pids = play.assignments.get(user, [])
+            if not pids:
+                continue
+            names = [play.concept.point(pid).name for pid in pids]
+            entries = [("text", play.concept.point(pid).content[:MAX_STONE_CHARS], False, False) for pid in pids]
+            chain = (f"因為{names[0]}，所以{names[-1]}" if len(names) > 1 else f"因為{names[0]}，所以{play.concept.title}")
+            entries.append(("text", chain[:MAX_STONE_CHARS], True, False))
+            ids = self._add_stones(user, entries)
+            for sid, pid in zip(ids, pids + [None]):
+                play.marks[sid] = (pid, Verdict.OK)
+
+    def _apprentices_ask(self) -> list[Outbound]:
+        out: list[Outbound] = []
+        play = self.play
+        for user in self.members:
+            if user not in self.apprentices or user in play.own_done:
+                continue
+            play.own_done.add(user)
+            opp = self.opponent(self.team_of[user])
+            candidates = [play.stones[sid] for sid in play.order[opp] if not play.stones[sid].is_chain]
+            target = next((st for st in candidates if st.author not in self.apprentices),
+                          candidates[0] if candidates else None)
+            if target is None:
+                continue
+            text = f"可以用自己的話再說一次「{target.text[:20]}」是什麼意思嗎？"
+            out += self._post_question(user, target, Card.REPHRASE, text, None)
+        return out
+
+    # ------------------------------------------------------------------ 申訴（interfaces §4.6）
+
+    def _on_appeal(self, user, p) -> tuple[dict, list[Outbound]]:
+        play = next((pl for pl in self.plays if p.stone_id in pl.stones), None)
+        if play is None:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown stone")
+        if not play.revealed:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not revealed yet")
+        if play.stones[p.stone_id].team != self.team_of[user]:
+            raise ProtocolError(ErrorCode.NOT_YOUR_TURN, "you can only appeal your own team's stones")
+        mine = self.appeals[user]
+        if p.stone_id in mine:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED)
+        if len(mine) >= self.appeals_per_game:
+            raise ProtocolError(ErrorCode.APPEAL_LIMIT)
+        mine.add(p.stone_id)
+        self._appeal_seq += 1
+        pid = play.verdicts.get(p.stone_id, (None, None))[0]
+        point = play.concept.point(pid) if pid else None
+        return {"appeal_id": f"a{self._appeal_seq}",
+                "correction": point.content if point else None,
+                "source": point.source if point else None}, []
 
     # ------------------------------------------------------------------ presence
 
@@ -760,6 +1112,8 @@ class GameMachine:
                 self.paused = False
                 out.append(Outbound(ALL, server_message("SESSION_RESUMED", {})))
         out.append(Outbound(to_user(user), server_message("SESSION_SYNC", self.snapshot_for(user))))
+        if not self.paused:
+            out += self._apply_deferred()
         return out
 
     def on_grace_expired(self, user: str) -> list[Outbound]:
@@ -768,13 +1122,14 @@ class GameMachine:
         self.disconnected.discard(user)
         self.active.discard(user)
         out: list[Outbound] = []
-        if not self.active:
+        if not self.active_humans():
             self.finished = True
             self.paused = False
             return [Outbound(ALL, server_message("SESSION_END", {"reason": "ABANDONED"}))]
         if not self.disconnected:
             self.paused = False
             out.append(Outbound(ALL, server_message("SESSION_RESUMED", {})))
+            out += self._apply_deferred()
         out += self._maybe_complete()
         return out
 

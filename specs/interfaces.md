@@ -324,7 +324,7 @@ class GameMachine:
 - 任何 `on_ai_failed` 都送 `AI_STATUS {state:"fallback"}`（all）；`on_ai_retry` 送 `AI_STATUS {state:"retrying", attempt}`。
 - 未知或已過期的 `request_id`（例如已被 `ADVANCE` 跳過）→ 回傳 `[]`，不改狀態。
 - 場次暫停中收到 `on_ai_result`／`on_ai_failed`：回傳 `[]` 並保存，恢復時（`on_reconnect` 使 `paused=False`，或 `on_grace_expired` 恢復）再套用並推進。
-- `AI_PENDING` 不允許任何玩家動作（`WRONG_STEP`）；建立者 `ADVANCE` 在 `AI_PENDING` 中 → 視同 AI 失敗（套用備案並推進）。
+- `AI_PENDING` 不允許任何玩家動作（`WRONG_STEP`），唯一例外是 `APPEAL`（§4.6）；建立者 `ADVANCE` 在 `AI_PENDING` 中 → 視同 AI 失敗（套用備案並推進）。
 - `REVEAL` 的每句判定帶 AI 的 `note` 與 `correction`（AI 沒給 `correction` 時，✖／◐ 用答案卡該重點的 `content`）。
 
 ### 4.4 FakeAI 預設輸出
@@ -336,10 +336,10 @@ class GameMachine:
 
 ### 4.5 AI 學徒補位（`apprentices`）
 
-- 學徒是 `members` 的一員（會分到重點、出現在 `teams`），但**不在 `actors`**、不收任何訊息（`recipients` 不含學徒）、不出現在 `final_xp`。
+- 學徒是 `members` 的一員（會分到重點、出現在 `teams`），但**不在 `actors`**、不收任何訊息（`GameMachine.recipients` 與 `Lobby.recipients` 都不含學徒）、不出現在 `final_xp`。
 - 學徒的動作由狀態機自動完成：
   - 進入 EXPLAIN 時送出石頭：每條負責重點一顆（重點 `content`，超過 80 字截斷），加一句因果鏈；這些石頭自動標為 `(該重點, ok)`、因果鏈 `(None, ok)`（對照模式的自評）。
-  - 石頭公開進入 QA 時：以「自選題」名額向對方隊第一顆非因果鏈石頭提問（卡牌 `rephrase`，不使用必問）。
+  - 石頭公開進入 QA 時：以「自選題」名額向對方隊**真人**的第一顆非因果鏈石頭提問（對方沒有真人石頭時才問學徒的；卡牌 `rephrase`，不使用必問）。
   - 有問題針對學徒的石頭時，學徒立即回答（`ANSWER_POSTED`）。
   - 不押注、不插旗、不做交錯與修復。
 - 計分：學徒的石頭不計入任何人的亮度、光點與押注；某隊某重點的亮度只看**分給真人的重點**；`brightness_max` 的每座橋重點數＝分給該隊真人的重點數，`chain_slots`＝真人人數 × 概念數。插在學徒石頭上的旗照一般規則計分。
@@ -364,7 +364,7 @@ class GameMachine:
 
 ### 4.9 Client：3D 揭曉
 
-- `client/web/reveal.html`＋`client/web/three.module.min.js`（本機檔案，不連網）。頁面提供全域函式 `showReveal(data)`，`data` 為 `REVEAL` payload；依 `order` 逐句把石頭放上兩座橋，✔ 綠、◐ 黃、✖ 紅、暫定灰、無關淡藍。
+- `client/web/reveal.html`＋`client/web/three.min.js`（Three.js r160 的本機檔案，以一般 `<script>` 載入，避免 `file://` 下 ES module 的跨來源限制；授權檔 `THREE_LICENSE.txt`），不連網；`qwebchannel.js` 由 Qt 內建的 `qrc:///qtwebchannel/qwebchannel.js` 提供。頁面提供全域函式 `showReveal(data)`，`data` 為 `REVEAL` payload；依 `order` 逐句把石頭放上兩座橋，✔ 綠、◐ 黃、✖ 紅、暫定灰、無關淡藍。
 - `client/ui/reveal3d.py`：`Reveal3DView(QWidget)`，內含 `QWebEngineView` 與 `QWebChannel`（物件名 `bridge`，提供 `revealData` 屬性與 `revealChanged` signal）；`show_reveal(payload: dict)`。QtWebEngine 無法載入時 `Reveal3DView.available` 為 `False`，GameView 改用 2D。
 - GameView 揭曉區有「3D／2D」切換按鈕（`objectName="toggle3d"`），預設 3D（可用時）。
 - `GameState` 新增 `ai_status`（`AI_STATUS` 的 payload；進入非 `AI_PENDING` 的步驟時清為 `None`），工作台顯示「AI 判定中（第 n 次）」或「AI 暫時無法使用，改為對照模式」。

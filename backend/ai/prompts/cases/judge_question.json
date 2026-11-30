@@ -1,0 +1,47 @@
+[
+ {
+  "name": "深層因果",
+  "data": {
+   "question_id": "q1",
+   "card": "cause",
+   "text": "為什麼地軸傾斜就會造成季節？",
+   "target_text": "地軸傾斜約 23.5 度"
+  }
+ },
+ {
+  "name": "名義深層實為複述",
+  "data": {
+   "question_id": "q1",
+   "card": "cause",
+   "text": "地軸傾斜幾度？",
+   "target_text": "地軸傾斜約 23.5 度"
+  }
+ },
+ {
+  "name": "基礎定義",
+  "data": {
+   "question_id": "q1",
+   "card": "define",
+   "text": "地軸是什麼意思？",
+   "target_text": "地軸傾斜約 23.5 度"
+  }
+ },
+ {
+  "name": "不針對目標",
+  "data": {
+   "question_id": "q1",
+   "card": "compare",
+   "text": "你中午吃什麼？",
+   "target_text": "地軸傾斜約 23.5 度"
+  }
+ },
+ {
+  "name": "反例",
+  "data": {
+   "question_id": "q1",
+   "card": "counter",
+   "text": "如果地軸沒有傾斜，還會有四季嗎？",
+   "target_text": "地軸傾斜約 23.5 度"
+  }
+ }
+]

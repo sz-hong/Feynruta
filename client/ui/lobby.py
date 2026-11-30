@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -75,6 +76,8 @@ class CreateRoomDialog(QDialog):
         form.addRow("主題包", self.pack)
         form.addRow("概念（1–3 個）", self.concepts)
         form.addRow("每隊人數", self.team_size)
+        self.ai_fill = QCheckBox("人數不足時由 AI 學徒補位")
+        form.addRow("", self.ai_fill)
         self.message = QLabel("")
         form.addRow(self.message)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -96,7 +99,8 @@ class CreateRoomDialog(QDialog):
     def selected(self) -> dict:
         ids = [self.concepts.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.concepts.count())
                if self.concepts.item(i).checkState() == Qt.CheckState.Checked]
-        return {"pack_id": self.pack.currentData(), "concept_ids": ids, "team_size": self.team_size.value()}
+        return {"pack_id": self.pack.currentData(), "concept_ids": ids, "team_size": self.team_size.value(),
+                "ai_fill": self.ai_fill.isChecked()}
 
     def _accept(self) -> None:
         n = len(self.selected()["concept_ids"])
@@ -144,7 +148,13 @@ class RoomView(QWidget):
             for u in status.get("teams", {}).get(team, []):
                 lst.addItem(u + ("（建立者）" if u == status.get("creator") else ""))
         missing = status.get("missing", 0)
-        self.missing.setText("人數到齊，可以開始！" if missing == 0 else f"還缺 {missing} 人才能開始。")
+        slots = status.get("ai_fill_slots", 0)
+        if missing == 0:
+            self.missing.setText("人數到齊，可以開始！")
+        elif slots == missing:
+            self.missing.setText(f"還缺 {missing} 人；現在開始的話由 AI 學徒補位。")
+        else:
+            self.missing.setText(f"還缺 {missing} 人才能開始。")
         is_creator = status.get("creator") == me
         self.start.setVisible(is_creator)
         self.start.setEnabled(bool(status.get("can_start")))

@@ -23,6 +23,8 @@ class Room:
     status: str = "LOBBY"
     game: Optional[GameMachine] = None
     session_id: Optional[int] = None
+    ai_fill: bool = False
+    apprentices: list[str] = field(default_factory=list)
 
     @property
     def capacity(self) -> int:
@@ -34,6 +36,21 @@ class Room:
     @property
     def missing(self) -> int:
         return self.capacity - len(self.members())
+
+    @property
+    def ai_fill_slots(self) -> int:
+        """AI 學徒可補的空位數（interfaces §4.7）：兩隊都要至少有 1 位真人。"""
+        humans = {t: [u for u in m if u not in self.apprentices] for t, m in self.teams.items()}
+        if self.ai_fill and all(humans[t] for t in ("A", "B")):
+            return self.missing
+        return 0
+
+    @property
+    def can_start(self) -> bool:
+        return self.status == "LOBBY" and (self.missing == 0 or self.ai_fill_slots == self.missing)
+
+
+APPRENTICE_PREFIX = "AI學徒"
 
 
 def _default_code() -> str:
@@ -69,12 +86,13 @@ class Lobby:
         return out
 
     def recipients(self, room: Room, outbound: Outbound) -> set[str]:
+        humans = [u for u in room.members() if u not in room.apprentices]   # 學徒不收訊息
         a = outbound.audience
         if a.kind == "all":
-            return set(room.members())
+            return set(humans)
         if a.kind == "team":
-            return set(room.teams.get(a.key or "", []))
-        return {a.key} if a.key in room.members() else set()
+            return {u for u in room.teams.get(a.key or "", []) if u in humans}
+        return {a.key} if a.key in humans else set()
 
     def _status(self, room: Room) -> Outbound:
         return Outbound(ALL, server_message("LOBBY_STATUS", {
@@ -83,7 +101,8 @@ class Lobby:
             "teams": {t: list(m) for t, m in room.teams.items()},
             "capacity": room.capacity,
             "missing": room.missing,
-            "can_start": room.missing == 0 and room.status == "LOBBY",
+            "can_start": room.can_start,
+            "ai_fill_slots": room.ai_fill_slots,
         }))
 
     # ---------------------------------------------------------------- commands
@@ -100,7 +119,8 @@ class Lobby:
         code = self.code_factory()
         while code in self.rooms:
             code = self.code_factory()
-        room = Room(code, user, payload.pack_id, list(payload.concept_ids), payload.team_size)
+        room = Room(code, user, payload.pack_id, list(payload.concept_ids), payload.team_size,
+                    ai_fill=payload.ai_fill)
         room.teams["A"].append(user)
         self.rooms[code] = room
         self.user_room[user] = code
@@ -132,7 +152,7 @@ class Lobby:
             if user in team:
                 team.remove(user)
         self.user_room.pop(user, None)
-        if not room.members():
+        if not [u for u in room.members() if u not in room.apprentices]:
             self.rooms.pop(room.code, None)
             return []
         if room.status == "LOBBY":
@@ -155,11 +175,19 @@ class Lobby:
             raise ProtocolError(ErrorCode.NOT_CREATOR)
         if room.status != "LOBBY":
             raise ProtocolError(ErrorCode.WRONG_STEP, "already started")
-        if room.missing > 0:
+        if not room.can_start:
             raise ProtocolError(ErrorCode.NOT_READY)
+        for team in ("A", "B"):
+            n = 0
+            while len(room.teams[team]) < room.team_size:
+                n += 1
+                name = f"{APPRENTICE_PREFIX}{team}" + (str(n) if n > 1 else "")
+                room.teams[team].append(name)
+                room.apprentices.append(name)
         if self.machine_factory:
             room.game = self.machine_factory(room)
         else:
-            room.game = GameMachine(self.packs[room.pack_id], room.concept_ids, room.teams, room.creator)
+            room.game = GameMachine(self.packs[room.pack_id], room.concept_ids, room.teams, room.creator,
+                                    apprentices=room.apprentices)
         room.status = "PLAYING"
         return [self._status(room)] + room.game.start()

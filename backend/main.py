@@ -25,11 +25,12 @@ from shared.protocol import (
     server_message,
 )
 
+from .ai.client import AIBackend, AIRunner, AIUnavailable
 from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
 from .config import Settings, get_settings
-from .game.lobby import Lobby, Room
-from .game.machine import GameMachine, Outbound
+from .game.lobby import APPRENTICE_PREFIX, Lobby, Room
+from .game.machine import AIRequest, GameMachine, Outbound
 from .packs.loader import load_packs
 from .store.db import Database
 
@@ -64,8 +65,10 @@ class Connection:
 class Hub:
     """把大廳、狀態機、連線與資料庫接在一起的傳輸層。"""
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, ai_backend: Optional[AIBackend] = None):
         self.settings = settings
+        self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
+        self.ai_tasks: set[asyncio.Task] = set()
         self.db = Database(settings.db_path)
         self.tokens = TokenStore()
         self.packs = load_packs(settings.packs_dir)
@@ -76,7 +79,9 @@ class Hub:
 
     def _make_machine(self, room: Room) -> GameMachine:
         return GameMachine(self.packs[room.pack_id], room.concept_ids, room.teams, room.creator,
-                           grace_sec=self.settings.grace_sec, hints_per_game=self.settings.hints_per_game)
+                           grace_sec=self.settings.grace_sec, hints_per_game=self.settings.hints_per_game,
+                           judge="ai" if self.ai is not None else "manual", apprentices=room.apprentices,
+                           appeals_per_game=self.settings.appeals_per_game)
 
     # ------------------------------------------------------------ sending
 
@@ -98,6 +103,13 @@ class Hub:
         game = room.game
         if game is None:
             return
+        for req in game.take_ai_requests():
+            if self.ai is None:
+                await self.dispatch(room, game.on_ai_failed(req.request_id))
+                continue
+            task = asyncio.create_task(self._run_ai(room, game, req))
+            self.ai_tasks.add(task)
+            task.add_done_callback(self.ai_tasks.discard)
         task = self.discuss_tasks.get(room.code)
         if game.step == Step.DISCUSS and not game.finished:
             if task is None or task.done():
@@ -106,11 +118,31 @@ class Hub:
             task.cancel()
         if game.finished and room.session_id is not None and not getattr(room, "_persisted", False):
             room._persisted = True
-            for user, amount in game.final_xp().items():
+            for user, amount in game.final_xp().items():  # 只含真人
                 if amount:
                     await self.db.add_xp(user, room.session_id, amount, "session")
             reason = "ABANDONED" if not game.active else "NORMAL"
             await self.db.end_session(room.session_id, reason)
+
+    async def _run_ai(self, room: Room, game: GameMachine, req: AIRequest) -> None:
+        """背景呼叫 AI（specs/ai.md §2）；結果交回狀態機，由狀態機確認請求編號。"""
+        async def on_retry(attempt: int) -> None:
+            if room.game is game:
+                await self.dispatch(room, game.on_ai_retry(req.request_id, attempt))
+
+        try:
+            data = await self.ai.run(req.kind, req.data, on_retry=on_retry)
+        except AIUnavailable:
+            data = None
+        if room.game is not game or game.finished:
+            return
+        if room.session_id is not None:
+            await self.db.log_event(room.session_id, None, "AI_RESULT" if data is not None else "AI_FALLBACK",
+                                    {"request_id": req.request_id, "kind": req.kind, "result": data})
+        if data is None:
+            await self.dispatch(room, game.on_ai_failed(req.request_id))
+        else:
+            await self.dispatch(room, game.on_ai_result(req.request_id, data))
 
     async def _discuss_timer(self, room: Room, concept_index: int) -> None:
         await asyncio.sleep(self.settings.discuss_sec)
@@ -235,19 +267,33 @@ class Hub:
             out = self.lobby.start_game(user)
             room.session_id = await self.db.create_session(
                 room.code, room.pack_id, {"concept_ids": room.concept_ids, "team_size": room.team_size},
-                [(u, t) for t, ms in room.teams.items() for u in ms])
+                [(u, t) for t, ms in room.teams.items() for u in ms if u not in room.apprentices])
             await conn.send(result(msg.req_id, {}))
             await self.dispatch(room, out)
 
 
-def create_app(settings: Optional[Settings] = None) -> FastAPI:
+def _make_ai(settings: Settings) -> Optional[AIRunner]:
+    if settings.ai == "fake":
+        from .ai.fake import FakeAI
+        return AIRunner(FakeAI())
+    if settings.ai == "claude":
+        import anthropic
+
+        from .ai.claude import ClaudeAI
+        return AIRunner(ClaudeAI(anthropic.AsyncAnthropic(max_retries=0), settings.ai_model))
+    return None
+
+
+def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBackend] = None) -> FastAPI:
     settings = settings or get_settings()
-    hub = Hub(settings)
+    hub = Hub(settings, ai_backend)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await hub.db.init()
         yield
+        for task in list(hub.ai_tasks):
+            task.cancel()
         await hub.db.close()
 
     app = FastAPI(title="Feynruta", lifespan=lifespan)
@@ -271,6 +317,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/auth/register", status_code=201)
     async def register(body: Credentials):
+        if body.username.startswith(APPRENTICE_PREFIX):
+            raise ApiError(409, ErrorCode.USERNAME_TAKEN)
         hashed = await asyncio.to_thread(hash_password, body.password)
         if not await hub.db.create_user(body.username, hashed):
             raise ApiError(409, ErrorCode.USERNAME_TAKEN)

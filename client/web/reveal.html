@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>揭曉</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0f1d2b; color: #f2f5f8;
+               font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  #scene { position: absolute; inset: 0; }
+  #caption { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 10px 14px;
+             background: rgba(10, 20, 30, .82); border-radius: 8px; font-size: 16px; line-height: 1.5;
+             min-height: 1.5em; }
+  #legend { position: absolute; top: 10px; left: 12px; font-size: 13px; }
+  #legend span { display: inline-block; margin-right: 10px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; }
+  #labels { position: absolute; top: 10px; right: 12px; font-size: 14px; text-align: right; }
+</style>
+</head>
+<body>
+<div id="scene"></div>
+<div id="legend">
+  <span><i class="dot" style="background:#3fbf6f"></i>✔ 正確</span>
+  <span><i class="dot" style="background:#e8c547"></i>◐ 部分</span>
+  <span><i class="dot" style="background:#e05555"></i>✖ 錯誤</span>
+  <span><i class="dot" style="background:#9aa3ad"></i>暫定</span>
+  <span><i class="dot" style="background:#8fc4e8"></i>無關</span>
+</div>
+<div id="labels">左：A 隊的橋　右：B 隊的橋</div>
+<div id="caption">等待揭曉……</div>
+<script src="three.min.js"></script>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script>
+"use strict";
+const COLORS = { ok: 0x3fbf6f, partial: 0xe8c547, wrong: 0xe05555, pending: 0x9aa3ad, irrelevant: 0x8fc4e8 };
+const MARK = { ok: "✔", partial: "◐", wrong: "✖", pending: "暫定", irrelevant: "無關" };
+const STEP_MS = 900;
+
+const host = document.getElementById("scene");
+const caption = document.getElementById("caption");
+let renderer = null;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(window.devicePixelRatio || 1);
+  host.appendChild(renderer.domElement);
+} catch (e) {
+  renderer = null;   // 沒有 WebGL：仍逐句顯示文字說明
+  document.getElementById("labels").textContent = "此電腦無法顯示 3D，請按「切換成 2D」。";
+}
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x0f1d2b, 30, 70);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
+scene.add(new THREE.HemisphereLight(0xdfefff, 0x203040, 1.0));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+sun.position.set(8, 20, 10);
+scene.add(sun);
+
+// 海面與兩座島
+const sea = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshLambertMaterial({ color: 0x1d4e6e }));
+sea.rotation.x = -Math.PI / 2;
+scene.add(sea);
+function island(x) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(3, 4, 1.2, 24), new THREE.MeshLambertMaterial({ color: 0x6b8f4e }));
+  m.position.set(x, 0.6, 0);
+  scene.add(m);
+}
+island(-11); island(11);
+
+let stonesGroup = new THREE.Group();
+scene.add(stonesGroup);
+let timers = [];
+
+function resize() {
+  if (!renderer) return;
+  const w = host.clientWidth || window.innerWidth, h = host.clientHeight || window.innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / Math.max(h, 1);
+  camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+resize();
+
+// 每隊一座拱橋：A 在前排（z=-2.5），B 在後排（z=+2.5），從左島拱到右島
+function slot(team, index, total) {
+  const t = total <= 1 ? 0.5 : index / (total - 1);
+  const x = -8 + 16 * t;
+  const y = 1.4 + Math.sin(Math.PI * t) * 3.2;
+  const z = team === "A" ? -2.5 : 2.5;
+  return new THREE.Vector3(x, y, z);
+}
+
+function clearScene() {
+  timers.forEach(clearTimeout);
+  timers = [];
+  scene.remove(stonesGroup);
+  stonesGroup = new THREE.Group();
+  scene.add(stonesGroup);
+}
+
+function showReveal(data) {
+  clearScene();
+  if (!data || !Array.isArray(data.verdicts)) { caption.textContent = "沒有揭曉資料"; return; }
+  const byId = {};
+  data.verdicts.forEach(v => { byId[v.stone_id] = v; });
+  const order = (data.order && data.order.length ? data.order : data.verdicts.map(v => v.stone_id)).filter(id => byId[id]);
+  const counts = { A: 0, B: 0 }, idx = {};
+  order.forEach(id => { const t = byId[id].team; idx[id] = counts[t]++; });
+  order.forEach((id, i) => {
+    timers.push(setTimeout(() => placeStone(byId[id], idx[id], counts[byId[id].team]), 300 + i * STEP_MS));
+  });
+  timers.push(setTimeout(() => {
+    const ok = data.verdicts.filter(v => v.verdict === "ok").length;
+    caption.textContent = `揭曉完成：${ok} / ${data.verdicts.length} 句正確。`;
+  }, 300 + order.length * STEP_MS + 400));
+  caption.textContent = "揭曉開始……";
+}
+window.showReveal = showReveal;
+
+function placeStone(v, index, total) {
+  const color = COLORS[v.verdict] !== undefined ? COLORS[v.verdict] : COLORS.pending;
+  const geo = v.chain ? new THREE.TorusGeometry(0.55, 0.18, 10, 24) : new THREE.BoxGeometry(1.1, 0.7, 1.4);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color }));
+  const target = slot(v.team, index, total);
+  mesh.position.set(target.x, target.y + 6, target.z);
+  mesh.userData = { target, born: performance.now() };
+  stonesGroup.add(mesh);
+  if (v.flag_count > 0) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.4), new THREE.MeshLambertMaterial({ color: 0xdddddd }));
+    pole.position.set(0, 1.0, 0);
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.4), new THREE.MeshLambertMaterial({ color: 0xd03030, side: THREE.DoubleSide }));
+    flag.position.set(0.3, 1.5, 0);
+    mesh.add(pole); mesh.add(flag);
+  }
+  const text = v.text ? `「${v.text}」` : v.stone_id;
+  const extra = v.correction ? `　更正：${v.correction}` : (v.note ? `　${v.note}` : "");
+  caption.textContent = `${v.team} 隊 ${MARK[v.verdict] || v.verdict} ${text}${extra}`;
+}
+
+let angle = 0;
+function animate(now) {
+  if (!renderer) return;
+  requestAnimationFrame(animate);
+  angle += 0.0015;
+  camera.position.set(Math.sin(angle) * 6, 13, 22 + Math.cos(angle) * 2);
+  camera.lookAt(0, 2.5, 0);
+  stonesGroup.children.forEach(m => {
+    const d = m.userData;
+    if (!d.target) return;
+    const k = Math.min(1, (now - d.born) / 600);
+    m.position.y = d.target.y + 6 * (1 - k) * (1 - k);
+  });
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+
+// 與 Python 端連線（QWebChannel，物件名 bridge）
+if (typeof QWebChannel !== "undefined" && typeof qt !== "undefined" && qt.webChannelTransport) {
+  new QWebChannel(qt.webChannelTransport, channel => {
+    const bridge = channel.objects.bridge;
+    const apply = json => { try { if (json) showReveal(JSON.parse(json)); } catch (e) { caption.textContent = "揭曉資料格式錯誤"; } };
+    bridge.revealChanged.connect(apply);
+    apply(bridge.revealData);
+  });
+}
+</script>
+</body>
+</html>

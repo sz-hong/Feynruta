@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from client.state.game_state import GameState
+from client.ui.reveal3d import Reveal3DView
 
 STEP_NAMES = [("BET", "押"), ("EXPLAIN", "講"), ("QA", "問答"), ("REBET", "再押"), ("FLAG", "插旗"),
               ("DISCUSS", "討論"), ("MARK", "揭曉"), ("INTERLEAVE", "先做別的"), ("REPAIR", "修復"),
@@ -71,6 +72,7 @@ class GameView(QWidget):
         self.opp_label = QLabel("對方的橋（點選以提問或插旗）")
         for w in (self.my_label, self.my_bridge, self.opp_label, self.opp_bridge):
             bridges.addWidget(w)
+        bridges.addWidget(self._build_reveal_box(), 2)
 
         self.panels = QStackedWidget()
         self._build_panels()
@@ -84,6 +86,67 @@ class GameView(QWidget):
         layout.addLayout(top)
         layout.addLayout(body, 1)
         layout.addWidget(self.status)
+
+    # ------------------------------------------------------------------ reveal（M2：3D／2D）
+
+    def _build_reveal_box(self) -> QWidget:
+        self.reveal_box = QGroupBox("揭曉")
+        layout = QVBoxLayout(self.reveal_box)
+        self.toggle3d = QPushButton("切換成 2D")
+        self.toggle3d.setObjectName("toggle3d")
+        self.toggle3d.clicked.connect(self._toggle_3d)
+        self.reveal_stack = QStackedWidget()
+        self.reveal_2d = QListWidget()
+        self.reveal_stack.addWidget(self.reveal_2d)
+        self.reveal_3d: Optional[Reveal3DView] = None   # 第一次揭曉時才建立（載入網頁較慢）
+        self.use_3d = True
+        self.last_reveal: Optional[dict] = None
+        layout.addWidget(self.toggle3d)
+        layout.addWidget(self.reveal_stack, 1)
+        self.reveal_box.setVisible(False)
+        return self.reveal_box
+
+    def _toggle_3d(self) -> None:
+        self.use_3d = not self.use_3d
+        self._show_reveal_widget()
+
+    def _show_reveal_widget(self) -> None:
+        if self.use_3d and self.reveal_3d is None and self.last_reveal is not None:
+            self.reveal_3d = Reveal3DView()
+            self.reveal_stack.addWidget(self.reveal_3d)
+        use_3d = self.use_3d and self.reveal_3d is not None and self.reveal_3d.available
+        self.toggle3d.setText("切換成 2D" if self.use_3d else "切換成 3D")
+        if use_3d:
+            self.reveal_stack.setCurrentWidget(self.reveal_3d)
+            if self.last_reveal is not None:
+                self.reveal_3d.show_reveal(self.last_reveal)
+        else:
+            self.reveal_stack.setCurrentWidget(self.reveal_2d)
+
+    def _reveal_payload(self) -> dict:
+        """REVEAL payload 加上石頭文字（3D 與 2D 都要顯示句子）。"""
+        s = self.state
+        stones = {st["stone_id"]: st for t in ("A", "B") for st in (s.bridges or {}).get(t, [])}
+        reveal = dict(s.reveal or {})
+        reveal["verdicts"] = [{**v, "text": stones.get(v["stone_id"], {}).get("text", ""),
+                               "chain": stones.get(v["stone_id"], {}).get("chain", False)}
+                              for v in reveal.get("verdicts", [])]
+        return reveal
+
+    def _update_reveal(self) -> None:
+        self.last_reveal = self._reveal_payload()
+        self.reveal_2d.clear()
+        for v in self.last_reveal["verdicts"]:
+            text = f"{v['team']} 隊｜{VERDICT_NAMES.get(v['verdict'], v['verdict'])}｜{v['text']}"
+            if v.get("correction"):
+                text += f"\n　更正：{v['correction']}"
+            elif v.get("note"):
+                text += f"\n　{v['note']}"
+            item = QListWidgetItem(text)
+            item.setForeground(QColor(VERDICT_COLORS.get(v["verdict"], "#95a5a6")))
+            self.reveal_2d.addItem(item)
+        self.reveal_box.setVisible(True)
+        self._show_reveal_widget()
 
     # ------------------------------------------------------------------ send
 
@@ -419,6 +482,16 @@ class GameView(QWidget):
             self._fill_fog()
         if changed & {"reveal"}:
             self._fill_reveal()
+            if self.state.reveal:
+                self._update_reveal()
+        if changed & {"ai_status"} and s.ai_status:
+            st = s.ai_status
+            if st.get("state") == "fallback":
+                self.status.setText("AI 暫時無法使用，改為對照模式。")
+            elif st.get("state") == "retrying":
+                self.status.setText(f"AI 判定中（第 {st.get('attempt')} 次嘗試）…")
+            else:
+                self.status.setText("AI 判定中…")
         if changed & {"step", "actors", "concept_id"}:
             self._switch_panel()
         if changed & {"score"} and s.score:
