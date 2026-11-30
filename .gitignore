@@ -4,3 +4,5 @@ CLAUDE.md
 .venv/
 pyproject.toml
 uv.lock
+*.db
+.pytest_cache/

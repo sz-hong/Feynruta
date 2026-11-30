@@ -1,0 +1,307 @@
+"""Server 與 Client 共用的通訊協定（specs/protocol.md 的實作）。
+
+外層格式固定為 {"type": str, "req_id": int | None, "payload": dict}。
+Client 送出的訊息以 parse_client_message() 驗證；Server 推送的訊息以 server_message() 建立。
+"""
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+MAX_FRAME_BYTES = 64 * 1024
+MAX_STONE_CHARS = 80
+MAX_CODE_CHARS = 2000
+MAX_CHAT_CHARS = 200
+MIN_QUESTION_CHARS = 8
+
+
+class ErrorCode(str, Enum):
+    INVALID_MESSAGE = "INVALID_MESSAGE"
+    UNAUTHORIZED = "UNAUTHORIZED"
+    USERNAME_TAKEN = "USERNAME_TAKEN"
+    BAD_CREDENTIALS = "BAD_CREDENTIALS"
+    ROOM_NOT_FOUND = "ROOM_NOT_FOUND"
+    ALREADY_IN_ROOM = "ALREADY_IN_ROOM"
+    TEAM_FULL = "TEAM_FULL"
+    SETTINGS_LOCKED = "SETTINGS_LOCKED"
+    NOT_READY = "NOT_READY"
+    NOT_CREATOR = "NOT_CREATOR"
+    WRONG_STEP = "WRONG_STEP"
+    NOT_YOUR_TURN = "NOT_YOUR_TURN"
+    ALREADY_SUBMITTED = "ALREADY_SUBMITTED"
+    ALREADY_MOVED = "ALREADY_MOVED"
+    TOO_MANY_STONES = "TOO_MANY_STONES"
+    STONE_TOO_LONG = "STONE_TOO_LONG"
+    HINT_LIMIT = "HINT_LIMIT"
+    APPEAL_LIMIT = "APPEAL_LIMIT"
+    SESSION_PAUSED = "SESSION_PAUSED"
+    AI_UNAVAILABLE = "AI_UNAVAILABLE"
+
+
+class ProtocolError(Exception):
+    """狀態機或大廳拒絕一個動作時拋出；傳輸層轉成 ERROR 訊息。"""
+
+    def __init__(self, code: ErrorCode, message: str = ""):
+        super().__init__(f"{code.value}: {message}")
+        self.code = code
+        self.message = message or code.value
+
+
+class Step(str, Enum):
+    BET = "BET"
+    EXPLAIN = "EXPLAIN"
+    QA = "QA"
+    REBET = "REBET"
+    FLAG = "FLAG"
+    DISCUSS = "DISCUSS"
+    MARK = "MARK"
+    INTERLEAVE = "INTERLEAVE"
+    REPAIR = "REPAIR"
+    SUMMARY = "SUMMARY"
+    AI_PENDING = "AI_PENDING"
+
+
+class Verdict(str, Enum):
+    OK = "ok"
+    PARTIAL = "partial"
+    WRONG = "wrong"
+    IRRELEVANT = "irrelevant"
+    PENDING = "pending"  # 暫定：被質疑或 AI 信心不足，不計分
+
+
+class Card(str, Enum):
+    MUST = "must"
+    EXAMPLE = "example"
+    REPHRASE = "rephrase"
+    DEFINE = "define"
+    CAUSE = "cause"
+    CONSEQUENCE = "consequence"
+    COMPARE = "compare"
+    COUNTER = "counter"
+    LINK = "link"
+
+
+DEEP_CARDS = {Card.CAUSE, Card.CONSEQUENCE, Card.COMPARE, Card.COUNTER, Card.LINK}
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# ---------- Client → Server payloads ----------
+
+
+class AuthPayload(_Strict):
+    token: str
+
+
+class EmptyPayload(_Strict):
+    pass
+
+
+class CreateRoomPayload(_Strict):
+    pack_id: str
+    concept_ids: list[str] = Field(min_length=1, max_length=3)
+    team_size: int = Field(ge=1, le=2)
+    ai_fill: bool = False
+    feedback: Literal["immediate", "delayed"] = "immediate"
+
+
+class JoinRoomPayload(_Strict):
+    code: str
+    team: Literal["A", "B"]
+
+
+class PointBet(_Strict):
+    point_id: str
+    level: int = Field(ge=1, le=3)
+
+
+class BetPayload(_Strict):
+    concept_id: str
+    stage: Literal["pre", "post"]
+    bets: list[PointBet]
+
+
+class StoneIn(_Strict):
+    kind: Literal["text", "code", "math"] = "text"
+    text: str = Field(min_length=1)
+
+
+class InputMeta(_Strict):
+    pasted_stones: list[int] = Field(default_factory=list)
+    """含有貼上內容的石頭索引（對應 stones 的位置；因果鏈句以 -1 表示）。"""
+    reference_declared: Optional[bool] = None
+
+
+class SubmitStonesPayload(_Strict):
+    concept_id: str
+    stones: list[StoneIn] = Field(min_length=1)
+    chain: str = Field(min_length=1)
+    input: InputMeta = Field(default_factory=InputMeta)
+
+
+class UseHintPayload(_Strict):
+    concept_id: str
+    point_id: str
+    predicted_keyword: str = Field(min_length=1)
+
+
+class AskPayload(_Strict):
+    concept_id: str
+    target_stone_id: str
+    line: Optional[int] = None
+    card: Card
+    text: str = Field(min_length=MIN_QUESTION_CHARS)
+
+
+class AnswerPayload(_Strict):
+    question_id: str
+    text: str = Field(min_length=1)
+
+
+class FogReason(_Strict):
+    choice: Optional[int] = None
+    text: Optional[str] = None
+
+
+class PlaceFlagsPayload(_Strict):
+    concept_id: str
+    final: bool = False
+    opponent_stone_id: Optional[str] = None
+    fog_sentence_id: Optional[str] = None
+    fog_reason: Optional[FogReason] = None
+
+
+class ChatPayload(_Strict):
+    text: str = Field(min_length=1, max_length=MAX_CHAT_CHARS)
+
+
+class Mark(_Strict):
+    stone_id: str
+    point_id: Optional[str] = None
+    verdict: Literal["ok", "partial", "wrong", "irrelevant"]
+
+
+class SelfMarkPayload(_Strict):
+    concept_id: str
+    marks: list[Mark]
+
+
+class DisputePayload(_Strict):
+    stone_id: str
+
+
+class AppealPayload(_Strict):
+    stone_id: str
+    reason: str = Field(min_length=1)
+
+
+class InterleaveAnswerPayload(_Strict):
+    item_id: str
+    text: str = Field(min_length=1)
+
+
+class RepairItem(_Strict):
+    point_id: Optional[str] = None
+    chain: bool = False
+    text: str = Field(min_length=1)
+    why_wrong: Optional[str] = None
+
+
+class FlagResponse(_Strict):
+    flag_id: str
+    agree: bool
+    reason: Optional[str] = None
+
+
+class RepairPayload(_Strict):
+    items: list[RepairItem] = Field(default_factory=list)
+    flag_responses: list[FlagResponse] = Field(default_factory=list)
+
+
+class ComparePayload(_Strict):
+    text: str = Field(min_length=1)
+
+
+CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
+    "AUTH": AuthPayload,
+    "LIST_ROOMS": EmptyPayload,
+    "CREATE_ROOM": CreateRoomPayload,
+    "JOIN_ROOM": JoinRoomPayload,
+    "LEAVE_ROOM": EmptyPayload,
+    "START_GAME": EmptyPayload,
+    "ADVANCE": EmptyPayload,
+    "BET": BetPayload,
+    "SUBMIT_STONES": SubmitStonesPayload,
+    "USE_HINT": UseHintPayload,
+    "ASK": AskPayload,
+    "ANSWER": AnswerPayload,
+    "PLACE_FLAGS": PlaceFlagsPayload,
+    "CHAT": ChatPayload,
+    "SELF_MARK": SelfMarkPayload,
+    "DISPUTE": DisputePayload,
+    "APPEAL": AppealPayload,
+    "INTERLEAVE_ANSWER": InterleaveAnswerPayload,
+    "REPAIR": RepairPayload,
+    "COMPARE": ComparePayload,
+}
+
+LOBBY_TYPES = {"LIST_ROOMS", "CREATE_ROOM", "JOIN_ROOM", "LEAVE_ROOM", "START_GAME"}
+
+SERVER_TYPES = {
+    "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "ASSIGNMENT", "STEP",
+    "STONES_REVEALED", "QUESTION_POSTED", "ANSWER_POSTED", "FOG", "FLAGS_LOCKED",
+    "CHAT", "AI_STATUS", "MARK_REQUEST", "REVEAL", "INTERLEAVE_ITEM", "REPAIR_TODO",
+    "SCORE_REPORT", "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
+    "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
+}
+
+
+class ClientMessage(BaseModel):
+    """已驗證的 Client 訊息。"""
+
+    type: str
+    req_id: Optional[int] = None
+    payload: Any
+
+
+def parse_client_message(raw: Any) -> ClientMessage:
+    """驗證外層格式與 payload；失敗時拋出 ProtocolError(INVALID_MESSAGE)。"""
+    if not isinstance(raw, dict):
+        raise ProtocolError(ErrorCode.INVALID_MESSAGE, "message must be an object")
+    msg_type = raw.get("type")
+    if msg_type not in CLIENT_PAYLOADS:
+        raise ProtocolError(ErrorCode.INVALID_MESSAGE, f"unknown type: {msg_type!r}")
+    req_id = raw.get("req_id")
+    if req_id is not None and not isinstance(req_id, int):
+        raise ProtocolError(ErrorCode.INVALID_MESSAGE, "req_id must be an integer")
+    try:
+        payload = CLIENT_PAYLOADS[msg_type].model_validate(raw.get("payload") or {})
+    except ValidationError as exc:
+        raise ProtocolError(ErrorCode.INVALID_MESSAGE, str(exc.errors()[0].get("msg", "invalid"))) from exc
+    return ClientMessage(type=msg_type, req_id=req_id, payload=payload)
+
+
+def client_message(msg_type: str, payload: Optional[dict] = None, req_id: Optional[int] = None) -> dict:
+    """建立 Client 送出的訊息（同時驗證 payload）。"""
+    if msg_type not in CLIENT_PAYLOADS:
+        raise ValueError(f"unknown client message type: {msg_type}")
+    model = CLIENT_PAYLOADS[msg_type].model_validate(payload or {})
+    return {"type": msg_type, "req_id": req_id, "payload": model.model_dump(mode="json")}
+
+
+def server_message(msg_type: str, payload: Optional[dict] = None, req_id: Optional[int] = None) -> dict:
+    if msg_type not in SERVER_TYPES:
+        raise ValueError(f"unknown server message type: {msg_type}")
+    return {"type": msg_type, "req_id": req_id, "payload": payload or {}}
+
+
+def result(req_id: Optional[int], payload: Optional[dict] = None) -> dict:
+    return server_message("RESULT", payload, req_id)
+
+
+def error(req_id: Optional[int], code: ErrorCode, message: str = "") -> dict:
+    return server_message("ERROR", {"code": code.value, "message": message or code.value}, req_id)

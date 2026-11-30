@@ -86,7 +86,7 @@
 | `START_GAME` | 建立者開始 | — | — |
 | `ADVANCE` | 建立者強制推進 | — | — |
 | `BET` | 押注 | `concept_id`、`stage`（`pre`／`post`）、`bets:[{point_id, level}]`（熟練階段為 `level` 單一值） | — |
-| `SUBMIT_STONES` | 送出講解 | `concept_id`、`stones:[{kind:"text"|"code"|"math", text}]`、`chain`（因果鏈句）、`input:{pasted_ranges:[[start,end]], reference_declared: bool|null}` | `{stone_ids}` |
+| `SUBMIT_STONES` | 送出講解 | `concept_id`、`stones:[{kind:"text"|"code"|"math", text}]`、`chain`（因果鏈句）、`input:{pasted_stones:[index], reference_declared: bool|null}`（因果鏈句的索引為 -1） | `{stone_ids}` |
 | `USE_HINT` | 燈塔 | `concept_id`、`point_id`、`predicted_keyword` | `{hint}`（僅本人） |
 | `ASK` | 提問 | `concept_id`、`target_stone_id`、`line`（程式碼行，選填）、`card`（`must`／`example`／`rephrase`／`define`／`cause`／`consequence`／`compare`／`counter`／`link`）、`text`（≥ 8 字） | `{question_id}` |
 | `ANSWER` | 回答 | `question_id`、`text` | — |
