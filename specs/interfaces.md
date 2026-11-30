@@ -1,6 +1,6 @@
-# 規格：模組介面（M0／M1）
+# 規格：模組介面（M0／M1／M2）
 
-> 規格編號：SPEC-IFACE · 版本：1.0（2026-11-30）· 狀態：**已核可**
+> 規格編號：SPEC-IFACE · 版本：1.1（2026-11-30，新增 §4 M2）· 狀態：**已核可**
 > 本文件定義 M0／M1 各模組的 Python 介面，**測試與實作都以本文件為準**（TDD：測試依本文件與驗收條件撰寫）。
 > 協定細節見 [protocol.md](protocol.md)，規則見 [game-rules.md](game-rules.md)，需求見 [requirements.md](requirements.md)。
 
@@ -220,3 +220,151 @@ def validate(action: str, payload: dict, ctx: ValidationContext) -> str | None
 ### 3.3 `client/net/ws.py`、`client/ui/*`
 
 Qt 層（`QWebSocket`、畫面）以 `GameState` 與 `validate` 為核心，自動測試以 pytest-qt 做冒煙測試（啟動主視窗、登入畫面存在、錯誤碼顯示白話訊息）。
+
+---
+
+## 4. M2 模組介面
+
+> 版本：1.1（2026-11-30）。M2 在 M1 介面上**只增不改**：不傳新參數時，行為與 M1 完全相同（M1 的測試必須全部繼續通過）。
+
+### 4.1 `backend/config.py` 新欄位
+
+`Settings` 新增：`ai="off"`（`"off"`／`"fake"`／`"claude"`）、`ai_model="claude-opus-5-5"`。`get_settings()` 讀環境變數 `FEYNRUTA_AI`（未設定時：有 `ANTHROPIC_API_KEY` 則 `"claude"`，否則 `"off"`）與 `FEYNRUTA_AI_MODEL`。
+
+### 4.2 `backend/ai/`
+
+```python
+# backend/ai/client.py
+TIMEOUTS: dict[str, float] = {"verify_bridge": 15, "verify_repair": 15, "judge_question": 10, "generate_fog": 30}
+MAX_ATTEMPTS = 3
+
+class RetryableAIError(Exception): ...     # 逾時、連線錯誤、429、5xx
+class FatalAIError(Exception): ...         # 其他 4xx、拒答、輸出格式錯誤
+class AIUnavailable(Exception): ...        # AIRunner 放棄（交給備案）
+
+class AIBackend(Protocol):
+    async def call(self, kind: str, data: dict, timeout: float) -> dict: ...
+
+class AIRunner:
+    def __init__(self, backend: AIBackend, timeouts: dict[str, float] | None = None,
+                 max_attempts: int = MAX_ATTEMPTS): ...
+    async def run(self, kind: str, data: dict,
+                  on_retry: Callable[[int], Awaitable[None]] | None = None) -> dict
+```
+
+`AIRunner.run` 規則：
+1. 最多呼叫 `backend.call` `max_attempts` 次（含第一次）。
+2. `RetryableAIError` → 若還有次數，先 `await on_retry(下一次的嘗試序號)`（2、3），再重試；`FatalAIError` → 立即拋 `AIUnavailable`，不重試。
+3. 從第一次呼叫起算，總時間超過 `timeouts[kind]` → 拋 `AIUnavailable`（以 `asyncio.wait_for` 包住整個流程；傳給 `backend.call` 的 `timeout` 是剩餘秒數）。
+4. 次數用完 → `AIUnavailable`。未知的 `kind` → `AIUnavailable`。
+
+```python
+# backend/ai/fake.py
+class FakeAI:   # 符合 AIBackend；所有自動測試使用
+    def __init__(self, responses: dict[str, dict | Callable[[dict], dict]] | None = None,
+                 fail_times: int = 0, fatal: bool = False, delay: float = 0.0): ...
+    calls: list[tuple[str, dict]]          # 每次呼叫的 (kind, data)
+```
+
+- 前 `fail_times` 次呼叫拋 `RetryableAIError`（`fatal=True` 時改拋 `FatalAIError`）；每次呼叫前 `await asyncio.sleep(delay)`。
+- `responses` 有該 kind 時回傳其值（可呼叫者以 `data` 呼叫）；否則回傳預設輸出（見 §4.4 各 kind 的「預設」）。
+
+```python
+# backend/ai/claude.py
+class ClaudeAI:  # 符合 AIBackend；以 Anthropic SDK 呼叫 Claude
+    def __init__(self, client: anthropic.AsyncAnthropic, model: str = "claude-opus-5-5"): ...
+# backend/ai/redact.py
+def redact(text: str) -> str   # 手機號碼（09 開頭 10 碼，可含 - 或空白）、身分證字號（1 英文 + 1/2 + 8 數字）、email → 「［已遮蔽］」
+```
+
+### 4.3 `GameMachine` 新參數與方法
+
+```python
+@dataclass(frozen=True)
+class AIRequest:
+    request_id: str               # 場次內唯一，如 "ai1"
+    kind: str                     # verify_bridge / verify_repair / judge_question / generate_fog
+    data: dict
+
+class GameMachine:
+    def __init__(self, ..., judge: Literal["manual", "ai"] = "manual",
+                 apprentices: Iterable[str] = (), appeals_per_game: int = 2): ...
+    humans: list[str]             # members 扣掉 apprentices
+    def take_ai_requests(self) -> list[AIRequest]           # 取出並清空待送的請求
+    def on_ai_retry(self, request_id: str, attempt: int) -> list[Outbound]
+    def on_ai_result(self, request_id: str, result: dict) -> list[Outbound]
+    def on_ai_failed(self, request_id: str) -> list[Outbound]
+```
+
+`AI_STATUS` payload：`{request_id, kind, attempt, state}`，`state` 為 `working`／`retrying`／`fallback`，對象 all。
+
+**判定模式 `judge="ai"`**（`judge="manual"` 時不產生任何 `AIRequest`，行為同 M1）：
+
+| 時機 | 產生的請求 | `data` |
+| --- | --- | --- |
+| `start()` | 每個概念一個 `generate_fog` | `concept_id`、`answer_card`、`misconceptions:[{id, wrong, correct}]`、`stage:"novice"` |
+| 石頭公開（EXPLAIN → QA） | `verify_bridge` | `concept_id`、`answer_card`、`stones:[{stone_id, kind, text, chain}]`（不含作者） |
+| 每次 `ASK` | `judge_question` | `question_id`、`card`、`text`、`target_text` |
+| REPAIR 全員送出且待修項目 ≥ 1 | `verify_repair` | `items:[{key, concept_id, point_id, chain, text, why_wrong, original, point_content}]` |
+
+`answer_card` 格式同 `MARK_REQUEST`（`concept_id`、`points:[{point_id, name, content, source}]`、`acceptable`）。
+
+各請求的結果格式（`on_ai_result` 的 `result`）與套用方式：
+
+| kind | `result` | 套用 |
+| --- | --- | --- |
+| `verify_bridge` | `{"stones": [{stone_id, verdict, point_id, note, correction, confidence}]}` | 存為該概念的判定。`point_id` 不在答案卡 → 視為 `None`；`verdict` 不合法或 `confidence < 0.6` → `pending`；結果中缺少的石頭 → `pending` |
+| `verify_repair` | `{"items": [{key, verdict, why_ok, too_similar}]}` | `verdict=ok` 且 `too_similar=false` → 修好（有 `why_wrong` 且 `why_ok` → `REPAIRED_WITH_WHY`，否則 `REPAIRED`）；其他 → 沒修好（`NONE`，無光點）；結果缺少的項目 → 依 M1（視為修好） |
+| `judge_question` | `{"targeted": bool, "deep": bool}` | 揭曉計分時：`targeted=false` → 該題 0 光點；否則 `question_xp(card, answered, deep)`。揭曉前結果未到 → 依 M1（`deep_ok=None`） |
+| `generate_fog` | `{"sentences": [{text, is_error, misconception}], "reason_choices": [3 個], "correct_choice": int}` | 3–4 句、恰 1 句 `is_error`、3 個選項且 `correct_choice` 在範圍內才採用（否則視同失敗）；採用後該概念所有真人拿到同一段 AI 迷霧（`FOG.sentences` 的 `sentence_id` 為 `ai1`、`ai2`…）；未採用則照 M1 用主題包迷霧 |
+
+步驟推進（AI 模式）：
+- DISCUSS 結束：`verify_bridge` 結果已到 → 直接揭曉（**跳過 MARK**，送 `REVEAL`，再進下一概念或 INTERLEAVE）；已失敗 → 進 MARK（對照模式，同 M1）；仍在等 → 進 `AI_PENDING`，送 `STEP {step:"AI_PENDING"}` 與 `AI_STATUS {state:"working", attempt:1}`。`AI_PENDING` 中結果到達 → 揭曉並推進；失敗 → 送 `AI_STATUS {state:"fallback"}`、進 MARK 並送 `MARK_REQUEST`。
+- REPAIR 全員送出：待修項目為 0 → 直接 SUMMARY；否則進 `AI_PENDING`，等 `verify_repair`；結果到達或失敗（失敗時送 `AI_STATUS fallback` 並全部依 M1）→ SUMMARY。
+- 任何 `on_ai_failed` 都送 `AI_STATUS {state:"fallback"}`（all）；`on_ai_retry` 送 `AI_STATUS {state:"retrying", attempt}`。
+- 未知或已過期的 `request_id`（例如已被 `ADVANCE` 跳過）→ 回傳 `[]`，不改狀態。
+- 場次暫停中收到 `on_ai_result`／`on_ai_failed`：回傳 `[]` 並保存，恢復時（`on_reconnect` 使 `paused=False`，或 `on_grace_expired` 恢復）再套用並推進。
+- `AI_PENDING` 不允許任何玩家動作（`WRONG_STEP`）；建立者 `ADVANCE` 在 `AI_PENDING` 中 → 視同 AI 失敗（套用備案並推進）。
+- `REVEAL` 的每句判定帶 AI 的 `note` 與 `correction`（AI 沒給 `correction` 時，✖／◐ 用答案卡該重點的 `content`）。
+
+### 4.4 FakeAI 預設輸出
+
+- `verify_bridge`：每顆非因果鏈石頭找答案卡中「與石頭文字共有字元最多」的重點，`verdict="ok"`、`confidence=0.9`；共有字元 < 2 → `irrelevant`；因果鏈句 → `ok`、`point_id=None`。
+- `verify_repair`：全部 `ok`、`why_ok=true`、`too_similar=false`。
+- `judge_question`：`{"targeted": true, "deep": card 屬於深層卡}`。
+- `generate_fog`：取 `misconceptions[0]`：句子為答案卡前 2 條重點的 `content`（對句）＋ `wrong`（錯句，`misconception` 為該 id），`reason_choices` 為 `[correct, 另一條重點的 content, "其實沒有錯"]`，`correct_choice=0`。
+
+### 4.5 AI 學徒補位（`apprentices`）
+
+- 學徒是 `members` 的一員（會分到重點、出現在 `teams`），但**不在 `actors`**、不收任何訊息（`recipients` 不含學徒）、不出現在 `final_xp`。
+- 學徒的動作由狀態機自動完成：
+  - 進入 EXPLAIN 時送出石頭：每條負責重點一顆（重點 `content`，超過 80 字截斷），加一句因果鏈；這些石頭自動標為 `(該重點, ok)`、因果鏈 `(None, ok)`（對照模式的自評）。
+  - 石頭公開進入 QA 時：以「自選題」名額向對方隊第一顆非因果鏈石頭提問（卡牌 `rephrase`，不使用必問）。
+  - 有問題針對學徒的石頭時，學徒立即回答（`ANSWER_POSTED`）。
+  - 不押注、不插旗、不做交錯與修復。
+- 計分：學徒的石頭不計入任何人的亮度、光點與押注；某隊某重點的亮度只看**分給真人的重點**；`brightness_max` 的每座橋重點數＝分給該隊真人的重點數，`chain_slots`＝真人人數 × 概念數。插在學徒石頭上的旗照一般規則計分。
+- 全部真人都放棄 → `SESSION_END {reason: "ABANDONED"}`（學徒不算）。
+
+### 4.6 申訴 `APPEAL`（FR-JUDGE-4，兩種模式皆可用）
+
+- 任何步驟都可送（場次暫停除外）；`stone_id` 不存在 → `INVALID_MESSAGE`；該石頭所屬概念尚未揭曉 → `WRONG_STEP`；不是自己隊的石頭 → `NOT_YOUR_TURN`；同一人對同一石頭第二次 → `ALREADY_SUBMITTED`；每人每場第 3 次 → `APPEAL_LIMIT`。
+- 回傳 `{appeal_id, correction, source}`：判定的重點的 `content` 與 `source`（判定沒有對應重點時兩者為 `None`）。申訴不改變分數（計分以揭曉時為準），只記錄於事件紀錄供教師複查。
+
+### 4.7 大廳（`ai_fill`）
+
+- `Room` 新增 `ai_fill: bool`（來自 `CREATE_ROOM`）與 `apprentices: list[str]`（開始時填入）。
+- `LOBBY_STATUS` 新增 `ai_fill_slots`：`ai_fill` 為真且兩隊都至少有 1 位真人時為 `missing`，否則 0。`can_start`：`missing == 0`，或 `ai_fill_slots == missing > 0`。
+- `start_game`：缺額由學徒補上，名稱為 `AI學徒A`、`AI學徒B`（同隊第二位起加序號，如 `AI學徒A2`），加入 `teams`，並以 `apprentices` 傳給狀態機。不能補（`ai_fill` 為假或有一隊沒有真人）且有缺額 → `NOT_READY`。
+- 註冊時帳號以 `AI學徒` 開頭 → `USERNAME_TAKEN`。
+
+### 4.8 Hub（`backend/main.py`）
+
+- `settings.ai == "claude"` → 以 `ClaudeAI` 建 `AIRunner`；`"fake"` → `FakeAI()`；`"off"` → 不建，所有場次 `judge="manual"`。`create_app(settings, ai_backend=None)` 可直接注入 `AIBackend`（測試用）。
+- 每次 `dispatch` 後取出 `take_ai_requests()`，每個請求以 `asyncio.create_task` 執行 `AIRunner.run`（不阻塞事件迴圈）；`on_retry` → `on_ai_retry`；成功 → `on_ai_result`；`AIUnavailable` → `on_ai_failed`；結果都經 `dispatch` 送出。場次已結束或換了新的狀態機時丟棄結果。
+
+### 4.9 Client：3D 揭曉
+
+- `client/web/reveal.html`＋`client/web/three.module.min.js`（本機檔案，不連網）。頁面提供全域函式 `showReveal(data)`，`data` 為 `REVEAL` payload；依 `order` 逐句把石頭放上兩座橋，✔ 綠、◐ 黃、✖ 紅、暫定灰、無關淡藍。
+- `client/ui/reveal3d.py`：`Reveal3DView(QWidget)`，內含 `QWebEngineView` 與 `QWebChannel`（物件名 `bridge`，提供 `revealData` 屬性與 `revealChanged` signal）；`show_reveal(payload: dict)`。QtWebEngine 無法載入時 `Reveal3DView.available` 為 `False`，GameView 改用 2D。
+- GameView 揭曉區有「3D／2D」切換按鈕（`objectName="toggle3d"`），預設 3D（可用時）。
+- `GameState` 新增 `ai_status`（`AI_STATUS` 的 payload；進入非 `AI_PENDING` 的步驟時清為 `None`），工作台顯示「AI 判定中（第 n 次）」或「AI 暫時無法使用，改為對照模式」。
