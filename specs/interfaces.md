@@ -430,7 +430,7 @@ def replay_data(self) -> dict                     # §5.6
                  "success": bool,           # 揭曉時講對且未用燈塔、沒有 ✖ 句
                  "hinted": bool, "wrong_text": str|None, "correction": str|None, "repaired": bool}],
      "chain_ok": bool}],
-  "calibration": [int, ...],                # 每一次校準計分（依時間順序）
+  "calibration": [int, ...],                # 每一次校準計分（依時間順序：每個概念先全部 pre、再全部 post，重點依負責順序）
   "flags": [bool, ...],                     # 每面計分的對手紅旗是否插中 ✖（依時間順序）
   "counts": {"points_first_ok", "chain_ok", "deep_questions", "flag_hits", "fog_hits_with_why", "repairs_ok"},
 }
@@ -453,6 +453,7 @@ def challenge(entry: dict, success: bool, now: datetime) -> dict
     # entry 有 created_at、due_d1、due_d7、d1_done、resolved_at。回傳要更新的欄位與 {"xp": int, "flipped": bool}：
     # now < due_d1 → 不變、xp 0；due_d1 ≤ now < due_d7 且未做過第 1 天 → d1_done=True，成功 xp 4；
     # now ≥ due_d7 → 成功：resolved_at=now、xp 4、flipped=True；失敗：due_d7 = now + 7 天、xp 0
+    # 第 1 天已做過且 now < due_d7、或已解決 → 不變、xp 0
 
 # stages.py
 STAGES = ["novice", "transition", "expert"]
@@ -502,11 +503,11 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
 async def history(db, user) -> list[dict]       # [{session_id, pack_id, mode, stars, xp, ended_at}]，新到舊
 async def profile(db, user, now) -> dict        # {total_xp, xp_by_reason, calibration_curve:[{session_id, ended_at, average}],
                                                 #  badges: progress(), stages:[{pack_id, chapter_id, stage, probe_passed}], due_reviews: int}
-async def review(db, user, now) -> dict         # {lessons:[未解決的錯題，含 due 狀態 "waiting"/"d1"/"d7"], concepts_due:[{pack_id, concept_id, next_due}]}
+async def review(db, user, now) -> dict         # {lessons:[未解決的錯題，鍵 due 為 "waiting"/"d1"/"d7"], concepts_due:[{pack_id, concept_id, next_due}]}
 async def replay(db, session_id, user) -> dict  # 非該場成員 → PermissionError；不存在 → KeyError
 ```
 
-- 複習光點：再挑戰得到的光點；加上「概念到期複習」：玩家玩到 `next_due ≤ now` 的概念且本次該概念全部負責重點一次講對 → +4。
+- 複習光點（xp_ledger 與 `LEARNING_UPDATE.xp_awarded` 的 reason 一律為 `"review"`）：再挑戰得到的光點；加上「概念到期複習」：玩家玩到 `next_due ≤ now` 的概念且本次該概念全部負責重點一次講對 → +4。
 - `replay_data()` 格式：`{"teams", "concepts":[{"concept_id","title","bridges":{"A":[stone 含 author],"B":[...]},"verdicts":[REVEAL 的 verdicts],"questions":[{question_id,target_stone_id,card,text,answer}]}], "score": SCORE_REPORT 的全場欄位}`。`/sessions/{id}/replay` 回傳時移除**對手隊**石頭的 `author`（心理安全，game-rules §9）；學徒名稱照常顯示。
 - REST 錯誤：replay 非成員 → `403 NOT_YOUR_TURN`；不存在 → `404 ROOM_NOT_FOUND`。
 - Hub：`create_app(settings, ai_backend=None, clock=None)`，`clock()` 回傳目前 UTC 時間（測試可注入）。建立場次時依資料庫給 `stages`（每人取場次第一個概念所在章節的階段）與 `primers`（速橋且該玩家從未玩過該概念時）。場次結束後呼叫 `record_session` 並送 `LEARNING_UPDATE`。

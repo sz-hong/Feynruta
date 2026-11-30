@@ -44,7 +44,7 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
                 if fields:
                     await db.update_lesson(entry["id"], fields)
                 if result["xp"]:
-                    xp_awarded.append({"reason": "lesson_flip" if result["flipped"] else "lesson", "amount": result["xp"]})
+                    xp_awarded.append({"reason": "review", "amount": result["xp"]})   # 複習光點一律記為 review
         # 新錯題
         for cand in lesson_candidates(report):
             await db.add_lesson(user, pack.pack_id, cand["concept_id"], cand["point_id"], cand["quote"],

@@ -28,13 +28,18 @@ REASON_NAMES = {"point_ok": "一次講對", "point_hint_ok": "用提示後講對
 class CalibrationChart(QWidget):
     """校準曲線：每場的平均校準得分（−3 到 +3），1.5 為準星門檻。"""
 
-    def __init__(self, points: Optional[list[float]] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, points: Optional[list] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.points: list[float] = list(points or [])
+        self.points: list[float] = self._values(points or [])
         self.setMinimumHeight(160)
 
-    def set_points(self, points: list[float]) -> None:
-        self.points = list(points)
+    @staticmethod
+    def _values(points: list) -> list[float]:
+        """接受數字或 /me/profile 的 calibration_curve 項目（{"average": ...}）。"""
+        return [float(p["average"] if isinstance(p, dict) else p) for p in points]
+
+    def set_points(self, points: list) -> None:
+        self.points = self._values(points)
         self.update()
 
     def _y(self, value: float, top: float, height: float) -> float:
