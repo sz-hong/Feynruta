@@ -115,7 +115,7 @@
 | `FOG` | 本人 | 迷霧講法 | `concept_id`、`sentences:[{sentence_id, text}]`、`marked_sentence_id`（新手）、`marked_half`（過渡）、`reason_choices`（新手） |
 | `FLAGS_LOCKED` | 全場 | 插旗完成狀態 | `done_users`（不含位置） |
 | `CHAT` | 全場 | 討論訊息 | `from`、`text` |
-| `AI_STATUS` | 全場 | AI 處理狀態 | `attempt`、`state`（`working`／`retrying`／`fallback`） |
+| `AI_STATUS` | 全場 | AI 處理狀態 | `request_id`、`kind`、`attempt`、`state`（`working`／`retrying`／`fallback`） |
 | `MARK_REQUEST` | 全場 | 進入對照模式 | `answer_card:{points:[{point_id, name, content, source}]}` |
 | `REVEAL` | 全場（私有欄位分送） | 揭曉 | `order:[stone_id]`、`verdicts:[{stone_id, verdict, point_id, note, correction, flag_count}]`、`fog:{sentences:[{sentence_id, is_error, correction}]}`、`unwritten_answers`（本人，問答答對但橋上沒寫的重點） |
 | `INTERLEAVE_ITEM` | 本人 | 交錯複習題 | `item_id`、`prompt` |

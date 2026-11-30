@@ -29,6 +29,18 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000
 python -m client.main http://127.0.0.1:8000
 ```
 
+AI 功能（M2）：設定環境變數 `ANTHROPIC_API_KEY` 後啟動 Server 即採 AI 驗橋；沒有金鑰時自動使用對照模式（自評）。要在沒有金鑰時試玩 AI 流程，可用假 AI：
+
+```bash
+FEYNRUTA_AI=fake uvicorn backend.main:app --host 0.0.0.0 --port 8000
+```
+
+修改提示詞後，用真實 Claude 跑測試輸入（需金鑰）：
+
+```bash
+python -m backend.ai.eval_prompts
+```
+
 ```bash
 pytest
 ```

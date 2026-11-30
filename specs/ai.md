@@ -1,6 +1,6 @@
 # 規格：AI 模組（M2）
 
-> 規格編號：SPEC-AI · 版本：1.0（2026-11-30）· 狀態：**已核可**
+> 規格編號：SPEC-AI · 版本：1.1（2026-11-30）· 狀態：**已核可**
 > AI 只在 M2 使用；M1 完全不依賴 AI。所有 AI 功能都有不依賴 AI 的備案。
 
 ## 目錄
@@ -20,19 +20,17 @@
 | `verify_bridge` | 答案卡、兩座橋的石頭（含因果鏈句） | 每句 `{verdict, point_id, note, correction, confidence}`、因果鏈句判定 | 揭曉前（石頭送出即在背景開始） | 15 秒 | 對照模式 |
 | `verify_repair` | 答案卡、修復內容、原本的錯句 | 每項 `{verdict, why_ok, too_similar}` | 修復送出後 | 15 秒 | 對照模式 |
 | `judge_question` | 目標石頭、問題、卡牌類型 | `{targeted, deep}` | 問題送出後（背景） | 10 秒 | 視為針對目標、不判深度（深層卡給基礎分） |
-| `hint` | 答案卡中的一條重點、玩家預測的關鍵詞 | `{hint（≤150 字）, keyword_hit}` | 使用燈塔時 | 10 秒 | 主題包內建的 `hint` |
+| `hint` | 答案卡中的一條重點、玩家預測的關鍵詞 | `{hint（≤150 字）, keyword_hit}` | 使用燈塔時 | 10 秒 | 主題包內建的 `hint`（**M2 一律使用主題包提示**：燈塔需要同步回覆，且提示由作者審過；AI 提示延到 M3） |
 | `generate_fog` | 答案卡、迷思卡、階段、已用過的錯誤來源 | 3–4 句與錯句標記 | 開場前預先產生 | 30 秒 | 主題包內建的 `fog` |
-| `apprentice_write` | 指派給學徒的重點 | 學徒的石頭（必為正確） | 講解步驟 | 15 秒 | 主題包重點內容的改寫範本 |
-| `apprentice_ask` | 對方的橋、必問重點名稱 | 一個問題 | 問答步驟 | 10 秒 | 主題包的固定問題 |
-| `apprentice_answer` | 學徒的石頭、問題 | 回答 | 問答步驟 | 10 秒 | 「這部分我也還在學。」 |
+| `apprentice_write`／`ask`／`answer` | — | — | — | — | **M2 採範本實作**（interfaces §4.5）：學徒寫的是核可重點原文、提問與回答用固定句型。好處是學徒「必為正確」有保證、不增加 AI 費用；AI 版學徒延到 M3 |
 
 `point_id` 必須是答案卡中的 ID；`verdict` 只能是 `ok`／`partial`／`wrong`／`irrelevant`；`confidence < 0.6` 時 Server 將該句標為暫定。
 
 ## 2. 呼叫規則
 
-1. 取場次 lock → 切到 `AI_PENDING`、記下請求編號 → 放開 lock → 廣播 `AI_STATUS`。
-2. 不持有 lock，用 `asyncio.create_task` 呼叫 AI。
-3. 回應後重新取 lock，**確認場次仍在等待同一個請求編號**才套用；否則丟棄。
+1. 狀態機只產生 `AIRequest`（含請求編號），不直接呼叫 AI；需要等待時切到 `AI_PENDING` 並廣播 `AI_STATUS`（interfaces §4.3）。
+2. Hub 用 `asyncio.create_task` 呼叫 AI，不阻塞事件迴圈（單一執行緒的 asyncio，狀態機的方法都是同步的，不需另外上鎖）。
+3. 回應後交給狀態機，**狀態機確認仍在等同一個請求編號**才套用；否則丟棄。
 4. 總共嘗試 3 次（含第一次）；逾時、429、5xx、連線錯誤重試；其他 4xx 與拒答直接失敗。每次重試以 `AI_STATUS` 通知。
 5. 3 次失敗或總時間超過該函式的逾時 → 使用備案，廣播 `AI_STATUS {state: fallback}`。**場次永遠不會因 AI 卡住。**
 6. 場次暫停中收到回應：先保存，恢復時再套用。
@@ -40,14 +38,15 @@
 
 ## 3. Claude API 設定
 
-- 模型：`claude-sonnet-5-5`（Claude Sonnet 5.5）。在 lifespan 建立**一個** `AsyncAnthropic` client 共用；金鑰從 Server 的 `.env` 讀取 `ANTHROPIC_API_KEY`。
+- 模型：預設 `claude-opus-5-5`（Claude Opus 5.5），可用環境變數 `FEYNRUTA_AI_MODEL` 改（例如改用 `claude-sonnet-5-5` 降低成本與延遲）。建立**一個** `AsyncAnthropic` client 共用；金鑰從 Server 的環境變數 `ANTHROPIC_API_KEY` 讀取（`.env` 不進版本控制）。
+- 開啟伺服器端拒答備援：`client.beta.messages.parse(..., betas=["server-side-fallback-2026-07-01"], fallbacks="default")`；最終仍拒答（`stop_reason == "refusal"`）才算失敗。
 - **關閉 SDK 內建重試**（`max_retries=0`），重試一律由 `ai/client.py` 控制，才能做到「總共 3 次」並送出 `AI_STATUS`。
 - 每次呼叫以 `with_options(timeout=...)` 設定逾時。
 - 錯誤以 SDK 例外類別判斷（`APITimeoutError`、`APIConnectionError`、`RateLimitError`、`InternalServerError` 重試；`AuthenticationError`、`BadRequestError` 不重試）；讀取 `content` 前先檢查 `stop_reason` 是否為 `refusal`。
-- 自適應思考預設開啟，不要送 `thinking: {type: "disabled"}`；以 `output_config.effort` 控制：`verify_*` 用 `medium`，其餘用 `low`，實測後調整。
+- 自適應思考預設開啟，不要送 `thinking: {type: "disabled"}`；以 `output_config.effort` 控制：`verify_*` 用 `medium`，其餘用 `low`，實測後調整（Opus 5.5 的預設是 `medium`，所以每次呼叫都明確指定）。
 - `max_tokens` 不要設太小（思考也占輸出），非串流可先設 16000。
 - 不使用 assistant prefill。
-- 固定格式輸出用結構化輸出（`client.messages.parse()` 搭配 pydantic 模型）。
+- 固定格式輸出用結構化輸出（`messages.parse()` 搭配 pydantic 模型的 `output_format`，結果在 `parsed_output`）。
 - 答案卡放在 system prompt 前段並加 `cache_control`，同一場次的多次呼叫可命中快取；以 `usage.cache_read_input_tokens` 確認。
 - 實際寫法以 Anthropic Python SDK 官方文件為準。
 
@@ -66,6 +65,7 @@
 
 ## 5. 測試與驗證
 
-- `ai/fake.py`：可設定延遲、失敗次數、固定輸出的假 AI，所有自動測試使用它。
+- `ai/fake.py`：可設定延遲、失敗次數、固定輸出的假 AI，所有自動測試使用它（介面見 interfaces §4.2、§4.4）。
+- `ai/eval_prompts.py`：以真實 Claude 跑 `prompts/cases/*.json` 的測試輸入並列出結果，供修改提示詞後人工檢查（需金鑰，不在自動測試中執行）。
 - 每份提示詞準備 5 組以上測試輸入（講對、講錯、方向對但不精確、答非所問、程式碼），修改提示詞後重跑。
 - 正式在課堂計分前的效度驗證門檻見 [game-rules.md](game-rules.md) §12（M4）。

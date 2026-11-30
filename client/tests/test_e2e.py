@@ -23,20 +23,33 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture
-def server(tmp_path):
+def _start_server(tmp_path, **kw):
     from backend.config import Settings
     from backend.main import create_app
 
     port = _free_port()
-    app = create_app(Settings(db_path=str(tmp_path / "e2e.db"), grace_sec=30, discuss_sec=30))
+    app = create_app(Settings(db_path=str(tmp_path / "e2e.db"), grace_sec=30, discuss_sec=30, **kw))
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
     deadline = time.time() + 10
     while not srv.started and time.time() < deadline:
         time.sleep(0.05)
-    yield f"http://127.0.0.1:{port}"
+    return srv, thread, f"http://127.0.0.1:{port}"
+
+
+@pytest.fixture
+def server(tmp_path):
+    srv, thread, url = _start_server(tmp_path)
+    yield url
+    srv.should_exit = True
+    thread.join(timeout=5)
+
+
+@pytest.fixture
+def ai_server(tmp_path):
+    srv, thread, url = _start_server(tmp_path, ai="fake")
+    yield url
     srv.should_exit = True
     thread.join(timeout=5)
 
@@ -139,3 +152,90 @@ def test_two_clients_play_a_full_game(qapp, server):
         send(w, "COMPARE", {"text": "對方講得比較完整"})
     b.ws._sock.abort()
     until(lambda: b.ws._authed is False)
+
+
+def test_ai_mode_with_apprentices(qapp, ai_server):
+    """M2：1 對 1 由 AI 學徒補成 2 對 2；AI 驗橋，討論結束直接揭曉（不經過自評）。"""
+    from client.app import MainWindow
+
+    server = ai_server
+
+    def until(cond, sec=10):
+        end = time.time() + sec
+        while time.time() < end:
+            qapp.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timeout waiting for condition")
+
+    def send(win, action, payload):
+        problem = win.send(action, payload)
+        assert problem is None, (action, problem)
+
+    wins = {u: MainWindow(server) for u in ("carol", "dave")}
+    for name, win in wins.items():
+        done = {}
+        win.rest.base_url = server
+        win.rest.register(name, "password1", lambda s, p: done.setdefault("r", s))
+        until(lambda: "r" in done)
+        win._login(server, name, "password1")
+        until(lambda: win.state.connected and bool(win.packs))
+    a, b = wins["carol"], wins["dave"]
+    a.ws.send("CREATE_ROOM", {"pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"], "team_size": 2,
+                              "ai_fill": True}, a._lobby_reply)
+    until(lambda: a.state.lobby is not None)
+    b._join_room(a.state.lobby["code"], "B")
+    until(lambda: a.state.lobby["missing"] == 2 and a.state.lobby["ai_fill_slots"] == 2)
+    assert a.state.lobby["can_start"]
+    a.ws.send("START_GAME", {})
+    until(lambda: a.state.step == "BET" and b.state.step == "BET")
+    assert any(u.startswith("AI學徒") for u in a.state.teams["A"])
+
+    cid = a.state.concept_id
+    for w in (a, b):
+        send(w, "BET", {"concept_id": cid, "stage": "pre",
+                        "bets": [{"point_id": p["point_id"], "level": 2} for p in w.state.assignment[cid]]})
+    until(lambda: a.state.step == "EXPLAIN" and b.state.step == "EXPLAIN")
+    for w in (a, b):
+        send(w, "SUBMIT_STONES", {"concept_id": cid, "stones": [{"text": "地軸傾斜約 23.5 度"}, {"text": "月亮是起司做的"}],
+                                  "chain": "因為地軸傾斜所以有季節", "input": {"pasted_stones": []}})
+    until(lambda: a.state.step == "QA" and b.state.bridges is not None)
+    for w in (a, b):
+        other = "B" if w.state.my_team == "A" else "A"
+        target = next(s["stone_id"] for s in w.state.bridges[other] if not s.get("author", "").startswith("AI") and not s["chain"])
+        send(w, "ASK", {"concept_id": cid, "target_stone_id": target, "card": "must", "text": "請說明這一句的意思是什麼"})
+        until(lambda: w.state.must_asked)
+        send(w, "ASK", {"concept_id": cid, "target_stone_id": target, "card": "cause", "text": "為什麼會這樣呢請說明原因"})
+    until(lambda: len(a.state.questions) >= 6)   # 2 位真人各 2 題 + 2 位學徒各 1 題
+    for w in (a, b):
+        mine = {s["stone_id"] for s in w.state.bridges[w.state.my_team]}
+        for q in list(w.state.questions.values()):
+            if q["target_stone_id"] in mine and not q.get("answer"):
+                w.send("ANSWER", {"question_id": q["question_id"], "text": "因為入射角度"})
+    until(lambda: a.state.step == "REBET")
+    for w in (a, b):
+        send(w, "BET", {"concept_id": cid, "stage": "post",
+                        "bets": [{"point_id": p["point_id"], "level": 3} for p in w.state.assignment[cid]]})
+    until(lambda: a.state.step == "FLAG" and a.state.fog is not None and b.state.fog is not None)
+    assert a.state.fog["sentences"][0]["sentence_id"] == "ai1"      # AI 產生的迷霧講法
+    for w in (a, b):
+        send(w, "PLACE_FLAGS", {"concept_id": cid, "opponent_stone_id": None, "fog_reason": {"choice": 0}})
+    until(lambda: a.state.step == "DISCUSS")
+    for w in (a, b):
+        send(w, "PLACE_FLAGS", {"concept_id": cid, "final": True, "opponent_stone_id": None})
+    until(lambda: a.state.reveal is not None and a.state.step == "INTERLEAVE")
+    verdicts = {v["stone_id"]: v["verdict"] for v in a.state.reveal["verdicts"]}
+    assert "irrelevant" in verdicts.values() and "ok" in verdicts.values()
+    assert a.game_view.reveal_box.isVisible() or a.game_view.last_reveal is not None
+    for w in (a, b):
+        send(w, "INTERLEAVE_ANSWER", {"item_id": w.state.interleave_item["item_id"], "text": "赤道終年陽光直射"})
+    until(lambda: a.state.step == "REPAIR" and a.state.repair_todo is not None and b.state.repair_todo is not None)
+    for w in (a, b):
+        items = [{"point_id": it["point_id"], "chain": it["chain"], "text": "重新講對",
+                  "why_wrong": "原本說錯" if it["needs_why"] else None} for it in w.state.repair_todo["items"]]
+        send(w, "REPAIR", {"items": items, "flag_responses": []})
+    until(lambda: a.state.step == "SUMMARY" and a.state.score and "xp" in a.state.score)
+    assert 0 < a.state.score["brightness"] <= a.state.score["max"]
+    for w in (a, b):
+        w.ws.close()

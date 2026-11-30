@@ -36,6 +36,7 @@ class GameState:
         self.repair_todo: Optional[dict] = None
         self.score: Optional[dict] = None
         self.paused = False
+        self.ai_status: Optional[dict] = None
         self.ended: Optional[str] = None
         self.kicked = False
         # 本機紀錄（供合法性檢查）
@@ -95,7 +96,14 @@ class GameState:
         changed = self._set_concept(p.get("concept_id"))
         self.step = p.get("step")
         self.actors = list(p.get("actors", []))
+        if self.step != "AI_PENDING" and self.ai_status is not None:
+            self.ai_status = None
+            changed.add("ai_status")
         return changed | {"step", "actors"}
+
+    def _on_ai_status(self, p):
+        self.ai_status = p
+        return {"ai_status"}
 
     def _on_stones_revealed(self, p):
         self.bridges = p.get("bridges")
