@@ -1,0 +1,142 @@
+{
+  "pack_id": "jh-science-seasons",
+  "title": "國中自然：季節與太陽",
+  "status": "reviewed",
+  "chapters": [
+    { "chapter_id": "ch1", "title": "地球的運動與季節", "order": 1 }
+  ],
+  "concepts": [
+    {
+      "concept_id": "seasons-cause",
+      "chapter_id": "ch1",
+      "title": "季節成因",
+      "primer": "地球的自轉軸相對公轉軌道面傾斜約 23.5 度，而且公轉時方向固定。因此一年之中，南北半球輪流比較直接地受到陽光照射；陽光越直射，同一面積接收的能量越多，就越熱。季節和地球與太陽的距離關係不大。",
+      "points": [
+        { "point_id": "p1", "name": "地軸傾斜", "content": "地球自轉軸相對公轉軌道面傾斜約 23.5 度", "source": "課本 第 2 章", "hint": "想想地球的自轉軸是直立的嗎？" },
+        { "point_id": "p2", "name": "地軸方向固定", "content": "地球公轉時，地軸指向的方向保持不變", "source": "課本 第 2 章", "hint": "公轉一圈的過程中，地軸的方向會改變嗎？" },
+        { "point_id": "p3", "name": "入射角與能量", "content": "陽光入射角越大（越直射），單位面積接收的能量越多，溫度越高", "source": "課本 第 2 章", "hint": "手電筒直照和斜照，光斑大小有什麼不同？" },
+        { "point_id": "p4", "name": "距離的角色", "content": "季節與日地距離關係不大；北半球夏天時地球反而離太陽較遠", "source": "課本 第 2 章", "hint": "如果距離是主因，南北半球的季節會怎樣？" }
+      ],
+      "chain": [["p1", "p3"], ["p2", "p3"]],
+      "acceptable": ["近日點約在 1 月", "南北半球季節相反"],
+      "misconceptions": [
+        { "id": "m1", "wrong": "夏天比較熱是因為地球離太陽比較近", "correct": "季節與日地距離關係不大，北半球夏天時地球反而離太陽較遠", "why": "決定冷熱的主要是陽光的入射角度，不是距離", "source": "課本 第 2 章" },
+        { "id": "m2", "wrong": "南北半球的季節相同", "correct": "南北半球的季節相反", "why": "地軸傾斜使兩個半球輪流比較直接面向太陽", "source": "課本 第 2 章" }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1", "stage": "novice",
+          "sentences": [
+            { "id": "s1", "text": "地球的自轉軸傾斜約 23.5 度。", "is_error": false },
+            { "id": "s2", "text": "夏天比較熱，主要是因為地球離太陽比較近。", "is_error": true, "misconception": "m1" },
+            { "id": "s3", "text": "陽光越直射，同一面積得到的能量越多。", "is_error": false }
+          ],
+          "reason_choices": ["距離不是主因，陽光入射角度才是", "地球的自轉軸其實沒有傾斜", "陽光越斜射才越熱"],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f2", "stage": "novice",
+          "sentences": [
+            { "id": "s1", "text": "公轉時地軸的方向保持不變。", "is_error": false },
+            { "id": "s2", "text": "所以南北半球會輪流比較直接受到陽光照射。", "is_error": false },
+            { "id": "s3", "text": "因此南北半球同時是夏天、同時是冬天。", "is_error": true, "misconception": "m2" }
+          ],
+          "reason_choices": ["地軸方向其實會一直改變", "南北半球的季節相反", "南北半球都沒有季節"],
+          "correct_choice": 1
+        }
+      ],
+      "interleave": [
+        { "item_id": "i1", "prompt": "為什麼赤道附近一年四季的溫差不大？" },
+        { "item_id": "i2", "prompt": "如果地軸完全沒有傾斜，地球還會有季節嗎？為什麼？" }
+      ]
+    },
+    {
+      "concept_id": "day-length",
+      "chapter_id": "ch1",
+      "title": "晝夜長短",
+      "primer": "因為地軸傾斜，一年中各地的晝夜長短會改變。北半球夏至時白天最長，冬至時白天最短；春分與秋分時全球晝夜大致等長。夏至時北極圈內整天都是白天（永晝），冬至時則整天黑夜（極夜）。",
+      "points": [
+        { "point_id": "p1", "name": "晝夜長短變化的原因", "content": "地軸傾斜使一年中晝夜長短發生變化", "source": "課本 第 2 章", "hint": "如果地軸不傾斜，晝夜會怎樣？" },
+        { "point_id": "p2", "name": "夏至與冬至", "content": "北半球夏至白天最長、冬至白天最短", "source": "課本 第 2 章", "hint": "哪一天北半球最直接面向太陽？" },
+        { "point_id": "p3", "name": "春分與秋分", "content": "春分與秋分時全球晝夜大致等長", "source": "課本 第 2 章", "hint": "太陽直射赤道時會怎樣？" },
+        { "point_id": "p4", "name": "極區的永晝與極夜", "content": "北半球夏至時北極圈內永晝，冬至時北極圈內極夜", "source": "課本 第 2 章", "hint": "北極在夏至時會不會轉到陰影裡？" }
+      ],
+      "chain": [["p1", "p2"], ["p1", "p4"]],
+      "acceptable": ["赤道附近終年晝夜大致等長"],
+      "misconceptions": [
+        { "id": "m1", "wrong": "冬至時北極整天都是白天", "correct": "冬至時北極圈內整天黑夜（極夜），夏至時才整天白天（永晝）", "why": "冬至時北半球背向太陽，北極圈內照不到陽光", "source": "課本 第 2 章" },
+        { "id": "m2", "wrong": "全世界一年四季的晝夜都一樣長", "correct": "除了赤道附近，各地晝夜長短隨季節改變", "why": "地軸傾斜使不同季節的受光範圍不同", "source": "課本 第 2 章" }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1", "stage": "novice",
+          "sentences": [
+            { "id": "s1", "text": "北半球夏至時白天最長。", "is_error": false },
+            { "id": "s2", "text": "冬至時北極圈內整天都是白天。", "is_error": true, "misconception": "m1" },
+            { "id": "s3", "text": "春分和秋分時全球晝夜大致等長。", "is_error": false }
+          ],
+          "reason_choices": ["冬至時北極圈內是極夜，夏至才是永晝", "北半球夏至白天其實最短", "春分時北極是極夜"],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f2", "stage": "novice",
+          "sentences": [
+            { "id": "s1", "text": "地軸傾斜使晝夜長短隨季節變化。", "is_error": false },
+            { "id": "s2", "text": "北半球冬至時白天最短。", "is_error": false },
+            { "id": "s3", "text": "所以全世界每個地方一年四季的晝夜都一樣長。", "is_error": true, "misconception": "m2" }
+          ],
+          "reason_choices": ["地軸其實沒有傾斜", "除了赤道附近，各地晝夜長短會隨季節改變", "冬至時白天其實最長"],
+          "correct_choice": 1
+        }
+      ],
+      "interleave": [
+        { "item_id": "i1", "prompt": "台灣夏天和冬天的日出時間有什麼不同？為什麼？" },
+        { "item_id": "i2", "prompt": "南半球的人在 12 月時白天比較長還是比較短？" }
+      ]
+    },
+    {
+      "concept_id": "solar-altitude",
+      "chapter_id": "ch1",
+      "title": "太陽高度角",
+      "primer": "太陽高度角是太陽光與地面的夾角。正午時太陽高度角最大。高度角越大，陽光越直射，單位面積得到的能量越多；夏季正午的太陽高度角比冬季大，所以影子比較短、天氣比較熱。",
+      "points": [
+        { "point_id": "p1", "name": "定義", "content": "太陽高度角是太陽光線與地平面的夾角", "source": "課本 第 2 章", "hint": "角度是哪兩條線之間的夾角？" },
+        { "point_id": "p2", "name": "一天中的變化", "content": "一天中正午時太陽高度角最大", "source": "課本 第 2 章", "hint": "一天中什麼時候影子最短？" },
+        { "point_id": "p3", "name": "季節變化", "content": "北半球夏季正午太陽高度角比冬季大", "source": "課本 第 2 章", "hint": "夏天和冬天中午的影子哪個比較長？" },
+        { "point_id": "p4", "name": "高度角與能量", "content": "高度角越大，單位面積接收的太陽能量越多", "source": "課本 第 2 章", "hint": "光斜斜地照，會分散到多大的面積？" }
+      ],
+      "chain": [["p3", "p4"], ["p2", "p4"]],
+      "acceptable": ["高度角越大影子越短"],
+      "misconceptions": [
+        { "id": "m1", "wrong": "太陽高度角越小，陽光越強", "correct": "太陽高度角越大，單位面積得到的能量越多", "why": "高度角小時，同樣的陽光分散到較大的面積上", "source": "課本 第 2 章" },
+        { "id": "m2", "wrong": "一天中早上的太陽高度角最大", "correct": "一天中正午的太陽高度角最大", "why": "正午時太陽在天空中的位置最高", "source": "課本 第 2 章" }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1", "stage": "novice",
+          "sentences": [
+            { "id": "s1", "text": "太陽高度角是陽光與地面的夾角。", "is_error": false },
+            { "id": "s2", "text": "高度角越小，同一面積得到的陽光能量越多。", "is_error": true, "misconception": "m1" },
+            { "id": "s3", "text": "夏季正午的太陽高度角比冬季大。", "is_error": false }
+          ],
+          "reason_choices": ["高度角越大能量才越集中", "高度角是陽光與天頂的夾角", "冬季的高度角其實比較大"],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f2", "stage": "novice",
+          "sentences": [
+            { "id": "s1", "text": "一天之中，早上的太陽高度角最大。", "is_error": true, "misconception": "m2" },
+            { "id": "s2", "text": "高度角越大，影子越短。", "is_error": false },
+            { "id": "s3", "text": "高度角越大，單位面積接收的能量越多。", "is_error": false }
+          ],
+          "reason_choices": ["影子其實越長", "一天中是正午的高度角最大", "高度角和能量沒有關係"],
+          "correct_choice": 1
+        }
+      ],
+      "interleave": [
+        { "item_id": "i1", "prompt": "為什麼太陽能板通常會斜斜地朝向南方擺放（在台灣）？" },
+        { "item_id": "i2", "prompt": "同一天中，早上和中午的影子哪個比較長？為什麼？" }
+      ]
+    }
+  ]
+}

@@ -15,13 +15,33 @@
 - [文獻整理](docs/literature-review.md)
 - [規則評估總結](docs/evaluation-final.md)
 
+## 執行
+
+```bash
+pip install -r requirements.txt
+```
+
+```bash
+uvicorn backend.main:app --host 0.0.0.0 --port 8000
+```
+
+```bash
+python -m client.main http://127.0.0.1:8000
+```
+
+```bash
+pytest
+```
+
+Linux 無圖形環境執行 Client 測試前，需要安裝 Qt 的系統函式庫（例如 `libegl1`、`libxkbcommon0`）；測試會自動使用 offscreen 模式。
+
 ## 目錄
 
 ```text
 backend/   Server（FastAPI）
-client/    Client（PySide6，M1 起建立）
-shared/    Server 與 Client 共用的協定模型（M0 起建立）
-content/   主題包 JSON（M1 起建立）
+client/    Client（PySide6）
+shared/    Server 與 Client 共用的協定模型
+content/   主題包 JSON
 specs/     規格
 docs/      課程文件與研究資料
 ```

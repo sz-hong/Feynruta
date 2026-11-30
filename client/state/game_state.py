@@ -1,0 +1,221 @@
+"""Client 端的狀態（純 Python，specs/interfaces.md §3.2）。Server 訊息是唯一的狀態來源。"""
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from client.rules.validate import ValidationContext
+
+_CONCEPT_SCOPED = ("bridges", "questions", "fog", "answer_card", "reveal")
+_SYNC_FIELDS = (
+    "step", "concept_id", "actors", "concepts", "teams", "assignment", "bridges", "questions", "fog",
+    "chat", "answer_card", "reveal", "interleave_item", "repair_todo", "score", "paused",
+)
+
+
+class GameState:
+    def __init__(self, user: Optional[str] = None) -> None:
+        self.user = user
+        self.connected = True
+        self.reset()
+
+    def reset(self) -> None:
+        self.lobby: Optional[dict] = None
+        self.concepts: list[dict] = []
+        self.teams: dict[str, list[str]] = {}
+        self.assignment: dict[str, list[dict]] = {}
+        self.step: Optional[str] = None
+        self.concept_id: Optional[str] = None
+        self.actors: list[str] = []
+        self.bridges: Optional[dict] = None
+        self.questions: dict[str, dict] = {}
+        self.fog: Optional[dict] = None
+        self.chat: list[dict] = []
+        self.answer_card: Optional[dict] = None
+        self.reveal: Optional[dict] = None
+        self.interleave_item: Optional[dict] = None
+        self.repair_todo: Optional[dict] = None
+        self.score: Optional[dict] = None
+        self.paused = False
+        self.ended: Optional[str] = None
+        self.kicked = False
+        # 本機紀錄（供合法性檢查）
+        self.submitted_steps: set[str] = set()
+        self.hints_left = 2
+        self.hinted_points: set[str] = set()
+        self.asked_own = False
+        self.must_asked = False
+        self.flags_moved = False
+
+    # ------------------------------------------------------------------ apply
+
+    def apply(self, msg: dict) -> set[str]:
+        t = msg.get("type")
+        p: dict[str, Any] = msg.get("payload") or {}
+        handler = getattr(self, "_on_" + str(t).lower(), None)
+        if handler is None:
+            return set()
+        return handler(p) or set()
+
+    def _on_result(self, p):
+        user = p.get("user")
+        if isinstance(user, dict) and user.get("username"):
+            self.user = user["username"]
+            return {"user"}
+        return set()
+
+    def _on_lobby_status(self, p):
+        self.lobby = p
+        return {"lobby"}
+
+    def _on_game_start(self, p):
+        self.concepts = p.get("concepts", [])
+        self.teams = p.get("teams", {})
+        self.ended = None
+        self.score = None
+        return {"concepts", "teams"}
+
+    def _on_assignment(self, p):
+        self.assignment[p.get("concept_id")] = p.get("points", [])
+        return {"assignment"}
+
+    def _set_concept(self, cid) -> set[str]:
+        if cid != self.concept_id and cid is not None:
+            changed = set(_CONCEPT_SCOPED)
+            self.bridges, self.questions, self.fog, self.answer_card, self.reveal = None, {}, None, None, None
+            self.submitted_steps = set()
+            self.asked_own = self.must_asked = self.flags_moved = False
+            self.concept_id = cid
+            return changed | {"concept_id"}
+        if cid is None and self.concept_id is not None:
+            self.concept_id = None
+            return {"concept_id"}
+        return set()
+
+    def _on_step(self, p):
+        changed = self._set_concept(p.get("concept_id"))
+        self.step = p.get("step")
+        self.actors = list(p.get("actors", []))
+        return changed | {"step", "actors"}
+
+    def _on_stones_revealed(self, p):
+        self.bridges = p.get("bridges")
+        return {"bridges"}
+
+    def _on_question_posted(self, p):
+        qid = p.get("question_id")
+        self.questions[qid] = {**p, "answer": self.questions.get(qid, {}).get("answer")}
+        return {"questions"}
+
+    def _on_answer_posted(self, p):
+        qid = p.get("question_id")
+        q = self.questions.setdefault(qid, {"question_id": qid})
+        q["answer"] = p.get("text")
+        return {"questions"}
+
+    def _on_fog(self, p):
+        self.fog = p
+        return {"fog"}
+
+    def _on_chat(self, p):
+        self.chat.append(p)
+        return {"chat"}
+
+    def _on_mark_request(self, p):
+        self.answer_card = p.get("answer_card")
+        return {"answer_card"}
+
+    def _on_reveal(self, p):
+        self.reveal = p
+        return {"reveal"}
+
+    def _on_interleave_item(self, p):
+        self.interleave_item = p
+        return {"interleave_item"}
+
+    def _on_repair_todo(self, p):
+        self.repair_todo = p
+        return {"repair_todo"}
+
+    def _on_score_report(self, p):
+        self.score = {**(self.score or {}), **p}
+        return {"score"}
+
+    def _on_session_paused(self, p):
+        self.paused = True
+        return {"paused"}
+
+    def _on_session_resumed(self, p):
+        self.paused = False
+        return {"paused"}
+
+    def _on_session_end(self, p):
+        self.ended = p.get("reason", "NORMAL")
+        return {"ended"}
+
+    def _on_kicked(self, p):
+        self.kicked = True
+        return {"kicked"}
+
+    def _on_session_sync(self, p):
+        changed = set()
+        for key in _SYNC_FIELDS:
+            if key in p:
+                value = p[key]
+                if key == "questions" and value is None:
+                    value = {}
+                if key == "chat" and value is None:
+                    value = []
+                setattr(self, key, value)
+                changed.add(key)
+        return changed
+
+    # ------------------------------------------------------------------ helpers
+
+    @property
+    def my_team(self) -> Optional[str]:
+        for team, members in (self.teams or {}).items():
+            if self.user in members:
+                return team
+        return None
+
+    def note_sent(self, action: str, payload: dict) -> None:
+        """送出成功後更新本機紀錄（由網路層在收到 RESULT 時呼叫）。"""
+        if action == "SUBMIT_STONES":
+            self.submitted_steps.add("EXPLAIN")
+        elif action == "BET" and self.step:
+            self.submitted_steps.add(self.step)
+        elif action == "USE_HINT":
+            self.hints_left -= 1
+            self.hinted_points.add(payload.get("point_id"))
+        elif action == "ASK":
+            if payload.get("card") == "must":
+                self.must_asked = True
+            else:
+                self.asked_own = True
+        elif action == "PLACE_FLAGS" and payload.get("final"):
+            self.flags_moved = True
+
+    def to_validation_context(self) -> ValidationContext:
+        points = self.assignment.get(self.concept_id, []) if self.concept_id else []
+        concept = next((c for c in self.concepts if c.get("concept_id") == self.concept_id), {})
+        stone_teams: dict[str, str] = {}
+        for team, stones in (self.bridges or {}).items():
+            for s in stones:
+                stone_teams[s["stone_id"]] = team
+        return ValidationContext(
+            me=self.user or "",
+            my_team=self.my_team or "",
+            step=self.step,
+            actors=list(self.actors),
+            paused=self.paused,
+            connected=self.connected,
+            assigned_points=[p["point_id"] for p in points],
+            point_count=int(concept.get("point_count", len(points))),
+            submitted_steps=set(self.submitted_steps),
+            hints_left=self.hints_left,
+            hinted_points=set(self.hinted_points),
+            stone_teams=stone_teams,
+            asked_own=self.asked_own,
+            must_asked_on_opponent=self.must_asked,
+            flags_moved=self.flags_moved,
+        )
