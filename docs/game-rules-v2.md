@@ -1,7 +1,7 @@
 # 拱心群島 規則書 v2
 
 > 版本：v2（2026-11-30），依 [第一輪多角色評估](evaluation-round1.md) 全面修訂。
-> **本文件是目前唯一有效的規則**。[學習法](game-design.md)、[3D 設計](3d-game-design.md)、[積分獎章](progression-design.md)、[玩法實況](gameplay-walkthrough.md) 中與本文件衝突的規則，一律以本文件為準；那些文件保留作為設計背景與研究依據。
+> **⚠️ 已被 [規則書 v3](game-rules-v3.md) 取代**，保留作為修訂紀錄。[學習法](game-design.md)、[3D 設計](3d-game-design.md)、[積分獎章](progression-design.md)、[玩法實況](gameplay-walkthrough.md) 中與本文件衝突的規則，一律以本文件為準；那些文件保留作為設計背景與研究依據。
 > 原型（`frontend/prototype/`）仍是 v1，待 v2 定案後更新。
 
 ## 目錄

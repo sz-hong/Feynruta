@@ -1,6 +1,6 @@
 # 積分、獎章與歷史紀錄設計
 
-> **⚠️ 規則已更新**：本文件中與 [規則書 v2](game-rules-v2.md) 衝突的規則一律以 v2 為準（依 [第一輪評估](evaluation-round1.md) 修訂）。本文件保留作為設計背景與研究依據。
+> **⚠️ 規則已更新**：本文件中與規則書衝突的規則一律以 [規則書 v3](game-rules-v3.md) 為準（依 [第一輪](evaluation-round1.md)、[第二輪評估](evaluation-round2.md) 修訂）。本文件保留作為設計背景與研究依據。
 
 > 狀態：提案草稿（2026-11-30）
 > 前置文件：[學習法](game-design.md)、[3D 遊戲設計](3d-game-design.md)、[玩法實況](gameplay-walkthrough.md)
