@@ -1,2 +1,27 @@
-# Feynruta
-網路程式設計期末專案
+# Feynruta：拱心群島
+
+網路程式設計期末專題。以費曼學習法與哈柏露塔學習法為基礎的多人連線學習遊戲：玩家閉卷把概念講成一座「橋」，由對手逐句提問、插旗找錯，系統逐句揭曉並給更正卡，稍後閉卷修復。
+
+| 項目 | 內容 |
+| --- | --- |
+| Server | Python、FastAPI（REST + WebSocket） |
+| Client | Python、PySide6 桌面程式（3D 揭曉以內嵌網頁元件繪製） |
+| 開發方式 | 規格驅動開發：規格在 [`specs/`](specs/README.md)，先改規格再寫程式 |
+
+## 文件
+
+- [規格總覽](specs/README.md)：需求、遊戲規則、架構、協定、資料模型、介面、AI、任務、報告對照
+- [課程規定](docs/期末專題.pdf)
+- [文獻整理](docs/literature-review.md)
+- [規則評估總結](docs/evaluation-final.md)
+
+## 目錄
+
+```text
+backend/   Server（FastAPI）
+client/    Client（PySide6，M1 起建立）
+shared/    Server 與 Client 共用的協定模型（M0 起建立）
+content/   主題包 JSON（M1 起建立）
+specs/     規格
+docs/      課程文件與研究資料
+```
