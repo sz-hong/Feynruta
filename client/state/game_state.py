@@ -37,6 +37,8 @@ class GameState:
         self.score: Optional[dict] = None
         self.paused = False
         self.ai_status: Optional[dict] = None
+        self.assignment_meta: dict[str, dict] = {}     # concept_id -> stage, bet_mode, sampled, primer
+        self.learning_update: Optional[dict] = None
         self.ended: Optional[str] = None
         self.kicked = False
         # 本機紀錄（供合法性檢查）
@@ -77,7 +79,18 @@ class GameState:
 
     def _on_assignment(self, p):
         self.assignment[p.get("concept_id")] = p.get("points", [])
+        self.assignment_meta[p.get("concept_id")] = {
+            "stage": p.get("stage", "novice"), "bet_mode": p.get("bet_mode", "per_point"),
+            "sampled": p.get("sampled"), "primer": p.get("primer")}
         return {"assignment"}
+
+    def _on_learning_update(self, p):
+        self.learning_update = p
+        return {"learning_update"}
+
+    @property
+    def meta(self) -> dict:
+        return self.assignment_meta.get(self.concept_id or "", {})
 
     def _set_concept(self, cid) -> set[str]:
         if cid != self.concept_id and cid is not None:
@@ -226,4 +239,5 @@ class GameState:
             asked_own=self.asked_own,
             must_asked_on_opponent=self.must_asked,
             flags_moved=self.flags_moved,
+            single_bet=self.meta.get("bet_mode") == "single",
         )

@@ -37,6 +37,7 @@ class ValidationContext:
     asked_own: bool = False
     must_asked_on_opponent: bool = False
     flags_moved: bool = False
+    single_bet: bool = False           # M3：熟練或速橋的單一押注（point_id "*"）
 
 
 def _code(c: ErrorCode) -> str:
@@ -56,6 +57,10 @@ def validate(action: str, payload: dict, ctx: ValidationContext) -> Optional[str
 
 def _bet(p: dict, ctx: ValidationContext) -> Optional[str]:
     bets = p.get("bets") or []
+    if ctx.single_bet:
+        if len(bets) != 1 or bets[0].get("point_id") != "*" or bets[0].get("level") not in (1, 2, 3):
+            return _code(ErrorCode.INVALID_MESSAGE)
+        return None
     points = {b.get("point_id") for b in bets}
     if points != set(ctx.assigned_points) or len(points) != len(bets):
         return _code(ErrorCode.INVALID_MESSAGE)

@@ -471,7 +471,7 @@ def progress(stats: dict) -> list[dict]         # 每枚 {code, name, tier|None,
 
 | code | 名稱 | `stats` 鍵 | 銅／銀／金 |
 | --- | --- | --- | --- |
-| `sharpshooter` | 準星 | `calibration`（串列，舊到新） | 最近 10／20／40 次平均 ≥ 1.5（次數不足不算） |
+| `sharpshooter` | 準星 | `calibration`（串列，舊到新） | 最近 10／20／40 次平均 ≥ 1.5（次數不足不算；逐階判定，高階必須先達成低階） |
 | `architect` | 閉卷建築師 | `points_first_ok` | 10／40／100 |
 | `causal` | 因果大師 | `chain_ok` | 5／20／50 |
 | `digger` | 深掘者 | `deep_questions` | 10／40／100 |

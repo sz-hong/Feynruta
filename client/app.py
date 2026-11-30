@@ -12,7 +12,8 @@ from client.state.game_state import GameState
 from client.ui.auth import LoginView
 from client.ui.common import STATUS_TEXT, RuleCardDialog, error_text
 from client.ui.game import GameView
-from client.ui.lobby import CreateRoomDialog, LobbyView, RoomView
+from client.ui.learning import LearningView, ReplayDialog
+from client.ui.lobby import CreateRoomDialog, LobbyView, RoomView, SoloDialog
 
 
 class MainWindow(QMainWindow):
@@ -30,7 +31,8 @@ class MainWindow(QMainWindow):
         self.lobby_view = LobbyView()
         self.room_view = RoomView()
         self.game_view = GameView(self.state, self.send)
-        for v in (self.login_view, self.lobby_view, self.room_view, self.game_view):
+        self.learning_view = LearningView()
+        for v in (self.login_view, self.lobby_view, self.room_view, self.game_view, self.learning_view):
             self.stack.addWidget(v)
         self.setCentralWidget(self.stack)
         self.conn_label = QLabel(STATUS_TEXT["disconnected"])
@@ -44,6 +46,11 @@ class MainWindow(QMainWindow):
         self.lobby_view.create_requested.connect(self._create_room)
         self.lobby_view.join_requested.connect(self._join_room)
         self.lobby_view.logout_requested.connect(self._logout)
+        self.lobby_view.solo_requested.connect(lambda: self._solo())
+        self.lobby_view.learning_requested.connect(self._show_learning)
+        self.learning_view.back_requested.connect(lambda: self.stack.setCurrentWidget(self.lobby_view))
+        self.learning_view.replay_requested.connect(self._replay)
+        self.learning_view.challenge_requested.connect(lambda pack, cid: self._solo((pack, cid)))
         self.room_view.start_requested.connect(lambda: self.ws.send("START_GAME", {}))
         self.room_view.leave_requested.connect(self._leave_room)
         self.game_view.back_to_lobby.connect(self._leave_room)
@@ -104,6 +111,40 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self.ws.send("CREATE_ROOM", dialog.selected(), self._lobby_reply)
 
+    def _solo(self, concept: Optional[tuple[str, str]] = None) -> None:
+        if not self.packs:
+            self.lobby_view.message.setText("尚未取得主題包，請稍候再試。")
+            return
+        dialog = SoloDialog(self.packs, self, concept)
+        if dialog.exec():
+            self.start_solo(dialog.selected())
+
+    def start_solo(self, payload: dict) -> None:
+        def reply(msg: dict) -> None:
+            if msg["type"] == "ERROR":
+                self.lobby_view.message.setText(error_text(msg["payload"]["code"]))
+                self.stack.setCurrentWidget(self.lobby_view)
+        self.ws.send("CREATE_ROOM", payload, reply)
+
+    # ------------------------------------------------------------------ learning（M3）
+
+    def _show_learning(self) -> None:
+        self.stack.setCurrentWidget(self.learning_view)
+        self.refresh_learning()
+
+    def refresh_learning(self) -> None:
+        self.rest.history(lambda s, p: self.learning_view.set_history(p) if s == 200 else None)
+        self.rest.profile(lambda s, p: self.learning_view.set_profile(p) if s == 200 else None)
+        self.rest.review(lambda s, p: self.learning_view.set_review(p) if s == 200 else None)
+
+    def _replay(self, session_id: int) -> None:
+        def done(status, payload):
+            if status == 200:
+                ReplayDialog(payload, self).exec()
+            else:
+                QMessageBox.warning(self, "無法重播", error_text(payload.get("code", "NETWORK_ERROR")))
+        self.rest.replay(session_id, done)
+
     def _join_room(self, code: str, team: str) -> None:
         self.ws.send("JOIN_ROOM", {"code": code, "team": team}, self._lobby_reply)
 
@@ -144,7 +185,8 @@ class MainWindow(QMainWindow):
         if t == "LOBBY_STATUS" and self.state.step is None:
             self.room_view.set_status(msg["payload"], self.state.user or "")
             self.stack.setCurrentWidget(self.room_view)
-        elif self.state.step is not None and self.stack.currentWidget() in (self.room_view, self.lobby_view):
+        elif self.state.step is not None and self.stack.currentWidget() in (self.room_view, self.lobby_view,
+                                                                              self.learning_view):
             self.stack.setCurrentWidget(self.game_view)
         elif t == "SESSION_END" and self.state.step is None:
             QMessageBox.information(self, "場次結束", "建立者離開，場次已解散。")

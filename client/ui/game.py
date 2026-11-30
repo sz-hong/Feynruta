@@ -23,6 +23,8 @@ STEP_NAMES = [("BET", "押"), ("EXPLAIN", "講"), ("QA", "問答"), ("REBET", "�
 CARDS = [("must", "必問"), ("example", "舉例"), ("rephrase", "換句話說"), ("define", "定義"), ("cause", "因果（深層）"),
          ("consequence", "後果（深層）"), ("compare", "比較（深層）"), ("counter", "反例（深層）"), ("link", "連結（深層）")]
 VERDICT_COLORS = {"ok": "#3c9a5f", "partial": "#c9a227", "wrong": "#c0392b", "irrelevant": "#7f8c8d", "pending": "#95a5a6"}
+BADGE_TIERS = {"bronze": "銅", "silver": "銀", "gold": "金", "single": "達成"}
+STAGE_NAMES = {"novice": "新手", "transition": "過渡", "expert": "熟練"}
 VERDICT_NAMES = {"ok": "✔ 正確", "partial": "◐ 不完整", "wrong": "✖ 錯誤", "irrelevant": "無關", "pending": "暫定"}
 
 SendFn = Callable[[str, dict], Optional[str]]
@@ -186,12 +188,36 @@ class GameView(QWidget):
         while self.bet_form.rowCount():
             self.bet_form.removeRow(0)
         self.bet_combos = {}
+        meta = self.state.meta
+        if meta.get("primer") and self.state.step == "BET":
+            primer = QLabel(f"<b>預習短文</b>（只在第一次出現）：{meta['primer']}")
+            primer.setWordWrap(True)
+            self.bet_form.addRow(primer)
+        if meta.get("bet_mode") == "single":
+            names = {p["point_id"]: p.get("name") for p in self.state.assignment.get(self.state.concept_id, [])}
+            sampled = meta.get("sampled")
+            if sampled:
+                text = "系統會抽查：" + "、".join(names.get(pid) or pid for pid in sampled)
+            else:
+                text = "系統會抽查 2 條重點，揭曉時才告訴你是哪 2 條。"
+            note = QLabel(text + "　只押一次，這個押注對 2 條抽查各計一次。")
+            note.setWordWrap(True)
+            self.bet_form.addRow(note)
+            combo = QComboBox()
+            combo.addItems(["1 箱：不太確定", "2 箱：大概懂", "3 箱：非常確定"])
+            combo.setCurrentIndex(1)
+            self.bet_combos["*"] = combo
+            self.bet_form.addRow("押注", combo)
+            btn = QPushButton("送出押注")
+            btn.clicked.connect(self._submit_bet)
+            self.bet_form.addRow(btn)
+            return
         for p in self.state.assignment.get(self.state.concept_id, []):
             combo = QComboBox()
             combo.addItems(["1 箱：不太確定", "2 箱：大概懂", "3 箱：非常確定"])
             combo.setCurrentIndex(1)
             self.bet_combos[p["point_id"]] = combo
-            self.bet_form.addRow(p["name"], combo)
+            self.bet_form.addRow(p.get("name") or p["point_id"], combo)
         btn = QPushButton("送出押注")
         btn.clicked.connect(self._submit_bet)
         self.bet_form.addRow(btn)
@@ -199,7 +225,7 @@ class GameView(QWidget):
     def _submit_bet(self) -> None:
         stage = "pre" if self.state.step == "BET" else "post"
         bets = [{"point_id": pid, "level": c.currentIndex() + 1} for pid, c in self.bet_combos.items()
-                if pid not in self.state.hinted_points or stage == "pre"]
+                if pid == "*" or pid not in self.state.hinted_points or stage == "pre"]
         self.send("BET", {"concept_id": self.state.concept_id, "stage": stage, "bets": bets})
 
     def _explain_panel(self) -> QWidget:
@@ -299,9 +325,15 @@ class GameView(QWidget):
         self.chat_edit.returnPressed.connect(self._chat)
         layout.addWidget(QLabel("對方的橋：在左邊選一句"))
         layout.addWidget(self.no_opp_flag)
-        layout.addWidget(QLabel("迷霧講法（標紅的那句是錯的，選出原因）"))
+        self.fog_help = QLabel("迷霧講法（標紅的那句是錯的，選出原因）")
+        self.fog_help.setWordWrap(True)
+        self.fog_reason_text = QLineEdit()
+        self.fog_reason_text.setPlaceholderText("或自己寫為什麼錯")
+        self.fog_reason_text.setVisible(False)
+        layout.addWidget(self.fog_help)
         layout.addWidget(self.fog_list)
         layout.addLayout(self.reason_box)
+        layout.addWidget(self.fog_reason_text)
         layout.addWidget(self.flag_btn)
         layout.addWidget(QLabel("討論"))
         layout.addWidget(self.chat_view, 1)
@@ -314,9 +346,18 @@ class GameView(QWidget):
             self.reason_group.removeButton(b)
             b.deleteLater()
         fog = self.state.fog or {}
+        marked = fog.get("marked_sentence_id")
+        self.fog_reason_text.setVisible(fog.get("stage") == "transition")
+        if marked:
+            self.fog_help.setText("迷霧講法（標紅的那句是錯的，選出原因）")
+        elif fog.get("stage") == "expert":
+            self.fog_help.setText("迷霧講法：可能有 0–2 句錯。點選你認為錯的一句，沒把握就不要選。")
+        else:
+            self.fog_help.setText("迷霧講法：有一句錯。點選那一句，再選原因或自己寫為什麼錯。")
         for s in fog.get("sentences", []):
             item = QListWidgetItem(s["text"])
-            if s["sentence_id"] == fog.get("marked_sentence_id"):
+            item.setData(Qt.ItemDataRole.UserRole, s["sentence_id"])
+            if s["sentence_id"] == marked:
                 item.setForeground(QColor("#c0392b"))
             self.fog_list.addItem(item)
         for i, text in enumerate(fog.get("reason_choices", [])):
@@ -328,8 +369,20 @@ class GameView(QWidget):
         final = self.state.step == "DISCUSS"
         opp = None if self.no_opp_flag.isChecked() else self.selected_opponent_stone()
         choice = self.reason_group.checkedId()
-        self.send("PLACE_FLAGS", {"concept_id": self.state.concept_id, "final": final, "opponent_stone_id": opp,
-                                  "fog_reason": {"choice": choice} if choice >= 0 else None})
+        fog = self.state.fog or {}
+        sentence = None
+        if not fog.get("marked_sentence_id"):
+            item = self.fog_list.currentItem()
+            sentence = item.data(Qt.ItemDataRole.UserRole) if item else None
+        text = self.fog_reason_text.text().strip() if self.fog_reason_text.isVisible() else ""
+        reason = None
+        if choice >= 0 or text:
+            reason = {"choice": choice if choice >= 0 else None, "text": text or None}
+        payload = {"concept_id": self.state.concept_id, "final": final, "opponent_stone_id": opp,
+                   "fog_reason": reason}
+        if sentence:
+            payload["fog_sentence_id"] = sentence
+        self.send("PLACE_FLAGS", payload)
 
     def _chat(self) -> None:
         text = self.chat_edit.text().strip()
@@ -456,6 +509,9 @@ class GameView(QWidget):
         back = QPushButton("回到大廳")
         back.clicked.connect(self.back_to_lobby.emit)
         layout.addWidget(self.summary_label, 1)
+        self.learning_label = QLabel()
+        self.learning_label.setWordWrap(True)
+        layout.addWidget(self.learning_label)
         layout.addWidget(back)
         return box
 
@@ -484,6 +540,18 @@ class GameView(QWidget):
             self._fill_reveal()
             if self.state.reveal:
                 self._update_reveal()
+        if changed & {"learning_update"} and s.learning_update:
+            lu = s.learning_update
+            lines = []
+            for b in lu.get("new_badges", []):
+                lines.append(f"🏅 新獎章：{b['name']}（{BADGE_TIERS.get(b['tier'], b['tier'])}）")
+            for a in lu.get("xp_awarded", []):
+                lines.append(f"複習光點 +{a['amount']}")
+            if lu.get("lesson_added"):
+                lines.append(f"錯題本新增 {lu['lesson_added']} 筆，明天與第 7 天會提醒你再挑戰。")
+            for c in lu.get("stage_changes", []):
+                lines.append(f"章節 {c['chapter_id']}：{STAGE_NAMES.get(c['from'], c['from'])} → {STAGE_NAMES.get(c['to'], c['to'])}")
+            self.learning_label.setText("<br>".join(lines) or "本場沒有新的學習紀錄更新。")
         if changed & {"ai_status"} and s.ai_status:
             st = s.ai_status
             if st.get("state") == "fallback":
@@ -516,7 +584,10 @@ class GameView(QWidget):
             self.stones_edit.reset()
             self.chain_edit.clear()
             pts = s.assignment.get(s.concept_id, [])
-            self.points_hint.setText("你負責的重點：" + "、".join(p["name"] for p in pts))
+            if pts and all(p.get("name") is None for p in pts):
+                self.points_hint.setText(f"熟練：自由講解這個概念（共 {len(pts)} 條重點，揭曉時抽查 2 條）")
+            else:
+                self.points_hint.setText("你負責的重點：" + "、".join(p["name"] for p in pts))
             self.hint_point.clear()
             for p in pts:
                 self.hint_point.addItem(p["name"], p["point_id"])

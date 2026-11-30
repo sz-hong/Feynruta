@@ -35,6 +35,8 @@ AI 功能（M2）：設定環境變數 `ANTHROPIC_API_KEY` 後啟動 Server 即�
 FEYNRUTA_AI=fake uvicorn backend.main:app --host 0.0.0.0 --port 8000
 ```
 
+課後功能（M3）：大廳的「速橋（單人）」可以一個人和 AI 學徒對練；「學習歷程」可看歷史與重播、校準曲線、獎章，以及錯題本與到期複習。
+
 修改提示詞後，用真實 Claude 跑測試輸入（需金鑰）：
 
 ```bash

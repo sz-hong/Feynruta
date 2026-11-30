@@ -43,6 +43,23 @@
           ],
           "reason_choices": ["地軸方向其實會一直改變", "南北半球的季節相反", "南北半球都沒有季節"],
           "correct_choice": 1
+        },
+        {
+          "fog_id": "e1", "stage": "expert",
+          "sentences": [
+            {"id": "s1", "text": "地球自轉軸相對公轉軌道面大約傾斜 23.5 度。", "is_error": false},
+            {"id": "s2", "text": "公轉一整圈的過程中，地軸一直指向同一個方向。", "is_error": false},
+            {"id": "s3", "text": "陽光越直射，同樣面積得到的能量越多。", "is_error": false}
+          ]
+        },
+        {
+          "fog_id": "e2", "stage": "expert",
+          "sentences": [
+            {"id": "s1", "text": "地球自轉軸相對公轉軌道面大約傾斜 23.5 度。", "is_error": false},
+            {"id": "s2", "text": "北半球夏天比較熱，是因為那時地球離太陽比較近。", "is_error": true, "misconception": "m1"},
+            {"id": "s3", "text": "當北半球是夏天時，南半球也正好是夏天。", "is_error": true, "misconception": "m2"},
+            {"id": "s4", "text": "陽光越直射，同樣面積得到的能量越多。", "is_error": false}
+          ]
         }
       ],
       "interleave": [
@@ -87,6 +104,23 @@
           ],
           "reason_choices": ["地軸其實沒有傾斜", "除了赤道附近，各地晝夜長短會隨季節改變", "冬至時白天其實最長"],
           "correct_choice": 1
+        },
+        {
+          "fog_id": "e1", "stage": "expert",
+          "sentences": [
+            {"id": "s1", "text": "地軸傾斜讓一年中各地的晝夜長短不斷變化。", "is_error": false},
+            {"id": "s2", "text": "春分和秋分時，全球晝夜大致等長。", "is_error": false},
+            {"id": "s3", "text": "北半球夏至那天白天最長。", "is_error": false}
+          ]
+        },
+        {
+          "fog_id": "e2", "stage": "expert",
+          "sentences": [
+            {"id": "s1", "text": "北半球冬至時，北極圈內整天都是白天。", "is_error": true, "misconception": "m1"},
+            {"id": "s2", "text": "春分和秋分時，全球晝夜大致等長。", "is_error": false},
+            {"id": "s3", "text": "不管什麼季節，全世界的晝夜都一樣長。", "is_error": true, "misconception": "m2"},
+            {"id": "s4", "text": "北半球夏至那天白天最長。", "is_error": false}
+          ]
         }
       ],
       "interleave": [
@@ -131,6 +165,23 @@
           ],
           "reason_choices": ["影子其實越長", "一天中是正午的高度角最大", "高度角和能量沒有關係"],
           "correct_choice": 1
+        },
+        {
+          "fog_id": "e1", "stage": "expert",
+          "sentences": [
+            {"id": "s1", "text": "太陽高度角是太陽光線和地平面的夾角。", "is_error": false},
+            {"id": "s2", "text": "一天之中，正午的太陽高度角最大。", "is_error": false},
+            {"id": "s3", "text": "北半球夏季正午的太陽高度角比冬季大。", "is_error": false}
+          ]
+        },
+        {
+          "fog_id": "e2", "stage": "expert",
+          "sentences": [
+            {"id": "s1", "text": "太陽高度角是太陽光線和地平面的夾角。", "is_error": false},
+            {"id": "s2", "text": "太陽高度角越小，陽光就越強。", "is_error": true, "misconception": "m1"},
+            {"id": "s3", "text": "一天之中，早上的太陽高度角最大。", "is_error": true, "misconception": "m2"},
+            {"id": "s4", "text": "北半球夏季正午的太陽高度角比冬季大。", "is_error": false}
+          ]
         }
       ],
       "interleave": [

@@ -239,3 +239,74 @@ def test_ai_mode_with_apprentices(qapp, ai_server):
     assert 0 < a.state.score["brightness"] <= a.state.score["max"]
     for w in (a, b):
         w.ws.close()
+
+
+def test_solo_speed_bridge_and_learning_history(qapp, server):
+    """M3：一個人玩速橋（學徒當對手）→ 學習更新 → 學習歷程頁讀得到歷史、獎章與錯題。"""
+    from client.app import MainWindow
+
+    def until(cond, sec=10):
+        end = time.time() + sec
+        while time.time() < end:
+            qapp.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timeout waiting for condition")
+
+    def send(action, payload):
+        problem = w.send(action, payload)
+        assert problem is None, (action, problem)
+
+    w = MainWindow(server)
+    done = {}
+    w.rest.base_url = server
+    w.rest.register("erin", "password1", lambda s, p: done.setdefault("r", s))
+    until(lambda: "r" in done)
+    w._login(server, "erin", "password1")
+    until(lambda: w.state.connected and bool(w.packs))
+    w.start_solo({"pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"], "team_size": 1, "mode": "solo"})
+    until(lambda: w.state.step == "BET")
+    assert w.stack.currentWidget() is w.game_view
+    cid = w.state.concept_id
+    meta = w.state.meta
+    assert meta["bet_mode"] == "single" and len(meta["sampled"]) == 2 and meta["primer"]
+    assert w.send("BET", {"concept_id": cid, "stage": "pre", "bets": [{"point_id": "p1", "level": 2}]}) is not None
+    send("BET", {"concept_id": cid, "stage": "pre", "bets": [{"point_id": "*", "level": 3}]})
+    until(lambda: w.state.step == "EXPLAIN")
+    send("SUBMIT_STONES", {"concept_id": cid, "stones": [{"text": "夏天比較熱是因為離太陽比較近"}, {"text": "地軸傾斜"}],
+                           "chain": "因為地軸傾斜所以有季節", "input": {"pasted_stones": []}})
+    until(lambda: w.state.step == "QA" and len(w.state.questions) == 2)   # 學徒問 2 題，玩家不必提問
+    for q in list(w.state.questions.values()):
+        send("ANSWER", {"question_id": q["question_id"], "text": "因為入射角度不同"})
+    until(lambda: w.state.step == "REBET")
+    send("BET", {"concept_id": cid, "stage": "post", "bets": [{"point_id": "*", "level": 3}]})
+    until(lambda: w.state.step == "FLAG" and w.state.fog is not None)
+    send("PLACE_FLAGS", {"concept_id": cid, "opponent_stone_id": None, "fog_reason": {"choice": 0}})
+    until(lambda: w.state.step == "DISCUSS")
+    send("PLACE_FLAGS", {"concept_id": cid, "final": True, "opponent_stone_id": None})
+    until(lambda: w.state.step == "MARK")
+    mine = [s for s in w.state.bridges[w.state.my_team] if s.get("author") == "erin"]
+    pts = [p["point_id"] for p in w.state.assignment[cid]]
+    marks = [{"stone_id": mine[0]["stone_id"], "point_id": pts[0], "verdict": "wrong"},
+             {"stone_id": mine[1]["stone_id"], "point_id": pts[1], "verdict": "ok"},
+             {"stone_id": mine[2]["stone_id"], "point_id": None, "verdict": "ok"}]
+    send("SELF_MARK", {"concept_id": cid, "marks": marks})
+    until(lambda: w.state.step == "INTERLEAVE")
+    assert w.state.reveal["sampled"] == meta["sampled"]
+    send("INTERLEAVE_ANSWER", {"item_id": w.state.interleave_item["item_id"], "text": "赤道終年直射"})
+    until(lambda: w.state.step == "REPAIR")
+    items = [{"point_id": it["point_id"], "chain": it["chain"], "text": "重新講對",
+              "why_wrong": "原本以為是距離" if it["needs_why"] else None} for it in w.state.repair_todo["items"]]
+    send("REPAIR", {"items": items, "flag_responses": []})
+    until(lambda: w.state.step == "SUMMARY" and w.state.learning_update is not None)
+    assert w.state.score["max"] == 3 * len(pts) + 1
+    assert w.game_view.learning_label.text()
+
+    w._show_learning()
+    until(lambda: w.learning_view.history_list.count() == 1 and w.learning_view.badge_list.count() == 12)
+    assert w.learning_view.chart.points        # 有校準紀錄
+    sampled_failed = pts[0] in meta["sampled"]
+    if sampled_failed:                          # 押 3 箱但講錯的抽查重點進錯題本
+        until(lambda: w.learning_view.review_list.count() >= 1)
+    w.ws.close()

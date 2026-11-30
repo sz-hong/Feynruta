@@ -107,6 +107,8 @@ class CreateRoomPayload(_Strict):
     team_size: int = Field(ge=1, le=2)
     ai_fill: bool = False
     feedback: Literal["immediate", "delayed"] = "immediate"
+    mode: Literal["group", "solo"] = "group"
+    probe: bool = False
 
 
 class JoinRoomPayload(_Strict):
@@ -254,7 +256,7 @@ LOBBY_TYPES = {"LIST_ROOMS", "CREATE_ROOM", "JOIN_ROOM", "LEAVE_ROOM", "START_GA
 SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "ASSIGNMENT", "STEP",
     "STONES_REVEALED", "QUESTION_POSTED", "ANSWER_POSTED", "FOG", "FLAGS_LOCKED",
-    "CHAT", "AI_STATUS", "MARK_REQUEST", "REVEAL", "INTERLEAVE_ITEM", "REPAIR_TODO",
+    "CHAT", "AI_STATUS", "LEARNING_UPDATE", "MARK_REQUEST", "REVEAL", "INTERLEAVE_ITEM", "REPAIR_TODO",
     "SCORE_REPORT", "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }
