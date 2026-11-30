@@ -1,6 +1,6 @@
 # 文獻整理：可用於「押講問拆修回」學習法的研究
 
-> 版本：2026-11-30 · 用途：期末書面報告「文獻」章節、[學習法與遊戲化設計](game-design.md) 的依據
+> 版本：2026-11-30 · 用途：期末書面報告「文獻」章節、[學習法與遊戲化設計](game-design.md)、[3D 遊戲設計](3d-game-design.md) 的依據
 > 格式：引用採 **APA 第 7 版**。每篇記錄：研究類型、**論文提出的方法（怎麼做）**、主要發現、限制、在本系統的應用。
 
 ## 使用說明
@@ -42,6 +42,21 @@
 | 24 | Sailer & Homner (2020) | 統合分析 | 包裝 | ✅ |
 | 25 | Sinha & Kapur (2021) | 統合分析 | 修 | ✅ |
 | 26 | Smith et al. (2009) | 實驗 | 拆 | ✅ |
+| 27 | Arnab et al. (2015) | 設計框架 | 遊戲設計 | ✅ |
+| 28 | Bai et al. (2020) | 統合分析 | 包裝 | ✅ |
+| 29 | Clark et al. (2016) | 統合分析 | 遊戲設計 | ✅ |
+| 30 | Habgood & Ainsworth (2011) | 實驗 | 遊戲設計 | ✅ |
+| 31 | Harp & Mayer (1998) | 實驗 | 3D 環境 | ✅ |
+| 32 | Hunicke et al. (2004) | 設計框架 | 遊戲設計 | ✅ |
+| 33 | Krokos et al. (2019) | 實驗 | 3D 環境、回 | ✅ |
+| 34 | Makransky et al. (2019) | 實驗 | 3D 環境 | ✅ |
+| 35 | Mayer (2019) | 回顧 | 遊戲設計 | ✅ |
+| 36 | Merchant et al. (2014) | 統合分析 | 3D 環境 | ✅ |
+| 37 | Palincsar & Brown (1984) | 實驗 | 講、問（角色輪替） | ☑️ |
+| 38 | Plass et al. (2015) | 理論回顧 | 遊戲設計 | ✅ |
+| 39 | Ryan et al. (2006) | 實驗 | 包裝 | ✅ |
+| 40 | Shute (2011) | 方法 | 遊戲設計（評量） | ✅ |
+| 41 | Wouters & van Oostendorp (2013) | 統合分析 | 遊戲設計 | ✅ |
 
 ---
 
@@ -377,7 +392,202 @@
 
 ---
 
-## 八、六步法與文獻對照
+## 八、遊戲設計與 3D 環境
+
+### Arnab et al. (2015)：LM-GM 學習機制－遊戲機制對照模型
+
+**APA**：Arnab, S., Lim, T., Carvalho, M. B., Bellotti, F., de Freitas, S., Louchart, S., Suttie, N., Berta, R., & De Gloria, A. (2015). Mapping learning and game mechanics for serious games analysis. *British Journal of Educational Technology, 46*(2), 391–411. https://doi.org/10.1111/bjet.12113
+
+- **類型**：設計框架，並與 Game Object Model 進行比較的使用者測試。
+- **論文提出的方法**：
+  1. 準備兩份清單：**學習機制**（依 Bloom 分類的層次排列，如引導、示範、探索、反思、回饋）與**遊戲機制**（如收集、角色扮演、時間壓力、獎懲、關卡）。
+  2. 依遊戲的實際流程，逐一把每個遊戲機制連到它所支持的學習機制。
+  3. 畫出對照圖，檢查是否有沒有對應學習目的的遊戲機制，或沒有被遊戲機制支持的學習機制。
+- **主要發現**：比起其他分析工具，使用者認為 LM-GM 分析嚴肅遊戲更有條理；後續研究指出它偏向描述，而非直接告訴你怎麼設計。
+- **本系統應用**：3D 設計文件 §6 的對照表依此方法製作。
+
+### Habgood & Ainsworth (2011)：內在整合
+
+**APA**：Habgood, M. P. J., & Ainsworth, S. E. (2011). Motivating children to learn effectively: Exploring the value of intrinsic integration in educational games. *Journal of the Learning Sciences, 20*(2), 169–206. https://doi.org/10.1080/10508406.2010.508029
+
+- **類型**：兩個實驗（7–11 歲兒童，數學除法遊戲 Zombie Division）。
+- **論文提出的方法（內在整合的兩個條件）**：
+  1. 學習內容要透過遊戲**最好玩的部分**（核心機制）傳遞。
+  2. 學習內容要嵌入遊戲世界本身，而不是穿插在遊戲之間的題目。
+  實驗比較三個版本：內在整合版（用正確的除數武器攻擊殭屍）、外在整合版（同一個遊戲，數學題放在關卡之間）、對照組。
+- **主要發現**：內在整合版學習成效較高；讓兒童自由選擇時，花在內在整合版的時間約為外在版的 7 倍（此數字來自報導，待核對原文）。
+- **本系統應用**：設計原則 D1「動作即學習」——蓋橋就是講解、敲石頭就是提問。
+
+### Hunicke et al. (2004)：MDA 框架
+
+**APA**：Hunicke, R., LeBlanc, M., & Zubek, R. (2004). MDA: A formal approach to game design and game research. In *Proceedings of the AAAI Workshop on Challenges in Game AI* (pp. 1–5). AAAI Press.
+
+- **類型**：設計框架（源自遊戲開發者大會工作坊）。
+- **論文提出的方法**：把遊戲分成三層，因果相連：
+  - **Mechanics 機制**：規則與資料結構。
+  - **Dynamics 動態**：機制在玩家操作下產生的執行期行為。
+  - **Aesthetics 美感**：玩家的情緒反應，分為八類：感官、幻想、敘事、挑戰、夥伴、發現、表達、消遣。
+  設計者從機制往美感設計；玩家從美感往回體驗。
+- **本系統應用**：定義我們要的美感是「發現、夥伴、挑戰」，不是「感官」；並用「動態」層檢查規則會不會引發不想要的玩家行為（例如亂插旗）。
+
+### Plass et al. (2015)：遊戲式學習的基礎
+
+**APA**：Plass, J. L., Homer, B. D., & Kinzer, C. K. (2015). Foundations of game-based learning. *Educational Psychologist, 50*(4), 258–283. https://doi.org/10.1080/00461520.2015.1122533
+
+- **類型**：理論回顧。
+- **論文提出的方法**：設計遊戲式學習時，同時檢視**設計元素**（遊戲機制、視覺美術、敘事、激勵系統、音樂音效、學習內容）與四種**理論基礎**（認知、動機、情意、社會文化）。
+- **本系統應用**：作為 3D 遊戲設計的檢查表，每個設計元素都要說明它在四種基礎上的作用。
+
+### Shute (2011)：隱形評量
+
+**APA**：Shute, V. J. (2011). Stealth assessment in computer-based games to support learning. In S. Tobias & J. D. Fletcher (Eds.), *Computer games and instruction* (pp. 503–523). Information Age Publishing.
+
+- **類型**：方法論。
+- **論文提出的方法**：以**證據中心設計**（evidence-centered design）建立三個模型：
+  1. **能力模型**：要評量哪些能力。
+  2. **證據模型**：哪些遊戲行為可以作為能力的證據，如何計分。
+  3. **任務模型**：設計什麼遊戲情境才能引發這些行為。
+  評量持續在遊戲過程中進行，玩家不會感覺在考試。
+- **本系統應用**：
+  - 能力：概念理解、信心校準、提問深度、找錯能力。
+  - 證據：載重變化、出卡類型、紅旗位置、燈塔使用。
+  - 任務：築橋關卡。
+
+### Mayer (2019)：教育中的電腦遊戲
+
+**APA**：Mayer, R. E. (2019). Computer games in education. *Annual Review of Psychology, 70*, 531–549. https://doi.org/10.1146/annurev-psych-010418-102744
+
+- **類型**：回顧。
+- **論文提出的方法（三種遊戲研究取向）**：
+  - **加值取向**：比較基本版遊戲與多加一個功能的版本，看該功能是否提升學習。
+  - **認知結果取向**：玩現成遊戲是否提升認知能力。
+  - **媒體比較取向**：遊戲與傳統教學比較。
+- **主要發現**：加值研究找出五個有效功能——**語音呈現、個人化語氣、事前訓練、引導、自我解釋提示**。
+- **本系統應用**：教學島＝事前訓練；學徒與燈塔用個人化口吻；提問卡＝自我解釋提示。
+
+### Wouters & van Oostendorp (2013)：遊戲中的教學支援
+
+**APA**：Wouters, P., & van Oostendorp, H. (2013). A meta-analytic review of the role of instructional support in game-based learning. *Computers & Education, 60*(1), 412–425. https://doi.org/10.1016/j.compedu.2012.07.018
+
+- **類型**：統合分析（k = 107）。
+- **論文提出的方法**：把遊戲中的教學支援分類（例如回饋、反思與自我解釋、建模、提示、事前訓練、協作、適性化），比較加入與不加入的效果。
+- **主要發現**：教學支援提升學習（d = 0.34）；在技能學習（d = 0.62）與「協助選取重要資訊」的支援（d = 0.46）效果較大。
+- **本系統應用**：提問卡、紅旗、燈塔都是做進遊戲裡的教學支援，不是可有可無的附加說明。
+
+### Clark et al. (2016)：數位遊戲、設計與學習
+
+**APA**：Clark, D. B., Tanner-Smith, E. E., & Killingsworth, S. S. (2016). Digital games, design, and learning: A systematic review and meta-analysis. *Review of Educational Research, 86*(1), 79–122. https://doi.org/10.3102/0034654315582065
+
+- **類型**：系統性回顧與統合分析。
+- **論文提出的方法**：區分兩種比較——**媒體比較**（遊戲 vs. 非遊戲）與**加值比較**（強化設計版 vs. 標準版遊戲），並分析視覺複雜度、遊戲次數等調節變項。
+- **主要發現**：遊戲優於非遊戲條件（約 0.33）；設計比媒介重要；**視覺較簡單的遊戲效果不比精緻的差**；多次遊玩效果較好。
+- **本系統應用**：低多邊形美術；設計成可重複玩多場。
+
+### Bai et al. (2020)：遊戲化是否提升學習成效
+
+**APA**：Bai, S., Hew, K. F., & Huang, B. (2020). Does gamification improve student learning outcome? Evidence from a meta-analysis and synthesis of qualitative data in educational contexts. *Educational Research Review, 30*, Article 100322. https://doi.org/10.1016/j.edurev.2020.100322
+
+- **類型**：統合分析（24 篇研究、30 個介入）加質性綜合（32 篇）。
+- **主要發現**：遊戲化對學習成效 g = 0.504；**較短期的介入效果較大**（新奇效應可能消退）；質性資料顯示學生喜歡的是成就感與回饋，不喜歡的是排名帶來的壓力。
+- **本系統應用**：長期吸引力要靠機制本身（找破綻、群島成長），不能只靠新鮮感；不做排名。
+
+### Ryan et al. (2006)：電玩的動機吸引力
+
+**APA**：Ryan, R. M., Rigby, C. S., & Przybylski, A. (2006). The motivational pull of video games: A self-determination theory approach. *Motivation and Emotion, 30*(4), 347–363. https://doi.org/10.1007/s11031-006-9051-8
+
+- **類型**：四個研究（問卷與實驗）。
+- **論文提出的方法**：以自我決定論建立玩家經驗量表，測量遊戲中的**自主、勝任、關係**需求滿足，並與遊玩樂趣、續玩意願、遊玩後幸福感比較。
+- **主要發現**：遊戲的吸引力主要來自滿足這三種需求，而不是暴力或畫面等表面特徵。
+- **本系統應用**：借用熱門遊戲（如 GTA）時，借的是它帶來自主感的結構（開放世界、自選任務），不是它的題材。
+
+### Palincsar & Brown (1984)：交互教學法
+
+**APA**：Palincsar, A. S., & Brown, A. L. (1984). Reciprocal teaching of comprehension-fostering and comprehension-monitoring activities. *Cognition and Instruction, 1*(2), 117–175. https://doi.org/10.1207/s1532690xci0102_1
+
+- **類型**：實驗（閱讀理解較弱的國中生）。
+- **論文提出的方法**：師生輪流擔任「老師」，針對一段文本使用四個策略：
+  1. **摘要**：用自己的話說出重點。
+  2. **提問**：針對重點提出問題。
+  3. **釐清**：指出不清楚的地方並設法弄懂。
+  4. **預測**：預測接下來的內容。
+  一開始由教師示範，逐步把主導權交給學生。
+- **主要發現**：學生的閱讀理解明顯提升，且能維持並遷移到其他課堂。
+- **本系統應用**：3D 遊戲的「角色輪替」——記錄員（摘要）、檢驗師（提問）、釐清者（釐清）、全員押載重（預測）。
+
+### Merchant et al. (2014)：虛擬實境教學的統合分析
+
+**APA**：Merchant, Z., Goetz, E. T., Cifuentes, L., Keeney-Kennicutt, W., & Davis, T. J. (2014). Effectiveness of virtual reality-based instruction on students' learning outcomes in K-12 and higher education: A meta-analysis. *Computers & Education, 70*, 29–40. https://doi.org/10.1016/j.compedu.2013.07.033
+
+- **類型**：統合分析（桌機 3D 虛擬環境為主）。
+- **論文提出的方法**：把虛擬實境教學分為**遊戲、模擬、虛擬世界**三類分別比較。
+- **主要發現**：三類都提升學習；**遊戲**效果最大（隨機效果 0.51），模擬與虛擬世界約 0.41。
+- **本系統應用**：3D 要做成有規則與目標的「遊戲」，而不只是可以逛的虛擬空間。
+
+### Makransky et al. (2019)：沉浸式 VR 的代價
+
+**APA**：Makransky, G., Terkildsen, T. S., & Mayer, R. E. (2019). Adding immersive virtual reality to a science lab simulation causes more presence but less learning. *Learning and Instruction, 60*, 225–236. https://doi.org/10.1016/j.learninstruc.2017.12.007
+
+- **類型**：實驗（52 名大學生，含腦電圖測量）。
+- **論文提出的方法**：同一個科學實驗模擬，比較**桌機**與**頭戴式 VR**，並比較純文字與文字加語音。
+- **主要發現**：VR 臨場感較高（d = 1.30），但**學習較差**（d = 0.80），認知負荷較高（d = 0.59）。
+- **本系統應用**：不做 VR；思考階段畫面保持安靜。
+
+### Harp & Mayer (1998)：誘人細節如何造成傷害
+
+**APA**：Harp, S. F., & Mayer, R. E. (1998). How seductive details do their damage: A theory of cognitive interest in science learning. *Journal of Educational Psychology, 90*(3), 414–434. https://doi.org/10.1037/0022-0663.90.3.414
+
+- **類型**：一系列實驗（閃電形成的科學課文）。
+- **論文提出的方法**：在課文中加入有趣但與學習目標無關的段落或圖片（誘人細節），測試三種可能的傷害機制：分心、打斷連貫、**錯誤地啟動不相關的先備知識**。
+- **主要發現**：誘人細節降低回憶與理解，主要原因是啟動了錯誤的知識架構；放在課文**開頭**時傷害最大，放在後面則較小。
+- **本系統應用**：特效與動畫只放在揭曉與結算（思考之後），不放在講解與提問時。
+
+### Krokos et al. (2019)：虛擬記憶宮殿
+
+**APA**：Krokos, E., Plaisant, C., & Varshney, A. (2019). Virtual memory palaces: Immersion aids recall. *Virtual Reality, 23*(1), 1–15. https://doi.org/10.1007/s10055-018-0346-3
+
+- **類型**：實驗（40 名受試者）。
+- **論文提出的方法（記憶宮殿／位置記憶法）**：把要記的項目（人臉）放在虛擬建築的特定位置，之後在每個位置顯示編號，請受試者回憶那裡原本是誰；比較頭戴式顯示器與桌機。
+- **主要發現**：頭戴式顯示器回憶正確率約高 8.8%，作者認為沉浸感與身體移動幫助空間記憶。
+- **本系統應用**：群島地圖讓每個概念有固定的空間位置；我們用桌機呈現，取其「空間組織知識」的原則，不追求沉浸。
+
+## 九、遊戲參考清單
+
+以下為 [3D 遊戲設計](3d-game-design.md) 調查過的遊戲，依 APA 第 7 版的遊戲引用格式列出（開發者, 年份, 標題 [類型], 發行商）。只借用玩法機制，不沿用其名稱、角色或美術。年份與發行商依常見資料整理，**未逐一核對**（☑️）。
+
+| 引用 | 借用的機制 |
+| --- | --- |
+| Atlus. (2016). *Persona 5* [Video game]. Atlus. | 行事曆與羈絆 |
+| Capcom. (2001). *Phoenix Wright: Ace Attorney* [Video game]. Capcom. | 逐句質詢證詞 |
+| Capcom. (2018). *Monster Hunter: World* [Video game]. Capcom. | 研究弱點後狩獵 |
+| Chvátil, V. (2015). *Codenames* [Board game]. Czech Games Edition. | 一個提示連結多個概念 |
+| ConcernedApe. (2016). *Stardew Valley* [Video game]. ConcernedApe. | 作物定期照顧才會成長 |
+| Davidoff, D. (1986). *Mafia* [Party game]. | 隱藏身分與討論推理 |
+| Epic Games. (2017). *Fortnite* [Video game]. Epic Games. | 賽季制內容更新 |
+| FromSoftware. (2022). *Elden Ring* [Video game]. Bandai Namco Entertainment. | 非同步留言 |
+| Game Freak. (1996). *Pocket Monsters Red and Green* [Video game]. Nintendo. | 收集與進化 |
+| Innersloth. (2018). *Among Us* [Video game]. Innersloth. | 暗中破壞者 |
+| Jackbox Games. (2014). *Fibbage* [Video game]. Jackbox Games. | 編造可信的假答案；匿名作答後一起揭曉 |
+| Lucas Pope. (2013). *Papers, Please* [Video game]. 3909 LLC. | 比對文件差異 |
+| Lucas Pope. (2018). *Return of the Obra Dinn* [Video game]. 3909 LLC. | 批次確認防亂猜 |
+| Mega Crit Games. (2019). *Slay the Spire* [Video game]. Mega Crit Games. | 手牌與牌組 |
+| miHoYo. (2020). *Genshin Impact* [Video game]. miHoYo. | 元素反應、每日委託 |
+| Mobius Digital. (2019). *Outer Wilds* [Video game]. Annapurna Interactive. | 以知識為進度 |
+| Mojang Studios. (2011). *Minecraft* [Video game]. Mojang Studios. | 自由建造 |
+| Nintendo. (2014). *Mario Kart 8* [Video game]. Nintendo. | 落後者補償 |
+| Nintendo. (2017). *The Legend of Zelda: Breath of the Wild* [Video game]. Nintendo. | 一個空間教一個機制 |
+| Nintendo. (2020). *Animal Crossing: New Horizons* [Video game]. Nintendo. | 溫和的回訪 |
+| Onrizon. (2020). *Gartic Phone* [Video game]. Onrizon. | 傳話失真 |
+| Riot Games. (2009). *League of Legends* [Video game]. Riot Games. | 職業分工 |
+| Roblox Corporation. (2006). *Roblox* [Video game]. Roblox Corporation. | 玩家自創關卡 |
+| Rockstar North. (2013). *Grand Theft Auto V* [Video game]. Rockstar Games. | 開放城市與任務委託、通緝等級、電台、支線活動 |
+| Spike Chunsoft. (2010). *Danganronpa: Trigger Happy Havoc* [Video game]. Spike Chunsoft. | 對準弱點論破 |
+| Steel Crate Games. (2015). *Keep Talking and Nobody Explodes* [Video game]. Steel Crate Games. | 資訊不對稱的溝通 |
+| Supergiant Games. (2020). *Hades* [Video game]. Supergiant Games. | 失敗推進敘事 |
+| Valve. (2007). *Portal* [Video game]. Valve. | 用關卡教機制 |
+| Warsch, W., Hague, A., & Vickers, J. (2019). *Wavelength* [Board game]. Palm Court. | 刻度猜測 |
+| ZA/UM. (2019). *Disco Elysium* [Video game]. ZA/UM. | 思維內化 |
+
+## 十、六步法與文獻對照
 
 | 步驟 | 核心文獻（內文引用寫法） |
 | --- | --- |
@@ -387,9 +597,12 @@
 | 拆 | (Crouch & Mazur, 2001; McLaren et al., 2015, 2016; Smith et al., 2009) |
 | 修 | (Brod, 2021; Hattie & Timperley, 2007; Sinha & Kapur, 2021) |
 | 回 | (Cepeda et al., 2006; Dunlosky et al., 2013; Rohrer & Taylor, 2007) |
-| 包裝 | (Deci et al., 1999; Hanus & Fox, 2015; Ryan & Deci, 2000; Sailer & Homner, 2020) |
+| 包裝 | (Bai et al., 2020; Deci et al., 1999; Hanus & Fox, 2015; Ryan & Deci, 2000; Ryan et al., 2006; Sailer & Homner, 2020) |
+| 遊戲設計 | (Arnab et al., 2015; Clark et al., 2016; Habgood & Ainsworth, 2011; Hunicke et al., 2004; Mayer, 2019; Plass et al., 2015; Shute, 2011; Wouters & van Oostendorp, 2013) |
+| 3D 環境 | (Harp & Mayer, 1998; Krokos et al., 2019; Makransky et al., 2019; Merchant et al., 2014) |
+| 角色輪替 | (Palincsar & Brown, 1984) |
 
-## 九、待補充的方向
+## 十一、待補充的方向
 
 - **哈柏露塔（Havruta）的實證研究**：目前多為質性與描述性研究（例如 Kent, 2010 的課堂觀察），可再找量化研究。
 - **費曼學習法**：「費曼學習法」是通俗名稱，學術上對應的是教學效應與自我解釋，報告中建議以這兩類文獻支撐。
@@ -412,3 +625,18 @@
 - [Hanus & Fox (2015) – dblp](https://dblp.org/rec/journals/ce/HanusF15)
 - [Brod (2021) – Springer](https://link.springer.com/10.3758/s13423-021-01904-1)
 - [Bisra et al. (2018) – DOI](https://doi.org/10.1007/s10648-018-9434-x)
+- [Arnab et al. (2015) – 全文 PDF](https://radar.gsa.ac.uk/3824/1/mapping-for-serious-games-analysis.pdf)
+- [Habgood & Ainsworth (2011) – SHURA](https://shura.shu.ac.uk/3556)
+- [Clark et al. (2016) – PMC](https://pmc.ncbi.nlm.nih.gov/articles/PMC4748544)
+- [Wouters & van Oostendorp (2013) – dblp](https://dblp.uni-trier.de/rec/journals/ce/WoutersO13.html)
+- [Makransky et al. (2019) – 摘要](https://imotions.com/blog/adding-immersive-virtual-reality-to-a-science-lab-simulation-causes-more-presence-but-less-learning)
+- [Krokos et al. (2019) – 全文 PDF](https://obj.umiacs.umd.edu/virtual_reality_study/10.1007-s10055-018-0346-3.pdf)
+- [Merchant et al. (2014) – dblp](https://dblp.uni-trier.de/rec/journals/ce/MerchantGCKD14.html)
+- [Shute (2011) – 全文 PDF](https://myweb.fsu.edu/vshute/pdf/sa.pdf)
+- [Ryan et al. (2006) – Springer](https://link.springer.com/content/pdf/10.1007%2Fs11031-006-9051-8.pdf)
+- [Mayer (2019) – Annual Reviews](https://annualreviews.org/content/journals/10.1146/annurev-psych-010418-102744)
+- [Hunicke et al. (2004) – MDA PDF](https://users.cs.northwestern.edu/%7Ehunicke/MDA.pdf)
+- [Bai et al. (2020) – 摘要](https://www.gbl.uzh.ch/quartz/references/Bai-et-al.-(2020))
+- [Harp & Mayer (1998) – 全文 PDF](https://escholarship.org/content/qt0zr8z7sx/qt0zr8z7sx.pdf?t=sgikv4)
+- [Plass et al. (2015) – 全文 PDF](https://twiki.di.uniroma1.it/pub/CSeduD/WebHome/EJ1090277-_game_based_learning_fouindations.pdf)
+- [Ursina 引擎 – PyPI](https://pypi.org/project/ursina)
