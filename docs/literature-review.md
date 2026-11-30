@@ -518,7 +518,7 @@
   4. **預測**：預測接下來的內容。
   一開始由教師示範，逐步把主導權交給學生。
 - **主要發現**：學生的閱讀理解明顯提升，且能維持並遷移到其他課堂。
-- **本系統應用**：3D 遊戲的「角色輪替」——記錄員（摘要）、檢驗師（提問）、釐清者（釐清）、全員押載重（預測）。
+- **本系統應用**：v1 曾用於角色輪替，但 v2 已移除職業（評估發現職業沒有實質機制）。注意：交互教學的「預測」是預測接下來的文本內容，不是信心押注；其核心是專家示範後逐步撤除，v2 以「示範橋」與「鷹架撤除」對應。
 
 ### Merchant et al. (2014)：虛擬實境教學的統合分析
 
@@ -554,7 +554,7 @@
 - **類型**：實驗（40 名受試者）。
 - **論文提出的方法（記憶宮殿／位置記憶法）**：把要記的項目（人臉）放在虛擬建築的特定位置，之後在每個位置顯示編號，請受試者回憶那裡原本是誰；比較頭戴式顯示器與桌機。
 - **主要發現**：頭戴式顯示器回憶正確率約高 8.8%，作者認為沉浸感與身體移動幫助空間記憶。
-- **本系統應用**：群島地圖讓每個概念有固定的空間位置；我們用桌機呈現，取其「空間組織知識」的原則，不追求沉浸。
+- **本系統應用**：群島地圖讓每個概念有固定的空間位置。注意：本研究的優勢來自**頭戴式沉浸**，桌機條件反而較差，因此它不能直接支持「桌機地圖就是記憶宮殿」；我們只取「空間組織知識」的設計直覺，效果需另行驗證。
 
 ## 九、遊戲參考清單
 
@@ -647,6 +647,23 @@
 - **論文提出的方法**：說明開放學習者模型如何支持後設認知：讓學習者面對系統對自己理解的呈現，進而反思、規劃與監控學習，並討論學習者控制權的設計。
 - **主要發現**：開放學習者模型能促進反思與自我調整學習。
 - **本系統應用**：歷史紀錄不只是流水帳；教訓碑清單附「再挑戰」、複習行事曆附到期日，讓紀錄能直接轉成下一步行動。
+
+## 九之二、第一輪評估後補充的文獻
+
+以下文獻依教育科技教授角色的審查意見補充，用於規則書 v2。出處依經典文獻整理，本次未逐一上網核對（☑️）。
+
+| 文獻（APA） | 提出的方法或發現 | v2 的應用 |
+| --- | --- | --- |
+| Butler, A. C., Fazio, L. K., & Marsh, E. J. (2011). The hypercorrection effect persists over a week, but high-confidence errors return. *Psychonomic Bulletin & Review, 18*(6), 1238–1244. https://doi.org/10.3758/s13423-011-0173-y | 超矯正效應在一週後仍存在，但部分高信心錯誤會復發 | 錯題本第 1 天與第 7 天延宕再挑戰（§5.2） |
+| Tippett, C. D. (2010). Refutation text in science education: A review of two decades of research. *International Journal of Science and Mathematics Education, 8*(6), 951–970. https://doi.org/10.1007/s10763-010-9203-x | **反駁文本**：明確寫出迷思、指出它錯、再說明正確解釋，有助概念改變 | 驗橋時的反駁卡「錯誤 → 正確 → 為什麼」（§4.7） |
+| Roscoe, R. D., & Chi, M. T. H. (2007). Understanding tutor learning: Knowledge-building and knowledge-telling in peer tutors' explanations and questions. *Review of Educational Research, 77*(4), 534–574. https://doi.org/10.3102/0034654307309920 | 同儕講解者若只「說出已知」（knowledge-telling）學得少；被深層問題推動去「建構新理解」（knowledge-building）才學得多 | 必問卡與深層問題卡推動講者建構；延伸小題（§4.4、§5.4） |
+| Kalyuga, S. (2007). Expertise reversal effect and its implications for learner-tailored instruction. *Educational Psychology Review, 19*(4), 509–539. https://doi.org/10.1007/s10648-007-9054-3 | **專家反轉效應**：對新手有幫助的支援，對有經驗者反而有害，應依程度撤除 | 鷹架三級與依表現建議撤除；示範橋只給新手（§4.3、§9） |
+| Schwartz, D. L., & Bransford, J. D. (1998). A time for telling. *Cognition and Instruction, 16*(4), 475–522. https://doi.org/10.1207/s1532690xci1604_4 | **對比案例**：比較相似案例的差異，能讓學習者察覺關鍵特徵，為後續講解做準備 | 兩隊同時講同一概念並交換檢驗、結算時並排比較兩種講法（§4.3、§5.1） |
+| Fischer, F., Kollar, I., Stegmann, K., & Wecker, C. (2013). Toward a script theory of guidance in computer-supported collaborative learning. *Educational Psychologist, 48*(1), 56–66. https://doi.org/10.1080/00461520.2012.748005 | **合作腳本**：以外部腳本引導合作學習中的角色與步驟，並隨能力內化而撤除 | 每個階段的固定步驟就是合作腳本；漸進解鎖（§4、§9） |
+| Slavin, R. E. (1996). Research on cooperative learning and achievement: What we know, what we need to know. *Contemporary Educational Psychology, 21*(1), 43–69. https://doi.org/10.1006/ceps.1996.0004 | 合作學習有效的關鍵是**團體目標 + 個人責任** | 島嶼亮度（團體目標）+ 每人至少一塊石頭、作者回答（個人責任）（§4.3、§6.1） |
+| Edmondson, A. (1999). Psychological safety and learning behavior in work teams. *Administrative Science Quarterly, 44*(2), 350–383. https://doi.org/10.2307/2666999 | **心理安全**：團隊成員相信承認錯誤不會被懲罰時，學習行為較多 | 心理安全規則（§8） |
+| Shute, V. J. (2008). Focus on formative feedback. *Review of Educational Research, 78*(1), 153–189. https://doi.org/10.3102/0034654307313795 | 形成性回饋的設計原則：具體、聚焦任務、適時；對低成就或處理新內容的學習者，立即回饋通常較有利 | 改為過橋時立即回饋（§4.7） |
+| Settles, B., & Meeder, B. (2016). A trainable spaced repetition model for language learning. In *Proceedings of the 54th Annual Meeting of the Association for Computational Linguistics* (pp. 1848–1858). https://doi.org/10.18653/v1/P16-1174 | 半衰期迴歸：依學習者表現預測遺忘並安排複習 | 適性間隔：答對延長、答錯重置；後續可改為半衰期模型（§5.3） |
 
 ## 十、六步法與文獻對照
 

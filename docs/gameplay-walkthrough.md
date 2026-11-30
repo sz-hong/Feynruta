@@ -1,5 +1,7 @@
 # 玩法實況：一場「拱心群島」從頭到尾
 
+> **⚠️ 規則已更新**：本文件中與 [規則書 v2](game-rules-v2.md) 衝突的規則一律以 v2 為準（依 [第一輪評估](evaluation-round1.md) 修訂）。本文件保留作為設計背景與研究依據。
+
 > 用途：把 [學習法](game-design.md) 與 [3D 遊戲設計](3d-game-design.md) 串成一場具體的遊戲，讓組員、老師一看就知道「實際上怎麼玩」。
 > 規則以這兩份文件為準；本文是範例，數字與對話都是示意。
 > 可玩原型：[`frontend/prototype/index.html`](../frontend/prototype/index.html)（一座橋的流程）
