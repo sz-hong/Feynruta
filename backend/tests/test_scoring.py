@@ -1,4 +1,8 @@
-"""interfaces §2.6 每一列；FR-SCORE-1、FR-SCORE-3；game-rules §7。"""
+"""interfaces §2.6 每一列；FR-SCORE-1、FR-SCORE-3。
+
+# spec: interfaces §6 只取代 §2.7、§3、§4.3–4.7、§5，不含 §2.6，所以 scoring.py 的純函式維持 §2.6 的定義；
+# v8 築橋類的實際計分（紅旗 ◐ 0、why 卡非深層 +1 等）在 test_machine*.py 以 xp_items 驗證（§6.4）。
+"""
 import pytest
 
 from backend.game.scoring import (

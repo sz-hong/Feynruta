@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -30,7 +31,7 @@ from .ai.client import AIBackend, AIRunner, AIUnavailable
 from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
 from .config import Settings, get_settings
-from .game.lobby import APPRENTICE_PREFIX, Lobby, Room
+from .game.lobby import APPRENTICE_PREFIX, Lobby, Room, default_machine
 from .game.machine import AIRequest, GameMachine, Outbound
 from .learning import service as learning
 from .packs.loader import load_packs
@@ -80,18 +81,24 @@ class Hub:
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
         self.connections: dict[str, Connection] = {}
         self.grace_tasks: dict[str, asyncio.Task] = {}
-        self.discuss_tasks: dict[str, asyncio.Task] = {}
 
-    def _make_machine(self, room: Room) -> GameMachine:
-        return GameMachine(self.packs[room.pack_id], room.concept_ids, room.teams, room.creator,
-                           grace_sec=self.settings.grace_sec, hints_per_game=self.settings.hints_per_game,
-                           judge="ai" if self.ai is not None else "manual", apprentices=room.apprentices,
-                           appeals_per_game=self.settings.appeals_per_game, mode=room.mode, probe=room.probe,
-                           stages=self._setup.get("stages"), primers=self._setup.get("primers", ()))
+    def _make_machine(self, room: Room):
+        """依模式建立狀態機（interfaces §6.7）；階段、預習短文、每日題目由 _prepare 事先備好。"""
+        judge = "ai" if self.ai is not None else "manual"
+        kw = {"grace_sec": self.settings.grace_sec}
+        if room.mode in ("bridge", "solo"):
+            kw.update(hints_per_game=self.settings.hints_per_game, appeals_per_game=self.settings.appeals_per_game)
+        setup, self._setup = self._setup, {}
+        return default_machine(self.packs[room.pack_id], room, judge=judge, stages=setup.get("stages"),
+                               primers=setup.get("primers", ()), items=setup.get("items"), **kw)
 
-    async def _prepare(self, users: list[str], pack_id: str, concept_ids: list[str], solo: bool) -> None:
-        """依資料庫決定每人的階段（場次第一個概念所在章節）與速橋的預習短文（interfaces §5.6）。"""
+    async def _prepare(self, users: list[str], pack_id: str, concept_ids: list[str], solo: bool,
+                       mode: str = "bridge") -> None:
+        """依資料庫決定每人的階段（場次概念所在章節）、速橋的預習短文、每日一橋的題目（interfaces §6.7）。"""
         pack = self.packs.get(pack_id)
+        if pack is not None and mode == "daily":
+            self._setup = {"items": await learning.daily_items(self.db, pack, users[0], self.clock(), random.Random())}
+            return
         if pack is None or not concept_ids:
             self._setup = {}
             return
@@ -135,12 +142,6 @@ class Hub:
             task = asyncio.create_task(self._run_ai(room, game, req))
             self.ai_tasks.add(task)
             task.add_done_callback(self.ai_tasks.discard)
-        task = self.discuss_tasks.get(room.code)
-        if game.step == Step.DISCUSS and not game.finished:
-            if task is None or task.done():
-                self.discuss_tasks[room.code] = asyncio.create_task(self._discuss_timer(room, game.concept_index))
-        elif task is not None and not task.done():
-            task.cancel()
         if game.finished and room.session_id is not None and not getattr(room, "_persisted", False):
             room._persisted = True
             totals = game.final_xp()   # 只含真人
@@ -185,12 +186,6 @@ class Hub:
             await self.dispatch(room, game.on_ai_failed(req.request_id))
         else:
             await self.dispatch(room, game.on_ai_result(req.request_id, data))
-
-    async def _discuss_timer(self, room: Room, concept_index: int) -> None:
-        await asyncio.sleep(self.settings.discuss_sec)
-        game = room.game
-        if game and game.step == Step.DISCUSS and game.concept_index == concept_index:
-            await self.dispatch(room, game.on_discuss_timeout())
 
     async def _grace_timer(self, room: Room, user: str) -> None:
         await asyncio.sleep(self.settings.grace_sec)
@@ -294,19 +289,13 @@ class Hub:
             await conn.send(result(msg.req_id, {"rooms": self.lobby.list_rooms()}))
         elif msg.type == "CREATE_ROOM":
             p = msg.payload
-            solo = p.mode == "solo"
-            if p.probe and solo and p.pack_id in self.packs and p.concept_ids \
-                    and p.concept_ids[0] in {c.concept_id for c in self.packs[p.pack_id].concepts}:
-                chapter = self.packs[p.pack_id].concept(p.concept_ids[0]).chapter_id
-                if (await self.db.get_stage(user, p.pack_id, chapter))[0] != "transition":
-                    raise ProtocolError(ErrorCode.INVALID_MESSAGE, "probe requires the transition stage")
-            if solo:
-                await self._prepare([user], p.pack_id, list(p.concept_ids), True)
+            if p.mode in ("solo", "hunt", "daily"):
+                await self._prepare([user], p.pack_id, list(p.concept_ids), p.mode == "solo", p.mode)
             room, out = self.lobby.create_room(user, p)
             if room.status == "PLAYING":
                 room.session_id = await self.db.create_session(
-                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode, "probe": room.probe},
-                    [(user, "A")])
+                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode,
+                                              "difficulty": room.difficulty}, [(user, "A")])
             await conn.send(result(msg.req_id, {"code": room.code}))
             await self.dispatch(room, out)
         elif msg.type == "JOIN_ROOM":
@@ -324,7 +313,7 @@ class Hub:
                 await self._prepare(humans, room.pack_id, room.concept_ids, False)
             out = self.lobby.start_game(user)
             room.session_id = await self.db.create_session(
-                room.code, room.pack_id, {"concept_ids": room.concept_ids, "team_size": room.team_size},
+                room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode, "team_size": room.team_size},
                 [(u, t) for t, ms in room.teams.items() for u in ms if u not in room.apprentices])
             await conn.send(result(msg.req_id, {}))
             await self.dispatch(room, out)

@@ -1,4 +1,7 @@
-"""interfaces §5.4 badges.py：BADGES、evaluate、progress（game-rules §8）。"""
+"""interfaces §5.4、§6.8 badges.py：BADGES、evaluate、progress（game-rules v8 §8）。
+
+v8：`fog_hunter` 的 stats 鍵改為 `fog_hits`；`author`（出題人）換成 `daily`（每日一橋，`daily_days` 3／10／30）。
+"""
 from __future__ import annotations
 
 import pytest
@@ -16,7 +19,7 @@ NAMES = {
     "rebuilder": "重建者",
     "guardian": "長橋守護者",
     "flipper": "錯題翻轉",
-    "author": "出題人",
+    "daily": "每日一橋",
     "all_lit": "全島通明",
 }
 
@@ -26,11 +29,11 @@ COUNT_BADGES = {
     "causal": ("chain_ok", [5, 20, 50]),
     "digger": ("deep_questions", [10, 40, 100]),
     "hawkeye": ("flag_hits", [5, 20, 50]),
-    "fog_hunter": ("fog_hits_with_why", [5, 20, 50]),
+    "fog_hunter": ("fog_hits", [5, 20, 50]),
     "rebuilder": ("repairs_ok", [3, 10, 25]),
     "guardian": ("long_intervals", [3, 10, 25]),
     "flipper": ("flips", [1, 5, 15]),
-    "author": ("approved_items", [1, 5, 15]),
+    "daily": ("daily_days", [3, 10, 30]),
 }
 
 TIERS = ["bronze", "silver", "gold"]
@@ -205,3 +208,40 @@ def test_sharpshooter_tiers_are_cumulative():
     assert tier({"calibration": [3] * 30 + [-3] * 10}, "sharpshooter") is None   # 最近 40 平均 1.5，但最近 10 為 −3
     assert tier({"calibration": [3] * 10 + [1] * 10}, "sharpshooter") is None    # 最近 20 平均 2，但最近 10 為 1
     assert tier({"calibration": [-3] * 20 + [3] * 20}, "sharpshooter") == "silver"
+
+
+# ======================================================================
+# v8 changes
+# ======================================================================
+
+def test_author_badge_removed():
+    assert "author" not in BADGES
+    assert "author" not in _by_code(progress({}))
+
+
+def test_fog_hunter_ignores_old_key():
+    # spec §6.8：鍵改為 fog_hits；舊鍵 fog_hits_with_why 不再計入
+    assert tier({"fog_hits_with_why": 50}, "fog_hunter") is None
+    assert tier({"fog_hits": 5}, "fog_hunter") == "bronze"
+
+
+@pytest.mark.parametrize("days,expected", [(0, None), (2, None), (3, "bronze"), (9, "bronze"), (10, "silver"),
+                                           (29, "silver"), (30, "gold"), (365, "gold")])
+def test_daily_badge(days, expected):
+    assert tier({"daily_days": days}, "daily") == expected
+
+
+def test_daily_progress():
+    it = _by_code(progress({"daily_days": 4}))["daily"]
+    assert it["name"] == "每日一橋" and it["tier"] == "bronze" and it["value"] == 4 and it["next"] == 10
+
+
+def test_twelve_badges():
+    assert len(BADGES) == 12
+
+
+def test_count_badges_are_nested():
+    # game-rules v8 §8：高階必須先達成低階；計數型獎章門檻遞增，所以達到金一定也達到銅、銀
+    for code, (key, th) in COUNT_BADGES.items():
+        assert th == sorted(th), code
+        assert tier({key: th[2]}, code) == "gold"

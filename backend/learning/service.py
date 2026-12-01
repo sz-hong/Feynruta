@@ -1,6 +1,7 @@
-"""場次結束後的學習紀錄與查詢（specs/interfaces.md §5.6）。"""
+"""場次結束後的學習紀錄與查詢（specs/interfaces.md §5.6、§6.8）。"""
 from __future__ import annotations
 
+import random
 from datetime import datetime, timedelta
 
 from . import badges as badge_rules
@@ -8,6 +9,49 @@ from .review import INTERVALS, REVIEW_XP, challenge, lesson_candidates, next_mas
 from .stages import next_stage
 
 LONG_INTERVAL_LEVEL = INTERVALS.index(14)
+
+
+MAX_DAILY = 5
+MIN_DAILY = 3
+
+
+async def daily_items(db, pack, user: str, now: datetime, rng: random.Random) -> list[dict]:
+    """每日一橋的題目（interfaces §6.8）：到期錯題 → 到期概念 → 不足 3 題時補練習題，最多 5 題。"""
+    known = {c.concept_id for c in pack.concepts}
+    items: list[dict] = []
+    used: set[tuple[str, str]] = set()
+
+    def add(kind, cid, pid, lesson_id=None):
+        items.append({"item_id": f"d{len(items) + 1}", "kind": kind, "concept_id": cid, "point_id": pid,
+                      "lesson_id": lesson_id})
+        used.add((cid, pid))
+
+    for e in await db.lessons(user):
+        if len(items) >= MAX_DAILY:
+            break
+        if e["pack_id"] != pack.pack_id or e["resolved_at"] is not None or e["concept_id"] not in known:
+            continue
+        due = (e["due_d1"] <= now and not e["d1_done"]) or e["due_d7"] <= now
+        if due and (e["concept_id"], e["point_id"]) not in used:
+            add("lesson", e["concept_id"], e["point_id"], e["id"])
+    for m in await db.mastery_list(user):
+        if len(items) >= MAX_DAILY:
+            break
+        if m["pack_id"] != pack.pack_id or m["concept_id"] not in known or m["next_due"] > now:
+            continue
+        points = [p.point_id for p in pack.concept(m["concept_id"]).points
+                  if (m["concept_id"], p.point_id) not in used]
+        if points:
+            add("concept", m["concept_id"], rng.choice(points))
+    if len(items) < MIN_DAILY:
+        played = [m["concept_id"] for m in await db.mastery_list(user)
+                  if m["pack_id"] == pack.pack_id and m["concept_id"] in known]
+        source = played or [c.concept_id for c in pack.concepts]
+        pool = [(cid, p.point_id) for cid in source for p in pack.concept(cid).points if (cid, p.point_id) not in used]
+        rng.shuffle(pool)
+        for cid, pid in pool[:MIN_DAILY - len(items)]:
+            add("practice", cid, pid)
+    return items
 
 
 async def record_session(db, pack, game, session_id: int, now: datetime) -> dict[str, dict]:
@@ -19,6 +63,8 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
         lesson_added = 0
         stage_changes: list[dict] = []
         await db.save_session_result(session_id, user, report["mode"], report, report["stars"], report["xp"], now)
+        if report["mode"] == "daily":
+            xp_awarded += await _record_daily(db, pack, user, report, now)
         chapters = []
         for c in report["concepts"]:
             cid = c["concept_id"]
@@ -53,19 +99,15 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
             lesson_added += 1
         for amount in xp_awarded:
             await db.add_xp(user, session_id, amount["amount"], amount["reason"])
-        # 階段
+        # 階段（新手／熟練）
         for chapter in chapters:
-            stage, probe_passed = await db.get_stage(user, pack.pack_id, chapter)
-            if report["probe"] and stage == "transition":
-                sampled = [p for c in report["concepts"] if c["chapter_id"] == chapter
-                           for p in c["points"] if p["sampled"]]
-                if sampled and all(p["success"] for p in sampled):
-                    probe_passed = True
+            stage, _ = await db.get_stage(user, pack.pack_id, chapter)
+            stage = "expert" if stage == "expert" else "novice"
             recent = await db.recent_concept_results(user, pack.pack_id, chapter, 3)
-            new = next_stage(stage, recent, probe_passed)
+            new = next_stage(stage, recent)
             if new != stage:
                 stage_changes.append({"pack_id": pack.pack_id, "chapter_id": chapter, "from": stage, "to": new})
-            await db.set_stage(user, pack.pack_id, chapter, new, probe_passed)
+            await db.set_stage(user, pack.pack_id, chapter, new, False)
         # 獎章
         stats = await user_stats(db, user)
         earned = await db.badges(user)
@@ -79,21 +121,47 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
     return updates
 
 
+async def _record_daily(db, pack, user: str, report: dict, now: datetime) -> list[dict]:
+    """每日一橋：錯題再挑戰、到期概念的複習加給與排程（interfaces §6.8）。"""
+    awarded: list[dict] = []
+    lessons = {e["id"]: e for e in await db.lessons(user)}
+    for it in report["daily"]["items"]:
+        ok = it["verdict"] == "ok"
+        if it["kind"] == "lesson" and it.get("lesson_id") in lessons:
+            entry = lessons[it["lesson_id"]]
+            res = challenge(entry, ok, now)
+            fields = {k: v for k, v in res.items() if k not in ("xp", "flipped")}
+            if fields:
+                await db.update_lesson(entry["id"], fields)
+            if res["xp"]:
+                awarded.append({"reason": "review", "amount": res["xp"]})
+        elif it["kind"] == "concept":
+            mastery = await db.get_mastery(user, pack.pack_id, it["concept_id"])
+            if mastery is not None and mastery[1] <= now and ok:
+                awarded.append({"reason": "review", "amount": REVIEW_XP})
+            level, due = next_mastery(mastery[0] if mastery else None, ok, now)
+            await db.set_mastery(user, pack.pack_id, it["concept_id"], level, due)
+    return awarded
+
+
 def _rank(tier) -> int:
     return {None: 0, "bronze": 1, "single": 1, "silver": 2, "gold": 3}.get(tier, 0)
 
 
 async def user_stats(db, user: str) -> dict:
     stats: dict = {"calibration": [], "flags": [], "three_star_sessions": 0}
+    daily_days: set[str] = set()
     for r in await db.reports(user):
         stats["calibration"] += r.get("calibration", [])
         stats["flags"] += r.get("flags", [])
-        stats["three_star_sessions"] += int(r.get("stars") == 3)
+        stats["three_star_sessions"] += int(r.get("stars") == 3 and r.get("mode") in ("bridge", "solo"))
+        if r.get("mode") == "daily" and r.get("ended_at"):
+            daily_days.add(str(r["ended_at"])[:10])
         for k, v in r.get("counts", {}).items():
             stats[k] = stats.get(k, 0) + v
+    stats["daily_days"] = len(daily_days)
     stats["long_intervals"] = sum(1 for m in await db.mastery_list(user) if m["interval_level"] >= LONG_INTERVAL_LEVEL)
     stats["flips"] = sum(1 for e in await db.lessons(user) if e["resolved_at"] is not None)
-    stats["approved_items"] = 0
     return stats
 
 
@@ -109,7 +177,11 @@ async def profile(db, user: str, now: datetime) -> dict:
             curve.append({"session_id": r["session_id"], "ended_at": r["ended_at"],
                           "average": round(sum(cal) / len(cal), 2)})
     rv = await review(db, user, now)
+    mode_counts: dict[str, int] = {}
+    for h in await db.history(user):
+        mode_counts[h["mode"]] = mode_counts.get(h["mode"], 0) + 1
     return {
+        "mode_counts": mode_counts,
         "total_xp": await db.total_xp(user),
         "xp_by_reason": await db.xp_by_reason(user),
         "calibration_curve": curve,
@@ -144,6 +216,8 @@ async def replay(db, session_id: int, user: str) -> dict:
     if user not in members:
         raise PermissionError(session_id)
     team = members[user]
+    if data.get("mode") in ("hunt", "daily"):
+        return data
     for c in data.get("concepts", []):
         for t, stones in c.get("bridges", {}).items():
             if t != team:

@@ -1,6 +1,7 @@
-"""interfaces §5.4 review.py：next_mastery、lesson_candidates、challenge（時間一律由參數傳入）。
+"""interfaces §5.4、§6.8 review.py：next_mastery、lesson_candidates、challenge（時間一律由參數傳入）。
 
-game-rules §6：錯題本（押 2–3 箱但失敗）、第 1／7 天再挑戰；間隔 1 → 3 → 7 → 14 → 30 天。
+game-rules v8 §6：錯題本（築橋類押 2–3 箱但講錯）、第 1／7 天再挑戰；間隔 1 → 3 → 7 → 14 → 30 天。
+v8：learning_report 的重點只有 `bet`（取代 `bet_pre`／`bet_post`）。
 """
 from __future__ import annotations
 
@@ -61,16 +62,16 @@ def test_due_uses_given_now_not_wall_clock():
 # lesson_candidates
 # ======================================================================
 
-def _pt(pid, bet_pre, success, wrong_text=None, correction=None, sampled=False):
-    return {"point_id": pid, "bet_pre": bet_pre, "bet_post": bet_pre, "sampled": sampled, "success": success,
+def _pt(pid, bet, success, wrong_text=None, correction=None, sampled=False):
+    return {"point_id": pid, "bet": bet, "sampled": sampled, "success": success,
             "hinted": False, "wrong_text": wrong_text, "correction": correction, "repaired": False}
 
 
-def _report(concepts):
-    return {"mode": "group", "probe": False, "stars": 0, "xp": 0, "concepts": concepts,
+def _report(concepts, mode="bridge"):
+    return {"mode": mode, "stars": 0, "xp": 0, "concepts": concepts,
             "calibration": [], "flags": [],
             "counts": {"points_first_ok": 0, "chain_ok": 0, "deep_questions": 0, "flag_hits": 0,
-                       "fog_hits_with_why": 0, "repairs_ok": 0}}
+                       "repairs_ok": 0}}
 
 
 def test_lesson_candidates_selects_bet_ge_2_and_failed():
@@ -97,6 +98,25 @@ def test_lesson_candidates_selects_bet_ge_2_and_failed():
     assert by[("c1", "p2")]["quote"] == "錯的說法二"
     assert by[("c2", "p1")]["quote"] is None
     assert by[("c2", "p1")]["bet_level"] == 2
+
+
+def test_lesson_candidates_single_bet_uses_sampled_bet():
+    # 熟練（single）：抽查重點的 bet 為那一個押注，其他為 None（不收）
+    rep = _report([{"concept_id": "c1", "chapter_id": "ch1", "stage": "expert", "chain_ok": True, "points": [
+        _pt("p1", 3, False, "錯", "對", sampled=True),
+        _pt("p2", None, False, "錯二", "對二", sampled=False),
+        _pt("p3", 3, True, sampled=True),
+    ]}], mode="solo")
+    got = lesson_candidates(rep)
+    assert [(c["concept_id"], c["point_id"], c["bet_level"]) for c in got] == [("c1", "p1", 3)]
+
+
+def test_lesson_candidates_ignores_legacy_bet_pre():
+    # spec §6.8：欄位 bet_level 取 bet；舊的 bet_pre 不再使用
+    pt = _pt("p1", 1, False, "錯", "對")
+    pt["bet_pre"] = 3
+    assert lesson_candidates(_report([{"concept_id": "c1", "chapter_id": "ch1", "stage": "novice",
+                                       "chain_ok": True, "points": [pt]}])) == []
 
 
 def test_lesson_candidates_empty():

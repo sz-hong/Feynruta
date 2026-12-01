@@ -140,13 +140,16 @@ class MainWindow(QMainWindow):
                      if m["type"] == "RESULT" else None)
 
     def create_room(self, payload: dict) -> None:
-        if not 1 <= len(payload.get("concept_ids") or []) <= 3:
-            self.toast("請選 1 到 3 個概念。", "error")
+        payload = {**payload, "mode": "bridge"}
+        if len(payload.get("concept_ids") or []) != 1:
+            self.toast("築橋對戰一場只玩 1 個概念，請選 1 個。", "error")
             return
         self.ws.send("CREATE_ROOM", payload, self._lobby_reply)
 
     def start_solo(self, payload: dict) -> None:
-        payload = {**payload, "team_size": 1, "mode": "solo"}
+        """單人模式：速橋（solo）、抓冒牌句（hunt）、每日一橋（daily），建立後立即開始（interfaces §6.9）。"""
+        mode = payload.get("mode") if payload.get("mode") in ("solo", "hunt", "daily") else "solo"
+        payload = {**payload, "team_size": 1, "mode": mode}
 
         def reply(msg: dict) -> None:
             if msg["type"] == "ERROR":

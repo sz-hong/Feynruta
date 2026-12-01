@@ -6,10 +6,12 @@
   APP.screens = APP.screens || {};
 
   const TIERS = { bronze: ["銅", "#c98a4b"], silver: ["銀", "#c7ced6"], gold: ["金", "#f0c24a"], single: ["達成", "#8ff0b0"] };
-  const STAGE_NAMES = { novice: "新手", transition: "過渡", expert: "熟練" };
-  const REASONS = { point_ok: "一次講對", point_hint_ok: "用提示後講對", chain: "因果鏈句", question: "提問", flag: "紅旗", fog: "迷霧講法",
-    fog_clear: "迷霧沒有錯句且沒插", repair: "修復", review: "到期複習", lesson: "錯題第 1 天再挑戰", lesson_flip: "錯題第 7 天翻轉",
-    floor: "整場最低為 0", session: "場次（舊紀錄）" };
+  const STAGE_NAMES = { novice: "新手", transition: "新手", expert: "熟練" };
+  const MODE_NAMES = { bridge: "🌉 築橋對戰", solo: "🧭 速橋", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", group: "🌉 讀書會（舊）" };
+  const REASONS = { point_ok: "一次講對", point_hint_ok: "用提示後講對", bet: "押注", chain: "因果鏈句", question: "提問", flag: "紅旗",
+    repair: "修復", hunt: "抓冒牌句", daily: "每日一橋", review: "複習加給", fog: "迷霧講法（舊）", fog_clear: "迷霧沒有錯句（舊）",
+    lesson: "錯題再挑戰（舊）", lesson_flip: "錯題翻轉（舊）", floor: "整場最低為 0", session: "場次（舊紀錄）" };
+  const SQUARES = { ok: "🟩", partial: "🟨", wrong: "🟥" };
   APP.REASON_NAMES = REASONS;
   const VERDICT_NAMES = { ok: "✔ 正確", partial: "◐ 不完整", wrong: "✖ 錯誤", irrelevant: "無關", pending: "暫定" };
   const DUE = { waiting: "未到期", d1: "第 1 天再挑戰", d7: "第 7 天再挑戰" };
@@ -47,8 +49,9 @@
     if (tab === "history") {
       const rows = L.history || [];
       body = rows.length ? el("div.list", rows.map(r => el("div.item", { onclick: () => { ui.toast("正在取出這一場的紀錄……"); APP.api.replay(r.session_id); } }, [
-        el("div.row.between", [el("b", (r.ended_at || "").slice(0, 16).replace("T", " ")), el("span", "★".repeat(r.stars || 0) + "☆".repeat(Math.max(0, 3 - (r.stars || 0))))]),
-        el("div.muted", `${r.mode === "solo" ? "速橋" : "讀書會"}　${r.pack_id}　光點 ${r.xp ?? 0}　▸ 點我在群島重播`),
+        el("div.row.between", [el("b", (r.ended_at || "").slice(0, 16).replace("T", " ")),
+          el("span", ["bridge", "solo", "group"].includes(r.mode) ? "★".repeat(r.stars || 0) + "☆".repeat(Math.max(0, 3 - (r.stars || 0))) : "")]),
+        el("div.muted", `${MODE_NAMES[r.mode] || r.mode}　${r.pack_id}　分數 ${r.xp ?? 0}　▸ 點我看紀錄`),
       ]))) : el("p", "還沒有玩過的場次。");
     } else if (tab === "profile") {
       const p = L.profile || {};
@@ -84,7 +87,7 @@
       body = el("div", [
         el("p.sub", "錯題本：押 2–3 箱卻沒講對的重點，第 1、7 天再挑戰。到期的概念依 1→3→7→14→30 天複習。"),
         items.length ? el("div.list", items.map(it => el("div.item.static.row.between", [el("span.grow", it.text),
-          button("再挑戰", () => APP.soloDialog({ pack_id: it.pack, concept_id: it.cid }), "small")]))) : el("p", "目前沒有要複習的項目。"),
+          button("再挑戰", () => APP.dailyDialog(), "small")]))) : el("p", "目前沒有要複習的項目。"),
       ]);
     }
     panel = ui.mount(el("div.scroll" + (firstOpen ? ".fade-in" : ""), { style: { left: "18px", top: "70px", width: "min(560px, 54vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
@@ -143,6 +146,30 @@
     APP.world.setViewShift(Math.min(400, window.innerWidth * 0.42) / 2 + 9);
   }
 
+  /** 抓冒牌句與每日一橋沒有橋，顯示各輪或各題的結果。 */
+  function showSoloRecord(data) {
+    const { el, button } = ui;
+    clearReplay();
+    replay = { data, index: 0 };
+    if (panel) { panel.remove(); panel = null; }
+    let lines;
+    if (data.mode === "hunt") {
+      lines = (data.rounds || []).map(r => el("div.item.static", { html: `<b>第 ${r.round} 輪</b>　${r.points >= 0 ? "+" : ""}${r.points}<br>` +
+        r.sentences.map(s => `${s.is_error ? "🎭" : "・"} ${ui.esc(s.text)}${(r.picked || []).includes(s.sentence_id) ? " 🚩" : ""}`).join("<br>") }));
+    } else {
+      lines = (data.items || []).map(it => {
+        const res = it.result || {};
+        return el("div.item.static", { html: `${SQUARES[res.verdict] || "⬜"} <b>${ui.esc(it.prompt || "")}</b><br>${ui.esc(it.answer || "")}`
+          + (res.correction ? `<br>✏️ ${ui.esc(res.correction)}` : "") });
+      });
+    }
+    panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(400px, 42vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
+      el("h3", MODE_NAMES[data.mode] || data.mode), el("div.body", el("div.list", lines.length ? lines : [el("p", "沒有紀錄。")])),
+      el("div", { style: { height: "10px" } }),
+      button("📚 回圖書塔", () => { replay = null; renderPanel(); }, "wide"),
+    ]));
+  }
+
   APP.screens.learning = {
     enter() {
       const { el, button } = ui;
@@ -158,7 +185,11 @@
     },
     exit() { clearReplay(); panel = null; APP.world.setViewShift(0); },
     onLearning() { if (!replay) renderPanel(); },
-    onReplay(data) { if (data && (data.concepts || []).length) showReplay(data, 0); else ui.toast("這一場沒有可以重播的內容。", "error"); },
+    onReplay(data) {
+      if (data && ["hunt", "daily"].includes(data.mode)) showSoloRecord(data);
+      else if (data && (data.concepts || []).length) showReplay(data, 0);
+      else ui.toast("這一場沒有可以重播的內容。", "error");
+    },
     update() {},
   };
 })();

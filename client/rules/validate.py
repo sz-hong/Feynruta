@@ -1,4 +1,4 @@
-"""送出前的合法性檢查（課程 Client 4；specs/interfaces.md §3.1、client-ui §3）。純函式，不依賴 Qt。"""
+"""送出前的合法性檢查（課程 Client 4；specs/interfaces.md §3.1、§6.9）。純函式，不依賴 Qt。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -8,15 +8,14 @@ from shared.protocol import MAX_CHAT_CHARS, MAX_CODE_CHARS, MAX_STONE_CHARS, MIN
 
 STEP_ACTIONS: dict[str, set[str]] = {
     "BET": {"BET"},
-    "REBET": {"BET"},
     "EXPLAIN": {"SUBMIT_STONES", "USE_HINT"},
-    "QA": {"ASK", "ANSWER", "USE_HINT"},
-    "FLAG": {"PLACE_FLAGS"},
-    "DISCUSS": {"PLACE_FLAGS", "CHAT"},
-    "MARK": {"SELF_MARK", "DISPUTE"},
-    "INTERLEAVE": {"INTERLEAVE_ANSWER"},
+    "CHALLENGE": {"CHALLENGE", "ANSWER", "CHAT"},
+    "MARK": {"SELF_MARK", "DISPUTE", "CHAT"},
     "REPAIR": {"REPAIR"},
-    "SUMMARY": {"COMPARE"},
+    "HUNT": {"HUNT"},
+    "DAILY": {"RECALL", "RECALL_MARK"},
+    "SUMMARY": set(),
+    "AI_PENDING": set(),
 }
 
 
@@ -34,10 +33,8 @@ class ValidationContext:
     hints_left: int = 2
     hinted_points: set[str] = field(default_factory=set)
     stone_teams: dict[str, str] = field(default_factory=dict)
-    asked_own: bool = False
-    must_asked_on_opponent: bool = False
-    flags_moved: bool = False
-    single_bet: bool = False           # M3：熟練或速橋的單一押注（point_id "*"）
+    challenged: bool = False           # 本概念已送出挑戰（v8）
+    single_bet: bool = False           # 熟練的單一押注（point_id "*"）
 
 
 def _code(c: ErrorCode) -> str:
@@ -92,33 +89,24 @@ def _hint(p: dict, ctx: ValidationContext) -> Optional[str]:
     pid = p.get("point_id")
     if ctx.hints_left <= 0 or pid in ctx.hinted_points:
         return _code(ErrorCode.HINT_LIMIT)
-    if pid not in ctx.assigned_points or not (p.get("predicted_keyword") or "").strip():
+    if pid not in ctx.assigned_points:
         return _code(ErrorCode.INVALID_MESSAGE)
     return None
 
 
-def _ask(p: dict, ctx: ValidationContext) -> Optional[str]:
+def _challenge(p: dict, ctx: ValidationContext) -> Optional[str]:
+    if ctx.challenged:
+        return _code(ErrorCode.ALREADY_SUBMITTED)
     team = ctx.stone_teams.get(p.get("target_stone_id"))
     if team is None or team == ctx.my_team:
         return _code(ErrorCode.NOT_YOUR_TURN)
     if len((p.get("text") or "").strip()) < MIN_QUESTION_CHARS:
         return _code(ErrorCode.INVALID_MESSAGE)
-    if p.get("card") == "must":
-        if ctx.must_asked_on_opponent:
-            return _code(ErrorCode.ALREADY_SUBMITTED)
-    elif ctx.asked_own:
-        return _code(ErrorCode.ALREADY_SUBMITTED)
-    return None
-
-
-def _flags(p: dict, ctx: ValidationContext) -> Optional[str]:
-    sid = p.get("opponent_stone_id")
-    if sid is not None:
-        team = ctx.stone_teams.get(sid)
-        if team is None or team == ctx.my_team:
+    flag = p.get("flag_stone_id")
+    if flag is not None:
+        flag_team = ctx.stone_teams.get(flag)
+        if flag_team is None or flag_team == ctx.my_team:
             return _code(ErrorCode.INVALID_MESSAGE)
-    if p.get("final") and ctx.flags_moved:
-        return _code(ErrorCode.ALREADY_MOVED)
     return None
 
 
@@ -133,7 +121,6 @@ _CHECKS = {
     "BET": _bet,
     "SUBMIT_STONES": _submit,
     "USE_HINT": _hint,
-    "ASK": _ask,
-    "PLACE_FLAGS": _flags,
+    "CHALLENGE": _challenge,
     "CHAT": _chat,
 }

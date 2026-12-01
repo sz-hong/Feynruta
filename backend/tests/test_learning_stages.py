@@ -1,5 +1,7 @@
-"""interfaces §5.4 stages.py：next_stage（game-rules §10.2）。"""
+"""interfaces §6.8 stages.py：next_stage(stage, recent)（game-rules v8 §10：只有新手／熟練）。"""
 from __future__ import annotations
+
+import inspect
 
 import pytest
 
@@ -13,65 +15,68 @@ LOW = [(4, 1), (3, 1), (3, 2)]           # 4/10 = 40%
 
 
 def test_stages_constant():
-    assert STAGES == ["novice", "transition", "expert"]
+    assert STAGES == ["novice", "expert"]
 
 
-@pytest.mark.parametrize("stage", STAGES)
+def test_no_probe_parameter():
+    params = list(inspect.signature(next_stage).parameters)
+    assert params[:2] == ["stage", "recent"]
+    assert "probe_passed" not in params
+
+
+@pytest.mark.parametrize("stage", ["novice", "expert"])
 @pytest.mark.parametrize("recent", [[], [(3, 0)], [(3, 3), (3, 3)], [(3, 0), (3, 0)]])
 def test_fewer_than_three_unchanged(stage, recent):
-    assert next_stage(stage, recent, True) == stage
-    assert next_stage(stage, recent, False) == stage
+    assert next_stage(stage, recent) == stage
+
+
+@pytest.mark.parametrize("recent", [[], [(3, 3)], [(3, 3), (3, 3)]])
+def test_legacy_transition_treated_as_novice_when_short(recent):
+    # spec §6.8：「不足 3 筆 → 不變（transition 視為 novice）」
+    assert next_stage("transition", recent) == "novice"
 
 
 @pytest.mark.parametrize("recent", [HIGH, SEVENTY])
-@pytest.mark.parametrize("probe", [True, False])
-def test_novice_promotes_to_transition(recent, probe):
-    assert next_stage("novice", recent, probe) == "transition"
-
-
-def test_novice_does_not_jump_to_expert():
-    assert next_stage("novice", HIGH, True) == "transition"
+def test_novice_promotes_to_expert(recent):
+    assert next_stage("novice", recent) == "expert"
 
 
 @pytest.mark.parametrize("recent", [MID, FIFTY])
 def test_novice_mid_unchanged(recent):
-    assert next_stage("novice", recent, False) == "novice"
+    assert next_stage("novice", recent) == "novice"
 
 
 def test_novice_low_stays_novice():
-    assert next_stage("novice", LOW, False) == "novice"
-    assert next_stage("novice", [(3, 0), (3, 0), (3, 0)], True) == "novice"
-
-
-@pytest.mark.parametrize("recent", [HIGH, SEVENTY])
-def test_transition_needs_probe(recent):
-    assert next_stage("transition", recent, False) == "transition"
-    assert next_stage("transition", recent, True) == "expert"
-
-
-@pytest.mark.parametrize("recent", [MID, FIFTY])
-@pytest.mark.parametrize("probe", [True, False])
-def test_transition_mid_unchanged(recent, probe):
-    assert next_stage("transition", recent, probe) == "transition"
-
-
-@pytest.mark.parametrize("probe", [True, False])
-def test_transition_low_demotes(probe):
-    assert next_stage("transition", LOW, probe) == "novice"
+    assert next_stage("novice", LOW) == "novice"
+    assert next_stage("novice", [(3, 0), (3, 0), (3, 0)]) == "novice"
 
 
 @pytest.mark.parametrize("recent", [HIGH, SEVENTY, MID, FIFTY])
-@pytest.mark.parametrize("probe", [True, False])
-def test_expert_stays(recent, probe):
-    assert next_stage("expert", recent, probe) == "expert"
+def test_expert_stays(recent):
+    assert next_stage("expert", recent) == "expert"
 
 
-@pytest.mark.parametrize("probe", [True, False])
-def test_expert_low_demotes_one_level(probe):
-    assert next_stage("expert", LOW, probe) == "transition"
+def test_expert_low_demotes_to_novice():
+    assert next_stage("expert", LOW) == "novice"
+    assert next_stage("expert", [(3, 0), (3, 0), (3, 0)]) == "novice"
+
+
+def test_legacy_transition_with_enough_results():
+    # spec: §6.8 只在「不足 3 筆」一句寫 transition 視為 novice；我們把它套用到所有情況（v8 沒有 transition），
+    # 所以 50%–70% 時「不變」＝ novice。
+    assert next_stage("transition", HIGH) == "expert"
+    assert next_stage("transition", LOW) == "novice"
+    assert next_stage("transition", MID) == "novice"
 
 
 def test_rate_is_pooled_not_averaged():
-    # Σ講對 / Σ負責：(1/1 + 0/4 + 0/1) 的平均為 33%，合計為 1/6 ≈ 17%；(6/6, 0/1, 0/1) 合計 6/8 = 75%
-    assert next_stage("novice", [(6, 6), (1, 0), (1, 0)], False) == "transition"
-    assert next_stage("transition", [(1, 1), (4, 0), (1, 0)], False) == "novice"
+    # Σ講對 / Σ負責：(6/6, 0/1, 0/1) 合計 6/8 = 75%（平均為 33%）
+    assert next_stage("novice", [(6, 6), (1, 0), (1, 0)]) == "expert"
+    # (1/1, 0/4, 0/1) 合計 1/6 ≈ 17%（平均為 33%）
+    assert next_stage("expert", [(1, 1), (4, 0), (1, 0)]) == "novice"
+
+
+@pytest.mark.parametrize("stage", ["novice", "expert"])
+def test_result_is_valid_stage(stage):
+    for recent in (HIGH, SEVENTY, MID, FIFTY, LOW):
+        assert next_stage(stage, recent) in STAGES
