@@ -671,10 +671,11 @@ DailyGame(pack, player: str, items: list[dict], judge="manual"|"ai", rng=None, g
 - 獎章統計 `user_stats`：`calibration`、`flags`（築橋類串接）、各 `counts` 加總、`three_star_sessions`、`long_intervals`、`flips`、**`daily_days`**（`mode="daily"` 場次 `ended_at` 的不同日期數）。`BADGES`：`fog_hunter` 的鍵改為 `fog_hits`；`author`（出題人）改為 **`daily`（每日一橋，鍵 `daily_days`，3／10／30）**；其餘同 §5.4。
 - `history()` 每筆含 `mode`；`profile()` 新增 `mode_counts: {mode: 場次數}`；`replay()` 對 `hunt`／`daily` 回傳其 `replay_data`（不需移除作者）。
 
-### 6.9 Client
+### 6.9 Client（全 3D 網頁畫面架構，§3.3）
 
-- `client/rules/validate.py`：步驟允許的動作：`BET`：`BET`；`EXPLAIN`：`SUBMIT_STONES`、`USE_HINT`；`CHALLENGE`：`CHALLENGE`、`ANSWER`、`CHAT`；`MARK`：`SELF_MARK`、`DISPUTE`、`CHAT`；`REPAIR`：`REPAIR`；`HUNT`：`HUNT`；`DAILY`：`RECALL`、`RECALL_MARK`；`SUMMARY`、`AI_PENDING`：無。`ValidationContext` 移除 `asked_own`、`must_asked_on_opponent`、`flags_moved`，新增 `challenged: bool`。檢查：`CHALLENGE`：已挑戰 → `ALREADY_SUBMITTED`；目標不是對方石頭 → `NOT_YOUR_TURN`；問題 < 8 字 → `INVALID_MESSAGE`；紅旗不是對方石頭 → `INVALID_MESSAGE`。`CHAT`：只在 `CHALLENGE`／`MARK`（否則 `WRONG_STEP`）。其他同 §3.1、§5.7。
-- `GameState` 新增 `mode`（`GAME_START`）、`hunt_round`（`HUNT_ROUND`）、`hunt_results: dict[round, result]`（`HUNT_RESULT`）、`daily_items`（`DAILY_ITEMS`）、`daily_results: dict[item_id, result]`（`RECALL_RESULT`）、`recall_checks: dict[item_id, answer]`（`RECALL_CHECK`）、`challenged`（本人 `CHALLENGE` 成功後為真；換概念時重設）。移除 `fog`、`interleave_item`、`asked_own`、`must_asked`、`flags_moved`。
-- 大廳按鈕（`objectName`）：`createButton`（建立對戰）、`soloButton`（速橋）、`huntButton`（抓冒牌句，選主題包、概念與難度）、`dailyButton`（每日一橋，選主題包）、`learningButton`（學習歷程）。
-- 遊戲工作台依 `mode` 顯示步驟列與面板：築橋類（押、講、挑戰、揭曉、修復、結算）；`hunt`（每輪句子清單、原因、結果）；`daily`（題目清單、作答、自評、方塊結果）。每個模式開始時可按「規則」看該模式的規則卡（game-rules v8 §1）。
-- 學習歷程：歷史列出各模式名稱；重播對 `hunt`／`daily` 顯示各輪或各題結果；獎章顯示新的 12 枚。
+Client 已改為全 3D 遊戲畫面：網路、狀態、合法性檢查在 Python（`MainWindow`、`GameState`、`validate`、`GameBridge`），`client/web/` 只繪圖與收集輸入。v8 的增修：
+
+- `client/rules/validate.py`：步驟允許的動作：`BET`：`BET`；`EXPLAIN`：`SUBMIT_STONES`、`USE_HINT`；`CHALLENGE`：`CHALLENGE`、`ANSWER`、`CHAT`；`MARK`：`SELF_MARK`、`DISPUTE`、`CHAT`；`REPAIR`：`REPAIR`；`HUNT`：`HUNT`；`DAILY`：`RECALL`、`RECALL_MARK`；`SUMMARY`、`AI_PENDING`：無。`ValidationContext` 移除 `asked_own`、`must_asked_on_opponent`、`flags_moved`，新增 `challenged: bool`。檢查：`CHALLENGE`：已挑戰 → `ALREADY_SUBMITTED`；目標不是對方石頭 → `NOT_YOUR_TURN`；問題 < 8 字 → `INVALID_MESSAGE`；紅旗不是對方石頭 → `INVALID_MESSAGE`。`CHAT`：只在 `CHALLENGE`／`MARK`（否則 `WRONG_STEP`）。`BET`、`SUBMIT_STONES`、`USE_HINT` 同 §3.1、§5.7（`BET` 不再有 `stage`）。
+- `GameState`：新增 `mode`（`GAME_START`）、`hunt_round`（`HUNT_ROUND`）、`hunt_results: dict[round, result]`（`HUNT_RESULT`）、`daily_items`（`DAILY_ITEMS`）、`daily_results: dict[item_id, result]`（`RECALL_RESULT`）、`recall_checks: dict[item_id, answer]`（`RECALL_CHECK`）、`challenged`（本人 `CHALLENGE` 成功後為真；換概念時重設）。移除 `fog`、`interleave_item`、`asked_own`、`must_asked`、`flags_moved`。`to_dict()` 的衍生值改為 `my_team`、`meta`、`hints_left`、`hinted_points`、`submitted_steps`、`challenged`，並含上述新欄位。
+- `MainWindow.start_solo(payload)` 接受 `mode` 為 `solo`、`hunt`、`daily` 的 `CREATE_ROOM` payload（`GameBridge.solo(json)` 同）。`GameBridge.rules()` 回傳三種模式的規則卡（game-rules v8 §1）。
+- 網頁：大廳加入「抓冒牌句」「每日一橋」的入口；遊戲畫面依 `mode` 顯示築橋類 5 步（押、講、挑戰、揭曉、修復、結算）、抓冒牌句（每輪句子、選句、原因、結果）、每日一橋（題目、作答、自評、方塊結果）；學習歷程顯示各模式名稱與新的 12 枚獎章。`?mock` 假伺服器依 v8 更新。
