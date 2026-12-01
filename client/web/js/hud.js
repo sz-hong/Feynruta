@@ -1,0 +1,93 @@
+/* HUD：疊在 3D 場景上的遊戲介面元件（木牌、卷軸、按鈕、提示訊息、對話卷軸）。 */
+(function () {
+  "use strict";
+  const APP = (window.APP = window.APP || {});
+
+  /** el("div.board.fade-in", {style:{...}, onclick}, [children 或文字]) */
+  function el(spec, attrs, children) {
+    const [tag, ...classes] = spec.split(".");
+    const node = document.createElement(tag || "div");
+    if (classes.length) node.className = classes.join(" ");
+    if (attrs && (typeof attrs !== "object" || Array.isArray(attrs) || attrs instanceof Node)) { children = attrs; attrs = null; }
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "style" && typeof v === "object") Object.assign(node.style, v);
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+      else if (k === "html") node.innerHTML = v;
+      else if (k in node && k !== "list") node[k] = v;
+      else node.setAttribute(k, v === true ? "" : v);
+    }
+    const add = c => {
+      if (c === null || c === undefined || c === false) return;
+      if (Array.isArray(c)) c.forEach(add);
+      else node.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+    };
+    add(children);
+    return node;
+  }
+
+  const hud = document.getElementById("hud");
+  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function clear() { hud.innerHTML = ""; }
+  function mount(node) { hud.appendChild(node); return node; }
+  function button(text, onclick, cls = "") { return el("button.btn" + (cls ? "." + cls.split(" ").join(".") : ""), { onclick, type: "button" }, text); }
+
+  function toast(text, level = "info", ms = 3200) {
+    const box = document.getElementById("toasts");
+    const t = el("div.toast" + (level === "error" ? ".error" : ""), text);
+    box.appendChild(t);
+    setTimeout(() => { t.style.transition = "opacity .4s"; t.style.opacity = "0"; }, ms);
+    setTimeout(() => t.remove(), ms + 450);
+  }
+
+  /** 對話卷軸。buttons: [{text, cls, onclick → 回傳 false 不關閉}] */
+  function modal(title, content, buttons) {
+    const m = document.getElementById("modal");
+    m.innerHTML = "";
+    const close = () => { m.classList.remove("open"); m.innerHTML = ""; };
+    const btns = (buttons && buttons.length ? buttons : [{ text: "知道了" }]).map(b =>
+      button(b.text, () => { if (!b.onclick || b.onclick() !== false) close(); }, b.cls || ""));
+    const body = typeof content === "string" ? el("div", { html: content }) : content;
+    m.appendChild(el("div.scroll.fade-in", [el("h3", title), body, el("div.row.end", { style: { marginTop: "14px" } }, btns)]));
+    m.classList.add("open");
+    m.onclick = e => { if (e.target === m) close(); };
+    return close;
+  }
+
+  function veil(html) {
+    const v = document.getElementById("veil");
+    if (!html) { v.classList.remove("open"); v.innerHTML = ""; return; }
+    v.innerHTML = html;
+    v.classList.add("open");
+  }
+
+  /** 3D 物件上方的 HTML 標籤（跟著物件移動）。 */
+  const labelLayer = document.getElementById("labels");
+  const labels = new Set();
+  function label3d(object, html, opts = {}) {
+    const node = el("div.label3d" + (opts.onclick ? "" : ".passive"), { html, onclick: opts.onclick });
+    labelLayer.appendChild(node);
+    const entry = { object, node, offset: opts.offset || 1.2 };
+    labels.add(entry);
+    return { node, remove() { node.remove(); labels.delete(entry); }, set(html2) { node.innerHTML = html2; } };
+  }
+  function clearLabels() { labels.forEach(l => l.node.remove()); labels.clear(); }
+  const _v = new THREE.Vector3();
+  function updateLabels(camera, w, h) {
+    labels.forEach(l => {
+      if (!l.object.parent) { l.node.style.display = "none"; return; }
+      l.object.getWorldPosition(_v);
+      _v.y += l.offset;
+      _v.project(camera);
+      const visible = _v.z < 1 && _v.x > -1.2 && _v.x < 1.2 && _v.y > -1.2 && _v.y < 1.2;
+      l.node.style.display = visible ? "" : "none";
+      if (visible) {
+        l.node.style.left = ((_v.x + 1) / 2 * w) + "px";
+        l.node.style.top = ((1 - _v.y) / 2 * h) + "px";
+      }
+    });
+  }
+
+  APP.ui = { el, esc, clear, mount, button, toast, modal, veil, label3d, clearLabels, updateLabels };
+})();

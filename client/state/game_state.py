@@ -36,6 +36,7 @@ class GameState:
         self.repair_todo: Optional[dict] = None
         self.score: Optional[dict] = None
         self.paused = False
+        self.pause: Optional[dict] = None              # SESSION_PAUSED 的 payload（誰離線、寬限秒數）
         self.ai_status: Optional[dict] = None
         self.assignment_meta: dict[str, dict] = {}     # concept_id -> stage, bet_mode, sampled, primer
         self.learning_update: Optional[dict] = None
@@ -163,11 +164,13 @@ class GameState:
 
     def _on_session_paused(self, p):
         self.paused = True
-        return {"paused"}
+        self.pause = p
+        return {"paused", "pause"}
 
     def _on_session_resumed(self, p):
         self.paused = False
-        return {"paused"}
+        self.pause = None
+        return {"paused", "pause"}
 
     def _on_session_end(self, p):
         self.ended = p.get("reason", "NORMAL")
@@ -198,6 +201,20 @@ class GameState:
             if self.user in members:
                 return team
         return None
+
+    def to_dict(self) -> dict[str, Any]:
+        """可直接 json.dumps 的完整快照，交給 3D 畫面（interfaces §3.3）。"""
+        d: dict[str, Any] = {key: getattr(self, key) for key in _SYNC_FIELDS}
+        d.update(
+            user=self.user, connected=self.connected, lobby=self.lobby, ai_status=self.ai_status,
+            learning_update=self.learning_update, ended=self.ended, kicked=self.kicked, pause=self.pause,
+            assignment=self.assignment, assignment_meta=self.assignment_meta,
+            my_team=self.my_team, meta=self.meta, hints_left=self.hints_left,
+            hinted_points=sorted(p for p in self.hinted_points if p is not None),
+            submitted_steps=sorted(self.submitted_steps),
+            asked_own=self.asked_own, must_asked=self.must_asked, flags_moved=self.flags_moved,
+        )
+        return d
 
     def note_sent(self, action: str, payload: dict) -> None:
         """送出成功後更新本機紀錄（由網路層在收到 RESULT 時呼叫）。"""

@@ -1,180 +1,212 @@
-"""主視窗與畫面切換（課程 Client 1）。"""
+"""主視窗（課程 Client 1）：全視窗 3D 遊戲畫面 + Python 的連線、狀態與合法性檢查。
+
+畫面在 client/web/index.html（Three.js），經 QWebChannel 物件 `game`（client/bridge.py）呼叫這裡；
+這裡是唯一和 Server 溝通的地方（interfaces §3.3）。
+"""
 from __future__ import annotations
 
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 
-from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QStackedWidget, QStatusBar
+from PySide6.QtCore import QUrl
+from PySide6.QtWidgets import QLabel, QMainWindow
 
+from client.bridge import GameBridge
 from client.net.rest import RestClient
 from client.net.ws import WsClient
 from client.rules.validate import validate
 from client.state.game_state import GameState
-from client.ui.auth import LoginView
-from client.ui.common import STATUS_TEXT, RuleCardDialog, error_text
-from client.ui.game import GameView
-from client.ui.learning import LearningView, ReplayDialog
-from client.ui.lobby import CreateRoomDialog, LobbyView, RoomView, SoloDialog
+from client.ui.common import error_text
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+INDEX_HTML = WEB_DIR / "index.html"
+SCREENS = ("login", "lobby", "room", "game", "learning")
+
+try:
+    from PySide6.QtWebChannel import QWebChannel
+    from PySide6.QtWebEngineCore import QWebEngineSettings
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+    WEBENGINE = True
+except ImportError:  # pragma: no cover - 依安裝環境
+    WEBENGINE = False
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, server: str = "http://127.0.0.1:8000") -> None:
+    def __init__(self, server: str = "http://127.0.0.1:8000", load_page: bool = True) -> None:
         super().__init__()
         self.setWindowTitle("拱心群島 Feynruta")
-        self.resize(1100, 720)
+        self.resize(1280, 800)
+        self.server = server
         self.state = GameState()
         self.rest = RestClient(server, self)
         self.ws = WsClient(self)
         self.packs: list[dict] = []
-
-        self.stack = QStackedWidget()
-        self.login_view = LoginView(server)
-        self.lobby_view = LobbyView()
-        self.room_view = RoomView()
-        self.game_view = GameView(self.state, self.send)
-        self.learning_view = LearningView()
-        for v in (self.login_view, self.lobby_view, self.room_view, self.game_view, self.learning_view):
-            self.stack.addWidget(v)
-        self.setCentralWidget(self.stack)
-        self.conn_label = QLabel(STATUS_TEXT["disconnected"])
-        bar = QStatusBar()
-        bar.addPermanentWidget(self.conn_label)
-        self.setStatusBar(bar)
-
-        self.login_view.login_requested.connect(self._login)
-        self.login_view.register_requested.connect(self._register)
-        self.lobby_view.refresh_requested.connect(self._refresh_rooms)
-        self.lobby_view.create_requested.connect(self._create_room)
-        self.lobby_view.join_requested.connect(self._join_room)
-        self.lobby_view.logout_requested.connect(self._logout)
-        self.lobby_view.solo_requested.connect(lambda: self._solo())
-        self.lobby_view.learning_requested.connect(self._show_learning)
-        self.learning_view.back_requested.connect(lambda: self.stack.setCurrentWidget(self.lobby_view))
-        self.learning_view.replay_requested.connect(self._replay)
-        self.learning_view.challenge_requested.connect(lambda pack, cid: self._solo((pack, cid)))
-        self.room_view.start_requested.connect(lambda: self.ws.send("START_GAME", {}))
-        self.room_view.leave_requested.connect(self._leave_room)
-        self.game_view.back_to_lobby.connect(self._leave_room)
-        self.game_view.show_rules.connect(lambda: RuleCardDialog(self).exec())
+        self.screen = "login"
+        self.conn = "disconnected"
+        self.bridge = GameBridge(self)
+        self.view = None
+        if load_page and WEBENGINE and INDEX_HTML.exists():
+            self.view = QWebEngineView(self)
+            s = self.view.settings()
+            s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
+            self.channel = QWebChannel(self.view.page())
+            self.channel.registerObject("game", self.bridge)
+            self.view.page().setWebChannel(self.channel)
+            url = QUrl.fromLocalFile(str(INDEX_HTML))
+            url.setQuery("server=" + server)
+            self.view.setUrl(url)
+            self.setCentralWidget(self.view)
+        else:
+            self.setCentralWidget(QLabel("此電腦無法顯示 3D 遊戲畫面（需要 QtWebEngine）。"))
         self.ws.message.connect(self._on_message)
         self.ws.status_changed.connect(self._on_status)
-        self.stack.setCurrentWidget(self.login_view)
 
-    # ------------------------------------------------------------------ auth
+    # ------------------------------------------------------------------ 推送給 3D 畫面
+
+    def set_screen(self, name: str) -> None:
+        assert name in SCREENS, name
+        self.screen = name
+        self.push_state({"screen"})
+
+    def push_state(self, changed: set[str]) -> None:
+        self.bridge.emit_event("state", screen=self.screen, changed=sorted(changed), conn=self.conn,
+                               server=self.rest.base_url, state=self.state.to_dict())
+
+    def push_all(self) -> None:
+        self.push_state({"screen", "all"})
+        if self.packs:
+            self.bridge.emit_event("packs", packs=self.packs)
+
+    def toast(self, text: str, level: str = "info") -> None:
+        self.bridge.emit_event("toast", text=text, level=level)
+
+    def notice(self, title: str, text: str) -> None:
+        self.bridge.emit_event("notice", title=title, text=text)
+
+    # ------------------------------------------------------------------ 帳號
 
     def _set_server(self, server: str) -> None:
-        self.rest.base_url = server.rstrip("/")
+        if server:
+            self.rest.base_url = server.rstrip("/")
 
     def _register(self, server: str, username: str, password: str) -> None:
         self._set_server(server)
 
-        def done(status, payload):
+        def done(status: int, payload: Any) -> None:
             if status == 201:
-                self.login_view.show_message("註冊成功，請登入。")
+                self.toast("註冊成功，請登入。")
+                self.bridge.emit_event("reply", action="REGISTER", ok=True, payload={})
             else:
-                self.login_view.show_message(error_text(payload.get("code", "NETWORK_ERROR")))
+                self.toast(error_text(payload.get("code", "NETWORK_ERROR")), "error")
+                self.bridge.emit_event("reply", action="REGISTER", ok=False, payload={})
 
         self.rest.register(username, password, done)
 
     def _login(self, server: str, username: str, password: str) -> None:
         self._set_server(server)
 
-        def done(status, payload):
+        def done(status: int, payload: Any) -> None:
             if status != 200:
-                self.login_view.show_message(error_text(payload.get("code", "NETWORK_ERROR")))
+                self.toast(error_text(payload.get("code", "NETWORK_ERROR")), "error")
+                self.bridge.emit_event("reply", action="LOGIN", ok=False, payload={})
                 return
             self.state.reset()
             self.state.user = username
             self.state.connected = False
             self.ws.open(self.rest.ws_url, payload["token"])
-            self.rest.packs(lambda s, p: setattr(self, "packs", p if s == 200 else []))
-            self.stack.setCurrentWidget(self.lobby_view)
+            self.rest.packs(self._on_packs)
+            self.set_screen("lobby")
+            self._refresh_rooms()
 
         self.rest.login(username, password, done)
+
+    def _on_packs(self, status: int, payload: Any) -> None:
+        self.packs = payload if status == 200 and isinstance(payload, list) else []
+        self.bridge.emit_event("packs", packs=self.packs)
 
     def _logout(self) -> None:
         self.ws.close()
         self.rest.logout(lambda *_: None)
         self.state.reset()
-        self.stack.setCurrentWidget(self.login_view)
+        self.state.user = None
+        self.set_screen("login")
 
-    # ------------------------------------------------------------------ lobby
+    # ------------------------------------------------------------------ 大廳
 
     def _refresh_rooms(self) -> None:
-        self.ws.send("LIST_ROOMS", {}, lambda m: self.lobby_view.set_rooms(m["payload"].get("rooms", []))
+        if not self.state.connected:
+            return
+        self.ws.send("LIST_ROOMS", {}, lambda m: self.bridge.emit_event("rooms", rooms=m["payload"].get("rooms", []))
                      if m["type"] == "RESULT" else None)
 
-    def _create_room(self) -> None:
-        if not self.packs:
-            self.lobby_view.message.setText("尚未取得主題包，請稍候再試。")
+    def create_room(self, payload: dict) -> None:
+        if not 1 <= len(payload.get("concept_ids") or []) <= 3:
+            self.toast("請選 1 到 3 個概念。", "error")
             return
-        dialog = CreateRoomDialog(self.packs, self)
-        if dialog.exec():
-            self.ws.send("CREATE_ROOM", dialog.selected(), self._lobby_reply)
-
-    def _solo(self, concept: Optional[tuple[str, str]] = None) -> None:
-        if not self.packs:
-            self.lobby_view.message.setText("尚未取得主題包，請稍候再試。")
-            return
-        dialog = SoloDialog(self.packs, self, concept)
-        if dialog.exec():
-            self.start_solo(dialog.selected())
+        self.ws.send("CREATE_ROOM", payload, self._lobby_reply)
 
     def start_solo(self, payload: dict) -> None:
+        payload = {**payload, "team_size": 1, "mode": "solo"}
+
         def reply(msg: dict) -> None:
             if msg["type"] == "ERROR":
-                self.lobby_view.message.setText(error_text(msg["payload"]["code"]))
-                self.stack.setCurrentWidget(self.lobby_view)
+                self.toast(error_text(msg["payload"]["code"]), "error")
+                self.set_screen("lobby")
         self.ws.send("CREATE_ROOM", payload, reply)
-
-    # ------------------------------------------------------------------ learning（M3）
-
-    def _show_learning(self) -> None:
-        self.stack.setCurrentWidget(self.learning_view)
-        self.refresh_learning()
-
-    def refresh_learning(self) -> None:
-        self.rest.history(lambda s, p: self.learning_view.set_history(p) if s == 200 else None)
-        self.rest.profile(lambda s, p: self.learning_view.set_profile(p) if s == 200 else None)
-        self.rest.review(lambda s, p: self.learning_view.set_review(p) if s == 200 else None)
-
-    def _replay(self, session_id: int) -> None:
-        def done(status, payload):
-            if status == 200:
-                ReplayDialog(payload, self).exec()
-            else:
-                QMessageBox.warning(self, "無法重播", error_text(payload.get("code", "NETWORK_ERROR")))
-        self.rest.replay(session_id, done)
 
     def _join_room(self, code: str, team: str) -> None:
         self.ws.send("JOIN_ROOM", {"code": code, "team": team}, self._lobby_reply)
 
     def _lobby_reply(self, msg: dict) -> None:
         if msg["type"] == "ERROR":
-            self.lobby_view.message.setText(error_text(msg["payload"]["code"]))
-        else:
-            self.stack.setCurrentWidget(self.room_view)
+            self.toast(error_text(msg["payload"]["code"]), "error")
+        elif self.state.step is None and self.screen != "room":
+            self.set_screen("room")
 
     def _leave_room(self) -> None:
         self.ws.send("LEAVE_ROOM", {})
         user = self.state.user
         self.state.reset()
         self.state.user = user
-        self.stack.setCurrentWidget(self.lobby_view)
+        self.set_screen("lobby")
         self._refresh_rooms()
 
-    # ------------------------------------------------------------------ game
+    # ------------------------------------------------------------------ 學習歷程（M3）
+
+    def refresh_learning(self) -> None:
+        def cb(key: str):
+            def done(status: int, payload: Any) -> None:
+                if status == 200:
+                    self.bridge.emit_event("learning", **{key: payload})
+            return done
+        self.rest.history(cb("history"))
+        self.rest.profile(cb("profile"))
+        self.rest.review(cb("review"))
+
+    def _replay(self, session_id: int) -> None:
+        def done(status: int, payload: Any) -> None:
+            if status == 200:
+                self.bridge.emit_event("replay", data=payload)
+            else:
+                self.toast(error_text(payload.get("code", "NETWORK_ERROR")), "error")
+        self.rest.replay(session_id, done)
+
+    # ------------------------------------------------------------------ 遊戲
 
     def send(self, action: str, payload: dict) -> Optional[str]:
+        """先做合法性檢查（課程 Client 4），合法才送出；回傳 None 或白話錯誤訊息。"""
         problem = validate(action, payload, self.state.to_validation_context())
         if problem:
             return error_text(problem)
 
         def reply(msg: dict) -> None:
-            if msg["type"] == "RESULT":
+            ok = msg["type"] == "RESULT"
+            if ok:
                 self.state.note_sent(action, payload)
+                self.push_state({"local"})
             else:
-                self.game_view.status.setText(error_text(msg["payload"]["code"]))
-            self.game_view.handle_reply(action, msg)
+                self.toast(error_text(msg["payload"]["code"]), "error")
+            self.bridge.emit_event("reply", action=action, ok=ok, payload=msg.get("payload") or {})
 
         self.ws.send(action, payload, reply)
         return None
@@ -183,21 +215,27 @@ class MainWindow(QMainWindow):
         changed = self.state.apply(msg)
         t = msg.get("type")
         if t == "LOBBY_STATUS" and self.state.step is None:
-            self.room_view.set_status(msg["payload"], self.state.user or "")
-            self.stack.setCurrentWidget(self.room_view)
-        elif self.state.step is not None and self.stack.currentWidget() in (self.room_view, self.lobby_view,
-                                                                              self.learning_view):
-            self.stack.setCurrentWidget(self.game_view)
+            if self.screen != "room":
+                self.screen = "room"
+                changed.add("screen")
+        elif self.state.step is not None and self.screen in ("room", "lobby", "learning"):
+            self.screen = "game"
+            changed.add("screen")
         elif t == "SESSION_END" and self.state.step is None:
-            QMessageBox.information(self, "場次結束", "建立者離開，場次已解散。")
-            self.stack.setCurrentWidget(self.lobby_view)
+            self.notice("場次結束", "建立者離開，場次已解散。")
+            self.screen = "lobby"
+            changed.add("screen")
         elif t == "KICKED":
-            QMessageBox.warning(self, "已登出", "你的帳號在其他地方登入。")
+            self.notice("已登出", "你的帳號在其他地方登入。")
             self.ws.close()
-            self.stack.setCurrentWidget(self.login_view)
+            self.screen = "login"
+            changed.add("screen")
         if changed:
-            self.game_view.refresh(changed)
+            self.push_state(changed)
 
     def _on_status(self, status: str) -> None:
         self.state.connected = status == "connected"
-        self.conn_label.setText(STATUS_TEXT.get(status, status))
+        self.conn = status
+        self.push_state({"conn"})
+        if status == "connected" and self.screen == "lobby":
+            self._refresh_rooms()

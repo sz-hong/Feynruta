@@ -1,4 +1,4 @@
-"""interfaces §4.9：GameState.ai_status、3D 揭曉（Reveal3DView、reveal.html、本機 Three.js）、toggle3d。"""
+"""interfaces §3.3、§4.9：GameState.ai_status、3D 遊戲頁面（index.html、本機 Three.js、不連網）。"""
 from __future__ import annotations
 
 import os
@@ -70,18 +70,27 @@ def test_ai_status_fallback_then_next_step():
 
 
 # ======================================================================
-# web files
+# web files（3D 遊戲畫面，interfaces §3.3、§4.9）
 # ======================================================================
 
-def test_reveal_html_exists_and_offline():
-    html = WEB / "reveal.html"
+def test_index_html_exists_and_offline():
+    html = WEB / "index.html"
     assert html.is_file()
     text = html.read_text(encoding="utf-8")
-    assert not re.search(r"https?://", text, re.IGNORECASE), "reveal.html must not reference http(s) URLs"
-    assert "showReveal" in text
-    assert "three.min.js" in text
-    # spec: qwebchannel.js 由 qrc:///qtwebchannel/qwebchannel.js 提供
-    assert "qrc:///qtwebchannel/qwebchannel.js" in text
+    # 只載入本機檔案（qwebchannel.js 由 Qt 內建的 qrc 提供）
+    assert not re.search(r'(src|href)\s*=\s*"https?://', text, re.IGNORECASE), "index.html must not load http(s) resources"
+    for src in re.findall(r'<script src="([^"]+)"', text):
+        if src.startswith("qrc:"):
+            continue
+        assert (WEB / src).is_file(), src
+
+
+def test_web_page_never_talks_to_network():
+    """畫面只繪圖：所有連線都在 Python（client/net）。"""
+    for js in [*WEB.glob("js/**/*.js"), WEB / "models.js"]:
+        code = js.read_text(encoding="utf-8")
+        for api in ("fetch(", "XMLHttpRequest", "new WebSocket", "EventSource"):
+            assert api not in code, f"{js.name} uses {api}"
 
 
 def test_local_three_js():
@@ -89,72 +98,10 @@ def test_local_three_js():
     assert three.is_file()
     assert three.stat().st_size > 100_000  # 真正的 Three.js，不是空殼
     assert (WEB / "THREE_LICENSE.txt").is_file()
+    assert (WEB / "KENNEY_LICENSE.txt").is_file()
 
 
-# ======================================================================
-# Reveal3DView
-# ======================================================================
-
-REVEAL = {
-    "order": ["sa1", "sb1", "sa2"],
-    "verdicts": [
-        {"stone_id": "sa1", "verdict": "ok", "point_id": "p1", "note": "", "correction": None, "flag_count": 0},
-        {"stone_id": "sb1", "verdict": "wrong", "point_id": "p2", "note": "講反了", "correction": "正確說法",
-         "flag_count": 1},
-        {"stone_id": "sa2", "verdict": "pending", "point_id": None, "note": "", "correction": None,
-         "flag_count": 0},
-    ],
-    "fog": {"sentences": [{"sentence_id": "s2", "is_error": True, "correction": "更正"}]},
-}
-
-
-def test_reveal3d_smoke(qtbot):
-    pytest.importorskip("PySide6")
-    from client.ui.reveal3d import Reveal3DView
-
-    # spec: 「QtWebEngine 無法載入時 Reveal3DView.available 為 False」——接受類別或實例屬性
-    view = Reveal3DView()
-    qtbot.addWidget(view)
-    assert isinstance(view.available, bool)
-    view.show_reveal(REVEAL)
-    view.show_reveal({"order": [], "verdicts": []})
-    qtbot.wait(50)
-
-
-def test_reveal3d_bridge_object(qtbot):
-    if not HAVE_WEBENGINE:
-        pytest.skip("QtWebEngine unavailable")
-    from PySide6.QtWebChannel import QWebChannel
-
-    from client.ui.reveal3d import Reveal3DView
-
-    view = Reveal3DView()
-    qtbot.addWidget(view)
-    if not view.available:
-        pytest.skip("Reveal3DView reports QtWebEngine unavailable")
-    channels = view.findChildren(QWebChannel)
-    if not channels:
-        pytest.skip("QWebChannel is not a child of the view; cannot inspect")
-    objs = {}
-    for ch in channels:
-        objs.update(ch.registeredObjects())
-    assert "bridge" in objs
-    view.show_reveal(REVEAL)
-    data = objs["bridge"].property("revealData")
-    assert data  # 已傳入揭曉資料（字串或物件）
-
-
-# ======================================================================
-# GameView toggle
-# ======================================================================
-
-def test_toggle3d_button_in_game_view(qtbot):
-    from PySide6.QtWidgets import QAbstractButton
-
-    from client.app import MainWindow
-
-    win = MainWindow()
-    qtbot.addWidget(win)
-    root = getattr(win, "game_view", win)
-    btn = root.findChild(QAbstractButton, "toggle3d")
-    assert btn is not None
+def test_every_screen_is_registered():
+    for name in ("login", "lobby", "room", "game", "learning"):
+        assert (WEB / "js" / "screens" / f"{name}.js").is_file()
+        assert f"APP.screens.{name} =" in (WEB / "js" / "screens" / f"{name}.js").read_text(encoding="utf-8")

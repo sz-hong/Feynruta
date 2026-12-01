@@ -1,0 +1,164 @@
+/* 學習歷程：圖書塔。分頁：歷史（點選後在 3D 場景重播）、歷程（校準曲線）、獎章、複習（再挑戰）。 */
+(function () {
+  "use strict";
+  const APP = window.APP;
+  const ui = APP.ui, F = window.FEYN;
+  APP.screens = APP.screens || {};
+
+  const TIERS = { bronze: ["銅", "#c98a4b"], silver: ["銀", "#c7ced6"], gold: ["金", "#f0c24a"], single: ["達成", "#8ff0b0"] };
+  const STAGE_NAMES = { novice: "新手", transition: "過渡", expert: "熟練" };
+  const REASONS = { point_ok: "一次講對", point_hint_ok: "用提示後講對", chain: "因果鏈句", question: "提問", flag: "紅旗", fog: "迷霧講法",
+    fog_clear: "迷霧沒有錯句且沒插", repair: "修復", review: "到期複習", lesson: "錯題第 1 天再挑戰", lesson_flip: "錯題第 7 天翻轉",
+    floor: "整場最低為 0", session: "場次（舊紀錄）" };
+  APP.REASON_NAMES = REASONS;
+  const VERDICT_NAMES = { ok: "✔ 正確", partial: "◐ 不完整", wrong: "✖ 錯誤", irrelevant: "無關", pending: "暫定" };
+  const DUE = { waiting: "未到期", d1: "第 1 天再挑戰", d7: "第 7 天再挑戰" };
+
+  let tab = "history", panel = null, replay = null, replayGroup = null, replayTimers = [];
+
+  function calibrationChart(points) {
+    const c = document.createElement("canvas");
+    c.width = 680; c.height = 260;
+    c.style.width = "100%";
+    const ctx = c.getContext("2d"), W = c.width, H = c.height, pad = 34;
+    const y = v => pad + (3 - v) / 6 * (H - pad * 2);
+    ctx.fillStyle = "rgba(255,255,255,.45)"; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(90,52,16,.25)"; ctx.fillStyle = "#5b4630"; ctx.font = "14px sans-serif";
+    for (let v = -3; v <= 3; v++) { ctx.beginPath(); ctx.moveTo(pad, y(v)); ctx.lineTo(W - 10, y(v)); ctx.stroke(); ctx.fillText(String(v), 8, y(v) + 5); }
+    ctx.setLineDash([6, 5]); ctx.strokeStyle = "#3f8f3a"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(pad, y(1.5)); ctx.lineTo(W - 10, y(1.5)); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "#3f8f3a"; ctx.fillText("準星門檻 1.5", W - 110, y(1.5) - 6);
+    if (!points.length) { ctx.fillStyle = "#5b4630"; ctx.font = "18px sans-serif"; ctx.fillText("還沒有紀錄，玩一場就會出現。", W / 2 - 120, H / 2); return c; }
+    const x = i => pad + (points.length === 1 ? (W - pad * 2) / 2 : i / (points.length - 1) * (W - pad - 30));
+    ctx.strokeStyle = "#b5651d"; ctx.lineWidth = 3; ctx.beginPath();
+    points.forEach((v, i) => (i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v)))); ctx.stroke();
+    points.forEach((v, i) => { ctx.fillStyle = v >= 1.5 ? "#3f8f3a" : "#b5651d"; ctx.beginPath(); ctx.arc(x(i), y(v), 6, 0, Math.PI * 2); ctx.fill(); });
+    return c;
+  }
+
+  function renderPanel() {
+    const { el, button } = ui;
+    const L = APP.store.learning || {};
+    const firstOpen = !panel;
+    if (panel) panel.remove();
+    const tabs = el("div.tabs", [["history", "歷史"], ["profile", "歷程"], ["badges", "獎章"], ["review", "複習"]].map(([k, name]) =>
+      el("div.tab" + (tab === k ? ".on" : ""), { onclick: () => { tab = k; renderPanel(); } }, name)));
+    let body;
+    if (tab === "history") {
+      const rows = L.history || [];
+      body = rows.length ? el("div.list", rows.map(r => el("div.item", { onclick: () => { ui.toast("正在取出這一場的紀錄……"); APP.api.replay(r.session_id); } }, [
+        el("div.row.between", [el("b", (r.ended_at || "").slice(0, 16).replace("T", " ")), el("span", "★".repeat(r.stars || 0) + "☆".repeat(Math.max(0, 3 - (r.stars || 0))))]),
+        el("div.muted", `${r.mode === "solo" ? "速橋" : "讀書會"}　${r.pack_id}　光點 ${r.xp ?? 0}　▸ 點我在群島重播`),
+      ]))) : el("p", "還沒有玩過的場次。");
+    } else if (tab === "profile") {
+      const p = L.profile || {};
+      const reasons = Object.entries(p.xp_by_reason || {}).sort((a, b) => b[1] - a[1]);
+      const max = Math.max(1, ...reasons.map(r => Math.abs(r[1])));
+      body = el("div", [
+        el("div.row.between", [el("b", `累計光點 ${p.total_xp ?? 0}`), el("span", `待複習 ${p.due_reviews ?? 0} 項`)]),
+        el("label", "校準曲線（每場平均；只有你看得到，不作為成績）"), calibrationChart((p.calibration_curve || []).map(c => c.average)),
+        el("label", "光點來源"),
+        el("div.list", reasons.length ? reasons.map(([k, v]) => el("div", [el("div.row.between", [el("span", REASONS[k] || k), el("b", (v > 0 ? "+" : "") + v)]),
+          el("div.bar", [el("i", { style: { width: `${Math.abs(v) / max * 100}%` } })])])) : [el("div.muted", "尚無")]),
+        el("label", "各章節階段"),
+        el("div.list", (p.stages || []).length ? p.stages.map(s => el("div.item.static", `${s.pack_id} / ${s.chapter_id}：${STAGE_NAMES[s.stage] || s.stage}${s.probe_passed ? "（已通過探測）" : ""}`))
+          : [el("div.muted", "全部為新手")]),
+      ]);
+    } else if (tab === "badges") {
+      const badges = (L.profile || {}).badges || [];
+      body = el("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: "10px" } }, badges.map(b => {
+        const [tierName, color] = TIERS[b.tier] || ["未獲得", "#9a8f80"];
+        return el("div.item.static", { style: { textAlign: "center", opacity: b.tier ? 1 : 0.6 } }, [
+          el("div", { style: { width: "54px", height: "54px", margin: "2px auto 6px", borderRadius: "50%", border: "4px solid #6b4510",
+            background: `radial-gradient(circle at 35% 35%, #fff8, ${color} 45%, #0003)`, boxShadow: b.tier ? `0 0 14px ${color}` : "none",
+            display: "flex", alignItems: "center", justifyContent: "center", fontSize: "22px" } }, b.tier ? "🏅" : "🔒"),
+          el("b", b.name), el("div.muted", `${tierName}　目前 ${b.value ?? 0}${b.next != null ? `／下一階 ${b.next}` : ""}`)]);
+      }));
+      if (!badges.length) body = el("p", "還沒有獎章資料。");
+    } else {
+      const r = L.review || {};
+      const items = [
+        ...(r.lessons || []).map(e => ({ text: `[${DUE[e.due] || e.due}] ${e.concept_id} / ${e.point_id}：${e.quote || "（沒寫到）"}`, pack: e.pack_id, cid: e.concept_id })),
+        ...(r.concepts_due || []).map(c => ({ text: `[到期複習] ${c.concept_id}`, pack: c.pack_id, cid: c.concept_id })),
+      ];
+      body = el("div", [
+        el("p.sub", "錯題本：押 2–3 箱卻沒講對的重點，第 1、7 天再挑戰。到期的概念依 1→3→7→14→30 天複習。"),
+        items.length ? el("div.list", items.map(it => el("div.item.static.row.between", [el("span.grow", it.text),
+          button("再挑戰", () => APP.soloDialog({ pack_id: it.pack, concept_id: it.cid }), "small")]))) : el("p", "目前沒有要複習的項目。"),
+      ]);
+    }
+    panel = ui.mount(el("div.scroll" + (firstOpen ? ".fade-in" : ""), { style: { left: "18px", top: "70px", width: "min(560px, 54vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
+      el("h3", "📚 圖書塔：學習歷程"), tabs, el("div.body", body)]));
+    APP.world.setViewShift(-(Math.min(560, window.innerWidth * 0.54) / 2 + 9));
+  }
+
+  // ---------------------------------------------------------------- 重播：把某一場的兩座橋放回群島
+  function clearReplay() {
+    replayTimers.forEach(clearTimeout); replayTimers = [];
+    if (replayGroup) APP.world.scene.remove(replayGroup);
+    replayGroup = null;
+  }
+
+  function showReplay(data, index) {
+    const { el, button } = ui;
+    clearReplay();
+    replay = { data, index };
+    const W = APP.world, c = data.concepts[index];
+    if (!c) return;
+    W.flyTo("game", 1800, { orbit: true });
+    W.setBridgeVisible(true);
+    if (panel) { panel.remove(); panel = null; }
+    replayGroup = new THREE.Group();
+    W.scene.add(replayGroup);
+    const vm = {}; (c.verdicts || []).forEach(v => { vm[v.stone_id] = v; });
+    const lines = [];
+    for (const team of ["A", "B"]) {
+      const list = (c.bridges || {})[team] || [];
+      list.forEach((s, i) => {
+        const v = vm[s.stone_id] || { verdict: "pending" };
+        const t = list.length <= 1 ? 0.5 : i / (list.length - 1);
+        replayTimers.push(setTimeout(() => {
+          const obj = F.createStone({ verdict: v.verdict, chain: s.chain, glow: 0.7 });
+          obj.scale.setScalar(Math.min(1.45, Math.max(0.55, W.ARCH_LEN / (Math.max(list.length, 1) * 1.25) * 0.5)));
+          obj.position.copy(W.archPoint(t, W.ARCH.z[team]));
+          obj.rotation.z = W.archAngle(t);
+          replayGroup.add(obj);
+          const b = F.createBurst(F.VERDICT_COLORS[v.verdict] || 0xffd27a, { count: 20 });
+          b.position.copy(obj.position);
+          W.scene.add(b);
+        }, 500 + (i * 2 + (team === "B" ? 1 : 0)) * 260));
+        lines.push(el("div.item.static", { html: `${team} 隊 <span class="tag v-${v.verdict}">${VERDICT_NAMES[v.verdict] || v.verdict}</span> ${s.chain ? "⛓ " : ""}${ui.esc(s.text)}`
+          + (s.author ? `<span class="muted">（${ui.esc(s.author)}）</span>` : "") + (v.correction ? `<br>✏️ 更正：${ui.esc(v.correction)}` : "") }));
+      });
+    }
+    const sc = data.score || {};
+    panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(400px, 42vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
+      el("h3", `重播：${c.title || c.concept_id}`),
+      el("div.sub", `亮度 ${Math.round(sc.brightness || 0)} / ${sc.max || 0}　${"★".repeat(sc.stars || 0)}　（不顯示對手是誰寫的）`),
+      data.concepts.length > 1 ? el("div.tabs", data.concepts.map((cc, i) => el("div.tab" + (i === index ? ".on" : ""), { onclick: () => showReplay(data, i) }, cc.title || cc.concept_id))) : null,
+      el("div.body", el("div.list", lines)),
+      el("div", { style: { height: "10px" } }),
+      button("📚 回圖書塔", () => { clearReplay(); replay = null; W.setBridgeVisible(false); W.flyTo("learning", 1800); renderPanel(); }, "wide"),
+    ]));
+    APP.world.setViewShift(Math.min(400, window.innerWidth * 0.42) / 2 + 9);
+  }
+
+  APP.screens.learning = {
+    enter() {
+      const { el, button } = ui;
+      tab = "history"; replay = null;
+      APP.world.flyTo("learning", 2200);
+      APP.world.setBridgeVisible(false);
+      ui.mount(el("div.topbar", [
+        el("div.chip", { html: `📚 圖書塔　<b style="color:#ffd77a">${ui.esc(APP.store.state.user || "")}</b>` }), el("div.grow"),
+        APP.lantern(), button("規則", APP.showRules, "small ghost"), button("⚓ 回港口", () => APP.api.showScreen("lobby"), "small"),
+      ]));
+      renderPanel();
+      APP.api.loadLearning();
+    },
+    exit() { clearReplay(); panel = null; APP.world.setViewShift(0); },
+    onLearning() { if (!replay) renderPanel(); },
+    onReplay(data) { if (data && (data.concepts || []).length) showReplay(data, 0); else ui.toast("這一場沒有可以重播的內容。", "error"); },
+    update() {},
+  };
+})();

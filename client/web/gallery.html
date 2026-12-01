@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>拱心群島 3D 模型展示</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0f1d2b; color: #f2f5f8;
+               font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  #scene { position: absolute; inset: 0 0 0 240px; cursor: grab; }
+  #side { position: absolute; top: 0; bottom: 0; left: 0; width: 240px; overflow-y: auto; box-sizing: border-box;
+          padding: 14px 12px; background: #0b1520; border-right: 1px solid rgba(255,255,255,.08); }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  #side p.sub { font-size: 12px; color: #9fb0c0; margin: 0 0 12px; }
+  button { display: block; width: 100%; text-align: left; margin: 0 0 6px; padding: 8px 10px; border-radius: 8px;
+           border: 1px solid rgba(255,255,255,.08); background: #132232; color: #e6edf3; font: inherit; font-size: 14px; cursor: pointer; }
+  button:hover { background: #1a2e43; }
+  button.on { background: #24496b; border-color: #8fc4e8; }
+  #info { position: absolute; left: 252px; right: 12px; bottom: 12px; padding: 10px 14px; border-radius: 10px;
+          background: rgba(10, 20, 30, .78); font-size: 15px; line-height: 1.55; }
+  #info b { font-size: 17px; }
+  a { color: #8fc4e8; }
+</style>
+</head>
+<body>
+<div id="side">
+  <h1>拱心群島 3D 模型</h1>
+  <p class="sub">全部以程式建模（models.js）。拖曳旋轉、滾輪縮放。<br><a href="index.html?mock&jump=INTERLEAVE">▶ 遊戲揭曉示範</a>　<a href="index.html?mock">▶ 開始預覽</a></p>
+  <div id="list"></div>
+</div>
+<div id="scene"></div>
+<div id="info"></div>
+<script src="three.min.js"></script>
+<script src="kenney_nature.js"></script>
+<script src="models.js"></script>
+<script>
+"use strict";
+const F = window.FEYN;
+const host = document.getElementById("scene");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+host.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 400);
+F.createEnvironment(scene);
+
+const pedestal = (() => {
+  const g = new THREE.Group();
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.4, 0.4, 10), new THREE.MeshStandardMaterial({ color: 0x9a917f, flatShading: true, roughness: 0.9 }));
+  top.position.y = 0.8;
+  const base = F.createRock(2.4, 77, 0x7f776b);
+  base.scale.set(1.1, 0.8, 1.1);
+  base.position.y = -0.1;
+  top.receiveShadow = true;
+  g.add(base, top);
+  return g;
+})();
+scene.add(pedestal);
+const PY = 1.0;   // 展示台頂面
+
+const row = (items, gap) => { const g = new THREE.Group(); items.forEach((o, i) => { o.position.x = (i - (items.length - 1) / 2) * gap; g.add(o); }); return g; };
+const glowing = o => { o.userData.setGlow(1); return o; };
+
+const ENTRIES = [
+  { name: "句子石（5 種判定）", desc: "講解中的每一句話。判定後依顏色發光：✔ 綠 正確、◐ 黃 部分、✖ 紅 錯誤、灰 暫定、淡藍 無關。楔形是為了能排成拱橋。",
+    build: () => row(["ok", "partial", "wrong", "pending", "irrelevant"].map(v => glowing(F.createStone({ verdict: v }))), 1.5), y: 0.6, r: 7.5, scale: 0.55 },
+  { name: "拱心石（因果鏈句）", desc: "用「因為……所以……」串起重點的那一句，是整座拱橋最關鍵的石頭：金框、頂端寶石、光暈較大。",
+    build: () => glowing(F.createStone({ verdict: "ok", chain: true })), y: 0.8, r: 5 },
+  { name: "紅旗", desc: "「我覺得這句是錯的」。插在被懷疑的句子石上，布面會隨風飄動。",
+    build: () => { const s = glowing(F.createStone({ verdict: "wrong" })); const f = F.createFlag({ height: 1.4 }); f.position.y = 0.42; s.add(f); return s; }, y: 0.45, r: 5 },
+  { name: "押注箱（押 1–3 箱）", desc: "講之前先押你有多確定。箱子越多代表越有把握，頂端的金幣代表下注。",
+    build: () => row([1, 2, 3].map(n => F.createCrateStack(n, { size: 0.45 })), 1.35), y: 0, r: 6 },
+  { name: "燈塔（提示）", desc: "按下「燈塔」取得提示。紅白塔身、旋轉光束，夜色中照亮海面。",
+    build: () => F.createLighthouse(), y: 0, r: 9, ty: 2.6 },
+  { name: "橋頭堡與燈柱", desc: "拱橋兩端的石砌橋墩，兩側燈柱標示橋的起點。",
+    build: () => { const b = F.createBridgehead({ depth: 3.4 }); b.rotation.y = Math.PI / 2; return b; }, y: 0, r: 6 },
+  { name: "隊伍旗幟", desc: "A 隊（藍）與 B 隊（橘）各自的築橋位置。",
+    build: () => row([F.createTeamBanner("A"), F.createTeamBanner("B")], 1.6), y: 0, r: 6, ty: 1.4 },
+  { name: "椰子樹與灌木", desc: "島上的植物，樹冠會隨風輕輕擺動。",
+    build: () => { const g = row([F.createPalm({ seed: 3 }), F.createBush(4), F.createPalm({ seed: 8, height: 1.8 })], 1.3); return g; }, y: 0, r: 6, ty: 1.3 },
+  { name: "島嶼", desc: "低多邊形島嶼：中央小丘、草地平台、沙灘與浪花，植物位置依種子隨機產生。",
+    build: () => F.createIsland({ radius: 4.2, seed: 5, palms: 4 }), onSea: true, r: 14, ty: 0.8 },
+  { name: "迷霧", desc: "象徵「迷霧講法」：系統寫的一段藏著常見錯誤的講法。",
+    build: () => F.createFogBank({ spread: 6, size: 3.5, opacity: 0.6 }), onSea: true, y: 0.5, r: 11, ty: 1.2 },
+  { name: "帆船", desc: "在群島之間航行的小帆船，會隨浪起伏。",
+    build: () => F.createBoat(), onSea: true, r: 6, ty: 0.9 },
+  { name: "Kenney 自然模型（CC0）", desc: "取自 Kenney Nature Kit（CC0，www.kenney.nl）：椰子樹、灌木、花草、蘑菇、岩石、營火、木柴堆。島嶼上的植物與石頭會優先使用這些模型。",
+    build: () => {
+      const names = F.kenneyNames(), g = new THREE.Group(), cols = 6;
+      names.forEach((n, i) => {
+        const big = /palm/.test(n), m = F.kenney(n, { height: big ? 1.4 : /large|bush|log/.test(n) ? 0.55 : 0.35, tint: !/campfire|log|mushroom/.test(n) });
+        m.scale.multiplyScalar(0.8);
+        m.position.set((i % cols - (cols - 1) / 2) * 0.62, 0, (Math.floor(i / cols) - 1.5) * 0.62);
+        g.add(m);
+      });
+      return g;
+    }, y: 0, r: 6.5, ty: 0.4 },
+  { name: "海鷗", desc: "在群島上空盤旋，翅膀會拍動。",
+    build: () => { const g = F.createSeagull(); g.scale.setScalar(5); return g; }, y: 1.2, r: 4.5 },
+];
+
+let current = null, entry = null;
+const list = document.getElementById("list"), info = document.getElementById("info");
+ENTRIES.forEach((e, i) => {
+  const b = document.createElement("button");
+  b.textContent = e.name;
+  b.onclick = () => select(i);
+  list.appendChild(b);
+});
+function select(i) {
+  [...list.children].forEach((b, k) => b.classList.toggle("on", k === i));
+  if (current) scene.remove(current);
+  entry = ENTRIES[i];
+  current = entry.build();
+  if (entry.scale) current.scale.setScalar(entry.scale);
+  current.position.y = (entry.onSea ? 0 : PY) + (entry.y || 0);
+  scene.add(current);
+  pedestal.visible = !entry.onSea;
+  orbit.r = entry.r;
+  orbit.target.set(0, (entry.onSea ? 0 : PY) + (entry.ty ?? 0.6), 0);
+  info.innerHTML = `<b>${entry.name}</b><br>${entry.desc}`;
+  location.hash = i;
+}
+
+const orbit = { az: 0.5, pol: 1.15, r: 6, target: new THREE.Vector3(), drag: null, last: -1e9 };
+host.addEventListener("pointerdown", e => { orbit.drag = { x: e.clientX, y: e.clientY }; host.setPointerCapture(e.pointerId); });
+host.addEventListener("pointermove", e => {
+  if (!orbit.drag) return;
+  orbit.az -= (e.clientX - orbit.drag.x) * 0.006;
+  orbit.pol = Math.min(1.5, Math.max(0.25, orbit.pol - (e.clientY - orbit.drag.y) * 0.005));
+  orbit.drag = { x: e.clientX, y: e.clientY };
+  orbit.last = performance.now();
+});
+host.addEventListener("pointerup", () => { orbit.drag = null; });
+host.addEventListener("wheel", e => { e.preventDefault(); orbit.r = Math.min(40, Math.max(2, orbit.r * (1 + e.deltaY * 0.001))); }, { passive: false });
+
+function resize() {
+  const w = host.clientWidth, h = host.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / Math.max(h, 1);
+  camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+resize();
+select(Math.min(ENTRIES.length - 1, parseInt(location.hash.slice(1), 10) || 0));
+
+const t0 = performance.now();
+(function loop(now) {
+  requestAnimationFrame(loop);
+  const t = (now - t0) / 1000;
+  if (!orbit.drag && now - orbit.last > 3000) orbit.az += 0.003;
+  const sp = Math.sin(orbit.pol);
+  camera.position.set(orbit.target.x + orbit.r * sp * Math.sin(orbit.az), orbit.target.y + orbit.r * Math.cos(orbit.pol), orbit.target.z + orbit.r * sp * Math.cos(orbit.az));
+  camera.lookAt(orbit.target);
+  F.animate(scene, t);
+  renderer.render(scene, camera);
+})(performance.now());
+</script>
+</body>
+</html>

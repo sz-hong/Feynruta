@@ -1,0 +1,1213 @@
+/* 拱心群島 3D 模型庫（全部以程式建模，不需外部模型檔）
+ *
+ * 需要先載入 three.min.js（r160，全域 THREE）。所有模型掛在 window.FEYN 底下：
+ *
+ *   const env = FEYN.createEnvironment(scene);   // 天空、海面、光源、霧
+ *   const stone = FEYN.createStone({ verdict: "ok", chain: false });
+ *   scene.add(stone);
+ *   // 每一幀：FEYN.animate(scene, 秒數)  ← 呼叫所有模型的 userData.update(t)
+ *
+ * 風格：低多邊形（flatShading）＋黃昏光線，判定顏色與遊戲畫面的圖例一致。
+ * 詳細說明見 client/web/MODELS.md。
+ */
+(function (global) {
+  "use strict";
+  const T = global.THREE;
+
+  // ------------------------------------------------------------------ 共用工具
+  const VERDICT_COLORS = { ok: 0x3fbf6f, partial: 0xe8c547, wrong: 0xe05555, pending: 0x9aa3ad, irrelevant: 0x8fc4e8 };
+  const TEAM_COLORS = { A: 0x5b6ee1, B: 0xe07b39 };
+
+  function rng(seed) {
+    let a = (seed >>> 0) || 1;
+    return function () {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function hash2(x, y, seed) {
+    let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(seed | 0, 982451653);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967295;
+  }
+  function noise2(x, y, seed) {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = hash2(xi, yi, seed), b = hash2(xi + 1, yi, seed), c = hash2(xi, yi + 1, seed), d = hash2(xi + 1, yi + 1, seed);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  }
+  function fbm(x, y, seed) {
+    return noise2(x, y, seed) * 0.6 + noise2(x * 2.1, y * 2.1, seed + 7) * 0.3 + noise2(x * 4.3, y * 4.3, seed + 13) * 0.1;
+  }
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const smooth = (e0, e1, x) => { const k = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return k * k * (3 - 2 * k); };
+
+  function mat(color, opts) {
+    return new T.MeshStandardMaterial(Object.assign({ color, flatShading: true, roughness: 0.85, metalness: 0 }, opts || {}));
+  }
+  function shadow(obj, cast = true, receive = true) {
+    obj.traverse(o => { if (o.isMesh) { o.castShadow = cast; o.receiveShadow = receive; } });
+    return obj;
+  }
+  function makeCanvasTexture(w, h, draw) {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    draw(c.getContext("2d"), w, h);
+    const tex = new T.CanvasTexture(c);
+    tex.colorSpace = T.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+  const cssHex = hex => "#" + hex.toString(16).padStart(6, "0");
+
+  let _glowTex = null;
+  function glowTexture() {
+    if (!_glowTex) {
+      _glowTex = makeCanvasTexture(128, 128, (ctx, s) => {
+        const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+        g.addColorStop(0, "rgba(255,255,255,1)");
+        g.addColorStop(0.25, "rgba(255,255,255,0.55)");
+        g.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, s, s);
+      });
+    }
+    return _glowTex;
+  }
+  function createGlow(color, size, opacity) {
+    const sp = new T.Sprite(new T.SpriteMaterial({
+      map: glowTexture(), color, transparent: true, opacity, depthWrite: false, blending: T.AdditiveBlending,
+    }));
+    sp.scale.setScalar(size);
+    return sp;
+  }
+
+  /** 每一幀呼叫：走訪 root，執行所有 userData.update(t)。 */
+  function animate(root, t) {
+    // 先收集再執行：update 內可能把自己從場景移除（例如光點爆發結束）
+    const fns = [];
+    root.traverse(o => { if (o.userData && typeof o.userData.update === "function") fns.push(o.userData.update); });
+    for (const fn of fns) fn(t);
+  }
+
+  // ------------------------------------------------------------------ 環境：天空、海、光
+  function createSky(opts = {}) {
+    const sunDir = (opts.sunDir || new T.Vector3(-0.55, 0.1, -0.83)).clone().normalize();
+    const uniforms = {
+      top: { value: new T.Color(opts.top ?? 0x0b1631) },
+      mid: { value: new T.Color(opts.mid ?? 0x2d4f86) },
+      horizon: { value: new T.Color(opts.horizon ?? 0xf0a46c) },
+      haze: { value: new T.Color(opts.haze ?? 0x8c90a8) },
+      sunColor: { value: new T.Color(0xffd7a0) },
+      sunDir: { value: sunDir },
+    };
+    const m = new T.ShaderMaterial({
+      uniforms, side: T.BackSide, depthWrite: false, fog: false,
+      vertexShader: `varying vec3 vDir;
+        void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform vec3 top, mid, horizon, haze, sunColor; uniform vec3 sunDir; varying vec3 vDir;
+        void main(){
+          vec3 d = normalize(vDir); float h = d.y;
+          vec3 c = mix(haze, horizon, smoothstep(-0.02, 0.06, h));
+          c = mix(c, mid, smoothstep(0.06, 0.35, h));
+          c = mix(c, top, smoothstep(0.35, 0.9, h));
+          float s = max(dot(d, normalize(sunDir)), 0.0);
+          c += sunColor * (pow(s, 10.0) * 0.45 + pow(s, 90.0) * 0.6 + smoothstep(0.9993, 0.9996, s) * 2.0);
+          gl_FragColor = vec4(c, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    });
+    const sky = new T.Mesh(new T.SphereGeometry(190, 32, 16), m);
+    sky.renderOrder = -10;
+
+    // 星星：只在上半天空
+    const r = rng(42), pts = [];
+    for (let i = 0; i < 380; i++) {
+      const u = r() * Math.PI * 2, v = 0.25 + r() * 0.75;
+      const y = v, rr = Math.sqrt(1 - y * y);
+      pts.push(Math.cos(u) * rr * 170, y * 170, Math.sin(u) * rr * 170);
+    }
+    const sg = new T.BufferGeometry();
+    sg.setAttribute("position", new T.Float32BufferAttribute(pts, 3));
+    const stars = new T.Points(sg, new T.PointsMaterial({
+      color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0.75, fog: false, depthWrite: false,
+    }));
+    sky.add(stars);
+    sky.userData.update = t => { stars.material.opacity = 0.6 + Math.sin(t * 0.7) * 0.15; };
+    return sky;
+  }
+
+  function createOcean(opts = {}) {
+    const size = opts.size ?? 240, seg = opts.segments ?? 150;
+    const geo = new T.PlaneGeometry(size, size, seg, seg);
+    geo.rotateX(-Math.PI / 2);
+    const uTime = { value: 0 };
+    const m = mat(opts.color ?? 0x1d6a8a, { roughness: 0.22, metalness: 0.2, transparent: true, opacity: 0.9 });
+    m.onBeforeCompile = sh => {
+      sh.uniforms.uTime = uTime;
+      sh.vertexShader = "uniform float uTime;\n" + sh.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>
+        float w = sin(position.x * 0.35 + uTime * 1.2) * 0.12
+                + sin(position.z * 0.5 + uTime * 0.9) * 0.10
+                + sin((position.x + position.z) * 0.9 + uTime * 1.7) * 0.05;
+        transformed.y += w;`);
+    };
+    const sea = new T.Mesh(geo, m);
+    sea.receiveShadow = true;
+    sea.userData.update = t => { uTime.value = t; };
+    return sea;
+  }
+
+  /** 一次建好天空、海、光、霧，回傳 { sky, ocean, sun, hemi }。 */
+  function createEnvironment(scene, opts = {}) {
+    const haze = 0x8c90a8;
+    scene.fog = new T.Fog(haze, opts.fogNear ?? 40, opts.fogFar ?? 140);
+    scene.background = new T.Color(haze);
+    const sky = createSky({ haze });
+    scene.add(sky);
+    const hemi = new T.HemisphereLight(0xc4d6ff, 0x3a4636, 1.25);
+    scene.add(hemi);
+    const sun = new T.DirectionalLight(0xffdcb4, 2.4);
+    sun.position.set(-14, 18, 9);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    const sc = sun.shadow.camera;
+    sc.left = -24; sc.right = 24; sc.top = 20; sc.bottom = -20; sc.near = 1; sc.far = 70;
+    sun.shadow.bias = -0.0006;
+    sun.shadow.normalBias = 0.02;
+    scene.add(sun);
+    const rim = new T.DirectionalLight(0xffb07a, 0.9);   // 背後的夕陽輪廓光
+    rim.position.set(-20, 6, -30);
+    scene.add(rim);
+    let ocean = null;
+    if (opts.ocean !== false) { ocean = createOcean(); scene.add(ocean); }
+    return { sky, ocean, sun, hemi, rim };
+  }
+
+  // ------------------------------------------------------------------ Kenney Nature Kit（CC0）
+  // kenney_nature.js 由 GLB 轉成的資料（window.FEYN_KENNEY_DATA）。沒載入時 kenney() 回傳 null，
+  // 島嶼會改用下方程式建模的植物與石頭。
+  const KENNEY_TINT = {   // 把 Kenney 的配色調成與場景一致（null＝保留原色）
+    leafsGreen: 0x3f9a45, grass: 0x6aa64c, leafs: 0x4a9a42, woodBark: 0x8b6a45, dirt: 0x8b6a45,
+  };
+  const _kenneyCache = {}, _kenneyMats = {};
+  function b64ToArray(str, Type) {
+    const bin = atob(str), buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    return new Type(buf.buffer);
+  }
+  function kenneyAvailable(name) {
+    const d = global.FEYN_KENNEY_DATA;
+    return !!d && (name === undefined || !!d[name]);
+  }
+  function kenneyNames() { return Object.keys(global.FEYN_KENNEY_DATA || {}); }
+  /**
+   * 取得一個 Kenney 模型（新的 Group，幾何與材質共用）。
+   * opts.height：等比縮放到指定高度；opts.tint === false：保留原始配色。
+   */
+  function kenney(name, opts = {}) {
+    if (!kenneyAvailable(name)) return null;
+    if (!_kenneyCache[name]) {
+      _kenneyCache[name] = global.FEYN_KENNEY_DATA[name].map(p => {
+        const geo = new T.BufferGeometry();
+        geo.setAttribute("position", new T.BufferAttribute(b64ToArray(p.pos, Float32Array), 3));
+        geo.setAttribute("normal", new T.BufferAttribute(b64ToArray(p.nrm, Float32Array), 3));
+        geo.setIndex(new T.BufferAttribute(b64ToArray(p.idx, p.i32 ? Uint32Array : Uint16Array), 1));
+        return { geo, mat: p.mat, color: p.color };
+      });
+    }
+    const g = new T.Group();
+    for (const part of _kenneyCache[name]) {
+      const tint = opts.tint === false ? null : KENNEY_TINT[part.mat];
+      const key = part.mat + "|" + (tint ?? part.color.join(","));
+      if (!_kenneyMats[key]) {
+        const c = tint != null ? new T.Color(tint) : new T.Color().setRGB(...part.color, T.SRGBColorSpace);
+        _kenneyMats[key] = mat(c, { flatShading: true, roughness: 0.9, metalness: 0, side: /leaf|grass|flower|plant/i.test(part.mat) ? T.DoubleSide : T.FrontSide });
+      }
+      g.add(new T.Mesh(part.geo, _kenneyMats[key]));
+    }
+    if (opts.height) {
+      const box = new T.Box3().setFromObject(g), h = box.max.y - box.min.y;
+      if (h > 0) g.scale.setScalar(opts.height / h);
+    }
+    return shadow(g);
+  }
+  /** 讓樹木隨風擺動（以底部為支點）。 */
+  function swaying(obj, amount = 0.035) {
+    const pivot = new T.Group(), ph = Math.random() * 10;
+    pivot.add(obj);
+    pivot.userData.update = t => {
+      pivot.rotation.z = Math.sin(t * 1.1 + ph) * amount;
+      pivot.rotation.x = Math.sin(t * 0.8 + ph * 1.7) * amount * 0.6;
+    };
+    return pivot;
+  }
+  const KENNEY_SETS = {
+    palms: ["tree_palmDetailedTall", "tree_palmDetailedShort", "tree_palmBend", "tree_palmTall"],
+    bushes: ["plant_bushDetailed", "plant_bushLarge", "plant_bushSmall"],
+    ground: ["grass_large", "grass", "flower_redA", "flower_yellowA", "flower_purpleA", "mushroom_redGroup"],
+    rocks: ["rock_smallA", "rock_smallC", "stone_smallA", "rock_tallA"],
+  };
+
+  // ------------------------------------------------------------------ 地形與植物
+  function createRock(size = 0.5, seed = 1, color = 0x8d8478) {
+    const geo = new T.DodecahedronGeometry(size, 0);
+    const pos = geo.attributes.position, cache = {}, r = rng(seed);
+    for (let i = 0; i < pos.count; i++) {
+      const k = pos.getX(i).toFixed(3) + "," + pos.getY(i).toFixed(3) + "," + pos.getZ(i).toFixed(3);
+      if (cache[k] === undefined) cache[k] = 0.72 + r() * 0.5;
+      const s = cache[k];
+      pos.setXYZ(i, pos.getX(i) * s, pos.getY(i) * s * 0.7, pos.getZ(i) * s);
+    }
+    geo.computeVertexNormals();
+    const c = new T.Color(color).offsetHSL(0, 0, (r() - 0.5) * 0.08);
+    return shadow(new T.Mesh(geo, mat(c)));
+  }
+
+  function leafGeometry(len, width, droop) {
+    const n = 8, pos = [];
+    const pt = (s, side) => {
+      const w = width * Math.sin(Math.PI * Math.pow(s, 0.75)) * 0.5;
+      const x = len * s, y = len * (0.35 * s - droop * s * s);
+      return [x, y + (side === 0 ? w * 0.25 : 0), side * w];
+    };
+    for (let i = 0; i < n; i++) {
+      const s0 = i / n, s1 = (i + 1) / n;
+      for (const side of [-1, 1]) {
+        const a = pt(s0, 0), b = pt(s1, 0), c = pt(s0, side), d = pt(s1, side);
+        pos.push(...a, ...c, ...b, ...b, ...c, ...d);
+      }
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    g.computeVertexNormals();
+    return g;
+  }
+
+  function createPalm(opts = {}) {
+    const seed = opts.seed ?? 1, r = rng(seed), height = opts.height ?? 2.2;
+    const g = new T.Group();
+    const lean = (r() - 0.3) * 0.7, segN = 7;
+    const pts = [];
+    for (let i = 0; i <= segN; i++) { const t = i / segN; pts.push(new T.Vector3(lean * t * t * height * 0.55, height * t, 0)); }
+    const barkA = mat(0x8b6a45), barkB = mat(0x74573a), up = new T.Vector3(0, 1, 0);
+    for (let i = 0; i < segN; i++) {
+      const a = pts[i], b = pts[i + 1], t = i / segN;
+      const len = a.distanceTo(b);
+      const rb = 0.13 * (1 - 0.4 * t), rt = rb * 0.8;
+      const seg = new T.Mesh(new T.CylinderGeometry(rt, rb, len * 1.04, 7), i % 2 ? barkA : barkB);
+      seg.position.copy(a).add(b).multiplyScalar(0.5);
+      seg.quaternion.setFromUnitVectors(up, b.clone().sub(a).normalize());
+      g.add(seg);
+    }
+    const crown = new T.Group();
+    crown.position.copy(pts[segN]);
+    g.add(crown);
+    const leafMats = [mat(0x3f8f3a, { side: T.DoubleSide }), mat(0x4fa043, { side: T.DoubleSide }), mat(0x5aa94a, { side: T.DoubleSide })];
+    const leaves = 7 + Math.floor(r() * 2);
+    for (let i = 0; i < leaves; i++) {
+      const leaf = new T.Mesh(leafGeometry(1.0 + r() * 0.45, 0.42, 0.75 + r() * 0.35), leafMats[i % 3]);
+      leaf.rotation.y = (i / leaves) * Math.PI * 2 + r() * 0.3;
+      leaf.rotation.z = (r() - 0.5) * 0.3;
+      crown.add(leaf);
+    }
+    const nutMat = mat(0x5a3d22);
+    for (let i = 0; i < 3; i++) {
+      const nut = new T.Mesh(new T.IcosahedronGeometry(0.09, 0), nutMat);
+      nut.position.set(Math.cos(i * 2.1) * 0.12, -0.1, Math.sin(i * 2.1) * 0.12);
+      crown.add(nut);
+    }
+    g.rotation.y = r() * Math.PI * 2;
+    const phase = r() * 10;
+    crown.userData.update = t => {
+      crown.rotation.z = Math.sin(t * 1.2 + phase) * 0.06;
+      crown.rotation.x = Math.sin(t * 0.9 + phase * 1.3) * 0.04;
+    };
+    return shadow(g);
+  }
+
+  function createBush(seed = 1) {
+    const r = rng(seed), g = new T.Group();
+    const greens = [0x4e8f3c, 0x5d9e45, 0x3f7d33];
+    for (let i = 0; i < 3 + Math.floor(r() * 2); i++) {
+      const s = 0.22 + r() * 0.18;
+      const m = new T.Mesh(new T.IcosahedronGeometry(s, 0), mat(greens[i % 3]));
+      m.position.set((r() - 0.5) * 0.4, s * 0.7, (r() - 0.5) * 0.4);
+      g.add(m);
+    }
+    if (r() < 0.6) {   // 小花
+      const fc = [0xf2d24b, 0xf08aa0, 0xffffff][Math.floor(r() * 3)];
+      for (let i = 0; i < 4; i++) {
+        const f = new T.Mesh(new T.OctahedronGeometry(0.05, 0), mat(fc, { emissive: fc, emissiveIntensity: 0.15 }));
+        f.position.set((r() - 0.5) * 0.5, 0.35 + r() * 0.2, (r() - 0.5) * 0.5);
+        g.add(f);
+      }
+    }
+    return shadow(g);
+  }
+
+  /**
+   * 低多邊形島嶼。中央有小丘、外圍是平台、沙灘，再往外沒入海中。
+   * opts: radius, height(平台高度), hill, seed, palms, bushes, rocks, avoid(x,z)→true 表示該處不放植物
+   * 回傳的 group.userData.heightAt(x, z) 可查詢本地座標的地面高度。
+   */
+  function createIsland(opts = {}) {
+    const R = opts.radius ?? 4.5, H = opts.height ?? 1.2, hill = opts.hill ?? 0.9, seed = opts.seed ?? 1;
+    const r = rng(seed), outer = 1.45, rings = 24, segs = 60;
+    const jitter = a => 1 + (noise2(Math.cos(a) * 1.4 + 5, Math.sin(a) * 1.4 + 5, seed) - 0.5) * 0.32;
+    function profile(rn, x, z) {
+      const bump = (fbm(x * 0.45 + seed * 3.1, z * 0.45, seed) - 0.5);
+      const plateau = H + bump * 0.3;
+      if (rn < 0.68) return plateau + hill * Math.pow(1 - rn / 0.68, 2) + bump * 0.5 * (1 - rn / 0.68);
+      if (rn < 0.84) return lerp(plateau, 0.3, smooth(0.68, 0.84, rn));
+      if (rn < 1.0) return lerp(0.3, 0.02, smooth(0.84, 1.0, rn));
+      return lerp(0.02, -1.7, smooth(1.0, outer, rn));
+    }
+    function heightAt(x, z) {
+      const a = Math.atan2(z, x), rn = Math.hypot(x, z) / (R * jitter(a));
+      return profile(rn, x, z);
+    }
+    // 極座標網格
+    const grid = [];
+    for (let i = 0; i <= rings; i++) {
+      const row = [];
+      const rn = (i / rings) * outer;
+      const n = i === 0 ? 1 : segs;
+      for (let j = 0; j < n; j++) {
+        const a = (j / segs) * Math.PI * 2 + (i > 0 && i < rings ? (hash2(i, j, seed) - 0.5) * 0.06 : 0);
+        const rr = rn * R * jitter(a) * (i > 0 && i < rings ? 1 + (hash2(j, i, seed + 1) - 0.5) * 0.05 : 1);
+        const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+        row.push(new T.Vector3(x, profile(rn, x, z), z));
+      }
+      grid.push(row);
+    }
+    const pos = [];
+    const tri = (a, b, c) => pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    for (let j = 0; j < segs; j++) tri(grid[0][0], grid[1][(j + 1) % segs], grid[1][j]);
+    for (let i = 1; i < rings; i++) {
+      for (let j = 0; j < segs; j++) {
+        const a = grid[i][j], b = grid[i][(j + 1) % segs], c = grid[i + 1][j], d = grid[i + 1][(j + 1) % segs];
+        tri(a, b, c); tri(b, d, c);
+      }
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    geo.computeVertexNormals();
+    // 每個三角形依高度與坡度上色
+    const nrm = geo.attributes.normal, cols = [], c = new T.Color(), A = new T.Vector3(), B = new T.Vector3(), C = new T.Vector3();
+    const P = {
+      deep: new T.Color(0x2f8c8c), wet: new T.Color(0xc9b47e), sand: [0xf0dca4, 0xe7d095, 0xf4e3b2],
+      rock: [0x9b8f80, 0x857a6e, 0xa59a88], grass: [0x7cb85a, 0x6aa64c, 0x8cc466, 0x74b052], top: [0x5f9a45, 0x6ba84d],
+    };
+    for (let f = 0; f < pos.length / 9; f++) {
+      A.fromArray(pos, f * 9); B.fromArray(pos, f * 9 + 3); C.fromArray(pos, f * 9 + 6);
+      const h = (A.y + B.y + C.y) / 3;
+      const ny = Math.abs((nrm.getY(f * 3) + nrm.getY(f * 3 + 1) + nrm.getY(f * 3 + 2)) / 3);
+      const pick = arr => arr[Math.floor(hash2(f, 3, seed) * arr.length)];
+      if (h < -0.12) c.copy(P.wet).lerp(P.deep, smooth(-0.12, -1.3, h));
+      else if (h < 0.38) c.setHex(pick(P.sand));
+      else if (ny < 0.72) c.setHex(pick(P.rock));
+      else if (h > H + hill * 0.45) c.setHex(pick(P.top));
+      else c.setHex(pick(P.grass));
+      for (let k = 0; k < 3; k++) cols.push(c.r, c.g, c.b);
+    }
+    geo.setAttribute("color", new T.Float32BufferAttribute(cols, 3));
+    const ground = new T.Mesh(geo, new T.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 }));
+    ground.receiveShadow = true; ground.castShadow = true;
+    const g = new T.Group();
+    g.add(ground);
+
+    // 浪花：沿著海岸線的白色環
+    const foamPos = [], fsegs = 90;
+    for (let j = 0; j < fsegs; j++) {
+      const a0 = (j / fsegs) * Math.PI * 2, a1 = ((j + 1) / fsegs) * Math.PI * 2;
+      const p = (a, k) => [Math.cos(a) * R * jitter(a) * k, 0, Math.sin(a) * R * jitter(a) * k];
+      const i0 = p(a0, 0.98), o0 = p(a0, 1.12), i1 = p(a1, 0.98), o1 = p(a1, 1.12);
+      foamPos.push(...i0, ...o0, ...i1, ...i1, ...o0, ...o1);
+    }
+    const fg = new T.BufferGeometry();
+    fg.setAttribute("position", new T.Float32BufferAttribute(foamPos, 3));
+    const foam = new T.Mesh(fg, new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false, side: T.DoubleSide }));
+    foam.position.y = 0.1;
+    g.add(foam);
+    const phase = r() * 6;
+    foam.userData.update = t => {
+      const k = 1 + Math.sin(t * 0.9 + phase) * 0.025;
+      foam.scale.set(k, 1, k);
+      foam.material.opacity = 0.3 + Math.sin(t * 0.9 + phase) * 0.12;
+    };
+
+    // 植物與石頭
+    const avoid = opts.avoid || (() => false);
+    function scatter(count, rnMin, rnMax, make, tries = 40) {
+      let placed = 0;
+      for (let k = 0; k < count * tries && placed < count; k++) {
+        const a = r() * Math.PI * 2, rn = lerp(rnMin, rnMax, Math.sqrt(r()));
+        const rr = rn * R * jitter(a), x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+        if (avoid(x, z)) continue;
+        const o = make(placed);
+        o.position.set(x, heightAt(x, z) - 0.05, z);
+        g.add(o);
+        placed++;
+      }
+    }
+    const useKenney = opts.kenney !== false && kenneyAvailable();
+    const pick = arr => arr[Math.floor(r() * arr.length)];
+    const spin = o => { o.rotation.y = r() * Math.PI * 2; return o; };
+    if (useKenney) {
+      scatter(opts.palms ?? 4, 0.35, 0.82, () => spin(swaying(kenney(pick(KENNEY_SETS.palms), { height: 2.3 + r() * 1.0 }))));
+      scatter(opts.bushes ?? 6, 0.15, 0.8, () => spin(kenney(pick(KENNEY_SETS.bushes), { height: 0.45 + r() * 0.35 })));
+      scatter(opts.decor ?? 12, 0.1, 0.8, () => spin(kenney(pick(KENNEY_SETS.ground), { height: 0.22 + r() * 0.18 })));
+      scatter(opts.rocks ?? 6, 0.82, 1.05, () => spin(kenney(pick(KENNEY_SETS.rocks), { height: 0.3 + r() * 0.45 })));
+    } else {
+      scatter(opts.palms ?? 4, 0.35, 0.82, i => createPalm({ seed: seed * 31 + i, height: 1.8 + r() * 0.9 }));
+      scatter(opts.bushes ?? 6, 0.15, 0.8, i => createBush(seed * 17 + i));
+      scatter(opts.rocks ?? 6, 0.82, 1.05, i => { const k = createRock(0.22 + r() * 0.35, seed * 13 + i); k.rotation.y = r() * 6; return k; });
+    }
+
+    g.userData.heightAt = heightAt;
+    g.userData.radius = R;
+    return g;
+  }
+
+  // ------------------------------------------------------------------ 燈塔（提示）
+  function beamMaterial(color) {
+    return new T.ShaderMaterial({
+      uniforms: { color: { value: new T.Color(color) }, opacity: { value: 0.28 } },
+      transparent: true, depthWrite: false, blending: T.AdditiveBlending, side: T.DoubleSide,
+      vertexShader: `varying float vK; uniform float dummy;
+        void main(){ vK = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform vec3 color; uniform float opacity; varying float vK;
+        void main(){ float k = clamp(vK / 9.0 + 0.5, 0.0, 1.0); gl_FragColor = vec4(color, opacity * pow(k, 2.2)); }`,
+    });
+  }
+
+  function createLighthouse(opts = {}) {
+    const g = new T.Group();
+    const stone = mat(0x8e877c), red = mat(0xc8302c), white = mat(0xf4efe6), dark = mat(0x2b2f36, { metalness: 0.5, roughness: 0.5 });
+    const plinth = new T.Mesh(new T.CylinderGeometry(0.95, 1.12, 0.5, 8), stone);
+    plinth.position.y = 0.25;
+    g.add(plinth);
+    const steps = new T.Mesh(new T.BoxGeometry(0.6, 0.18, 0.5), stone);
+    steps.position.set(0, 0.09, 1.1);
+    g.add(steps);
+    const bands = 6, towerH = 3.6, rBot = 0.74, rTop = 0.46, bh = towerH / bands;
+    for (let i = 0; i < bands; i++) {
+      const r0 = lerp(rBot, rTop, i / bands), r1 = lerp(rBot, rTop, (i + 1) / bands);
+      const band = new T.Mesh(new T.CylinderGeometry(r1, r0, bh, 20), i % 2 ? red : white);
+      band.position.y = 0.5 + bh * (i + 0.5);
+      g.add(band);
+    }
+    // 門與窗
+    const door = new T.Mesh(new T.BoxGeometry(0.34, 0.55, 0.1), mat(0x5a3a22));
+    door.position.set(0, 0.78, rBot - 0.02);
+    g.add(door);
+    const winMat = mat(0x1c2633, { emissive: 0xffc46b, emissiveIntensity: 0.9 });
+    for (let i = 1; i < 5; i++) {
+      const rr = lerp(rBot, rTop, (i + 0.5) / bands);
+      const w = new T.Mesh(new T.BoxGeometry(0.16, 0.24, 0.08), winMat);
+      const a = i * 1.7;
+      w.position.set(Math.sin(a) * rr, 0.5 + bh * (i + 0.5), Math.cos(a) * rr);
+      w.rotation.y = a;
+      g.add(w);
+    }
+    // 瞭望台與欄杆
+    const topY = 0.5 + towerH;
+    const deck = new T.Mesh(new T.CylinderGeometry(0.8, 0.66, 0.14, 20), stone);
+    deck.position.y = topY + 0.07;
+    g.add(deck);
+    const rail = new T.Mesh(new T.TorusGeometry(0.76, 0.022, 6, 32), dark);
+    rail.rotation.x = Math.PI / 2;
+    rail.position.y = topY + 0.42;
+    g.add(rail);
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const p = new T.Mesh(new T.CylinderGeometry(0.015, 0.015, 0.3, 4), dark);
+      p.position.set(Math.cos(a) * 0.76, topY + 0.28, Math.sin(a) * 0.76);
+      g.add(p);
+    }
+    // 燈室
+    const lampY = topY + 0.5;
+    const glass = new T.Mesh(new T.CylinderGeometry(0.4, 0.4, 0.66, 8, 1, true),
+      new T.MeshStandardMaterial({ color: 0xfff2c8, emissive: 0xffd27a, emissiveIntensity: 1.6, transparent: true, opacity: 0.55, side: T.DoubleSide, flatShading: true }));
+    glass.position.y = lampY;
+    g.add(glass);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+      const p = new T.Mesh(new T.BoxGeometry(0.04, 0.7, 0.04), dark);
+      p.position.set(Math.cos(a) * 0.4, lampY, Math.sin(a) * 0.4);
+      g.add(p);
+    }
+    const core = new T.Mesh(new T.IcosahedronGeometry(0.17, 1), new T.MeshBasicMaterial({ color: 0xfff4d0, toneMapped: false }));
+    core.position.y = lampY;
+    g.add(core);
+    const glow = createGlow(0xffd88a, 3.2, 0.8);
+    glow.position.y = lampY;
+    g.add(glow);
+    const roof = new T.Mesh(new T.ConeGeometry(0.56, 0.6, 8), red);
+    roof.position.y = lampY + 0.63;
+    g.add(roof);
+    const finial = new T.Mesh(new T.SphereGeometry(0.08, 8, 6), mat(0xd4a640, { metalness: 0.8, roughness: 0.3 }));
+    finial.position.y = lampY + 0.98;
+    g.add(finial);
+    // 旋轉光束
+    const beamLen = 9;
+    const pivot = new T.Group();
+    pivot.position.y = lampY;
+    g.add(pivot);
+    const bm = beamMaterial(0xfff1b8);
+    for (const s of [1, -1]) {
+      const cone = new T.Mesh(new T.ConeGeometry(1.5, beamLen, 24, 1, true), bm);
+      cone.rotation.z = s * Math.PI / 2;
+      cone.position.x = s * beamLen / 2;
+      pivot.add(cone);
+    }
+    const light = new T.PointLight(0xffc977, 8, 14, 1.6);
+    light.position.y = lampY;
+    g.add(light);
+    const speed = opts.speed ?? 0.7;
+    pivot.userData.update = t => {
+      pivot.rotation.y = t * speed;
+      glow.material.opacity = 0.7 + Math.sin(t * 3.1) * 0.08;
+    };
+    shadow(g);
+    glass.castShadow = false;
+    pivot.traverse(o => { o.castShadow = false; o.receiveShadow = false; });
+    return g;
+  }
+
+  // ------------------------------------------------------------------ 句子石、拱心石
+  function trapShape(wb, wt, h) {
+    const s = new T.Shape();
+    s.moveTo(-wb / 2, -h / 2); s.lineTo(wb / 2, -h / 2); s.lineTo(wt / 2, h / 2); s.lineTo(-wt / 2, h / 2); s.closePath();
+    return s;
+  }
+  function voussoirGeometry(wb, wt, h, d, bevel) {
+    const geo = new T.ExtrudeGeometry(trapShape(wb, wt, h), {
+      depth: d - 2 * bevel, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2,
+    });
+    geo.translate(0, 0, -(d - 2 * bevel) / 2);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  function drawSymbol(ctx, s, verdict, hex) {
+    const css = cssHex(hex);
+    ctx.clearRect(0, 0, s, s);
+    ctx.beginPath(); ctx.arc(s / 2, s / 2, s * 0.43, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(18,22,30,0.62)"; ctx.fill();
+    ctx.lineWidth = s * 0.05; ctx.strokeStyle = css; ctx.stroke();
+    ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = css; ctx.fillStyle = css;
+    ctx.shadowColor = css; ctx.shadowBlur = s * 0.08; ctx.lineWidth = s * 0.11;
+    const p = (x, y) => [x * s, y * s];
+    ctx.beginPath();
+    switch (verdict) {
+      case "ok": ctx.moveTo(...p(0.3, 0.52)); ctx.lineTo(...p(0.45, 0.67)); ctx.lineTo(...p(0.71, 0.36)); ctx.stroke(); break;
+      case "wrong": ctx.moveTo(...p(0.34, 0.34)); ctx.lineTo(...p(0.66, 0.66)); ctx.moveTo(...p(0.66, 0.34)); ctx.lineTo(...p(0.34, 0.66)); ctx.stroke(); break;
+      case "partial":
+        ctx.lineWidth = s * 0.07; ctx.arc(s / 2, s / 2, s * 0.2, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(s / 2, s / 2, s * 0.2, Math.PI / 2, Math.PI * 1.5); ctx.closePath(); ctx.fill(); break;
+      case "irrelevant":
+        ctx.lineWidth = s * 0.08; ctx.moveTo(...p(0.27, 0.5));
+        ctx.bezierCurveTo(...p(0.37, 0.3), ...p(0.46, 0.3), ...p(0.5, 0.5));
+        ctx.bezierCurveTo(...p(0.54, 0.7), ...p(0.63, 0.7), ...p(0.73, 0.5)); ctx.stroke(); break;
+      default:
+        ctx.font = `bold ${Math.round(s * 0.5)}px sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText("?", s / 2, s / 2 + s * 0.03);
+    }
+  }
+  let _carved = null;
+  /** 還沒判定的石頭上刻的拱心紋（淡淡的刻痕）。 */
+  function carvedTexture() {
+    if (!_carved) _carved = makeCanvasTexture(128, 128, (ctx, s) => {
+      ctx.strokeStyle = "rgba(92,62,30,0.55)"; ctx.lineWidth = s * 0.05; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(s / 2, s * 0.62, s * 0.26, Math.PI, 0); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(s * 0.24, s * 0.62); ctx.lineTo(s * 0.24, s * 0.78); ctx.moveTo(s * 0.76, s * 0.62); ctx.lineTo(s * 0.76, s * 0.78); ctx.stroke();
+      ctx.fillStyle = "rgba(92,62,30,0.6)";
+      ctx.beginPath(); ctx.moveTo(s * 0.44, s * 0.3); ctx.lineTo(s * 0.56, s * 0.3); ctx.lineTo(s * 0.54, s * 0.42); ctx.lineTo(s * 0.46, s * 0.42); ctx.closePath(); ctx.fill();
+    });
+    return _carved;
+  }
+  const _symCache = {};
+  function symbolTexture(verdict) {
+    if (!_symCache[verdict]) _symCache[verdict] = makeCanvasTexture(128, 128, (ctx, s) => drawSymbol(ctx, s, verdict, VERDICT_COLORS[verdict]));
+    return _symCache[verdict];
+  }
+
+  /**
+   * 句子石（楔形拱石）。chain=true 時是因果鏈句的「拱心石」：較大、金框、常駐光暈。
+   * 本地座標：X 沿拱橋切線、Y 朝拱外、Z 為橋寬。
+   * neutral=true：還沒判定的石頭（砂岩色、沒有符號，發光為金色，用於點選提示）。
+   * group.userData.setGlow(0..1) 控制發光；userData.size = { w, h, d }。
+   */
+  function createStone(opts = {}) {
+    const neutral = !!opts.neutral;
+    const verdict = neutral ? "neutral" : VERDICT_COLORS[opts.verdict] !== undefined ? opts.verdict : "pending";
+    const chain = !!opts.chain;
+    const vc = new T.Color(neutral ? 0xffc96b : VERDICT_COLORS[verdict]);
+    const g = new T.Group();
+    const D = chain ? { wb: 0.85, wt: 1.4, h: 1.2, d: 1.6 } : { wb: 0.98, wt: 1.2, h: 0.74, d: 1.4 };
+    const base = neutral ? new T.Color(chain ? 0xe3d3b0 : 0xd6c6a4)
+      : new T.Color(chain ? 0xdccdae : 0xc9c0ae).lerp(vc, verdict === "pending" ? 0.04 : 0.3);
+    const bodyMat = mat(base, { roughness: 0.88, emissive: vc.clone(), emissiveIntensity: 0 });
+    const body = new T.Mesh(voussoirGeometry(D.wb, D.wt, D.h, D.d, 0.07), bodyMat);
+    g.add(body);
+    const decalSize = chain ? 0.78 : 0.52;
+    const decalMat = neutral ? new T.MeshStandardMaterial({ map: carvedTexture(), transparent: true, depthWrite: false, roughness: 0.9,
+      polygonOffset: true, polygonOffsetFactor: -2 }) : new T.MeshBasicMaterial({
+      map: symbolTexture(verdict), transparent: true, depthWrite: false, toneMapped: false,
+      polygonOffset: true, polygonOffsetFactor: -2,
+    });
+    for (const s of [1, -1]) {
+      const d = new T.Mesh(new T.PlaneGeometry(decalSize, decalSize), decalMat);
+      d.position.z = s * (D.d / 2 + 0.004);
+      if (s < 0) d.rotation.y = Math.PI;
+      g.add(d);
+    }
+    if (chain) {
+      const gold = mat(0xd4a640, { metalness: 0.85, roughness: 0.3, emissive: 0x6b4a10, emissiveIntensity: 0.4 });
+      const frame = trapShape(D.wb + 0.16, D.wt + 0.16, D.h + 0.16);
+      frame.holes.push(trapShape(D.wb - 0.06, D.wt - 0.06, D.h - 0.08));
+      for (const s of [1, -1]) {
+        const f = new T.Mesh(new T.ExtrudeGeometry(frame, { depth: 0.05, bevelEnabled: false }), gold);
+        f.position.z = s > 0 ? D.d / 2 - 0.02 : -D.d / 2 - 0.03;
+        g.add(f);
+      }
+      const cap = new T.Mesh(new T.BoxGeometry(D.wt + 0.05, 0.08, D.d + 0.1), gold);
+      cap.position.y = D.h / 2 + 0.1;
+      g.add(cap);
+      const gem = new T.Mesh(new T.OctahedronGeometry(0.13, 0), new T.MeshStandardMaterial({ color: vc, emissive: vc, emissiveIntensity: 1.2, flatShading: true, metalness: 0.2, roughness: 0.2 }));
+      gem.position.y = D.h / 2 + 0.28;
+      g.add(gem);
+      gem.userData.update = t => { gem.rotation.y = t * 1.5; gem.position.y = D.h / 2 + 0.28 + Math.sin(t * 2) * 0.04; };
+    }
+    const halo = createGlow(vc, chain ? 3.4 : 2.4, 0);
+    g.add(halo);
+    shadow(g);
+    halo.castShadow = false;
+    g.userData.size = { w: D.wt, h: D.h, d: D.d };
+    g.userData.verdict = verdict;
+    g.userData.setGlow = k => {
+      bodyMat.emissiveIntensity = (verdict === "pending" ? 0.05 : neutral ? 0.75 : 0.38) * k;
+      halo.material.opacity = (verdict === "pending" ? 0.05 : chain ? 0.6 : 0.42) * k;
+    };
+    g.userData.setGlow(opts.glow ?? 0);
+    return g;
+  }
+
+  // ------------------------------------------------------------------ 旗子
+  function wavingCloth(w, h, material, amp) {
+    const geo = new T.PlaneGeometry(w, h, 14, 7);
+    geo.translate(w / 2, 0, 0);
+    const base = geo.attributes.position.array.slice();
+    const mesh = new T.Mesh(geo, material);
+    const phase = Math.random() * 6;
+    mesh.userData.update = t => {
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const x = base[i * 3], y = base[i * 3 + 1], k = x / w;
+        p.setZ(i, Math.sin(x * 7 - t * 6 + phase + y * 1.5) * amp * k);
+        p.setY(i, y - k * k * 0.05);
+      }
+      p.needsUpdate = true;
+      geo.computeVertexNormals();
+    };
+    return mesh;
+  }
+
+  /** 紅旗：「我覺得這句是錯的」。 */
+  function createFlag(opts = {}) {
+    const g = new T.Group(), H = opts.height ?? 1.5;
+    const pole = new T.Mesh(new T.CylinderGeometry(0.03, 0.04, H, 6), mat(0xe8e2d6, { metalness: 0.4, roughness: 0.4 }));
+    pole.position.y = H / 2;
+    g.add(pole);
+    const finial = new T.Mesh(new T.SphereGeometry(0.07, 10, 8), mat(0xd4a640, { metalness: 0.85, roughness: 0.3 }));
+    finial.position.y = H + 0.04;
+    g.add(finial);
+    const tex = makeCanvasTexture(128, 80, (ctx, w, h) => {
+      const gr = ctx.createLinearGradient(0, 0, w, h);
+      gr.addColorStop(0, "#e2302f"); gr.addColorStop(1, "#a8161a");
+      ctx.fillStyle = gr; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      ctx.font = "bold 58px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("!", w * 0.45, h * 0.54);
+    });
+    const cloth = wavingCloth(0.78, 0.5, new T.MeshStandardMaterial({ map: tex, side: T.DoubleSide, roughness: 0.75 }), 0.07);
+    cloth.position.set(0.03, H - 0.28, 0);
+    g.add(cloth);
+    return shadow(g);
+  }
+
+  /** 隊伍旗幟（A 藍、B 橘）。 */
+  function createTeamBanner(team = "A", opts = {}) {
+    const g = new T.Group(), H = opts.height ?? 2.4, color = TEAM_COLORS[team] ?? 0x888888;
+    const wood = mat(0x6e4a2a);
+    const pole = new T.Mesh(new T.CylinderGeometry(0.05, 0.06, H, 6), wood);
+    pole.position.y = H / 2;
+    g.add(pole);
+    const bar = new T.Mesh(new T.CylinderGeometry(0.03, 0.03, 0.9, 6), wood);
+    bar.rotation.z = Math.PI / 2;
+    bar.position.set(0.42, H - 0.08, 0);
+    g.add(bar);
+    const tex = makeCanvasTexture(128, 192, (ctx, w, h) => {
+      ctx.fillStyle = cssHex(color);
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(w, 0); ctx.lineTo(w, h); ctx.lineTo(w / 2, h * 0.8); ctx.lineTo(0, h); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(255,240,200,0.9)"; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(8, 8); ctx.lineTo(w - 8, 8); ctx.lineTo(w - 8, h - 14); ctx.lineTo(w / 2, h * 0.8 - 8); ctx.lineTo(8, h - 14); ctx.closePath(); ctx.stroke();
+      ctx.fillStyle = "#fff8e8"; ctx.font = "bold 96px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(team, w / 2, h * 0.4);
+    });
+    // 直式旗：上緣掛在橫桿，往下擺動
+    const geo = new T.PlaneGeometry(0.8, 1.2, 6, 12);
+    geo.translate(0, -0.6, 0);
+    const base = geo.attributes.position.array.slice();
+    const cloth = new T.Mesh(geo, new T.MeshStandardMaterial({ map: tex, side: T.DoubleSide, transparent: true, alphaTest: 0.5, roughness: 0.8 }));
+    cloth.position.set(0.45, H - 0.1, 0);
+    g.add(cloth);
+    const phase = Math.random() * 6;
+    cloth.userData.update = t => {
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const y = base[i * 3 + 1], x = base[i * 3], k = -y / 1.2;
+        p.setZ(i, Math.sin(t * 2.4 + phase - y * 3 + x * 2) * 0.08 * k);
+      }
+      p.needsUpdate = true;
+      geo.computeVertexNormals();
+    };
+    return shadow(g);
+  }
+
+  // ------------------------------------------------------------------ 押注箱
+  function createCrate(size = 0.6, seed = 1) {
+    const g = new T.Group(), r = rng(seed);
+    const wood = new T.Color(0xb98550).offsetHSL((r() - 0.5) * 0.03, 0, (r() - 0.5) * 0.08);
+    g.add(new T.Mesh(new T.BoxGeometry(size * 0.94, size * 0.94, size * 0.94), mat(wood)));
+    const dark = mat(0x6e4a2a), t = size * 0.13, L = size, o = L / 2 - t / 2;
+    for (const a of [-1, 1]) for (const b of [-1, 1]) {
+      const ex = new T.Mesh(new T.BoxGeometry(L, t, t), dark); ex.position.set(0, a * o, b * o); g.add(ex);
+      const ey = new T.Mesh(new T.BoxGeometry(t, L, t), dark); ey.position.set(a * o, 0, b * o); g.add(ey);
+      const ez = new T.Mesh(new T.BoxGeometry(t, t, L), dark); ez.position.set(a * o, b * o, 0); g.add(ez);
+    }
+    for (const s of [-1, 1]) {
+      const br = new T.Mesh(new T.BoxGeometry(L * 1.0, t * 0.75, t * 0.4), dark);
+      br.rotation.z = (Math.PI / 4) * s;
+      br.position.z = s * L * 0.47;
+      g.add(br);
+    }
+    const metal = mat(0x3a3f46, { metalness: 0.7, roughness: 0.4 });
+    for (const a of [-1, 1]) for (const b of [-1, 1]) for (const c of [-1, 1]) {
+      const corner = new T.Mesh(new T.BoxGeometry(t * 1.05, t * 1.05, t * 1.05), metal);
+      corner.position.set(a * o, b * o, c * o);
+      g.add(corner);
+    }
+    return shadow(g);
+  }
+
+  /** 押 1–3 箱：n 個箱子疊成小金字塔，頂端有金色光點。 */
+  function createCrateStack(n = 1, opts = {}) {
+    const g = new T.Group(), s = opts.size ?? 0.6;
+    const layout = n <= 1 ? [[0, 0]] : n === 2 ? [[-0.52, 0], [0.52, 0]] : [[-0.52, 0], [0.52, 0], [0, 1]];
+    layout.forEach(([x, row], i) => {
+      const c = createCrate(s, 7 + i);
+      c.position.set(x * s, s / 2 + row * s, 0);
+      c.rotation.y = (i - 1) * 0.08;
+      g.add(c);
+    });
+    const topY = (n >= 3 ? 2 : 1) * s;
+    const coin = new T.Mesh(new T.CylinderGeometry(0.16, 0.16, 0.05, 16), mat(0xf0c24a, { metalness: 0.9, roughness: 0.25, emissive: 0x7a5410, emissiveIntensity: 0.5 }));
+    coin.rotation.x = Math.PI / 2;
+    coin.position.y = topY + 0.35;
+    g.add(coin);
+    const glow = createGlow(0xffd27a, 0.9, 0.55);
+    glow.position.y = topY + 0.35;
+    g.add(glow);
+    coin.userData.update = t => { coin.rotation.z = t * 2; coin.position.y = topY + 0.35 + Math.sin(t * 2.2) * 0.05; glow.position.y = coin.position.y; };
+    return g;
+  }
+
+  // ------------------------------------------------------------------ 橋頭堡、燈柱、拱橋虛線
+  function createLanternPost(opts = {}) {
+    const g = new T.Group(), H = opts.height ?? 1.1;
+    const iron = mat(0x2e3238, { metalness: 0.6, roughness: 0.45 });
+    const post = new T.Mesh(new T.CylinderGeometry(0.045, 0.07, H, 6), iron);
+    post.position.y = H / 2;
+    g.add(post);
+    const cage = new T.Mesh(new T.BoxGeometry(0.24, 0.28, 0.24), mat(0x1d2128, { emissive: 0xffc46b, emissiveIntensity: 1.4, transparent: true, opacity: 0.85 }));
+    cage.position.y = H + 0.14;
+    g.add(cage);
+    const cap = new T.Mesh(new T.ConeGeometry(0.21, 0.16, 4), iron);
+    cap.rotation.y = Math.PI / 4;
+    cap.position.y = H + 0.36;
+    g.add(cap);
+    const glow = createGlow(0xffc46b, 1.5, 0.7);
+    glow.position.y = H + 0.14;
+    g.add(glow);
+    const ph = Math.random() * 6;
+    glow.userData.update = t => { glow.material.opacity = 0.62 + Math.sin(t * 7 + ph) * 0.05 + Math.sin(t * 13 + ph) * 0.03; };
+    shadow(g);
+    glow.castShadow = false;
+    return g;
+  }
+
+  /** 橋頭堡：石塊砌成的橋墩，兩端有燈柱。depth 是沿 Z 的長度。 */
+  function createBridgehead(opts = {}) {
+    const depth = opts.depth ?? 7, rows = opts.rows ?? 3, bh = 0.3, r = rng(opts.seed ?? 3);
+    const g = new T.Group();
+    for (let row = 0; row < rows; row++) {
+      const w = 1.5 - row * 0.14;
+      let z = -depth / 2 + (row % 2) * 0.3;
+      if (row % 2) {
+        const b = new T.Mesh(new T.BoxGeometry(w, bh - 0.03, 0.26), mat(0xa39a8b));
+        b.position.set(0, row * bh + bh / 2, -depth / 2 + 0.15);
+        g.add(b);
+      }
+      while (z < depth / 2 - 0.02) {
+        let len = 0.55 + r() * 0.5;
+        if (z + len > depth / 2) len = depth / 2 - z;
+        const c = new T.Color(0xa39a8b).offsetHSL(0, 0, (r() - 0.5) * 0.1);
+        const b = new T.Mesh(new T.BoxGeometry(w - 0.05 * r(), bh - 0.03, len - 0.04), mat(c));
+        b.position.set((r() - 0.5) * 0.04, row * bh + bh / 2, z + len / 2);
+        g.add(b);
+        z += len;
+      }
+    }
+    const slab = new T.Mesh(new T.BoxGeometry(1.35, 0.1, depth + 0.1), mat(0xbab09f));
+    slab.position.y = rows * bh + 0.05;
+    g.add(slab);
+    shadow(g);
+    for (const s of [-1, 1]) {
+      const post = createLanternPost();
+      post.position.set(0, rows * bh + 0.1, s * (depth / 2 - 0.25));
+      g.add(post);
+    }
+    g.userData.topY = rows * bh + 0.1;
+    return g;
+  }
+
+  /** 拱橋的虛線藍圖：提示橋會蓋在哪裡。pointAt(t)→Vector3。 */
+  function createArchGuide(pointAt, color = 0x9fd8ff) {
+    const pts = [];
+    for (let i = 0; i <= 64; i++) pts.push(pointAt(i / 64));
+    const geo = new T.BufferGeometry().setFromPoints(pts);
+    const line = new T.Line(geo, new T.LineDashedMaterial({ color, dashSize: 0.35, gapSize: 0.25, transparent: true, opacity: 0.55 }));
+    line.computeLineDistances();
+    return line;
+  }
+
+  // ------------------------------------------------------------------ 迷霧、帆船、海鷗
+  let _fogTex = null;
+  function fogTexture() {
+    if (!_fogTex) {
+      _fogTex = makeCanvasTexture(256, 256, (ctx, s) => {
+        const r = rng(5);
+        for (let i = 0; i < 14; i++) {
+          const x = s * (0.25 + r() * 0.5), y = s * (0.3 + r() * 0.4), rad = s * (0.12 + r() * 0.2);
+          const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+          g.addColorStop(0, "rgba(255,255,255,0.35)");
+          g.addColorStop(1, "rgba(255,255,255,0)");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, s, s);
+        }
+      });
+    }
+    return _fogTex;
+  }
+  /** 迷霧：象徵「迷霧講法」，一團緩慢飄動的霧。 */
+  function createFogBank(opts = {}) {
+    const g = new T.Group(), r = rng(opts.seed ?? 9), n = opts.count ?? 9, spread = opts.spread ?? 6;
+    const parts = [];
+    for (let i = 0; i < n; i++) {
+      const sp = new T.Sprite(new T.SpriteMaterial({ map: fogTexture(), color: opts.color ?? 0xdfe4f0, transparent: true, opacity: opts.opacity ?? 0.5, depthWrite: false }));
+      const s = (opts.size ?? 4) * (0.7 + r() * 0.7);
+      sp.scale.set(s * 1.6, s, 1);
+      sp.position.set((r() - 0.5) * spread, r() * 1.2, (r() - 0.5) * spread * 0.4);
+      parts.push({ sp, x: sp.position.x, ph: r() * 6, sp2: 0.1 + r() * 0.2 });
+      g.add(sp);
+    }
+    g.userData.update = t => {
+      parts.forEach(p => {
+        p.sp.position.x = p.x + Math.sin(t * p.sp2 + p.ph) * 0.8;
+        p.sp.material.rotation = Math.sin(t * 0.05 + p.ph) * 0.2;
+      });
+    };
+    return g;
+  }
+
+  function createBoat(opts = {}) {
+    const g = new T.Group();
+    const s = new T.Shape();
+    s.moveTo(-1.0, 0.35); s.lineTo(1.15, 0.35);
+    s.quadraticCurveTo(0.95, -0.15, 0.55, -0.28); s.lineTo(-0.75, -0.28);
+    s.quadraticCurveTo(-0.98, -0.12, -1.0, 0.35);
+    const hullGeo = new T.ExtrudeGeometry(s, { depth: 0.5, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.06, bevelSegments: 2, curveSegments: 6 });
+    hullGeo.translate(0, 0, -0.25);
+    const hull = new T.Mesh(hullGeo, mat(opts.color ?? 0x9c4f2c));
+    g.add(hull);
+    const stripe = new T.Mesh(new T.BoxGeometry(2.2, 0.06, 0.68), mat(0xf2ece0));
+    stripe.position.y = 0.3;
+    g.add(stripe);
+    const deck = new T.Mesh(new T.BoxGeometry(2.0, 0.05, 0.56), mat(0xd9b98a));
+    deck.position.y = 0.37;
+    g.add(deck);
+    const wood = mat(0x6e4a2a);
+    const mast = new T.Mesh(new T.CylinderGeometry(0.03, 0.04, 2.0, 6), wood);
+    mast.position.set(0.1, 1.35, 0);
+    g.add(mast);
+    const boom = new T.Mesh(new T.CylinderGeometry(0.025, 0.025, 0.95, 6), wood);
+    boom.rotation.z = Math.PI / 2;
+    boom.position.set(-0.36, 0.56, 0);
+    g.add(boom);
+    const sailMat = mat(0xf5efe0, { side: T.DoubleSide });
+    const tri = (pts, m) => {
+      const sh = new T.Shape(); sh.moveTo(...pts[0]); sh.lineTo(...pts[1]); sh.lineTo(...pts[2]); sh.closePath();
+      return new T.Mesh(new T.ShapeGeometry(sh), m);
+    };
+    g.add(tri([[0.06, 0.6], [0.06, 2.2], [-0.82, 0.6]], sailMat));
+    g.add(tri([[0.16, 0.5], [0.16, 1.95], [1.05, 0.42]], mat(0xe8dcc0, { side: T.DoubleSide })));
+    const pennant = tri([[0.1, 2.3], [0.1, 2.18], [0.42, 2.24]], mat(0xd8282a, { side: T.DoubleSide }));
+    g.add(pennant);
+    shadow(g);
+    const ph = Math.random() * 6, baseY = opts.y ?? 0;
+    g.userData.update = t => {
+      g.position.y = baseY + Math.sin(t * 1.5 + ph) * 0.07;
+      g.rotation.x = Math.sin(t * 1.1 + ph) * 0.05;
+      hull.parent.rotation.z = Math.sin(t * 0.9 + ph) * 0.04;
+    };
+    return g;
+  }
+
+  function createSeagull() {
+    const g = new T.Group(), white = mat(0xf4f4f0, { side: T.DoubleSide }), grey = mat(0x7c8590, { side: T.DoubleSide });
+    const body = new T.Mesh(new T.CapsuleGeometry(0.06, 0.22, 2, 6), white);
+    body.rotation.z = Math.PI / 2;
+    g.add(body);
+    const head = new T.Mesh(new T.SphereGeometry(0.055, 6, 5), white);
+    head.position.set(0.17, 0.03, 0);
+    g.add(head);
+    const beak = new T.Mesh(new T.ConeGeometry(0.02, 0.08, 4), mat(0xf0a020));
+    beak.rotation.z = -Math.PI / 2;
+    beak.position.set(0.25, 0.02, 0);
+    g.add(beak);
+    const tail = new T.Mesh(new T.ConeGeometry(0.05, 0.12, 3), white);
+    tail.rotation.z = Math.PI / 2;
+    tail.position.set(-0.19, 0, 0);
+    g.add(tail);
+    const wings = [];
+    for (const s of [1, -1]) {
+      const pivot = new T.Group();
+      const inner = new T.BufferGeometry();
+      inner.setAttribute("position", new T.Float32BufferAttribute([0.08, 0, 0, -0.08, 0, 0, -0.02, 0, 0.28 * s, 0.08, 0, 0, -0.02, 0, 0.28 * s, 0.05, 0, 0.26 * s], 3));
+      inner.computeVertexNormals();
+      pivot.add(new T.Mesh(inner, white));
+      const tip = new T.BufferGeometry();
+      tip.setAttribute("position", new T.Float32BufferAttribute([0.05, 0, 0.26 * s, -0.02, 0, 0.28 * s, -0.08, 0, 0.5 * s], 3));
+      tip.computeVertexNormals();
+      pivot.add(new T.Mesh(tip, grey));
+      pivot.position.y = 0.03;
+      g.add(pivot);
+      wings.push({ pivot, s });
+    }
+    const ph = Math.random() * 6;
+    g.userData.update = t => {
+      const f = Math.sin(t * 7 + ph) * 0.55 + 0.1;
+      wings.forEach(w => { w.pivot.rotation.x = -f * w.s; });
+    };
+    return g;
+  }
+
+  /** 一群在 center 上空盤旋的海鷗。 */
+  function createGullFlock(opts = {}) {
+    const g = new T.Group(), r = rng(opts.seed ?? 21), n = opts.count ?? 4;
+    const birds = [];
+    for (let i = 0; i < n; i++) {
+      const pivot = new T.Group(), bird = createSeagull();
+      const rad = (opts.radius ?? 8) * (0.7 + r() * 0.6);
+      bird.position.set(rad, (r() - 0.5) * 2, 0);
+      bird.rotation.y = Math.PI / 2;
+      bird.rotation.x = -0.35;
+      bird.scale.setScalar(1.6);
+      pivot.add(bird);
+      g.add(pivot);
+      birds.push({ pivot, sp: 0.18 + r() * 0.12, ph: r() * 6 });
+    }
+    g.userData.update = t => { birds.forEach(b => { b.pivot.rotation.y = t * b.sp + b.ph; }); };
+    return g;
+  }
+
+  // ------------------------------------------------------------------ 玩家小人、圖書塔、碼頭
+  function labelTexture(text, opts = {}) {
+    const w = opts.w ?? 256, h = opts.h ?? 64;
+    return makeCanvasTexture(w, h, (ctx) => {
+      ctx.font = `bold ${opts.size ?? 30}px "Noto Sans TC","Microsoft JhengHei",sans-serif`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.lineWidth = 6; ctx.strokeStyle = "rgba(0,0,0,0.75)"; ctx.strokeText(text, w / 2, h / 2);
+      ctx.fillStyle = opts.color ?? "#fff6e0"; ctx.fillText(text, w / 2, h / 2);
+    });
+  }
+
+  /** 低多邊形玩家小人。ghost=true 為空位的半透明人影。userData.setActive(bool) 讓頭上的光環亮起。 */
+  function createAvatar(opts = {}) {
+    const g = new T.Group(), color = new T.Color(opts.color ?? 0x5b6ee1), ghost = !!opts.ghost, r = rng(opts.seed ?? 3);
+    const skin = [0xf1c9a0, 0xe0b088, 0xc68e62, 0xf6d7b8][Math.floor(r() * 4)];
+    const extra = ghost ? { transparent: true, opacity: 0.35, depthWrite: false } : {};
+    const body = new T.Mesh(new T.CylinderGeometry(0.2, 0.32, 0.7, 8), mat(color, extra));
+    body.position.y = 0.55;
+    g.add(body);
+    const legs = new T.Mesh(new T.CylinderGeometry(0.22, 0.2, 0.25, 8), mat(0x3a3f4a, extra));
+    legs.position.y = 0.12;
+    g.add(legs);
+    const head = new T.Mesh(new T.IcosahedronGeometry(0.22, 1), mat(ghost ? 0xdddddd : skin, extra));
+    head.position.y = 1.1;
+    g.add(head);
+    if (!ghost) {
+      const hair = new T.Mesh(new T.SphereGeometry(0.235, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2.1),
+        mat([0x2a1c12, 0x5a3a20, 0x111111, 0x8a5a2a][Math.floor(r() * 4)]));
+      hair.position.y = 1.13;
+      hair.rotation.x = -0.25;
+      g.add(hair);
+      const scarf = new T.Mesh(new T.TorusGeometry(0.2, 0.06, 6, 12), mat(color.clone().offsetHSL(0, 0, 0.15)));
+      scarf.rotation.x = Math.PI / 2;
+      scarf.position.y = 0.88;
+      g.add(scarf);
+      for (const s of [-1, 1]) {
+        const eye = new T.Mesh(new T.SphereGeometry(0.03, 5, 4), mat(0x1a1a1a));
+        eye.position.set(s * 0.08, 1.12, 0.19);
+        g.add(eye);
+      }
+    }
+    const ring = new T.Mesh(new T.TorusGeometry(0.28, 0.035, 6, 24), new T.MeshBasicMaterial({ color: 0xffd77a, transparent: true, opacity: 0 }));
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 1.55;
+    g.add(ring);
+    if (opts.name) {
+      const sp = new T.Sprite(new T.SpriteMaterial({ map: labelTexture(opts.name), transparent: true, depthWrite: false }));
+      sp.scale.set(1.6, 0.4, 1);
+      sp.position.y = 1.85;
+      g.add(sp);
+    }
+    const ph = r() * 6;
+    let active = false;
+    g.userData.setActive = v => { active = v; };
+    g.userData.update = t => {
+      body.position.y = 0.55 + Math.sin(t * 2 + ph) * 0.02;
+      head.position.y = 1.1 + Math.sin(t * 2 + ph) * 0.03;
+      ring.material.opacity += ((active ? 0.9 : 0) - ring.material.opacity) * 0.1;
+      ring.rotation.z = t * 2;
+    };
+    if (!ghost) shadow(g);
+    return g;
+  }
+
+  /** 圖書塔（學習歷程）。 */
+  function createLibraryTower() {
+    const g = new T.Group(), stone = mat(0xb9ad97), dark = mat(0x8a7d68), roof = mat(0x3d5a8a), wood = mat(0x6e4a2a);
+    const base = new T.Mesh(new T.CylinderGeometry(1.15, 1.3, 0.4, 10), dark);
+    base.position.y = 0.2;
+    g.add(base);
+    const tower = new T.Mesh(new T.CylinderGeometry(0.85, 1.0, 2.8, 10), stone);
+    tower.position.y = 1.8;
+    g.add(tower);
+    const band = new T.Mesh(new T.CylinderGeometry(1.0, 1.0, 0.18, 10), dark);
+    band.position.y = 3.25;
+    g.add(band);
+    const cone = new T.Mesh(new T.ConeGeometry(1.15, 1.5, 10), roof);
+    cone.position.y = 4.1;
+    g.add(cone);
+    const flagPole = new T.Mesh(new T.CylinderGeometry(0.025, 0.025, 0.7, 4), wood);
+    flagPole.position.y = 5.1;
+    g.add(flagPole);
+    const winMat = mat(0x1c2633, { emissive: 0xffc46b, emissiveIntensity: 1.1 });
+    for (let i = 0; i < 5; i++) {
+      const a = i * 1.25 + 0.3, y = 1.2 + (i % 2) * 1.1;
+      const w = new T.Mesh(new T.BoxGeometry(0.22, 0.36, 0.08), winMat);
+      w.position.set(Math.sin(a) * 0.9, y, Math.cos(a) * 0.9);
+      w.rotation.y = a;
+      g.add(w);
+    }
+    const door = new T.Mesh(new T.BoxGeometry(0.45, 0.75, 0.1), wood);
+    door.position.set(0, 0.75, 0.97);
+    g.add(door);
+    const bookColors = [0xb03a2e, 0x2e6fb0, 0x3f8f3a, 0xd4a640];
+    for (let i = 0; i < 4; i++) {
+      const b = new T.Mesh(new T.BoxGeometry(0.42, 0.09, 0.3), mat(bookColors[i]));
+      b.position.set(0.75, 0.45 + i * 0.09, 0.95);
+      b.rotation.y = i * 0.25;
+      g.add(b);
+    }
+    const glow = createGlow(0xffc46b, 2.2, 0.35);
+    glow.position.set(0, 1.6, 1.1);
+    g.add(glow);
+    shadow(g);
+    glow.castShadow = false;
+    return g;
+  }
+
+  /** 木棧碼頭（建立場次）。 */
+  function createDock(opts = {}) {
+    const g = new T.Group(), plank = [mat(0x9a6b3f), mat(0x8a5d35), mat(0xa77845)], post = mat(0x5a3d22);
+    const L = opts.length ?? 3.2;
+    for (let i = 0; i < Math.round(L / 0.32); i++) {
+      const p = new T.Mesh(new T.BoxGeometry(0.3, 0.06, 1.1), plank[i % 3]);
+      p.position.set(i * 0.32, 0.5, 0);
+      p.rotation.y = (hash2(i, 3, 9) - 0.5) * 0.06;
+      g.add(p);
+    }
+    for (let i = 0; i <= L / 1.0; i++) for (const s of [-1, 1]) {
+      const pp = new T.Mesh(new T.CylinderGeometry(0.06, 0.07, 1.2, 6), post);
+      pp.position.set(i * 1.0, 0.05, s * 0.5);
+      g.add(pp);
+    }
+    shadow(g);
+    const lantern = createLanternPost({ height: 0.9 });
+    lantern.position.set(L - 0.2, 0.53, 0.45);
+    g.add(lantern);
+    return g;
+  }
+
+  // ------------------------------------------------------------------ 光點爆發（揭曉特效）
+  /** 回傳一個 Points；加進場景後會自己播放並在結束時從父節點移除。 */
+  function createBurst(color, opts = {}) {
+    const n = opts.count ?? 46, r = rng(opts.seed ?? Math.floor(Math.random() * 1e6));
+    const pos = new Float32Array(n * 3), vel = [];
+    for (let i = 0; i < n; i++) {
+      const a = r() * Math.PI * 2, up = 1.5 + r() * 2.5, out = 0.6 + r() * 1.6;
+      vel.push([Math.cos(a) * out, up, Math.sin(a) * out]);
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.BufferAttribute(pos, 3));
+    const m = new T.PointsMaterial({ color, size: opts.size ?? 0.28, map: glowTexture(), transparent: true, depthWrite: false, blending: T.AdditiveBlending, opacity: 1 });
+    const pts = new T.Points(geo, m);
+    let start = null;
+    const life = opts.life ?? 1.4;
+    pts.userData.update = t => {
+      if (start === null) start = t;
+      const e = t - start, k = e / life;
+      if (k >= 1) { if (pts.parent) pts.parent.remove(pts); geo.dispose(); m.dispose(); return; }
+      for (let i = 0; i < n; i++) {
+        pos[i * 3] = vel[i][0] * e;
+        pos[i * 3 + 1] = vel[i][1] * e - 2.2 * e * e;
+        pos[i * 3 + 2] = vel[i][2] * e;
+      }
+      geo.attributes.position.needsUpdate = true;
+      m.opacity = 1 - k * k;
+    };
+    return pts;
+  }
+
+  global.FEYN = {
+    VERDICT_COLORS, TEAM_COLORS,
+    rng, noise2, animate, createGlow,
+    kenney, kenneyAvailable, kenneyNames, KENNEY_SETS,
+    createEnvironment, createSky, createOcean,
+    createIsland, createRock, createPalm, createBush,
+    createLighthouse,
+    createStone, createFlag, createTeamBanner,
+    createCrate, createCrateStack,
+    createBridgehead, createLanternPost, createArchGuide,
+    createFogBank, createBoat, createSeagull, createGullFlock,
+    createBurst, createAvatar, createLibraryTower, createDock, labelTexture,
+  };
+})(window);

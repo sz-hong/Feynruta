@@ -25,7 +25,7 @@
 | 組員 | 2 人：後端（Server、AI 模組）@Hong；前端（Client） |
 | 語言 | **Python**（Server 與 Client 皆是，見 §2） |
 | Server | FastAPI + uvicorn（REST + WebSocket），單一 worker，asyncio |
-| Client | **PySide6（Qt for Python）桌面程式**；2D 工作台以 Qt 元件實作；3D 揭曉以內嵌網頁元件（QWebEngineView）顯示 |
+| Client | **PySide6（Qt for Python）桌面程式**；連線、狀態、合法性檢查以 Python 實作；遊戲畫面為全視窗的 3D 世界（內嵌 QWebEngineView + Three.js），登入、大廳、配對、8 步、結算、學習歷程都在 3D 場景中操作 |
 | 運作模式 | **回合制為主**：Server 依步驟控制誰能動作；**討論時段為隨機制**：成員可隨時傳送即時訊息 |
 
 ## 2. 課程規定對照（期末專題.pdf）
@@ -38,7 +38,7 @@
 | 網路應用系統（棋奕、牌類、訊息、其他） | 多人連線的回合制學習遊戲，含即時訊息 | ✅（屬「其他」，同時具回合制與隨機制） |
 | 排除留言板、公佈欄 | 非留言板；訊息為即時推送 | ✅ |
 | 回合制或隨機制 | 回合制（8 步由 Server 控制）＋隨機制（討論訊息） | ✅ |
-| **需以 Python 撰寫** | Server：Python（FastAPI）；Client：Python（PySide6）。唯一例外：3D 揭曉畫面在 Client 內嵌的網頁元件中以 Three.js 繪製，該頁面只負責繪圖，資料由 Python 透過 QWebChannel 傳入；連線、狀態、合法性檢查、所有 2D 介面都以 Python 撰寫 | ✅（3D 繪圖頁面為輔助資源） |
+| **需以 Python 撰寫** | Server：Python（FastAPI）；Client：Python（PySide6）。Client 的程式邏輯——REST 註冊登入、WebSocket 連線與重連、接收並套用 Server 推送的狀態、送出前的合法性檢查、錯誤訊息——全部以 Python 撰寫。畫面呈現由 Client 內嵌的網頁元件以 Three.js 繪製（`client/web/`），只負責繪圖與收集玩家輸入，不連網、不做判斷，所有操作都經由 QWebChannel 交給 Python 處理 | ⚠️ 畫面層為 JavaScript，需向授課教師確認是否接受（見 §8 2026-12-02） |
 | 分成 Server 與 Client 模組 | `backend/`、`client/` 兩個獨立程式 | ✅ |
 
 ### 2.2 Server 模組 8 項
@@ -58,7 +58,7 @@
 
 | # | 課程要求 | 對應需求 | 里程碑 |
 | --- | --- | --- | --- |
-| C1 | 圖形化介面 | FR-UI-1：PySide6 桌面程式 | M1 |
+| C1 | 圖形化介面 | FR-UI-1：PySide6 桌面程式，全視窗 3D 遊戲畫面 | M1 |
 | C2 | 註冊、登入、離開介面 | FR-UI-2 | M1 |
 | C3 | 從 Server 接收其他 Client 的動作並顯示 | FR-UI-3 | M1 |
 | C4 | 讀取動作、確認合法性後傳送 | FR-UI-4：Client 端合法性檢查（步驟、角色、數量、長度） | M1 |
@@ -176,13 +176,13 @@
 
 | 編號 | 需求 | 驗收條件 |
 | --- | --- | --- |
-| FR-UI-1 ★ | Client 以 PySide6 圖形介面呈現所有功能 | 全程不需命令列 |
+| FR-UI-1 ★ | Client 以 PySide6 桌面程式呈現所有功能；畫面是一個 3D 遊戲世界（登入、大廳、場次大廳、8 步、結算、學習歷程），文字輸入以遊戲風格的告示牌、卷軸疊在 3D 場景上 | 全程不需命令列；不支援 3D（無 WebGL／QtWebEngine）時顯示說明 |
 | FR-UI-2 ★ | 註冊、登入、登出、離開場次的介面 | 錯誤訊息依錯誤碼顯示白話說明 |
 | FR-UI-3 ★ | 即時顯示其他玩家的動作：大廳人數、石頭、問題、回答、討論、插旗完成狀態、揭曉 | 另一個 Client 送出後 1 秒內顯示 |
 | FR-UI-4 ★ | 送出前在 Client 端做合法性檢查（目前步驟、自己的角色、句數與字數、紅旗數量、燈塔次數），不合法時不送出並說明原因；Server 仍會再檢查 | 不合法的操作按鈕為停用狀態或顯示提示 |
 | FR-UI-5 ★ | 連線中斷時顯示「重新連線中」，自動重試；成功後還原畫面 | 網路恢復後無需重新登入（token 仍有效時） |
 | FR-UI-6 | 一頁規則卡隨時可開啟（game-rules §0） | 遊戲中按「規則」顯示 |
-| FR-UI-7 | 揭曉動畫：M1 為 2D 動畫；M2 為內嵌 3D（QWebEngineView + Three.js，資源本機打包、不依賴網路 CDN） | 離線環境可播放 |
+| FR-UI-7 | 揭曉動畫在遊戲場景中以 3D 播放（Three.js，資源本機打包、不依賴網路 CDN） | 離線環境可播放 |
 | FR-UI-8 | 中文輸入法可正常使用；所有文字可放大 | 注音輸入可在講解欄輸入 |
 
 ### 5.8 主題包（FR-PACK）
@@ -237,3 +237,4 @@
 | 2026-11-30 | 原「單邊／雙邊模式、AI 小白、賽後回顧」由新規則取代：讀書會模式（2 隊同時築橋、交換檢驗）、AI 學徒、逐句立即揭曉與修復 |
 | 2026-11-30 | **Client 採 PySide6（Python）**；3D 揭曉以內嵌網頁元件繪製（為符合課程「需以 Python 撰寫」的規定） |
 | 2026-11-30 | 採規格驅動開發：先改規格、再改任務、再寫程式；規格放在 `specs/` |
+| 2026-12-02 | **Client 畫面改為全 3D 遊戲**，取代 PySide6 表單介面（舊介面移除、不保留備援）。分工：Python（`client/app.py`、`client/bridge.py`、`net`、`state`、`rules`）負責連線、狀態與合法性檢查；`client/web/` 的 Three.js 頁面只負責繪圖與輸入，經 QWebChannel 物件 `game` 呼叫 Python。理由：前端要做成一款遊戲，而不是文字介面加一格 3D。風險：課程規定「需以 Python 撰寫」，畫面層為 JavaScript，需向授課教師確認 |

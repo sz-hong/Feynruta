@@ -55,7 +55,7 @@ flowchart LR
 | 驗證 | `pydantic` | `pydantic`（與 Server 共用訊息模型，見 §5.3） |
 | 密碼 | `bcrypt`（以 `asyncio.to_thread` 執行） | — |
 | AI | `anthropic`（`AsyncAnthropic`），模型 `claude-sonnet-5-5`（M2） | — |
-| 3D | — | `PySide6.QtWebEngineWidgets.QWebEngineView` + `QWebChannel`；頁面使用打包在本機的 Three.js（M2） |
+| 畫面 | — | 全視窗 `PySide6.QtWebEngineWidgets.QWebEngineView` + `QWebChannel`；3D 遊戲頁面使用打包在本機的 Three.js r160 與 Kenney Nature Kit（CC0） |
 | 測試 | `pytest`、`pytest-asyncio`、`httpx`、FastAPI `TestClient` | `pytest-qt` |
 
 ## 3. Server 子模組
@@ -79,16 +79,14 @@ flowchart LR
 
 | 子模組 | 職責 | 對應課程 Client 項目 |
 | --- | --- | --- |
-| `app` | 建立 `QApplication`、主視窗、畫面切換 | C1 |
+| `app` | 建立 `QApplication`、主視窗（全視窗 3D 頁面）、目前畫面 `screen`、把使用者操作接到 net／rules | C1 |
 | `net.rest` | 註冊、登入、登出、主題包清單（`QNetworkAccessManager`，非同步回呼） | C2 |
 | `net.ws` | `QWebSocket` 連線、`AUTH`、送出佇列、`req_id` 對應、ping 與斷線偵測、自動重連 | C3、C5 |
 | `state.store` | 依 Server 推送的事件更新本機狀態，發出 Qt signal 讓畫面更新；Server 狀態為準 | C3 |
 | `rules.validate` | 送出前的合法性檢查（目前步驟、角色、句數、字數、紅旗數、燈塔次數） | C4 |
-| `ui.auth` | 登入、註冊畫面 | C2 |
-| `ui.lobby` | 場次清單、建立場次、加入場次、大廳（隊伍、缺額、開始按鈕） | C2、C3 |
-| `ui.game` | 2D 工作台：押注、講解（含因果鏈句、貼上偵測）、問答、插旗與討論、修復、結算 | C3、C4 |
-| `ui.reveal` | 揭曉：M1 為 Qt 2D 動畫；M2 為 `QWebEngineView` 載入 `client/web/reveal.html` | C3 |
-| `ui.common` | 規則卡、錯誤訊息白話對照、連線狀態列 | C5 |
+| `bridge` | `GameBridge`：Python 與 3D 頁面之間的 `QWebChannel` 介面（interfaces §3.3） | C1、C3、C4 |
+| `ui.common` | 錯誤訊息白話對照、規則卡文字、連線狀態文字 | C2、C5 |
+| `web/` | 3D 遊戲畫面（Three.js）：登入、大廳、場次大廳、8 步、揭曉、結算、學習歷程；只繪圖與收集輸入 | C1、C2、C3 |
 
 ## 5. 模組之間的介面
 
@@ -140,17 +138,20 @@ class Store(QObject):
 
 畫面只讀 Store、只透過 `net.ws.send()` 送出；送出前呼叫 `rules.validate`。
 
-### 5.5 Client：3D 揭曉頁面介面（M2）
+### 5.5 Client：Python 與 3D 頁面（2026-12-02 改版）
 
-Python 端以 `QWebChannel` 註冊 `bridge` 物件，網頁端只做繪圖：
+```mermaid
+flowchart LR
+    W[3D 頁面<br/>client/web/] -- "game.login / send(action, json) …" --> B[GameBridge]
+    B -- "event(json)：state / rooms / reply / toast …" --> W
+    B --> M[MainWindow]
+    M --> V[rules.validate]
+    M --> N[net.rest / net.ws]
+    N -- Server 訊息 --> S[GameState.apply]
+    S -- 變動的欄位 --> B
+```
 
-| 方向 | 方法 | 說明 |
-| --- | --- | --- |
-| Python → 網頁 | `bridge.playReveal(json)` | 傳入兩座橋的石頭與判定、迷霧講法、揭曉順序 |
-| 網頁 → Python | `bridge.revealFinished()` | 動畫播完，Python 顯示更正卡 |
-| 網頁 → Python | `bridge.stoneClicked(stoneId)` | 使用者點石頭，Python 顯示該句詳細資訊 |
-
-網頁不連網、不處理遊戲邏輯；Three.js 打包於 `client/web/vendor/`。
+頁面不連網、不處理遊戲規則；所有操作經 `QWebChannel` 物件 `game` 交給 Python，Python 檢查合法性後才送給 Server，Server 的推送套用到 `GameState` 後再以 `state` 事件交給頁面重畫。完整介面見 [interfaces.md](interfaces.md) §3.3。
 
 ## 6. Server 運作流程
 
@@ -190,13 +191,13 @@ flowchart TD
     B -->|REST login 成功| C[建立 QWebSocket → 送 AUTH]
     C --> D[大廳：場次清單]
     D -->|建立或加入| E[場次大廳：隊伍、缺額]
-    E -->|GAME_START| F[遊戲工作台]
+    E -->|GAME_START| F[遊戲畫面（3D）]
     F --> G{收到 STEP}
     G --> H[切換到該步驟的畫面<br/>依角色啟用或停用操作]
     H --> I[使用者操作 → rules.validate]
     I -- 不合法 --> J[顯示原因，不送出]
     I -- 合法 --> K[送出 → 等 RESULT／ERROR]
-    G -->|揭曉| L[揭曉動畫：M1 2D／M2 3D]
+    G -->|揭曉| L[3D 場景中逐句揭曉]
     F -->|SCORE_REPORT| M[結算畫面] --> D
     C -.斷線.-> N[狀態列：重新連線中 → 指數退避重試 → AUTH → SESSION_SYNC 還原]
 ```
@@ -219,12 +220,14 @@ backend/
 └── tests/
 client/
 ├── main.py              # 進入點
-├── app.py
+├── app.py               # MainWindow（全視窗 3D 頁面）
+├── bridge.py            # GameBridge（QWebChannel）
 ├── net/                 # rest.py、ws.py
 ├── state/               # store.py
 ├── rules/               # validate.py
-├── ui/                  # auth.py、lobby.py、game/、reveal.py、common.py
-├── web/                 # reveal.html、reveal.js、vendor/three.module.js（M2）
+├── ui/                  # common.py（錯誤訊息、規則卡文字）
+├── web/                 # index.html、js/、models.js、kenney_nature.js、three.min.js
+├── tools/               # glb_to_js.py（Kenney 模型轉檔）
 └── tests/
 shared/
 └── protocol.py          # Server 與 Client 共用的訊息模型與錯誤碼
