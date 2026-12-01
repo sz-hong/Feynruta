@@ -555,3 +555,126 @@ async def replay(db, session_id, user) -> dict  # 非該場成員 → Permission
 - 押注畫面：`single` 時只有一個押注選擇，並顯示抽查重點（若公開）；熟練時不顯示重點名稱；有 `primer` 時押注前先顯示預習短文。
 - 迷霧畫面：過渡、熟練要自己點選句子（`fog_sentence_id`）；過渡另選原因或自己寫。
 - 收到 `LEARNING_UPDATE` 時在結算畫面顯示新獎章、錯題本新增數與階段變化。
+
+---
+
+## 6. 規則 v8：多模式介面（取代前面章節中衝突的部分）
+
+> 版本：2.0（2026-12-01）。規則見 [game-rules.md](game-rules.md) v8，協定見 [protocol.md](protocol.md) 3.0。**本節與 §2.7、§3、§4.3–4.7、§5 衝突時以本節為準**；v7 才有的步驟與訊息（`QA`、`REBET`、`FLAG`、`DISCUSS`、`INTERLEAVE`、`ASK`、`PLACE_FLAGS`、`INTERLEAVE_ANSWER`、`COMPARE`、`FOG`、`FLAGS_LOCKED`、`INTERLEAVE_ITEM`、過渡階段、無提示探測）全部移除。
+
+### 6.1 `shared/protocol.py`
+
+- `Step`：`BET`、`EXPLAIN`、`CHALLENGE`、`AI_PENDING`、`MARK`、`REPAIR`、`SUMMARY`、`HUNT`、`DAILY`。
+- `Card`：`explain`、`why`、`example`；`DEEP_CARDS = {Card.WHY}`。
+- 錯誤碼移除 `ALREADY_MOVED`，其餘不變。
+- payload 模型（皆禁止多餘欄位）：
+  - `CreateRoomPayload`：`mode: "bridge"|"solo"|"hunt"|"daily" = "bridge"`、`pack_id`、`concept_ids: list[str] = []`（0–3 個）、`team_size: 1–2 = 1`、`ai_fill = False`、`difficulty: "easy"|"normal"|"hard" = "normal"`。
+  - `BetPayload`：`concept_id`、`bets:[{point_id, level 1–3}]`（1 筆以上）。
+  - `UseHintPayload`：`concept_id`、`point_id`。
+  - `ChallengePayload`：`concept_id`、`target_stone_id`、`card`、`text`（≥ 8 字）、`flag_stone_id: str | None = None`。
+  - `AnswerPayload`：`question_id`、`text`（≥ 1 字）。
+  - `RepairPayload`：`items:[{point_id: str|None, chain: bool = False, text, why_wrong: str|None}]`。
+  - `HuntPayload`：`round: int ≥ 1`、`sentence_ids: list[str]`（0–2 個）、`reason: {choice: int|None, text: str|None} | None`。
+  - `RecallPayload`：`item_id`、`text`（1–160 字）。
+  - `RecallMarkPayload`：`item_id`、`verdict: "ok"|"partial"|"wrong"`。
+  - `SubmitStonesPayload`、`ChatPayload`、`SelfMarkPayload`、`DisputePayload`、`AppealPayload`、`AuthPayload`、`JoinRoomPayload` 不變。
+- `CLIENT_PAYLOADS`、`SERVER_TYPES` 依 protocol §5、§6 更新。
+
+### 6.2 共同介面（三種狀態機都有）
+
+`start()`、`handle(user, msg_type, payload) -> (dict, list[Outbound])`、`on_disconnect`、`on_reconnect`（送 `SESSION_SYNC`）、`on_grace_expired`、`snapshot_for(user)`、`recipients(outbound)`、`final_xp() -> dict[真人, int]`、`learning_report() -> dict[真人, dict]`、`replay_data() -> dict`、`take_ai_requests()`、`on_ai_retry`、`on_ai_result`、`on_ai_failed`；屬性 `mode`、`step`、`concept_id`、`members`、`humans`、`active`、`disconnected`、`paused`、`finished`、`creator`、`score_public`（結算後的全場欄位）。斷線、暫停、寬限逾時、`SESSION_PAUSED` 時拒絕動作、非成員 `NOT_YOUR_TURN`、`ADVANCE` 只限建立者（`NOT_CREATOR`）等規則同 §2.7。
+
+### 6.3 築橋類：`backend/game/machine.py` 的 `GameMachine`
+
+```python
+GameMachine(pack, concept_ids: list[str],            # 恰 1 個概念
+            teams: dict[str, list[str]], creator: str, rng=None, grace_sec=60, hints_per_game=2,
+            judge="manual" | "ai", apprentices=(), appeals_per_game=2,
+            mode="bridge" | "solo", stages: dict[str, str] | None = None,   # user -> "novice"/"expert"
+            primers: Iterable[str] = ())
+```
+
+1. `start()`：`GAME_START`（all，含 `mode`）；每位真人 `ASSIGNMENT`（user）；`STEP {BET}`（all）。重點在同隊成員（含學徒）間輪流分配。`ASSIGNMENT`：`stage`、`bet_mode`（熟練為 `single`，否則 `per_point`）、`sampled`（`single` 時從本人負責重點隨機抽 2 條、不足全抽；只在 `single` 時存在，但**熟練不公開**，所以 `ASSIGNMENT.sampled` 一律為 `null`）、`primer`（概念在 `primers` 中時為短文，否則 `null`）、`points`（熟練 `name` 為 `null`）。
+2. `BET`：`per_point` 必須恰好涵蓋本人全部負責重點，否則 `INVALID_MESSAGE`；`single` 必須恰一筆 `point_id="*"`，否則 `INVALID_MESSAGE`。重複 → `ALREADY_SUBMITTED`。全員送出 → `EXPLAIN`。
+3. 進入 `EXPLAIN` 時，學徒自動送出石頭：每條負責重點一顆（重點 `content`，80 字截斷）＋因果鏈句，自動標為 `(重點, ok)`／`(None, ok)`。**速橋**的學徒另外把第 1 顆重點石頭換成主題包第 1 個迷思的 `wrong`，標為 `(該重點, wrong)`。
+4. `SUBMIT_STONES`：同 §2.7（句數、字數、貼上、因果鏈索引 −1）。`USE_HINT` 只在 `EXPLAIN`（否則 `WRONG_STEP`），只能用在本人負責重點（否則 `INVALID_MESSAGE`），每人每場 `hints_per_game` 次、每重點 1 次（否則 `HINT_LIMIT`）；回傳 `{hint}`。全員送出 → 送 `STONES_REVEALED`（以 team 分送，本隊含作者）→ `STEP {CHALLENGE}`。
+5. 進入 `CHALLENGE` 時，每位學徒自動挑戰：對對方隊**真人**的第一顆非因果鏈石頭（沒有時取任一非因果鏈石頭）提一題，`card="why"`，不插旗。AI 模式此時送 `verify_bridge`，`stones` **只含真人的石頭**（學徒的判定是固定的）。
+6. `CHALLENGE`：目標必須是對方隊的石頭（否則 `NOT_YOUR_TURN`）；`flag_stone_id` 必須是對方隊的石頭或 `null`（否則 `INVALID_MESSAGE`）；每人一次（否則 `ALREADY_SUBMITTED`）。送 `QUESTION_POSTED`（all，不含紅旗）；回傳 `{question_id}`。問題目標是學徒的石頭時，學徒立即回答（`ANSWER_POSTED`）。AI 模式對真人的問題送 `judge_question`。`ANSWER`：問題必須針對本人隊（否則 `NOT_YOUR_TURN`），每題一次（否則 `ALREADY_SUBMITTED`）。`CHAT` 轉送 all。完成條件：所有在場真人都送出挑戰，且所有問題都有回答。
+7. 挑戰結束：`judge="ai"` 且結果已到 → 直接揭曉；AI 已失敗或 `judge="manual"` → `MARK`（送 `STEP` 與 `MARK_REQUEST`）；仍在等 → `AI_PENDING`（`STEP`＋`AI_STATUS working`）。`MARK`：`SELF_MARK` 只能標本人石頭（否則 `NOT_YOUR_TURN`），`DISPUTE` 只能質疑對方石頭（否則 `NOT_YOUR_TURN`），全員自評 → 揭曉；被質疑的石頭為 `pending`。AI 規則（信心 < 0.6 → `pending`、缺少的石頭 → `pending`、過期請求忽略、暫停時保存）同 §4.3。
+8. 揭曉：每位真人一則 `REVEAL`（`sampled` 為本人的抽查重點，`per_point` 時為 `null`）；計分（§6.4）。接著若有真人有待修項目 → `STEP {REPAIR}`（`actors` 只含有待修項目的真人）＋各自 `REPAIR_TODO`；否則直接結算。
+9. `REPAIR`：不在 actors → `NOT_YOUR_TURN`；重複 → `ALREADY_SUBMITTED`。全部送出 → AI 模式且有項目時 `verify_repair`（`AI_PENDING`），否則依 M1 視為修好 → `SUMMARY`：`SCORE_REPORT`（all：`brightness`、`max`、`stars`；user：`xp`、`xp_items:[{reason, amount}]`），`finished=True`。
+10. `APPEAL`：同 §4.6（揭曉後任何步驟，含 `SUMMARY`）。
+
+### 6.4 築橋類計分（game-rules v8 §7.1、§7.2）
+
+- `success(user, point)`：本人寫了該重點的非貼上石頭且判定 `ok`、沒有該重點的 `wrong` 石頭、未對該重點用燈塔。
+- 個人 `xp_items` 的 `reason`：`point_ok`（+3）、`point_hint_ok`（+2，用燈塔後講對）、`bet`（每個押注一筆：`calibration_points(level, success)`，可為負；`per_point` 每條負責重點一筆，`single` 每條抽查重點一筆）、`chain`（✔ +2、◐ +1）、`question`（被回答：+1；`why` 卡且 AI 判定 `deep=true` +2；AI 判定 `targeted=false` 0）、`flag`（`wrong` +2、`partial` 0、`ok`／`irrelevant` −1、`pending` 0）、`repair`（說出為什麼錯 +2、其他 +1）。`final_xp` 為加總，最低 0。學徒不計任何分數。
+- 亮度：每隊每條**分給真人**的重點取最佳狀態（一次講對 3、用燈塔後講對 2、修復說出為什麼錯 2、其他修復 1）；每位真人因果鏈 ✔ +1。`max = 3 × 分給真人的重點數 + 真人人數`；`stars` 依 50／70／90%。
+- `learning_report()`（每位真人）：
+
+```python
+{"mode": "bridge"|"solo", "stars", "xp",
+ "concepts": [{"concept_id", "chapter_id", "stage",
+               "points": [{"point_id", "bet": int|None, "sampled": bool, "success": bool, "hinted": bool,
+                           "wrong_text": str|None, "correction": str|None, "repaired": bool}],
+               "chain_ok": bool}],
+ "calibration": [int, ...],     # 依負責重點順序，每個押注一筆（同 xp_items 的 bet）
+ "flags": [bool, ...],          # 本人的紅旗是否插中 ✖（沒插或 pending 不列）
+ "counts": {"points_first_ok", "chain_ok", "deep_questions", "flag_hits", "repairs_ok"}}
+```
+
+  `bet`：`per_point` 為該重點的押注；`single` 時抽查重點為那一個押注、其他 `None`。`deep_questions`：本人提出、被回答的 `why` 卡，且（沒有 AI 判定，或 AI 判定 `targeted` 且 `deep`）。
+- `replay_data()`：同 §5.6（只有一個概念）。
+
+### 6.5 抓冒牌句：`backend/game/hunt.py` 的 `HuntGame`
+
+```python
+HuntGame(pack, concept_ids: list[str], player: str, difficulty="easy"|"normal"|"hard", rng=None, grace_sec=60)
+```
+
+- 題源：所選概念的迷霧段落；`easy`／`normal` 用 `stage="novice"` 段落，`hard` 用 `stage="expert"` 段落（沒有時用新手段落）。以 `rng` 洗牌，最多 5 輪。
+- `start()`：`GAME_START`（`mode="hunt"`）、`STEP {HUNT}`、第 1 輪 `HUNT_ROUND`（user）。`HUNT_ROUND`：`round`（從 1 起）、`total`、`concept_id`、`difficulty`、`sentences:[{sentence_id, text}]`、`marked_sentence_id`（只有 `easy` 為錯句 ID，否則 `null`）、`reason_choices`（`easy`、`normal` 為段落的 3 個選項；`hard` 為 `[]`）。
+- `HUNT`：`round` 不是目前這一輪 → `WRONG_STEP`；`sentence_ids` 含不存在的句子 → `INVALID_MESSAGE`；`normal` 選超過 1 句 → `INVALID_MESSAGE`。計分（每輪）：
+  - `easy`：`reason.choice == correct_choice` → +2、命中 1。
+  - `normal`：選中錯句 +1；且（`reason.choice == correct_choice` 或 `reason.text` 非空白）再 +1、命中 1；選到非錯句 −1。
+  - `hard`：每選中一句錯句 +2、命中 +1；每選到非錯句 −1；段落沒有錯句且沒選 +1。
+- 回傳與 `HUNT_RESULT`（user）相同：`round`、`error_sentence_ids`、`corrections:[{sentence_id, correct}]`（錯句的正確說法，取自迷思的 `correct`）、`correct_choice`、`points`。接著送下一輪 `HUNT_ROUND`；最後一輪後 `STEP {SUMMARY}`、`SCORE_REPORT`（user：`xp`、`rounds`、`hits`）、`finished=True`。`xp` 為各輪加總，最低 0。
+- `learning_report()`：`{"mode": "hunt", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "counts": {"fog_hits": hits}, "hunt": {"difficulty", "rounds", "hits"}}`。`replay_data()`：`{"rounds": [{round, concept_id, sentences(含 is_error), picked, points}]}`。
+
+### 6.6 每日一橋：`backend/game/daily.py` 的 `DailyGame`
+
+```python
+DailyGame(pack, player: str, items: list[dict], judge="manual"|"ai", rng=None, grace_sec=60)
+# items：[{item_id, kind: "lesson"|"concept"|"practice", concept_id, point_id, lesson_id: int|None}]
+```
+
+- `start()`：`GAME_START`（`mode="daily"`）、`STEP {DAILY}`、`DAILY_ITEMS`（user，每題 `prompt` 為「用 1–2 句講清楚「{重點名稱}」。」）。題目為 0 題時直接結算。
+- `RECALL`：未知 `item_id` → `INVALID_MESSAGE`；同一題第二次 → `ALREADY_SUBMITTED`。`judge="ai"`：送 `verify_repair`（`items` 一筆：`key=item_id`、`concept_id`、`point_id`、`chain=false`、`text`、`why_wrong=null`、`original=null`、`point_content`），結果 `verdict` 為 `ok`／`partial` 直接採用，其他視為 `wrong`；AI 失敗 → 改送 `RECALL_CHECK`。`judge="manual"`：立即送 `RECALL_CHECK {item_id, answer:{name, content, source}}`。
+- `RECALL_MARK`：該題沒有待自評 → `WRONG_STEP`。
+- 每題有結果時送 `RECALL_RESULT {item_id, verdict, correction（非 ok 時為重點 content，否則 null）, points}`；`ok` +2、`partial` +1、`wrong` 0。全部有結果 → `STEP {SUMMARY}`、`SCORE_REPORT`（user：`xp`、`grid`，依題目順序 🟩／🟨／🟥）。
+- `learning_report()`：`{"mode": "daily", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "counts": {"recall_ok": n}, "daily": {"items": [{item_id, kind, concept_id, point_id, lesson_id, verdict}], "grid"}}`。
+
+### 6.7 大廳與 Hub
+
+- `Room` 新增 `difficulty`；`mode` 改為 `bridge`／`solo`／`hunt`／`daily`。`solo`、`hunt`、`daily` 在 `create_room` 時立即開始（容量 1；`solo` 另加學徒 `AI學徒B`）。`bridge`、`solo` 的 `concept_ids` 必須恰 1 個、`hunt` 1–3 個，否則 `INVALID_MESSAGE`；未知概念 → `INVALID_MESSAGE`。`JOIN_ROOM` 非 `bridge` 場次 → `TEAM_FULL`。`LOBBY_STATUS` 與 `list_rooms` 加 `mode`。
+- Hub 建立狀態機：`bridge`／`solo` → `GameMachine`（`stages` 依資料庫；`primers`：速橋且玩家從未玩過該概念）；`hunt` → `HuntGame`；`daily` → `DailyGame`（`items` 由 `learning.service.daily_items` 產生）。AI 設定時 `judge="ai"`。
+
+### 6.8 學習紀錄（`backend/learning/`）
+
+- `stages.next_stage(stage, recent) -> str`（移除 `probe_passed` 參數）：不足 3 筆 → 不變（`transition` 視為 `novice`）；`rate < 0.5` → `novice`；`rate ≥ 0.7` → `expert`；其他不變。`STAGES = ["novice", "expert"]`。
+- `review.lesson_candidates(report)`：`bet ≥ 2` 且 `success=False` 的重點（欄位 `bet_level` 取 `bet`）。`next_mastery`、`challenge` 不變。
+- `service.daily_items(db, pack, user, now, rng) -> list[dict]`：依序取（最多 5 題）錯題本中該主題包未解決且到期（`due_d1 ≤ now` 且未做第 1 天，或 `due_d7 ≤ now`）的錯題（`kind="lesson"`、`lesson_id`）→ 到期概念（`next_due ≤ now`，每個概念從其重點中以 `rng` 抽 1 條，`kind="concept"`）→ 不足 3 題時，從使用者玩過的該主題包概念（沒有則全部概念）隨機補 `kind="practice"`。`item_id` 依序為 `d1`、`d2`…。
+- `service.record_session`：依 `report["mode"]`：
+  - `bridge`／`solo`：同 §5.6（概念紀錄、間隔複習、錯題再挑戰與新增、複習加給、階段）。
+  - `hunt`：只存結果與獎章。
+  - `daily`：`lesson` 題以 `challenge(entry, verdict == "ok", now)` 處理；`concept` 題：到期且 `ok` → 複習加給 +4（reason `review`），並以 `next_mastery(level, verdict == "ok", now)` 更新；`practice` 題不影響排程。
+- 獎章統計 `user_stats`：`calibration`、`flags`（築橋類串接）、各 `counts` 加總、`three_star_sessions`、`long_intervals`、`flips`、**`daily_days`**（`mode="daily"` 場次 `ended_at` 的不同日期數）。`BADGES`：`fog_hunter` 的鍵改為 `fog_hits`；`author`（出題人）改為 **`daily`（每日一橋，鍵 `daily_days`，3／10／30）**；其餘同 §5.4。
+- `history()` 每筆含 `mode`；`profile()` 新增 `mode_counts: {mode: 場次數}`；`replay()` 對 `hunt`／`daily` 回傳其 `replay_data`（不需移除作者）。
+
+### 6.9 Client
+
+- `client/rules/validate.py`：步驟允許的動作：`BET`：`BET`；`EXPLAIN`：`SUBMIT_STONES`、`USE_HINT`；`CHALLENGE`：`CHALLENGE`、`ANSWER`、`CHAT`；`MARK`：`SELF_MARK`、`DISPUTE`、`CHAT`；`REPAIR`：`REPAIR`；`HUNT`：`HUNT`；`DAILY`：`RECALL`、`RECALL_MARK`；`SUMMARY`、`AI_PENDING`：無。`ValidationContext` 移除 `asked_own`、`must_asked_on_opponent`、`flags_moved`，新增 `challenged: bool`。檢查：`CHALLENGE`：已挑戰 → `ALREADY_SUBMITTED`；目標不是對方石頭 → `NOT_YOUR_TURN`；問題 < 8 字 → `INVALID_MESSAGE`；紅旗不是對方石頭 → `INVALID_MESSAGE`。`CHAT`：只在 `CHALLENGE`／`MARK`（否則 `WRONG_STEP`）。其他同 §3.1、§5.7。
+- `GameState` 新增 `mode`（`GAME_START`）、`hunt_round`（`HUNT_ROUND`）、`hunt_results: dict[round, result]`（`HUNT_RESULT`）、`daily_items`（`DAILY_ITEMS`）、`daily_results: dict[item_id, result]`（`RECALL_RESULT`）、`recall_checks: dict[item_id, answer]`（`RECALL_CHECK`）、`challenged`（本人 `CHALLENGE` 成功後為真；換概念時重設）。移除 `fog`、`interleave_item`、`asked_own`、`must_asked`、`flags_moved`。
+- 大廳按鈕（`objectName`）：`createButton`（建立對戰）、`soloButton`（速橋）、`huntButton`（抓冒牌句，選主題包、概念與難度）、`dailyButton`（每日一橋，選主題包）、`learningButton`（學習歷程）。
+- 遊戲工作台依 `mode` 顯示步驟列與面板：築橋類（押、講、挑戰、揭曉、修復、結算）；`hunt`（每輪句子清單、原因、結果）；`daily`（題目清單、作答、自評、方塊結果）。每個模式開始時可按「規則」看該模式的規則卡（game-rules v8 §1）。
+- 學習歷程：歷史列出各模式名稱；重播對 `hunt`／`daily` 顯示各輪或各題結果；獎章顯示新的 12 枚。
