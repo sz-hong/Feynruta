@@ -1,0 +1,75 @@
+# 3D 模型庫（`models.js`）
+
+拱心群島的 3D 模型全部以程式建模（Three.js r160），**不需要外部模型檔、不連網**，可在 `file://` 下由 QtWebEngine 直接載入。風格為低多邊形（flatShading）＋黃昏光線。
+
+## 檔案
+
+| 檔案 | 用途 |
+| --- | --- |
+| `models.js` | 模型庫，載入後提供全域 `FEYN` |
+| `index.html`、`js/` | 整個遊戲畫面（登入、大廳、配對、8 步、揭曉、結算、學習歷程），見 specs/interfaces.md §3.3。網址加 `?mock` 用假資料預覽 |
+| `gallery.html` | 模型展示頁，逐一檢視每個模型與它在遊戲中的意義 |
+
+本機預覽（瀏覽器開 `file://` 也可以，但用 http 比較不會遇到快取問題）：
+
+```bash
+python -m http.server 8765 --directory client/web
+# 開啟 http://127.0.0.1:8765/gallery.html 或 http://127.0.0.1:8765/index.html?mock&jump=INTERLEAVE
+```
+
+## 模型與遊戲名詞的對應
+
+| 遊戲名詞 | 函式 | 說明 |
+| --- | --- | --- |
+| 石頭（一句話） | `createStone({ verdict, chain:false })` | 楔形拱石，正反面有判定符號，`userData.setGlow(0..1)` 控制發光 |
+| 因果鏈句 | `createStone({ verdict, chain:true })` | 拱心石：較大、金框、頂端旋轉寶石 |
+| 紅旗 | `createFlag({ height })` | 布面會飄動，可直接 `stone.add(flag)` |
+| 押 1–3 箱 | `createCrateStack(n, { size })` | 木箱金字塔＋旋轉金幣 |
+| 燈塔（提示） | `createLighthouse({ speed })` | 旋轉光束＋點光源 |
+| 迷霧講法 | `createFogBank({ spread, size, opacity })` | 飄動的霧團 |
+| 隊伍 | `createTeamBanner("A" \| "B")` | A 藍、B 橘 |
+| 群島 | `createIsland({ radius, seed, palms, bushes, rocks, avoid })` | `userData.heightAt(x,z)` 查地面高度；`avoid(x,z)` 回傳 true 的位置不放植物 |
+| 橋頭 | `createBridgehead({ depth })`、`createLanternPost()` | 石砌橋墩與燈柱 |
+| 橋的藍圖 | `createArchGuide(t => Vector3, color)` | 虛線拱 |
+| 揭曉特效 | `createBurst(color)` | 光點爆發，播完自動移除 |
+| 環境 | `createEnvironment(scene)` | 天空（含星星與夕陽）、波浪海面、光源、霧、陰影設定 |
+| 點綴 | `createPalm`、`createBush`、`createRock`、`createBoat`、`createSeagull`、`createGullFlock` | |
+
+判定顏色 `FEYN.VERDICT_COLORS` 與遊戲畫面的圖例一致：`ok` 綠、`partial` 黃、`wrong` 紅、`pending` 灰、`irrelevant` 淡藍。
+
+## 用法
+
+```js
+const scene = new THREE.Scene();
+FEYN.createEnvironment(scene);
+const stone = FEYN.createStone({ verdict: "ok", chain: true });
+stone.userData.setGlow(1);
+scene.add(stone);
+
+// 每一幀
+FEYN.animate(scene, seconds);   // 呼叫所有模型的 userData.update(t)（旗子飄動、波浪、光束旋轉……）
+renderer.render(scene, camera);
+```
+
+renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFilmicToneMapping`。
+
+## 遊戲中用到的其他模型
+
+`createAvatar`（玩家小人，`ghost` 為空位）、`createLibraryTower`（學習歷程）、`createDock`（建立場次）、`createStone({ neutral: true })`（還沒判定的石頭，刻有拱心紋）。
+
+## Kenney Nature Kit（CC0）
+
+島上的椰子樹、灌木、花草、蘑菇、岩石，以及右島的營火與木柴堆，取自 [Kenney Nature Kit 2.1](https://kenney.nl/assets/nature-kit)（CC0 1.0，授權檔 `KENNEY_LICENSE.txt`；CC0 不要求標示，但我們仍註明出處）。
+
+- `kenney_nature.js`：從 Nature Kit 的 GLB 挑 23 個模型，烘焙節點變換、依材質合併後，轉成 base64 頂點資料（約 280 KB）。用一般 `<script>` 載入，不需要 GLTFLoader（r160 的 GLTFLoader 只有 ES module 版，在 `file://` 下無法載入）。
+- `FEYN.kenney(name, { height, tint })`：取得模型。`tint` 預設會把 Kenney 的青綠色葉子調成場景的綠色；`tint:false` 保留原色。
+- `FEYN.kenneyNames()` 列出可用的模型；`FEYN.KENNEY_SETS` 是島嶼隨機擺放時用的分組。
+- 沒有載入 `kenney_nature.js` 時，`createIsland` 自動改用程式建模的植物與石頭，畫面仍可正常顯示。
+
+想換或增加模型：下載 Nature Kit，使用 `Models/GLTF format/*.glb`（純色、無貼圖），以 `client/tools/glb_to_js.py` 重新產生 `kenney_nature.js`：
+
+```bash
+python client/tools/glb_to_js.py "<解壓路徑>/Models/GLTF format" client/web/kenney_nature.js tree_palmTall rock_largeA ...
+```
+
+然後把名稱加進 `KENNEY_SETS`。

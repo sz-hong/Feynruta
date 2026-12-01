@@ -100,6 +100,18 @@
 - 階段以場次第一個概念所在章節為準；探測場以熟練條件遊玩，兩條抽查都講對才算通過。
 - 主題包新增熟練用的迷霧段落（0 句錯與 2 句錯各一段）。
 
+## 3D 遊戲化 Client（2026-12-02）
+
+對應 requirements §8 2026-12-02、FR-UI-1、client-ui 2.0、interfaces §3.3。
+
+| 任務 | 對應 | 完成條件 | 狀態 |
+| --- | --- | --- | --- |
+| T5.1 `GameBridge`、新 `MainWindow`（全視窗 3D 頁面）、`GameState.to_dict()`；移除舊 Qt 畫面 | IFACE §3.3 | slot 與事件有 pytest-qt 測試；e2e 仍可玩完整場 | ✅ |
+| T5.2 3D 場景骨架、HUD 元件、mock bridge；開場、登入、註冊 | client-ui §1 | 瀏覽器 `index.html?mock` 可操作 | ✅ |
+| T5.3 大廳群島、建立場次、速橋設定、場次大廳 | client-ui §1 | 兩個 Client 可配對並開始 | ✅ |
+| T5.4 遊戲 8 步、AI 判定中、暫停與斷線、揭曉、結算 | client-ui §2、§5 | 兩個 Client 在 3D 畫面玩完一場 | ✅ |
+| T5.5 學習歷程、重播、規則卡 | client-ui §1；IFACE §5.7 | 可重播歷史場次、再挑戰 | ✅ |
+
 ## M4
 
 依 [requirements.md](requirements.md) §5.10 展開，M3 完成後再細分任務。

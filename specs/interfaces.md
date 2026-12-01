@@ -217,9 +217,46 @@ def validate(action: str, payload: dict, ctx: ValidationContext) -> str | None
 切換到新的 `concept_id` 時，清空 `bridges`、`questions`、`fog`、`answer_card`、`reveal`。
 `to_validation_context() -> ValidationContext`：由目前狀態產生合法性檢查所需的內容。
 
-### 3.3 `client/net/ws.py`、`client/ui/*`
+### 3.3 `client/net/ws.py`、`client/bridge.py`、`client/web/`（2026-12-02 改版）
 
-Qt 層（`QWebSocket`、畫面）以 `GameState` 與 `validate` 為核心，自動測試以 pytest-qt 做冒煙測試（啟動主視窗、登入畫面存在、錯誤碼顯示白話訊息）。
+Client 畫面是一整個 3D 遊戲（requirements §8 2026-12-02）。分工：
+
+- **Python**：`client/app.py` 的 `MainWindow`（`QMainWindow`）持有 `RestClient`、`WsClient`、`GameState`，所有網路、狀態、合法性檢查都在這裡；中央元件是一個全視窗 `QWebEngineView`，載入 `client/web/index.html`。
+- **網頁**：只負責繪圖與收集輸入，不連網、不做規則判斷；所有操作都呼叫 Python。
+
+`MainWindow` 公開成員（測試會直接使用）：`state`、`rest`、`ws`、`packs`、`screen`（`"login"`／`"lobby"`／`"room"`／`"game"`／`"learning"`）、`bridge`、`send(action, payload) -> 錯誤文字或 None`（先 `validate()` 再送出）、`_login(server, user, pw)`、`_register(...)`、`_join_room(code, team)`、`_lobby_reply(msg)`、`start_solo(payload)`、`_leave_room()`。
+
+`client/bridge.py`：`GameBridge(QObject)`，以 `QWebChannel` 註冊為 **`game`**。
+
+| 方向 | 成員 | 說明 |
+| --- | --- | --- |
+| Python → 網頁 | signal `event(str)` | JSON 字串，`{"kind": ..., ...}`，見下表 |
+| 網頁 → Python | slot `ready()` | 頁面載入完成；Python 立即送一次完整 `state` 事件與 `packs` |
+| | slot `login(server, username, password)`、`register(server, username, password)`、`logout()` | REST 帳號操作；結果以 `toast`／`state` 事件回報 |
+| | slot `listRooms()`、`createRoom(json)`、`joinRoom(code, team)`、`solo(json)`、`startGame()`、`leaveRoom()` | 大廳與配對；`json` 為 `CREATE_ROOM` payload |
+| | slot `send(action, json) -> str` | 遊戲動作；不合法時**同步**回傳白話錯誤文字，合法時回傳 `""` 並送出（Server 的錯誤以 `toast` 回報） |
+| | slot `loadLearning()`、`replay(session_id)`、`rules() -> str` | 學習歷程、重播、規則卡（HTML） |
+
+`event` 種類：
+
+| kind | 欄位 | 時機 |
+| --- | --- | --- |
+| `state` | `screen`、`changed`（欄位名稱串列）、`conn`（`connected`／`reconnecting`／`disconnected`）、`state`（`GameState.to_dict()`） | 畫面切換、`GameState.apply()` 有變動、連線狀態改變 |
+| `packs` | `packs` | 登入後取得主題包 |
+| `rooms` | `rooms` | `LIST_ROOMS` 結果 |
+| `learning` | `history`／`profile`／`review` 其中之一 | `loadLearning()` 的各個 REST 結果 |
+| `replay` | `data`（interfaces §5.6 `replay_data()`） | `replay()` 成功 |
+| `reply` | `action`、`ok`、`payload` | 遊戲動作收到 `RESULT`／`ERROR`（例如 `USE_HINT` 的 `hint`） |
+| `toast` | `text`、`level`（`info`／`error`） | 錯誤碼的白話說明、註冊成功等 |
+| `notice` | `title`、`text` | 場次解散、被踢出等需要玩家確認的訊息 |
+
+`GameState.to_dict()`（純函式）：`_SYNC_FIELDS` 的欄位加上 `user`、`lobby`、`ai_status`、`learning_update`、`ended`、`kicked`、`pause`（`SESSION_PAUSED` 的 payload 或 null）、`assignment`、`assignment_meta`，以及衍生值 `my_team`、`meta`（目前概念的 assignment_meta）、`hints_left`、`hinted_points`、`submitted_steps`、`asked_own`、`must_asked`、`flags_moved`；集合轉成串列，可直接 `json.dumps`。
+
+網頁（`client/web/`，全部以一般 `<script>` 載入，`file://` 可用、不連網）：`index.html`；`js/bridge.js`（連 QWebChannel；網址帶 `?mock` 時改用假資料，供瀏覽器預覽）；`js/world.js`（3D 場景、相機轉場、點選）；`js/hud.js`（面板元件）；`js/screens/*.js`（各畫面）；`models.js`、`kenney_nature.js`（模型）。貼上偵測在網頁端的輸入框攔截 `paste` 事件，記錄行號後隨 `SUBMIT_STONES` 的 `input.pasted_stones` 送出。
+
+QtWebEngine 無法載入時，`client/main.py` 顯示「此電腦無法執行 3D 畫面」的對話框後結束。
+
+自動測試：純 Python 部分（`GameState`、`validate`、`to_dict`）以 pytest；Qt 部分以 pytest-qt 測 `GameBridge` 的 slot 與事件、e2e 以 `MainWindow` 的公開方法玩完整場。
 
 ---
 
@@ -364,10 +401,8 @@ class GameMachine:
 
 ### 4.9 Client：3D 揭曉
 
-- `client/web/reveal.html`＋`client/web/three.min.js`（Three.js r160 的本機檔案，以一般 `<script>` 載入，避免 `file://` 下 ES module 的跨來源限制；授權檔 `THREE_LICENSE.txt`），不連網；`qwebchannel.js` 由 Qt 內建的 `qrc:///qtwebchannel/qwebchannel.js` 提供。頁面提供全域函式 `showReveal(data)`，`data` 為 `REVEAL` payload；依 `order` 逐句把石頭放上兩座橋，✔ 綠、◐ 黃、✖ 紅、暫定灰、無關淡藍。
-- `client/ui/reveal3d.py`：`Reveal3DView(QWidget)`，內含 `QWebEngineView` 與 `QWebChannel`（物件名 `bridge`，提供 `revealData` 屬性與 `revealChanged` signal）；`show_reveal(payload: dict)`。QtWebEngine 無法載入時 `Reveal3DView.available` 為 `False`，GameView 改用 2D。
-- GameView 揭曉區有「3D／2D」切換按鈕（`objectName="toggle3d"`），預設 3D（可用時）。
-- `GameState` 新增 `ai_status`（`AI_STATUS` 的 payload；進入非 `AI_PENDING` 的步驟時清為 `None`），工作台顯示「AI 判定中（第 n 次）」或「AI 暫時無法使用，改為對照模式」。
+- 揭曉在遊戲畫面的 3D 場景中播放（§3.3），依 `REVEAL.order` 逐句把石頭放上兩座橋，✔ 綠、◐ 黃、✖ 紅、暫定灰、無關淡藍；被插旗的句子插著紅旗。Three.js 為本機的 `client/web/three.min.js`（r160，授權檔 `THREE_LICENSE.txt`），`qwebchannel.js` 由 Qt 內建的 `qrc:///qtwebchannel/qwebchannel.js` 提供。
+- `GameState` 新增 `ai_status`（`AI_STATUS` 的 payload；進入非 `AI_PENDING` 的步驟時清為 `None`），遊戲畫面顯示「AI 判定中（第 n 次）」或「AI 暫時無法使用，改為對照模式」。
 
 ---
 
@@ -514,8 +549,8 @@ async def replay(db, session_id, user) -> dict  # 非該場成員 → Permission
 
 ### 5.7 Client
 
-- 大廳新增「速橋（單人）」與「學習歷程」按鈕。速橋對話框選主題包與 1 個概念，可勾「無提示探測」。
-- `LearningView`（`objectName="LearningView"`）：分頁「歷史」（場次列表，點兩下開重播：2D 清單＋可切 3D）、「歷程」（校準曲線 `CalibrationChart` 小工具、光點來源、各章節階段）、「獎章」（12 枚與進度）、「複習」（錯題與到期概念，「再挑戰」直接建立該概念的速橋）。
+- 大廳有「速橋（單人）」與「學習歷程」入口。速橋設定選主題包與 1 個概念，可勾「無提示探測」。
+- 學習歷程畫面（`screen == "learning"`）：分頁「歷史」（場次列表，點選後在 3D 場景重播兩座橋與判定）、「歷程」（校準曲線、光點來源、各章節階段）、「獎章」（12 枚與進度）、「複習」（錯題與到期概念，「再挑戰」直接建立該概念的速橋）。
 - `GameState` 新增 `learning_update`（`LEARNING_UPDATE` payload）；`ValidationContext` 新增 `single_bet: bool`：為真時 `BET` 必須恰一筆 `point_id="*"`。
 - 押注畫面：`single` 時只有一個押注選擇，並顯示抽查重點（若公開）；熟練時不顯示重點名稱；有 `primer` 時押注前先顯示預習短文。
 - 迷霧畫面：過渡、熟練要自己點選句子（`fog_sentence_id`）；過渡另選原因或自己寫。

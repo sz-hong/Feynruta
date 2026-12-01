@@ -1,10 +1,8 @@
-"""interfaces §5.7：GameState.learning_update、validate() 的 single_bet、LearningView、CalibrationChart、大廳按鈕。"""
+"""interfaces §5.7：GameState.learning_update、validate() 的 single_bet、學習歷程畫面、大廳入口。"""
 from __future__ import annotations
 
-import importlib
-import inspect
 import os
-import pkgutil
+from pathlib import Path
 
 import pytest
 
@@ -124,114 +122,19 @@ def test_single_bet_still_checks_step_and_actor():
 
 
 # ======================================================================
-# Qt widgets
+# 3D 畫面（學習歷程、速橋入口）
 # ======================================================================
 
-def _ui_classes(name):
-    """在 client.ui（含子模組）中找出名為 name 的類別。"""
-    import client.ui as ui
-
-    found = []
-    for mod in pkgutil.walk_packages(ui.__path__, ui.__name__ + "."):
-        try:
-            m = importlib.import_module(mod.name)
-        except Exception:  # noqa: BLE001
-            continue
-        obj = getattr(m, name, None)
-        if inspect.isclass(obj) and obj not in found:
-            found.append(obj)
-    return found
+WEB = Path(__file__).resolve().parents[2] / "client" / "web"
 
 
-def _main_window(qtbot):
-    from client.app import MainWindow
-
-    win = MainWindow()
-    qtbot.addWidget(win)
-    return win
-
-
-def test_learning_view_object_name(qtbot):
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QWidget
-
-    win = _main_window(qtbot)
-    view = win.findChild(QWidget, "LearningView")
-    if view is None:
-        classes = _ui_classes("LearningView")
-        assert classes, "LearningView not found (neither as MainWindow child nor in client.ui)"
-        view = classes[0]()
-        qtbot.addWidget(view)
-    assert view.objectName() == "LearningView"
-
-
-def test_learning_view_tabs(qtbot):
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QTabWidget, QWidget
-
-    win = _main_window(qtbot)
-    view = win.findChild(QWidget, "LearningView")
-    if view is None:
-        view = _ui_classes("LearningView")[0]()
-        qtbot.addWidget(view)
-    tabs = view if isinstance(view, QTabWidget) else view.findChild(QTabWidget)
-    assert tabs is not None
-    labels = [tabs.tabText(i) for i in range(tabs.count())]
+def test_learning_screen_has_four_tabs():
+    code = (WEB / "js" / "screens" / "learning.js").read_text(encoding="utf-8")
     for want in ("歷史", "歷程", "獎章", "複習"):
-        assert any(want in t for t in labels), labels
+        assert f'"{want}"' in code
 
 
-# spec: §5.6 profile「calibration_curve:[{session_id, ended_at, average}]」——校準曲線唯一有定義的資料格式
-CURVE = [
-    {"session_id": 1, "ended_at": "2026-01-05T08:00:00+00:00", "average": 1.0},
-    {"session_id": 2, "ended_at": "2026-01-06T08:00:00+00:00", "average": -0.5},
-    {"session_id": 5, "ended_at": "2026-01-12T08:00:00+00:00", "average": 2.5},
-]
-
-
-def test_calibration_chart_with_data(qtbot):
-    pytest.importorskip("PySide6")
-    classes = _ui_classes("CalibrationChart")
-    assert classes, "CalibrationChart not found in client.ui"
-    cls = classes[0]
-    try:
-        chart = cls(CURVE)
-    except TypeError:
-        # spec 未定建構參數：退而以無參數建構，再以 set_* 方法給資料
-        chart = cls()
-        setter = next((getattr(chart, n) for n in ("set_data", "set_curve", "set_points", "setData")
-                       if hasattr(chart, n)), None)
-        assert setter is not None, "CalibrationChart accepts neither data in __init__ nor a set_data method"
-        setter(CURVE)
-    qtbot.addWidget(chart)
-    chart.resize(320, 200)
-    chart.show()
-    qtbot.wait(20)
-    assert not chart.grab().isNull()
-
-
-def test_calibration_chart_empty(qtbot):
-    pytest.importorskip("PySide6")
-    classes = _ui_classes("CalibrationChart")
-    assert classes
-    try:
-        chart = classes[0]([])
-    except TypeError:
-        chart = classes[0]()
-    qtbot.addWidget(chart)
-    chart.show()
-    qtbot.wait(10)
-    chart.grab()
-
-
-def _buttons_with(win, text):
-    from PySide6.QtWidgets import QAbstractButton
-
-    return [b for b in win.findChildren(QAbstractButton) if text in b.text()]
-
-
-def test_lobby_has_solo_and_learning_buttons(qtbot):
-    pytest.importorskip("PySide6")
-    win = _main_window(qtbot)
-    assert _buttons_with(win, "速橋"), "no 速橋 button"
-    assert _buttons_with(win, "學習歷程"), "no 學習歷程 button"
+def test_lobby_has_solo_and_learning_entries():
+    code = (WEB / "js" / "screens" / "lobby.js").read_text(encoding="utf-8")
+    assert "速橋" in code and "學習歷程" in code
+    assert "APP.api.solo(" in code and 'showScreen("learning")' in code

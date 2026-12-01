@@ -1,7 +1,5 @@
-"""共用介面：錯誤訊息白話對照、規則卡、連線狀態。"""
+"""共用文字：錯誤訊息白話對照、規則卡、連線狀態（純 Python，不依賴 Qt；3D 畫面經 GameBridge 取得）。"""
 from __future__ import annotations
-
-from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout, QWidget
 
 ERROR_TEXT = {
     "INVALID_MESSAGE": "內容格式不正確，請檢查後再送出。",
@@ -45,20 +43,6 @@ RULE_CARD = """<h3>規則卡</h3>
 <li><b>修復</b>：不看資料重講錯的和漏的；講錯的要說為什麼錯。</li>
 </ol>
 <p><b>記得三件事</b>：押得準最划算。旗插在正確或無關的句子上扣分，不插不扣。用提示不扣分，那個重點最多拿 2 分。</p>"""
-
-
-class RuleCardDialog(QDialog):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("規則卡")
-        layout = QVBoxLayout(self)
-        label = QLabel(RULE_CARD)
-        label.setWordWrap(True)
-        layout.addWidget(label)
-        ok = QPushButton("知道了")
-        ok.clicked.connect(self.accept)
-        layout.addWidget(ok)
-        self.resize(480, 420)
 
 
 STATUS_TEXT = {"connected": "● 已連線", "reconnecting": "◌ 重新連線中…", "disconnected": "○ 未連線"}

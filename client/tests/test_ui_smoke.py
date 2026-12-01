@@ -8,24 +8,16 @@ pytest.importorskip("PySide6")
 from shared.protocol import ErrorCode  # noqa: E402
 
 
-def _has_login_view(win):
-    from PySide6.QtWidgets import QWidget
-
-    for w in [win, *win.findChildren(QWidget)]:
-        name = (type(w).__name__ + " " + (w.objectName() or "")).lower()
-        if "login" in name and w.isVisible():
-            return True
-    return False
-
-
 def test_main_window_shows_login(qtbot):
-    from client.app import MainWindow
+    from client.app import WEBENGINE, MainWindow
 
     win = MainWindow()
     qtbot.addWidget(win)
     win.show()
     qtbot.waitExposed(win)
-    assert _has_login_view(win)
+    assert win.screen == "login"
+    if WEBENGINE:
+        assert win.view is not None and win.view.url().fileName() == "index.html"
 
 
 def test_error_text_team_full():

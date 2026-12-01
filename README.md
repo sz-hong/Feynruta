@@ -144,7 +144,7 @@ AI 是加分功能，**沒有 AI 也能玩完整場**。
 
 | 分頁 | 內容 |
 | --- | --- |
-| 歷史 | 玩過的每一場；點兩下可以重播兩座橋與判定（可切換 3D）。重播不顯示對手是誰寫的 |
+| 歷史 | 玩過的每一場；點選後在 3D 群島上重播兩座橋與判定。重播不顯示對手是誰寫的 |
 | 歷程 | 校準曲線（每場的平均校準得分）、光點來源、各章節的階段 |
 | 獎章 | 12 枚獎章與進度，全部綁定學習行為，例如：準星（押得準）、閉卷建築師（一次講對）、鷹眼（紅旗插中）、錯題翻轉（第 7 天再挑戰仍正確）。不做排行榜、連續登入這類獎章 |
 | 複習 | **錯題本**：押 2–3 箱卻講錯的重點，第 1、7 天再挑戰。**到期概念**：依 1→3→7→14→30 天的間隔複習。按「再挑戰」會直接開一場速橋 |
@@ -203,19 +203,29 @@ python -m client.main http://127.0.0.1:8000
 
 參數是 Server 的網址，省略時預設為 `http://127.0.0.1:8000`。登入畫面也可以再改。
 
+整個 Client 是一款 3D 遊戲：開場是夜晚的燈塔，登入後相機飛到群島上空的港口大廳，配對、8 個步驟、揭曉、結算、學習歷程都在同一片 3D 群島中進行（滑鼠拖曳可環視、滾輪縮放）。電腦需要支援 3D（QtWebEngine 與 WebGL）。
+
+只想看畫面、不想開 Server 時，可以用瀏覽器預覽（假資料）：
+
+```bash
+python -m http.server 8765 --directory client/web
+# 開啟 http://127.0.0.1:8765/index.html?mock
+# 直接跳到某一步：index.html?mock&jump=QA（BET EXPLAIN QA REBET FLAG DISCUSS INTERLEAVE REPAIR SUMMARY）
+```
+
 ### 第一次玩
 
 1. **註冊、登入**：帳號 3–20 字，密碼至少 8 字。同一個帳號在別處登入時，舊的視窗會被登出。
-2. **在大廳選擇玩法**：
-   - **速橋（單人）**：選主題包與概念，直接開始和 AI 學徒對練。最適合第一次試玩。
-   - **建立場次**：選主題包、1–3 個概念、每隊人數（1 或 2），可勾選「AI 學徒補位」。建立後會得到 5 碼的場次代號，畫面會顯示「還缺幾人」。
-   - **加入**：輸入朋友給的場次代號、選隊伍。
+2. **在港口大廳選擇玩法**：
+   - **速橋（單人）**：點小船。選主題包與概念，直接開始和 AI 學徒對練。最適合第一次試玩。
+   - **建立場次**：點碼頭。選主題包、1–3 個概念、每隊人數（1 或 2），可勾選「AI 學徒補位」。建立後會得到 5 碼的場次代號，兩座島上會顯示隊員與「還缺幾人」。
+   - **加入**：點海上發光的小島（每座島是一個場次），或輸入朋友給的場次代號，再選隊伍。
 3. **開始**：人數到齊（或由學徒補滿）後，建立者按「開始」。
 4. **跟著步驟走**：
-   - 畫面上方的步驟列標示目前在哪一步。輪到你時，右側會出現對應的操作面板。
+   - 畫面上方的浮標列標示目前在哪一步。輪到你時，右側會出現對應的卷軸；要選句子（提問、插旗、質疑）時，直接點 3D 橋上的石頭。
    - 不合法的動作（例如還沒輪到、句子太少）在送出前就會被擋下，並說明原因。
    - 隨時可以按「規則」看規則卡。
-5. **結算**：看亮度、星等與自己的光點明細。回到大廳後，打開「學習歷程」查看紀錄與錯題本。
+5. **結算**：看亮度、星等與自己的光點明細。回到港口後，點圖書塔查看學習歷程與錯題本，也可以在群島上重播過去的場次。
 
 遊戲中斷線時，場次會暫停並等你 60 秒；重新連上後，畫面會回到原本的步驟。
 
@@ -291,7 +301,7 @@ pytest
 ```
 
 - 測試涵蓋協定、計分、狀態機、大廳、AI 重試與備案、學習紀錄、REST 與 WebSocket。
-- 另有端對端測試：真的啟動 Server，讓 PySide6 Client 透過網路玩完整場，包含 AI 學徒補位與速橋。
+- 另有端對端測試：真的啟動 Server，讓 PySide6 Client 透過網路玩完整場，包含 AI 學徒補位與速橋；3D 畫面與 Python 之間的介面另有 `client/tests/test_bridge.py`。
 - Client 測試會自動使用 Qt 的 offscreen 模式，不需要螢幕。
 - 所有測試都使用假 AI，不會呼叫真的 API。
 
@@ -307,12 +317,14 @@ backend/            Server（FastAPI）
   learning/         錯題本、間隔複習、階段升降、獎章、學習歷程
   auth/  store/     帳號密碼與 token、SQLite
   packs/            主題包載入與驗證
-client/             Client（PySide6）
-  app.py  main.py   主視窗與畫面切換、進入點
+client/             Client（PySide6 + 3D 遊戲畫面）
+  app.py  main.py   主視窗（全視窗 3D 頁面）、連線與畫面狀態、進入點
+  bridge.py         Python 與 3D 畫面之間的 QWebChannel 介面（GameBridge）
   net/              WebSocket（自動重連、ping）與 REST
   state/  rules/    Client 狀態、送出前的合法性檢查
-  ui/               登入、大廳、遊戲工作台、學習歷程、3D 揭曉
-  web/              3D 揭曉頁面（reveal.html、本機 Three.js）
+  ui/common.py      錯誤訊息白話對照、規則卡文字
+  web/              3D 遊戲畫面（index.html、js/）、模型庫（models.js、kenney_nature.js）、模型展示（gallery.html）、本機 Three.js
+  tools/            Kenney 模型轉檔腳本
 shared/protocol.py  Server 與 Client 共用的訊息格式與錯誤碼
 content/packs/      主題包
 specs/              規格（開發的依據）
@@ -324,7 +336,7 @@ docs/               課程規定、文獻整理、評估紀錄、截圖
 | 項目 | 內容 |
 | --- | --- |
 | Server | Python、FastAPI + uvicorn（REST + WebSocket）、asyncio、SQLite |
-| Client | Python、PySide6 桌面程式。3D 揭曉以內嵌網頁元件（QWebEngineView + QWebChannel）載入本機 Three.js，不需連網 |
+| Client | Python、PySide6 桌面程式。連線、狀態、合法性檢查都在 Python；畫面是全視窗內嵌網頁元件（QWebEngineView + QWebChannel）載入本機 Three.js 的 3D 遊戲，不需連網 |
 | 通訊 | 帳號與查詢走 REST；遊戲走 WebSocket，訊息格式為 `{type, req_id, payload}`。Server 主導步驟，Client 送出前先檢查合法性 |
 | 運作模式 | 回合制為主，由 Server 控制每一步誰能動作；討論時段為隨機制，成員可以隨時傳訊息 |
 | AI | Anthropic Claude API（結構化輸出），總共試 3 次、有逾時，失敗時一律有不依賴 AI 的備案 |
@@ -356,9 +368,9 @@ docs/               課程規定、文獻整理、評估紀錄、截圖
 
 - 兩台實體電腦的完整連線展示與實際拔網路線測試尚未進行；目前只在單一機器上跑過自動化的多 Client 測試。
 - AI 提示詞尚未以真實 Claude 驗證判定品質；15 秒逾時是否足夠也要實測後調整。
-- 2D 揭曉的推車動畫尚未製作（3D 揭曉已有動畫）。
+- Client 畫面在 2026-12-02 改為全 3D 遊戲；畫面層為 JavaScript，是否符合課程「需以 Python 撰寫」的規定，需向授課教師確認（見 specs/requirements.md §8）。
 - 延後的功能：AI 撰寫的提示、AI 版學徒、更正卡朗讀、語音輸入。
 - 教師後台、全班模式、出題工坊屬於下一個里程碑（M4）。
 - 學習效果目前只有文獻依據與規則試評，尚未經過實際課堂試玩驗證。
 
-第三方元件：3D 揭曉使用的 [Three.js](https://threejs.org/)（r160）以 MIT 授權隨附於 `client/web/`，授權文字見 `client/web/THREE_LICENSE.txt`。
+第三方元件：3D 畫面使用的 [Three.js](https://threejs.org/)（r160）以 MIT 授權隨附於 `client/web/`，授權文字見 `client/web/THREE_LICENSE.txt`；島上的植物與岩石來自 [Kenney Nature Kit](https://kenney.nl/assets/nature-kit)（CC0），授權文字見 `client/web/KENNEY_LICENSE.txt`。

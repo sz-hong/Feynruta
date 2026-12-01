@@ -92,7 +92,7 @@ def test_two_clients_play_a_full_game(qapp, server):
     # 不合法動作在 Client 端就被擋下（Client 4）
     a.ws.send("START_GAME", {})
     until(lambda: a.state.step == "BET" and b.state.step == "BET")
-    assert a.stack.currentWidget() is a.game_view
+    assert a.screen == "game"                       # 3D 畫面切到遊戲
     assert a.send("SUBMIT_STONES", {"concept_id": a.state.concept_id, "stones": [], "chain": ""}) is not None
 
     cid = a.state.concept_id
@@ -227,7 +227,7 @@ def test_ai_mode_with_apprentices(qapp, ai_server):
     until(lambda: a.state.reveal is not None and a.state.step == "INTERLEAVE")
     verdicts = {v["stone_id"]: v["verdict"] for v in a.state.reveal["verdicts"]}
     assert "irrelevant" in verdicts.values() and "ok" in verdicts.values()
-    assert a.game_view.reveal_box.isVisible() or a.game_view.last_reveal is not None
+    assert any(e["kind"] == "state" and "reveal" in e["changed"] for e in a.bridge.sent)   # 揭曉已推給 3D 畫面
     for w in (a, b):
         send(w, "INTERLEAVE_ANSWER", {"item_id": w.state.interleave_item["item_id"], "text": "赤道終年陽光直射"})
     until(lambda: a.state.step == "REPAIR" and a.state.repair_todo is not None and b.state.repair_todo is not None)
@@ -267,7 +267,7 @@ def test_solo_speed_bridge_and_learning_history(qapp, server):
     until(lambda: w.state.connected and bool(w.packs))
     w.start_solo({"pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"], "team_size": 1, "mode": "solo"})
     until(lambda: w.state.step == "BET")
-    assert w.stack.currentWidget() is w.game_view
+    assert w.screen == "game"
     cid = w.state.concept_id
     meta = w.state.meta
     assert meta["bet_mode"] == "single" and len(meta["sampled"]) == 2 and meta["primer"]
@@ -301,12 +301,20 @@ def test_solo_speed_bridge_and_learning_history(qapp, server):
     send("REPAIR", {"items": items, "flag_responses": []})
     until(lambda: w.state.step == "SUMMARY" and w.state.learning_update is not None)
     assert w.state.score["max"] == 3 * len(pts) + 1
-    assert w.game_view.learning_label.text()
+    assert any(e["kind"] == "state" and "learning_update" in e["changed"] for e in w.bridge.sent)   # 結算畫面拿得到學習更新
 
-    w._show_learning()
-    until(lambda: w.learning_view.history_list.count() == 1 and w.learning_view.badge_list.count() == 12)
-    assert w.learning_view.chart.points        # 有校準紀錄
+    def learning(key):
+        found = [e[key] for e in w.bridge.sent if e["kind"] == "learning" and key in e]
+        return found[-1] if found else None
+
+    w.bridge.showScreen("learning")               # 3D 畫面點「學習歷程」
+    assert w.screen == "learning"
+    until(lambda: learning("history") is not None and learning("profile") is not None and learning("review") is not None)
+    assert len(learning("history")) == 1 and len(learning("profile")["badges"]) == 12
+    assert learning("profile")["calibration_curve"]        # 有校準紀錄
     sampled_failed = pts[0] in meta["sampled"]
     if sampled_failed:                          # 押 3 箱但講錯的抽查重點進錯題本
-        until(lambda: w.learning_view.review_list.count() >= 1)
+        assert len(learning("review")["lessons"]) >= 1
+    w.bridge.replay(learning("history")[0]["session_id"])
+    until(lambda: any(e["kind"] == "replay" for e in w.bridge.sent))
     w.ws.close()
