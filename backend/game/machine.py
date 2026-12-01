@@ -2,6 +2,7 @@
 
 M1：所有玩家為新手階段；判定採對照模式（作者自評、對手可質疑）。
 M2（interfaces §4.3–4.6）：judge="ai" 時產生 AIRequest 交給傳輸層呼叫 AI；AI 學徒補位；申訴。
+M3（interfaces §5.2–5.3）：速橋單人模式、新手／過渡／熟練、單一押注與抽查、學習紀錄。
 狀態機不碰網路：每個操作回傳 Outbound 清單，由傳輸層依 audience 分送。
 """
 from __future__ import annotations
@@ -132,6 +133,9 @@ class ConceptPlay:
     reveal_private: dict[str, dict] = field(default_factory=dict)
     point_status: dict[tuple[str, str], PointStatus] = field(default_factory=dict)  # (team, point) -> status
     user_point_ok: dict[tuple[str, str], bool] = field(default_factory=dict)  # (user, point) -> success
+    sampled: dict[str, list[str]] = field(default_factory=dict)   # user -> 抽查重點（單一押注）
+    user_success: dict[tuple[str, str], bool] = field(default_factory=dict)
+    fog_hit: dict[str, bool] = field(default_factory=dict)
     ai_verdicts: Optional[dict[str, dict]] = None   # stone_id -> AI 判定（已正規化）
     ai_state: Optional[str] = None                  # None / "waiting" / "done" / "failed"
 
@@ -149,6 +153,10 @@ class GameMachine:
         judge: Literal["manual", "ai"] = "manual",
         apprentices: Iterable[str] = (),
         appeals_per_game: int = 2,
+        mode: Literal["group", "solo"] = "group",
+        stages: Optional[dict[str, str]] = None,
+        primers: Iterable[str] = (),
+        probe: bool = False,
     ) -> None:
         self.pack = pack
         self.concept_ids = list(concept_ids)
@@ -173,6 +181,13 @@ class GameMachine:
         self.ai_fog: dict[str, FogSegment] = {}
         self.repair_submissions: dict[str, list] = {}
         self._question_rid: dict[str, str] = {}
+        self.mode = mode
+        self.probe = probe
+        self.stages = dict(stages or {})
+        self.primers = set(primers)
+        self.calibration_events: dict[str, list[int]] = {u: [] for u in self.members}
+        self.flag_events: dict[str, list[bool]] = {u: [] for u in self.members}
+        self.repaired: dict[tuple[str, str, str], PointStatus] = {}
         self.team_of = {u: t for t in TEAMS for u in self.teams[t]}
         self.active: set[str] = set(self.members)
         self.disconnected: set[str] = set()
@@ -209,6 +224,20 @@ class GameMachine:
         if self.step == Step.AI_PENDING:
             return []
         return [u for u in self.humans if u in self.active]
+
+    def stage_of(self, user: str) -> str:
+        if self.probe:
+            return "expert"
+        return self.stages.get(user, "novice")
+
+    def bet_mode(self, user: str) -> str:
+        return "single" if self.mode == "solo" or self.stage_of(user) == "expert" else "per_point"
+
+    def _bet_level(self, play: "ConceptPlay", user: str, stage: str, pid: str) -> Optional[int]:
+        bets = play.bets.get((user, stage), {})
+        if self.bet_mode(user) == "single":
+            return bets.get("*") if pid in play.sampled.get(user, []) else None
+        return bets.get(pid)
 
     def active_humans(self) -> list[str]:
         return [u for u in self.humans if u in self.active]
@@ -270,10 +299,19 @@ class GameMachine:
                 play.assignments.setdefault(user, []).append(pid)
         for user in self.humans:
             pts = play.assignments.get(user, [])
+            stage = self.stage_of(user)
+            single = self.bet_mode(user) == "single"
+            if single:
+                play.sampled[user] = sorted(self.rng.sample(pts, min(2, len(pts))),
+                                            key=lambda pid: pts.index(pid))
             out.append(Outbound(to_user(user), server_message("ASSIGNMENT", {
                 "concept_id": play.concept.concept_id,
-                "stage": "novice",
-                "points": [{"point_id": pid, "name": play.concept.point(pid).name} for pid in pts],
+                "stage": stage,
+                "bet_mode": "single" if single else "per_point",
+                "sampled": play.sampled.get(user) if single and stage != "expert" else None,
+                "primer": play.concept.primer if play.concept.concept_id in self.primers else None,
+                "points": [{"point_id": pid, "name": None if stage == "expert" else play.concept.point(pid).name}
+                           for pid in pts],
             })))
         self.step = Step.BET
         self.done = set()
@@ -329,6 +367,12 @@ class GameMachine:
         if p.stage != expected:
             raise ProtocolError(ErrorCode.WRONG_STEP, "wrong bet stage")
         self._check_once(user)
+        if self.bet_mode(user) == "single":
+            if len(p.bets) != 1 or p.bets[0].point_id != "*":
+                raise ProtocolError(ErrorCode.INVALID_MESSAGE, "single bet: exactly one bet on '*'")
+            self.play.bets[(user, p.stage)] = {"*": p.bets[0].level}
+            self.done.add(user)
+            return {}, self._maybe_complete()
         assigned = list(self.play.assignments.get(user, []))
         if self.step == Step.REBET:
             assigned = [pid for pid in assigned if pid not in self.play.hinted.get(user, set())]
@@ -445,7 +489,8 @@ class GameMachine:
         for team in TEAMS:
             if not self.play.order[team]:
                 continue
-            askers = [u for u in self.teams[self.opponent(team)] if u in self.active]
+            askers = [u for u in self.teams[self.opponent(team)] if u in self.active
+                      and (self.mode != "solo" or u in self.apprentices)]
             if not askers:
                 continue
             if not self.play.must_done[team]:
@@ -458,18 +503,32 @@ class GameMachine:
 
     def _deal_fog(self) -> list[Outbound]:
         out = []
-        segments = [f for f in self.play.concept.fog if f.stage == "novice"] or self.play.concept.fog
+        fog = self.play.concept.fog
+        segments = [f for f in fog if f.stage == "novice"] or fog
+        expert_pool = [f for f in fog if f.stage == "expert"] or segments
         ai_seg = self.ai_fog.get(self.play.concept.concept_id)
+        by_stage: dict[str, list[FogSegment]] = {}
         for user in self.humans:
-            seg = ai_seg or self.rng.choice(segments)
+            stage = self.stage_of(user)
+            if stage == "expert":
+                pool = expert_pool
+            elif ai_seg is not None:
+                pool = [ai_seg]
+            else:
+                pool = segments
+            # 不同階段盡量拿不同段落（game-rules §10.3）
+            others = {f.fog_id for st, used in by_stage.items() if st != stage for f in used}
+            fresh = [f for f in pool if f.fog_id not in others] or pool
+            seg = self.rng.choice(fresh)
+            by_stage.setdefault(stage, []).append(seg)
             self.play.fog[user] = seg
             err = next((s.id for s in seg.sentences if s.is_error), None)
             out.append(Outbound(to_user(user), server_message("FOG", {
                 "concept_id": self.play.concept.concept_id,
-                "stage": "novice",
+                "stage": stage,
                 "sentences": [{"sentence_id": s.id, "text": s.text} for s in seg.sentences],
-                "marked_sentence_id": err,
-                "reason_choices": seg.reason_choices,
+                "marked_sentence_id": err if stage == "novice" else None,
+                "reason_choices": [] if stage == "expert" else seg.reason_choices,
             })))
         return out
 
@@ -599,16 +658,21 @@ class GameMachine:
                 wrong = any(not s.is_chain and play.verdicts[s.stone_id] == (pid, Verdict.WRONG) for s in own)
                 success = ok and not wrong and pid not in hinted
                 play.user_point_ok[(user, pid)] = ok and not wrong
+                play.user_success[(user, pid)] = success
                 if pid in hinted:
                     self.needs_help[user] += 1
                     if ok and not wrong:
                         self._xp(user, "point_hint_ok", 2)
                 elif success:
                     self._xp(user, "point_ok", 3)
-                for stage in ("pre", "post"):
-                    level = play.bets.get((user, stage), {}).get(pid)
+            # 校準依時間順序：先全部的 pre，再全部的 post（interfaces §5.3）
+            for stage in ("pre", "post"):
+                for pid in play.assignments.get(user, []):
+                    level = self._bet_level(play, user, stage, pid)
                     if level is not None:
-                        self.calibration[user] += scoring.calibration_points(level, success)
+                        points = scoring.calibration_points(level, play.user_success.get((user, pid), False))
+                        self.calibration[user] += points
+                        self.calibration_events[user].append(points)
             for s in own:
                 if s.is_chain:
                     v = play.verdicts[s.stone_id][1]
@@ -621,13 +685,9 @@ class GameMachine:
                 self.brightness += scoring.flag_brightness(v)
                 if scoring.flag_xp(v):
                     self._xp(user, "flag", scoring.flag_xp(v))
-            seg = play.fog.get(user)
-            fog_hit = False
-            if f and seg and f.get("fog_reason") and f["fog_reason"].get("choice") is not None:
-                fog_hit = f["fog_reason"]["choice"] == seg.correct_choice
-            if fog_hit:
-                self.brightness += 1
-                self._xp(user, "fog", 2)
+                if v != Verdict.PENDING:
+                    self.flag_events[user].append(v == Verdict.WRONG)
+            self._score_fog(play, user, f)
         for q in play.questions.values():
             if q.asker in self.apprentices:
                 continue
@@ -670,7 +730,8 @@ class GameMachine:
                     for s in seg.sentences
                 ], "correct_choice": seg.correct_choice}
             answered_points = []
-            private = {"fog": fog, "unwritten_answers": answered_points}
+            private = {"fog": fog, "unwritten_answers": answered_points,
+                       "sampled": play.sampled.get(user) if self.bet_mode(user) == "single" else None}
             play.reveal_private[user] = private
             out.append(Outbound(to_user(user), server_message("REVEAL", {**play.reveal_public, **private})))
         play.revealed = True
@@ -761,6 +822,7 @@ class GameMachine:
                 with_why = with_why and bool(j.get("why_ok"))
             status = PointStatus.REPAIRED_WITH_WHY if with_why else PointStatus.REPAIRED
             self._xp(user, "repair", scoring.point_brightness(status))
+            self.repaired[(user, match["concept_id"], match["point_id"])] = status
             play = next(pl for pl in self.plays if pl.concept.concept_id == match["concept_id"])
             key = (self.team_of[user], match["point_id"])
             if play.point_status.get(key, PointStatus.NONE) == PointStatus.NONE:
@@ -871,6 +933,118 @@ class GameMachine:
             return out
         out.append(self._step_msg())
         return out
+
+    # ------------------------------------------------------------------ 迷霧計分（interfaces §5.2）
+
+    def _score_fog(self, play: "ConceptPlay", user: str, final_flags: Optional[dict]) -> None:
+        seg = play.fog.get(user)
+        play.fog_hit[user] = False
+        if seg is None:
+            return
+        stage = self.stage_of(user)
+        errors = {s.id for s in seg.sentences if s.is_error}
+        if stage == "expert":
+            f = play.flags_initial.get(user) or {}     # 熟練以討論前的暗插計分
+        else:
+            f = final_flags or {}
+        reason = f.get("fog_reason") or {}
+        sid = f.get("fog_sentence_id")
+        if stage == "novice":
+            if reason.get("choice") is not None and reason["choice"] == seg.correct_choice:
+                self._fog_hit(play, user)
+            return
+        if stage == "transition":
+            if sid is None:
+                return
+            if sid in errors:
+                why = (reason.get("choice") is not None and reason["choice"] == seg.correct_choice) \
+                    or bool((reason.get("text") or "").strip())
+                if why:
+                    self._fog_hit(play, user)
+            else:
+                self.brightness -= 1
+                self._xp(user, "fog", -1)
+            return
+        # expert
+        if sid is not None and sid in errors:
+            self._fog_hit(play, user)
+        elif sid is not None:
+            self.brightness -= 1
+            self._xp(user, "fog", -1)
+        elif not errors:
+            self._xp(user, "fog_clear", 1)
+
+    def _fog_hit(self, play: "ConceptPlay", user: str) -> None:
+        play.fog_hit[user] = True
+        self.brightness += 1
+        self._xp(user, "fog", 2)
+
+    # ------------------------------------------------------------------ 學習紀錄（interfaces §5.3、§5.6）
+
+    def learning_report(self) -> dict[str, dict]:
+        out = {}
+        stars = (self.score_public or {}).get("stars", 0)
+        xp = self.final_xp()
+        for user in self.humans:
+            team = self.team_of[user]
+            concepts = []
+            counts = {"points_first_ok": 0, "chain_ok": 0, "deep_questions": 0, "flag_hits": 0,
+                      "fog_hits_with_why": 0, "repairs_ok": 0}
+            for play in self.plays:
+                if not play.revealed:
+                    continue
+                c = play.concept
+                own = [play.stones[sid] for sid in play.order[team] if play.stones[sid].author == user]
+                points = []
+                for pid in play.assignments.get(user, []):
+                    wrong = next((st for st in own if not st.is_chain
+                                  and play.verdicts.get(st.stone_id) == (pid, Verdict.WRONG)), None)
+                    success = play.user_success.get((user, pid), False)
+                    repaired = (user, c.concept_id, pid) in self.repaired
+                    counts["points_first_ok"] += int(success)
+                    counts["repairs_ok"] += int(repaired)
+                    points.append({
+                        "point_id": pid,
+                        "bet_pre": self._bet_level(play, user, "pre", pid),
+                        "bet_post": self._bet_level(play, user, "post", pid),
+                        "sampled": pid in play.sampled.get(user, []),
+                        "success": success,
+                        "hinted": pid in play.hinted.get(user, set()),
+                        "wrong_text": wrong.text if wrong else None,
+                        "correction": c.point(pid).content if not success else None,
+                        "repaired": repaired,
+                    })
+                chain_ok = any(st.is_chain and play.verdicts.get(st.stone_id, (None, None))[1] == Verdict.OK
+                               for st in own)
+                counts["chain_ok"] += int(chain_ok)
+                counts["fog_hits_with_why"] += int(play.fog_hit.get(user, False))
+                for q in play.questions.values():
+                    if q.asker == user and q.answer is not None and q.card in DEEP_CARDS:
+                        if q.judgement is None or (q.judgement.get("targeted", True) and q.judgement.get("deep")):
+                            counts["deep_questions"] += 1
+                concepts.append({"concept_id": c.concept_id, "chapter_id": c.chapter_id,
+                                 "stage": self.stage_of(user), "points": points, "chain_ok": chain_ok})
+            counts["flag_hits"] = sum(1 for x in self.flag_events[user] if x)
+            out[user] = {"mode": self.mode, "probe": self.probe, "stars": stars, "xp": xp[user],
+                         "concepts": concepts, "calibration": list(self.calibration_events[user]),
+                         "flags": list(self.flag_events[user]), "counts": counts}
+        return out
+
+    def replay_data(self) -> dict:
+        concepts = []
+        for play in self.plays:
+            if not play.revealed:
+                continue
+            concepts.append({
+                "concept_id": play.concept.concept_id,
+                "title": play.concept.title,
+                "bridges": {t: [play.stones[sid].public(with_author=True) for sid in play.order[t]] for t in TEAMS},
+                "verdicts": list(play.reveal_public.get("verdicts", [])),
+                "questions": [{"question_id": q.question_id, "target_stone_id": q.target_stone_id,
+                               "card": q.card.value, "text": q.text, "answer": q.answer}
+                              for q in play.questions.values()],
+            })
+        return {"teams": self.teams, "concepts": concepts, "score": dict(self.score_public or {})}
 
     # ------------------------------------------------------------------ step helpers
 
@@ -1064,6 +1238,10 @@ class GameMachine:
                           candidates[0] if candidates else None)
             if target is None:
                 continue
+            if self.mode == "solo" and not play.must_done[opp]:
+                play.must_done[opp] = True
+                must = f"請說明「{target.text[:20]}」這一句為什麼成立？"
+                out += self._post_question(user, target, Card.MUST, must, None)
             text = f"可以用自己的話再說一次「{target.text[:20]}」是什麼意思嗎？"
             out += self._post_question(user, target, Card.REPHRASE, text, None)
         return out

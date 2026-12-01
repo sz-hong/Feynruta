@@ -1,4 +1,4 @@
-"""SQLite 存取（specs/interfaces.md §2.4）。所有方法為 async，內部以 asyncio.to_thread 執行。"""
+"""SQLite 存取（specs/interfaces.md §2.4、§5.5）。所有方法為 async，內部以 asyncio.to_thread 執行。"""
 from __future__ import annotations
 
 import asyncio
@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 _SCHEMA = """
@@ -47,7 +48,90 @@ CREATE TABLE IF NOT EXISTS xp_ledger (
     reason_code TEXT NOT NULL,
     ts REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS session_results (
+    session_id INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    report_json TEXT NOT NULL,
+    stars INTEGER NOT NULL,
+    xp INTEGER NOT NULL,
+    ended_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_replays (
+    session_id INTEGER PRIMARY KEY,
+    replay_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS concept_results (
+    username TEXT NOT NULL,
+    session_id INTEGER NOT NULL,
+    pack_id TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    concept_id TEXT NOT NULL,
+    assigned INTEGER NOT NULL,
+    first_ok INTEGER NOT NULL,
+    played_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS concept_mastery (
+    username TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    concept_id TEXT NOT NULL,
+    interval_level INTEGER NOT NULL,
+    next_due TEXT NOT NULL,
+    PRIMARY KEY (username, pack_id, concept_id)
+);
+CREATE TABLE IF NOT EXISTS chapter_stage (
+    username TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    probe_passed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (username, pack_id, chapter_id)
+);
+CREATE TABLE IF NOT EXISTS lesson_book (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    concept_id TEXT NOT NULL,
+    point_id TEXT NOT NULL,
+    quote TEXT,
+    correction TEXT,
+    bet_level INTEGER,
+    created_at TEXT NOT NULL,
+    due_d1 TEXT NOT NULL,
+    due_d7 TEXT NOT NULL,
+    d1_done INTEGER NOT NULL DEFAULT 0,
+    resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS user_badges (
+    username TEXT NOT NULL,
+    badge_code TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    earned_at TEXT NOT NULL,
+    PRIMARY KEY (username, badge_code)
+);
 """
+
+_LESSON_TIMES = ("created_at", "due_d1", "due_d7", "resolved_at")
+
+
+def _iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def _dt(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def _lesson(row) -> dict:
+    d = dict(row)
+    for k in _LESSON_TIMES:
+        d[k] = _dt(d[k])
+    d["d1_done"] = bool(d["d1_done"])
+    return d
 
 
 class Database:
@@ -164,3 +248,135 @@ class Database:
             return int(row["s"])
 
         return await self._run(fn)
+
+    # ------------------------------------------------------------------ M3（interfaces §5.5）
+
+    async def session_members(self, session_id: int) -> dict[str, str]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT username, team FROM session_members WHERE session_id=?", (session_id,)).fetchall())
+        return {r["username"]: r["team"] for r in rows}
+
+    async def save_session_result(self, session_id: int, username: str, mode: str, report: dict,
+                                  stars: int, xp: int, ended_at: datetime) -> None:
+        await self._run(lambda c: c.execute(
+            "INSERT INTO session_results (session_id, username, mode, report_json, stars, xp, ended_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (session_id, username, mode, json.dumps(report, ensure_ascii=False), stars, xp, _iso(ended_at))))
+
+    async def history(self, username: str) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT r.session_id, s.pack_id, r.mode, r.stars, r.xp, r.ended_at FROM session_results r "
+            "JOIN sessions s ON s.id = r.session_id WHERE r.username=? ORDER BY r.ended_at DESC, r.session_id DESC",
+            (username,)).fetchall())
+        return [dict(r) for r in rows]
+
+    async def reports(self, username: str) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT session_id, report_json, ended_at FROM session_results WHERE username=? "
+            "ORDER BY ended_at, session_id", (username,)).fetchall())
+        return [{**json.loads(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
+                for r in rows]
+
+    async def save_replay(self, session_id: int, replay: dict) -> None:
+        await self._run(lambda c: c.execute(
+            "INSERT OR REPLACE INTO session_replays (session_id, replay_json) VALUES (?,?)",
+            (session_id, json.dumps(replay, ensure_ascii=False))))
+
+    async def replay(self, session_id: int) -> dict | None:
+        row = await self._run(lambda c: c.execute(
+            "SELECT replay_json FROM session_replays WHERE session_id=?", (session_id,)).fetchone())
+        return json.loads(row["replay_json"]) if row else None
+
+    async def add_concept_result(self, username: str, session_id: int, pack_id: str, chapter_id: str,
+                                 concept_id: str, assigned: int, first_ok: int, played_at: datetime) -> None:
+        await self._run(lambda c: c.execute(
+            "INSERT INTO concept_results VALUES (?,?,?,?,?,?,?,?)",
+            (username, session_id, pack_id, chapter_id, concept_id, assigned, first_ok, _iso(played_at))))
+
+    async def recent_concept_results(self, username: str, pack_id: str, chapter_id: str,
+                                     n: int = 3) -> list[tuple[int, int]]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT assigned, first_ok FROM concept_results WHERE username=? AND pack_id=? AND chapter_id=? "
+            "ORDER BY played_at DESC, rowid DESC LIMIT ?", (username, pack_id, chapter_id, n)).fetchall())
+        return [(r["assigned"], r["first_ok"]) for r in rows]
+
+    async def get_mastery(self, username: str, pack_id: str, concept_id: str) -> tuple[int, datetime] | None:
+        row = await self._run(lambda c: c.execute(
+            "SELECT interval_level, next_due FROM concept_mastery WHERE username=? AND pack_id=? AND concept_id=?",
+            (username, pack_id, concept_id)).fetchone())
+        return (row["interval_level"], _dt(row["next_due"])) if row else None
+
+    async def set_mastery(self, username: str, pack_id: str, concept_id: str, level: int, next_due: datetime) -> None:
+        await self._run(lambda c: c.execute(
+            "INSERT OR REPLACE INTO concept_mastery VALUES (?,?,?,?,?)",
+            (username, pack_id, concept_id, level, _iso(next_due))))
+
+    async def mastery_list(self, username: str) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT pack_id, concept_id, interval_level, next_due FROM concept_mastery WHERE username=? "
+            "ORDER BY next_due", (username,)).fetchall())
+        return [{**dict(r), "next_due": _dt(r["next_due"])} for r in rows]
+
+    async def get_stage(self, username: str, pack_id: str, chapter_id: str) -> tuple[str, bool]:
+        row = await self._run(lambda c: c.execute(
+            "SELECT stage, probe_passed FROM chapter_stage WHERE username=? AND pack_id=? AND chapter_id=?",
+            (username, pack_id, chapter_id)).fetchone())
+        return (row["stage"], bool(row["probe_passed"])) if row else ("novice", False)
+
+    async def set_stage(self, username: str, pack_id: str, chapter_id: str, stage: str, probe_passed: bool) -> None:
+        await self._run(lambda c: c.execute(
+            "INSERT OR REPLACE INTO chapter_stage VALUES (?,?,?,?,?)",
+            (username, pack_id, chapter_id, stage, int(probe_passed))))
+
+    async def stages(self, username: str) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT pack_id, chapter_id, stage, probe_passed FROM chapter_stage WHERE username=?",
+            (username,)).fetchall())
+        return [{**dict(r), "probe_passed": bool(r["probe_passed"])} for r in rows]
+
+    async def add_lesson(self, username: str, pack_id: str, concept_id: str, point_id: str, quote: str | None,
+                         correction: str | None, bet_level: int | None, created_at: datetime,
+                         due_d1: datetime, due_d7: datetime) -> int:
+        def task(c):
+            cur = c.execute(
+                "INSERT INTO lesson_book (username, pack_id, concept_id, point_id, quote, correction, bet_level, "
+                "created_at, due_d1, due_d7) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (username, pack_id, concept_id, point_id, quote, correction, bet_level,
+                 _iso(created_at), _iso(due_d1), _iso(due_d7)))
+            return cur.lastrowid
+        return await self._run(task)
+
+    async def open_lessons(self, username: str, pack_id: str, concept_id: str) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT * FROM lesson_book WHERE username=? AND pack_id=? AND concept_id=? AND resolved_at IS NULL "
+            "ORDER BY id", (username, pack_id, concept_id)).fetchall())
+        return [_lesson(r) for r in rows]
+
+    async def update_lesson(self, lesson_id: int, fields: dict) -> None:
+        allowed = {"d1_done", "due_d7", "resolved_at", "due_d1"}
+        items = [(k, v) for k, v in fields.items() if k in allowed]
+        if not items:
+            return
+        values = [(_iso(v) if isinstance(v, datetime) else int(v) if isinstance(v, bool) else v) for _, v in items]
+        sql = "UPDATE lesson_book SET " + ", ".join(f"{k}=?" for k, _ in items) + " WHERE id=?"
+        await self._run(lambda c: c.execute(sql, (*values, lesson_id)))
+
+    async def lessons(self, username: str) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT * FROM lesson_book WHERE username=? ORDER BY id", (username,)).fetchall())
+        return [_lesson(r) for r in rows]
+
+    async def badges(self, username: str) -> dict[str, str]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT badge_code, tier FROM user_badges WHERE username=?", (username,)).fetchall())
+        return {r["badge_code"]: r["tier"] for r in rows}
+
+    async def set_badge(self, username: str, code: str, tier: str, earned_at: datetime) -> None:
+        await self._run(lambda c: c.execute(
+            "INSERT OR REPLACE INTO user_badges VALUES (?,?,?,?)", (username, code, tier, _iso(earned_at))))
+
+    async def xp_by_reason(self, username: str) -> dict[str, int]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT reason_code, SUM(amount) AS total FROM xp_ledger WHERE username=? GROUP BY reason_code",
+            (username,)).fetchall())
+        return {r["reason_code"]: r["total"] for r in rows}

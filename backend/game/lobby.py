@@ -25,6 +25,8 @@ class Room:
     session_id: Optional[int] = None
     ai_fill: bool = False
     apprentices: list[str] = field(default_factory=list)
+    mode: str = "group"
+    probe: bool = False
 
     @property
     def capacity(self) -> int:
@@ -116,14 +118,24 @@ class Lobby:
         known = {c.concept_id for c in pack.concepts}
         if any(cid not in known for cid in payload.concept_ids) or len(set(payload.concept_ids)) != len(payload.concept_ids):
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown or duplicate concept")
+        if payload.mode == "solo" and len(payload.concept_ids) != 1:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "solo mode takes exactly one concept")
+        if payload.probe and payload.mode != "solo":
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "probe is only for solo mode")
         code = self.code_factory()
         while code in self.rooms:
             code = self.code_factory()
-        room = Room(code, user, payload.pack_id, list(payload.concept_ids), payload.team_size,
-                    ai_fill=payload.ai_fill)
+        solo = payload.mode == "solo"
+        room = Room(code, user, payload.pack_id, list(payload.concept_ids), 1 if solo else payload.team_size,
+                    ai_fill=solo or payload.ai_fill, mode=payload.mode, probe=payload.probe)
         room.teams["A"].append(user)
         self.rooms[code] = room
         self.user_room[user] = code
+        if solo:
+            # 速橋：學徒當對手，建立後立即開始（interfaces §5.2）
+            room.teams["B"].append(f"{APPRENTICE_PREFIX}B")
+            room.apprentices.append(f"{APPRENTICE_PREFIX}B")
+            return room, self.start_game(user)
         return room, [self._status(room)]
 
     def join_room(self, user: str, payload: JoinRoomPayload) -> tuple[Room, list[Outbound]]:
@@ -175,7 +187,7 @@ class Lobby:
             raise ProtocolError(ErrorCode.NOT_CREATOR)
         if room.status != "LOBBY":
             raise ProtocolError(ErrorCode.WRONG_STEP, "already started")
-        if not room.can_start:
+        if not room.can_start and room.mode != "solo":
             raise ProtocolError(ErrorCode.NOT_READY)
         for team in ("A", "B"):
             n = 0
@@ -188,6 +200,6 @@ class Lobby:
             room.game = self.machine_factory(room)
         else:
             room.game = GameMachine(self.packs[room.pack_id], room.concept_ids, room.teams, room.creator,
-                                    apprentices=room.apprentices)
+                                    apprentices=room.apprentices, mode=room.mode, probe=room.probe)
         room.status = "PLAYING"
         return [self._status(room)] + room.game.start()

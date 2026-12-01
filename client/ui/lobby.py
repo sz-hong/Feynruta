@@ -15,6 +15,8 @@ class LobbyView(QWidget):
     create_requested = Signal()
     join_requested = Signal(str, str)   # code, team
     logout_requested = Signal()
+    solo_requested = Signal()
+    learning_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -30,6 +32,12 @@ class LobbyView(QWidget):
         create = QPushButton("建立場次")
         join = QPushButton("加入")
         logout = QPushButton("登出")
+        self.solo_btn = QPushButton("速橋（單人）")
+        self.solo_btn.setObjectName("soloButton")
+        self.learning_btn = QPushButton("學習歷程")
+        self.learning_btn.setObjectName("learningButton")
+        self.solo_btn.clicked.connect(self.solo_requested.emit)
+        self.learning_btn.clicked.connect(self.learning_requested.emit)
         refresh.clicked.connect(self.refresh_requested.emit)
         create.clicked.connect(self.create_requested.emit)
         join.clicked.connect(lambda: self.join_requested.emit(self.code.text().strip().upper(), self.team.currentText()))
@@ -41,7 +49,7 @@ class LobbyView(QWidget):
         top = QHBoxLayout()
         top.addWidget(QLabel("<h3>大廳</h3>"))
         top.addStretch()
-        for w in (refresh, create, logout):
+        for w in (refresh, create, self.solo_btn, self.learning_btn, logout):
             top.addWidget(w)
         self.message = QLabel("")
         layout = QVBoxLayout(self)
@@ -158,3 +166,45 @@ class RoomView(QWidget):
         is_creator = status.get("creator") == me
         self.start.setVisible(is_creator)
         self.start.setEnabled(bool(status.get("can_start")))
+
+
+class SoloDialog(QDialog):
+    """速橋（單人）：選一個概念；過渡階段可選無提示探測（interfaces §5.7）。"""
+
+    def __init__(self, packs: list[dict], parent=None, concept: tuple[str, str] | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("速橋（單人，約 11 分鐘）")
+        self.pack = QComboBox()
+        self.concept = QComboBox()
+        self.packs = packs
+        for p in packs:
+            self.pack.addItem(p["title"], p["pack_id"])
+        self.pack.currentIndexChanged.connect(self._fill)
+        self.probe = QCheckBox("無提示探測（過渡 → 熟練的升級挑戰）")
+        form = QFormLayout(self)
+        form.addRow("主題包", self.pack)
+        form.addRow("概念", self.concept)
+        form.addRow("", self.probe)
+        form.addRow(QLabel("學徒會問你 2 題，也會講一段有錯的迷霧講法讓你抓錯。"))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        self._fill()
+        if concept:
+            i = self.pack.findData(concept[0])
+            if i >= 0:
+                self.pack.setCurrentIndex(i)
+            j = self.concept.findData(concept[1])
+            if j >= 0:
+                self.concept.setCurrentIndex(j)
+
+    def _fill(self) -> None:
+        self.concept.clear()
+        pack = next((p for p in self.packs if p["pack_id"] == self.pack.currentData()), None)
+        for c in (pack or {}).get("concepts", []):
+            self.concept.addItem(c["title"], c["concept_id"])
+
+    def selected(self) -> dict:
+        return {"pack_id": self.pack.currentData(), "concept_ids": [self.concept.currentData()], "team_size": 1,
+                "mode": "solo", "probe": self.probe.isChecked()}

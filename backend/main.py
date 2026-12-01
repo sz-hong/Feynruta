@@ -7,7 +7,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from contextlib import asynccontextmanager
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Callable, Optional
 
 from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -31,6 +32,7 @@ from .auth.tokens import TokenStore
 from .config import Settings, get_settings
 from .game.lobby import APPRENTICE_PREFIX, Lobby, Room
 from .game.machine import AIRequest, GameMachine, Outbound
+from .learning import service as learning
 from .packs.loader import load_packs
 from .store.db import Database
 
@@ -65,8 +67,11 @@ class Connection:
 class Hub:
     """把大廳、狀態機、連線與資料庫接在一起的傳輸層。"""
 
-    def __init__(self, settings: Settings, ai_backend: Optional[AIBackend] = None):
+    def __init__(self, settings: Settings, ai_backend: Optional[AIBackend] = None,
+                 clock: Optional[Callable[[], datetime]] = None):
         self.settings = settings
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（階段與預習短文）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
         self.db = Database(settings.db_path)
@@ -81,7 +86,27 @@ class Hub:
         return GameMachine(self.packs[room.pack_id], room.concept_ids, room.teams, room.creator,
                            grace_sec=self.settings.grace_sec, hints_per_game=self.settings.hints_per_game,
                            judge="ai" if self.ai is not None else "manual", apprentices=room.apprentices,
-                           appeals_per_game=self.settings.appeals_per_game)
+                           appeals_per_game=self.settings.appeals_per_game, mode=room.mode, probe=room.probe,
+                           stages=self._setup.get("stages"), primers=self._setup.get("primers", ()))
+
+    async def _prepare(self, users: list[str], pack_id: str, concept_ids: list[str], solo: bool) -> None:
+        """依資料庫決定每人的階段（場次第一個概念所在章節）與速橋的預習短文（interfaces §5.6）。"""
+        pack = self.packs.get(pack_id)
+        if pack is None or not concept_ids:
+            self._setup = {}
+            return
+        known = {c.concept_id for c in pack.concepts}
+        if concept_ids[0] not in known:
+            self._setup = {}
+            return
+        chapter = pack.concept(concept_ids[0]).chapter_id
+        stages = {u: (await self.db.get_stage(u, pack_id, chapter))[0] for u in users}
+        primers = set()
+        if solo:
+            for cid in concept_ids:
+                if cid in known and all([await self.db.get_mastery(u, pack_id, cid) is None for u in users]):
+                    primers.add(cid)
+        self._setup = {"stages": stages, "primers": primers}
 
     # ------------------------------------------------------------ sending
 
@@ -118,11 +143,28 @@ class Hub:
             task.cancel()
         if game.finished and room.session_id is not None and not getattr(room, "_persisted", False):
             room._persisted = True
-            for user, amount in game.final_xp().items():  # 只含真人
-                if amount:
-                    await self.db.add_xp(user, room.session_id, amount, "session")
-            reason = "ABANDONED" if not game.active else "NORMAL"
+            totals = game.final_xp()   # 只含真人
+            for user, items in game.xp_items.items():
+                if user not in totals:
+                    continue
+                by_reason: dict[str, int] = {}
+                for reason, amount in items:
+                    by_reason[reason] = by_reason.get(reason, 0) + amount
+                for reason, amount in by_reason.items():
+                    if amount:
+                        await self.db.add_xp(user, room.session_id, amount, reason)
+                raw = sum(by_reason.values())
+                if totals[user] != raw:          # 整場光點最低為 0
+                    await self.db.add_xp(user, room.session_id, totals[user] - raw, "floor")
+            reason = "ABANDONED" if not game.active_humans() else "NORMAL"
             await self.db.end_session(room.session_id, reason)
+            if game.score_public is not None:
+                await self._record_learning(room, game)
+
+    async def _record_learning(self, room: Room, game: GameMachine) -> None:
+        updates = await learning.record_session(self.db, self.packs[room.pack_id], game, room.session_id, self.clock())
+        for user, payload in updates.items():
+            await self.send_to(user, server_message("LEARNING_UPDATE", payload))
 
     async def _run_ai(self, room: Room, game: GameMachine, req: AIRequest) -> None:
         """背景呼叫 AI（specs/ai.md §2）；結果交回狀態機，由狀態機確認請求編號。"""
@@ -251,7 +293,20 @@ class Hub:
         if msg.type == "LIST_ROOMS":
             await conn.send(result(msg.req_id, {"rooms": self.lobby.list_rooms()}))
         elif msg.type == "CREATE_ROOM":
-            room, out = self.lobby.create_room(user, msg.payload)
+            p = msg.payload
+            solo = p.mode == "solo"
+            if p.probe and solo and p.pack_id in self.packs and p.concept_ids \
+                    and p.concept_ids[0] in {c.concept_id for c in self.packs[p.pack_id].concepts}:
+                chapter = self.packs[p.pack_id].concept(p.concept_ids[0]).chapter_id
+                if (await self.db.get_stage(user, p.pack_id, chapter))[0] != "transition":
+                    raise ProtocolError(ErrorCode.INVALID_MESSAGE, "probe requires the transition stage")
+            if solo:
+                await self._prepare([user], p.pack_id, list(p.concept_ids), True)
+            room, out = self.lobby.create_room(user, p)
+            if room.status == "PLAYING":
+                room.session_id = await self.db.create_session(
+                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode, "probe": room.probe},
+                    [(user, "A")])
             await conn.send(result(msg.req_id, {"code": room.code}))
             await self.dispatch(room, out)
         elif msg.type == "JOIN_ROOM":
@@ -264,6 +319,9 @@ class Hub:
             await conn.send(result(msg.req_id, {}))
         elif msg.type == "START_GAME":
             room = self.lobby.room_of(user)
+            if room is not None:
+                humans = [u for u in room.members() if u not in room.apprentices]
+                await self._prepare(humans, room.pack_id, room.concept_ids, False)
             out = self.lobby.start_game(user)
             room.session_id = await self.db.create_session(
                 room.code, room.pack_id, {"concept_ids": room.concept_ids, "team_size": room.team_size},
@@ -284,9 +342,10 @@ def _make_ai(settings: Settings) -> Optional[AIRunner]:
     return None
 
 
-def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBackend] = None) -> FastAPI:
+def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBackend] = None,
+               clock: Optional[Callable[[], datetime]] = None) -> FastAPI:
     settings = settings or get_settings()
-    hub = Hub(settings, ai_backend)
+    hub = Hub(settings, ai_backend, clock)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -353,6 +412,30 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
              "concepts": [{"concept_id": c.concept_id, "title": c.title} for c in p.concepts]}
             for p in hub.packs.values()
         ]
+
+    # ---------------------------------------------------------------- M3：歷史與學習歷程（interfaces §5.6）
+
+    @app.get("/me/history")
+    async def me_history(authorization: Optional[str] = Header(default=None)):
+        return await learning.history(hub.db, current_user(authorization))
+
+    @app.get("/me/profile")
+    async def me_profile(authorization: Optional[str] = Header(default=None)):
+        return await learning.profile(hub.db, current_user(authorization), hub.clock())
+
+    @app.get("/me/review")
+    async def me_review(authorization: Optional[str] = Header(default=None)):
+        return await learning.review(hub.db, current_user(authorization), hub.clock())
+
+    @app.get("/sessions/{session_id}/replay")
+    async def session_replay(session_id: int, authorization: Optional[str] = Header(default=None)):
+        user = current_user(authorization)
+        try:
+            return await learning.replay(hub.db, session_id, user)
+        except KeyError:
+            raise ApiError(404, ErrorCode.ROOM_NOT_FOUND)
+        except PermissionError:
+            raise ApiError(403, ErrorCode.NOT_YOUR_TURN)
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket):

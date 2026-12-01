@@ -1,6 +1,6 @@
-# 規格：模組介面（M0／M1／M2）
+# 規格：模組介面（M0–M3）
 
-> 規格編號：SPEC-IFACE · 版本：1.1（2026-11-30，新增 §4 M2）· 狀態：**已核可**
+> 規格編號：SPEC-IFACE · 版本：1.2（2026-11-30，新增 §4 M2、§5 M3）· 狀態：**已核可**
 > 本文件定義 M0／M1 各模組的 Python 介面，**測試與實作都以本文件為準**（TDD：測試依本文件與驗收條件撰寫）。
 > 協定細節見 [protocol.md](protocol.md)，規則見 [game-rules.md](game-rules.md)，需求見 [requirements.md](requirements.md)。
 
@@ -368,3 +368,155 @@ class GameMachine:
 - `client/ui/reveal3d.py`：`Reveal3DView(QWidget)`，內含 `QWebEngineView` 與 `QWebChannel`（物件名 `bridge`，提供 `revealData` 屬性與 `revealChanged` signal）；`show_reveal(payload: dict)`。QtWebEngine 無法載入時 `Reveal3DView.available` 為 `False`，GameView 改用 2D。
 - GameView 揭曉區有「3D／2D」切換按鈕（`objectName="toggle3d"`），預設 3D（可用時）。
 - `GameState` 新增 `ai_status`（`AI_STATUS` 的 payload；進入非 `AI_PENDING` 的步驟時清為 `None`），工作台顯示「AI 判定中（第 n 次）」或「AI 暫時無法使用，改為對照模式」。
+
+---
+
+## 5. M3 模組介面
+
+> 版本：1.2（2026-11-30）。M3 同樣**只增不改**：不傳新參數時行為與 M2 相同。範圍：速橋單人模式（FR-SOLO）、新手／過渡／熟練（FR-STAGE）、錯題本與間隔複習（FR-REVIEW）、歷史紀錄與學習歷程、獎章（FR-HIST）。AI 燈塔提示、AI 版學徒、更正卡朗讀不在本版（見 tasks.md）。
+
+### 5.1 協定增修（protocol.md 同步）
+
+| 項目 | 增修 |
+| --- | --- |
+| `CREATE_ROOM` | 新增 `mode`（`"group"` 預設／`"solo"`）、`probe: bool = false`。`solo` 時 `concept_ids` 必須恰 1 個（否則 `INVALID_MESSAGE`），`team_size`、`ai_fill` 忽略；`probe=true` 只允許在 `solo`，且建立者在該章節的階段必須是 `transition`（否則 `INVALID_MESSAGE`）。 |
+| `ASSIGNMENT` | 新增 `bet_mode`（`"per_point"`／`"single"`）、`sampled`（抽查的重點 ID 串列；不公開時為 `null`）、`primer`（預習短文或 `null`）；`stage` 為本人的實際階段；熟練階段 `points[].name` 為 `null`。 |
+| `BET` | `bet_mode="single"` 時 `bets` 必須恰為一筆 `{"point_id": "*", "level": 1–3}`（否則 `INVALID_MESSAGE`）。 |
+| `FOG` | 過渡、熟練 `marked_sentence_id` 為 `null`；熟練 `reason_choices` 為 `[]`。 |
+| `REVEAL`（本人部分） | 新增 `sampled`（本人的抽查重點，單一押注時才有，否則 `null`）。 |
+| `LEARNING_UPDATE`（S→C，本人） | 場次結束並寫入資料庫後送出：`xp_awarded:[{reason, amount}]`、`new_badges:[{code, name, tier}]`、`lesson_added: int`、`stage_changes:[{pack_id, chapter_id, from, to}]`。 |
+| REST | `GET /me/history`、`GET /me/profile`、`GET /me/review`、`GET /sessions/{id}/replay`（§5.6）；都需 `Authorization: Bearer`，否則 `401 UNAUTHORIZED`。 |
+
+### 5.2 `GameMachine` 新參數
+
+```python
+GameMachine(..., mode: Literal["group", "solo"] = "group",
+            stages: dict[str, str] | None = None,     # user -> "novice"/"transition"/"expert"；缺少者為 novice
+            primers: Iterable[str] = (),               # 要在 ASSIGNMENT 附預習短文的 concept_id
+            probe: bool = False)
+def learning_report(self) -> dict[str, dict]      # 只含真人（§5.3）
+def replay_data(self) -> dict                     # §5.6
+```
+
+**押注模式**：熟練階段的玩家（任何模式）與速橋模式的玩家用 `single`；其餘 `per_point`。`single` 時，系統在概念開始時從本人的負責重點中隨機抽 2 條（不足 2 條則全抽）為 `sampled`；新手與過渡在 `ASSIGNMENT` 公開 `sampled`，熟練不公開（揭曉時才在 `REVEAL` 告知）。校準：同一個押注對每條抽查重點各計一次 `calibration_points(level, success)`；`pre` 與 `post` 都計。用過燈塔的抽查重點不算成功（同 M1）。
+
+**速橋（`mode="solo"`）**：`teams` 為 `{"A": [玩家], "B": [學徒]}`，學徒（§4.5）負責全部重點。差異：
+- 問答：玩家**不需要**提問（可以不問）；學徒用必問（`card="must"`）與自選題（`rephrase`）各問玩家的一顆非因果鏈石頭（兩題可同一顆）；玩家回答完這 2 題即推進。玩家仍可向學徒提問（學徒會自動回答）。
+- 插旗：對手（學徒）那面旗可以不插；學徒的石頭一律正確。
+- `probe=True`：玩家以熟練條件遊玩（不顯示重點名稱、`single` 押注、不公開抽查、熟練迷霧），用於過渡 → 熟練的無提示探測。
+- 亮度最大值只算玩家那座橋：`3 × 重點數 + 1`。
+
+**階段效果**（game-rules §10）：
+
+| 階段 | 重點名稱 | 迷霧講法 | 迷霧計分（每人每概念一次） |
+| --- | --- | --- | --- |
+| novice | 顯示 | 主題包 `stage="novice"` 段落（或 AI），標出錯句，3 選項 | 同 M1：選對原因 → 亮度 +1、光點 +2 |
+| transition | 顯示 | 同新手段落但**不標出**（`marked_sentence_id=null`），仍給 3 選項 | `fog_sentence_id` 為錯句且（選對原因或 `fog_reason.text` 非空白）→ +1／+2；插在非錯句 → 亮度 −1、光點 −1；其他 0 |
+| expert | 不顯示 | 主題包 `stage="expert"` 段落（0–2 句錯，沒有時用新手段落），不標出、無選項 | **以討論前（FLAG 步驟）的暗插計分**：插中錯句 → +1／+2；插在非錯句 → −1／−1；沒插且段落沒有錯句 → 光點 +1；其他 0 |
+
+- 同一場不同階段的玩家拿不同的迷霧段落（段落池夠時）。AI 產生的迷霧只用於 novice 與 transition。
+- 熟練玩家的 `USE_HINT` 照常可用（重點 ID 由 `ASSIGNMENT` 提供）。
+
+### 5.3 `learning_report()`
+
+每位真人一筆：
+
+```python
+{
+  "mode": "group" | "solo", "probe": bool, "stars": int, "xp": int,
+  "concepts": [{
+     "concept_id", "chapter_id", "stage",
+     "points": [{"point_id", "bet_pre": int|None, "bet_post": int|None, "sampled": bool,
+                 "success": bool,           # 揭曉時講對且未用燈塔、沒有 ✖ 句
+                 "hinted": bool, "wrong_text": str|None, "correction": str|None, "repaired": bool}],
+     "chain_ok": bool}],
+  "calibration": [int, ...],                # 每一次校準計分（依時間順序：每個概念先全部 pre、再全部 post，重點依負責順序）
+  "flags": [bool, ...],                     # 每面計分的對手紅旗是否插中 ✖（依時間順序）
+  "counts": {"points_first_ok", "chain_ok", "deep_questions", "flag_hits", "fog_hits_with_why", "repairs_ok"},
+}
+```
+
+- `bet_pre`／`bet_post`：`per_point` 為該重點的押注；`single` 時只有 `sampled=True` 的重點填入那一個押注，其他為 `None`。
+- `deep_questions`：本人提出、被回答、深層卡，且 AI 判定 `deep=true`（沒有 AI 判定時，深層卡被回答即算）。
+- `fog_hits_with_why`：迷霧得分（亮度 +1）的次數。`repairs_ok`：修復後狀態為 `REPAIRED` 或 `REPAIRED_WITH_WHY` 的重點數。
+
+### 5.4 `backend/learning/`（純函式，時間一律由參數傳入）
+
+```python
+# review.py
+INTERVALS = [1, 3, 7, 14, 30]                    # 天
+def next_mastery(level: int | None, success: bool, now: datetime) -> tuple[int, datetime]
+    # 第一次（level None）：成功 → 0，失敗 → 0；之後成功 → min(level+1, 4)，失敗 → 0；next_due = now + INTERVALS[新 level] 天
+def lesson_candidates(report: dict) -> list[dict]
+    # bet_pre ≥ 2 且 success=False 的重點：{concept_id, point_id, quote: wrong_text, correction, bet_level: bet_pre}
+def challenge(entry: dict, success: bool, now: datetime) -> dict
+    # entry 有 created_at、due_d1、due_d7、d1_done、resolved_at。回傳要更新的欄位與 {"xp": int, "flipped": bool}：
+    # now < due_d1 → 不變、xp 0；due_d1 ≤ now < due_d7 且未做過第 1 天 → d1_done=True，成功 xp 4；
+    # now ≥ due_d7 → 成功：resolved_at=now、xp 4、flipped=True；失敗：due_d7 = now + 7 天、xp 0
+    # 第 1 天已做過且 now < due_d7、或已解決 → 不變、xp 0
+
+# stages.py
+STAGES = ["novice", "transition", "expert"]
+def next_stage(stage: str, recent: list[tuple[int, int]], probe_passed: bool) -> str
+    # recent：該章節最近 3 個概念的 (負責重點數, 一次講對數)，新到舊；不足 3 筆 → 不變
+    # rate = Σ講對 / Σ負責；rate < 0.5 → 降一級（最低 novice）；novice 且 rate ≥ 0.7 → transition；
+    # transition 且 rate ≥ 0.7 且 probe_passed → expert；其他不變
+
+# badges.py
+BADGES: dict[str, dict]       # code -> {"name", "tiers": [銅, 銀, 金] 門檻 或 None}
+def evaluate(stats: dict) -> dict[str, str]     # code -> 最高達成的 tier（"bronze"/"silver"/"gold"/"single"）
+def progress(stats: dict) -> list[dict]         # 每枚 {code, name, tier|None, value, next|None}
+```
+
+獎章代碼與條件（game-rules §8）：
+
+| code | 名稱 | `stats` 鍵 | 銅／銀／金 |
+| --- | --- | --- | --- |
+| `sharpshooter` | 準星 | `calibration`（串列，舊到新） | 最近 10／20／40 次平均 ≥ 1.5（次數不足不算；逐階判定，高階必須先達成低階） |
+| `architect` | 閉卷建築師 | `points_first_ok` | 10／40／100 |
+| `causal` | 因果大師 | `chain_ok` | 5／20／50 |
+| `digger` | 深掘者 | `deep_questions` | 10／40／100 |
+| `hawkeye` | 鷹眼 | `flag_hits` | 5／20／50 |
+| `fog_hunter` | 迷霧獵人 | `fog_hits_with_why` | 5／20／50 |
+| `flag_accuracy` | 插旗準確 | `flags`（串列，舊到新） | 最近 20 面插中率 ≥ 60%／70%／80%（不足 20 面不算） |
+| `rebuilder` | 重建者 | `repairs_ok` | 3／10／25 |
+| `guardian` | 長橋守護者 | `long_intervals`（間隔 ≥ 14 天的概念數） | 3／10／25 |
+| `flipper` | 錯題翻轉 | `flips` | 1／5／15 |
+| `author` | 出題人 | `approved_items`（M4 前恆為 0） | 1／5／15 |
+| `all_lit` | 全島通明 | `three_star_sessions` | ≥ 1 → `single` |
+
+`stats` 缺少的鍵視為 0 或空串列。
+
+### 5.5 資料庫（`backend/store/db.py` 新增，皆 async）
+
+資料表：`session_results(session_id, username, mode, report_json, stars, xp, ended_at)`、`session_replays(session_id, replay_json)`、`concept_results(username, session_id, pack_id, chapter_id, concept_id, assigned, first_ok, played_at)`、`concept_mastery(username, pack_id, concept_id, interval_level, next_due)`、`chapter_stage(username, pack_id, chapter_id, stage, probe_passed)`、`lesson_book(id, username, pack_id, concept_id, point_id, quote, correction, bet_level, created_at, due_d1, due_d7, d1_done, resolved_at)`、`user_badges(username, badge_code, tier, earned_at)`。時間以 ISO 8601 字串（UTC）存。
+
+方法（名稱即用途）：`save_session_result`、`save_replay`、`replay(session_id) -> dict|None`、`session_members(session_id) -> dict[user, team]`、`history(username) -> list[dict]`、`reports(username) -> list[dict]`（舊到新）、`add_concept_result`、`recent_concept_results(username, pack_id, chapter_id, n=3)`、`get_mastery`／`set_mastery`、`mastery_list(username)`、`get_stage(username, pack_id, chapter_id) -> (stage, probe_passed)`（預設 `("novice", False)`）／`set_stage`、`add_lesson`、`open_lessons(username, pack_id, concept_id)`、`update_lesson(id, fields)`、`lessons(username)`、`badges(username) -> dict[code, tier]`、`set_badge(username, code, tier, earned_at)`、`xp_by_reason(username) -> dict[str, int]`。
+
+### 5.6 `backend/learning/service.py` 與 REST
+
+```python
+async def record_session(db, pack, game, session_id: int, now: datetime) -> dict[str, dict]
+    # 對每位真人：存 session_results、concept_results；更新 concept_mastery；處理錯題本再挑戰（challenge）並新增錯題；
+    # 給複習光點（xp_ledger，reason "review"）；更新章節階段（probe 通過：probe 場且所有 sampled 都 success → probe_passed=True）；
+    # 計算獎章並存新得到的；存 replay。回傳 user -> LEARNING_UPDATE payload。
+async def history(db, user) -> list[dict]       # [{session_id, pack_id, mode, stars, xp, ended_at}]，新到舊
+async def profile(db, user, now) -> dict        # {total_xp, xp_by_reason, calibration_curve:[{session_id, ended_at, average}],
+                                                #  badges: progress(), stages:[{pack_id, chapter_id, stage, probe_passed}], due_reviews: int}
+async def review(db, user, now) -> dict         # {lessons:[未解決的錯題，鍵 due 為 "waiting"/"d1"/"d7"], concepts_due:[{pack_id, concept_id, next_due}]}
+async def replay(db, session_id, user) -> dict  # 非該場成員 → PermissionError；不存在 → KeyError
+```
+
+- 複習光點（xp_ledger 與 `LEARNING_UPDATE.xp_awarded` 的 reason 一律為 `"review"`）：再挑戰得到的光點；加上「概念到期複習」：玩家玩到 `next_due ≤ now` 的概念且本次該概念全部負責重點一次講對 → +4。
+- `replay_data()` 格式：`{"teams", "concepts":[{"concept_id","title","bridges":{"A":[stone 含 author],"B":[...]},"verdicts":[REVEAL 的 verdicts],"questions":[{question_id,target_stone_id,card,text,answer}]}], "score": SCORE_REPORT 的全場欄位}`。`/sessions/{id}/replay` 回傳時移除**對手隊**石頭的 `author`（心理安全，game-rules §9）；學徒名稱照常顯示。
+- REST 錯誤：replay 非成員 → `403 NOT_YOUR_TURN`；不存在 → `404 ROOM_NOT_FOUND`。
+- Hub：`create_app(settings, ai_backend=None, clock=None)`，`clock()` 回傳目前 UTC 時間（測試可注入）。建立場次時依資料庫給 `stages`（每人取場次第一個概念所在章節的階段）與 `primers`（速橋且該玩家從未玩過該概念時）。場次結束後呼叫 `record_session` 並送 `LEARNING_UPDATE`。
+
+### 5.7 Client
+
+- 大廳新增「速橋（單人）」與「學習歷程」按鈕。速橋對話框選主題包與 1 個概念，可勾「無提示探測」。
+- `LearningView`（`objectName="LearningView"`）：分頁「歷史」（場次列表，點兩下開重播：2D 清單＋可切 3D）、「歷程」（校準曲線 `CalibrationChart` 小工具、光點來源、各章節階段）、「獎章」（12 枚與進度）、「複習」（錯題與到期概念，「再挑戰」直接建立該概念的速橋）。
+- `GameState` 新增 `learning_update`（`LEARNING_UPDATE` payload）；`ValidationContext` 新增 `single_bet: bool`：為真時 `BET` 必須恰一筆 `point_id="*"`。
+- 押注畫面：`single` 時只有一個押注選擇，並顯示抽查重點（若公開）；熟練時不顯示重點名稱；有 `primer` 時押注前先顯示預習短文。
+- 迷霧畫面：過渡、熟練要自己點選句子（`fog_sentence_id`）；過渡另選原因或自己寫。
+- 收到 `LEARNING_UPDATE` 時在結算畫面顯示新獎章、錯題本新增數與階段變化。

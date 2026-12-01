@@ -60,6 +60,19 @@ class RestClient(QObject):
     def packs(self, cb: Callback) -> None:
         self._request("GET", "/packs", None, cb)
 
+    # M3：歷史與學習歷程
+    def history(self, cb: Callback) -> None:
+        self._request("GET", "/me/history", None, cb)
+
+    def profile(self, cb: Callback) -> None:
+        self._request("GET", "/me/profile", None, cb)
+
+    def review(self, cb: Callback) -> None:
+        self._request("GET", "/me/review", None, cb)
+
+    def replay(self, session_id: int, cb: Callback) -> None:
+        self._request("GET", f"/sessions/{session_id}/replay", None, cb)
+
     @property
     def ws_url(self) -> str:
         return self.base_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
