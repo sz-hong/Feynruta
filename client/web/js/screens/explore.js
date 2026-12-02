@@ -1,0 +1,948 @@
+/* 島嶼探險（specs/expedition.md §14）：在探險島上自由走動，走到遭遇點按 Enter 出題。
+ *
+ * Server 訊息（main.js 以 "exp" 事件轉來）：
+ *   EXP_WORLD   島的配置、自己與其他玩家的位置 → 建島、登島過場
+ *   EXP_STATE   體力、燈火、等級、道具、進度 → HUD、關卡
+ *   EXP_PLAYERS／EXP_PLAYER_LEFT  其他玩家的位置
+ *   EXP_ENCOUNTER_UPDATE  誰正在用某個遭遇、遭遇完成
+ *   EXP_RESULT  AI 判定的結果（或改為自評）
+ *   EXP_CLEAR   通關 → 點亮燈塔過場 → 航海日誌
+ * 送出：APP.api.send("EXP_INTERACT"|"EXP_ANSWER"|"EXP_SELF_MARK"|"EXP_LEAVE_ENCOUNTER"|"EXP_USE_ITEM")，
+ *       位置用 APP.api.expMove（不需回覆）。
+ */
+(function () {
+  "use strict";
+  const APP = window.APP;
+  const ui = APP.ui, F = window.FEYN;
+  APP.screens = APP.screens || {};
+
+  const SPEED = 6.5, SEND_MS = 100, NEAR = 3.0, PLAYER_R = 0.45;
+  const CAM = { r: 17, az: 0, pol: 0.95 };
+  const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b];
+  const ITEMS = [
+    { key: "hint", icon: "🗼", name: "燈塔提示", desc: "答題時看一條提示（這題最多拿 2 燈火）" },
+    { key: "charm", icon: "🧿", name: "護符", desc: "押錯時不扣體力（押注時勾選）" },
+    { key: "map", icon: "🗺️", name: "地圖碎片", desc: "在地圖上標出這一區還沒去過的事件" },
+    { key: "honey", icon: "🍯", name: "蜂蜜", desc: "立刻補 3 點體力" },
+  ];
+  const QTYPE = {
+    talk: { name: "講", desc: "用自己的話解釋" }, fog: { name: "拆", desc: "找出錯的那一句" },
+    chain: { name: "因果鏈", desc: "把步驟排成正確順序" }, quiz: { name: "快問快答", desc: "是非或選擇" },
+    scenario: { name: "應用", desc: "新情境的選擇題" },
+  };
+  const BETS = [
+    { level: 1, title: "不太確定", gain: "答對 +1 燈火", loss: "答錯不扣體力" },
+    { level: 2, title: "大概懂", gain: "答對 +2 燈火", loss: "答錯 −1 體力" },
+    { level: 3, title: "非常確定", gain: "答對 +3 燈火（關主扣 2 格血）", loss: "答錯 −3 體力" },
+  ];
+  const RULES = [
+    "每一區打倒關主，才能進下一區；打倒守塔者就通關。",
+    "走到村民、怪物、斷崖、奇花、寶箱旁邊按 Enter，就會出題。",
+    "每題都要選信心 1–3：越有把握，答對拿越多燈火，答錯也扣越多體力。",
+    "體力歸零回到這一區的入口，拿到的東西都還在。",
+    "答錯的題目可以找老學者重講，答對補體力。",
+    "遇到隊友可以互相出題、互相評分（即將開放）。",
+  ];
+  const VERDICT = {
+    ok: { icon: "✅", text: "答對了！", color: 0x3fbf6f, cls: "v-ok" },
+    partial: { icon: "🟨", text: "部分正確", color: 0xe8c547, cls: "v-partial" },
+    wrong: { icon: "❌", text: "不對喔", color: 0xe05555, cls: "v-wrong" },
+  };
+
+  let world = null, st = null, isle = null, me = null, others = new Map(), keys = new Set();
+  let unframe = null, lastT = 0, lastSent = 0, sentAt = null, active = false, cutscene = false;
+  let near = null, prompt = null, hud = {}, labels = new Map(), revealed = new Set(), enc = null, mapAt = 0;
+  let pendingOps = [];
+
+  const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
+  const myName = () => (APP.store.state || {}).user;
+  const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+  const modalOpen = () => document.getElementById("modal").classList.contains("open");
+  const angleLerp = (a, b, k) => { const d = Math.atan2(Math.sin(b - a), Math.cos(b - a)); return a + d * k; };
+  const later = (ms, fn) => { const id = setTimeout(fn, ms); pendingOps.push(id); return id; };
+  const zoneName = i => (!world ? "" : i >= world.zones.length ? "🗼 山頂" : `第 ${i + 1} 區・${world.zones[i].name}`);
+  const doneSet = () => new Set([...((st && st.done) || []), ...((st && st.bosses) || [])]);
+
+  // ================================================================== 3D：建島、角色
+  function makeAvatar(user, mine) {
+    const color = mine ? 0xe2a73c : COLORS[hash(user) % COLORS.length];
+    const av = F.createAvatar({ color, seed: hash(user) % 97, name: mine ? `${user}（你）` : user });
+    av.userData.setActive && av.userData.setActive(mine);
+    APP.world.scene.add(av);
+    return { obj: av, x: 0, z: 0, h: 0, tx: 0, tz: 0, th: 0, walk: 0 };
+  }
+  function place(p, x, z, h) {
+    p.x = p.tx = x; p.z = p.tz = z; p.h = p.th = h || 0;
+    p.obj.position.set(x, isle.height(x, z), z);
+    p.obj.rotation.y = p.h;
+  }
+
+  function buildWorld(w) {
+    teardownWorld();
+    world = w;
+    isle = APP.expIsland.build(w);
+    isle.fresh = true;
+    APP.world.scene.add(isle.group);
+    APP.world.setHomeVisible(false);
+    APP.world.sunFollow(true);
+    me = makeAvatar(w.me.user, true);
+    place(me, w.me.x, w.me.z, w.me.heading);
+    (w.players || []).forEach(p => upsertOther(p, false));
+    isle.encounters.forEach((e, id) => {
+      const lb = ui.label3d(e.obj, "", { offset: e.data.kind === "boss" ? 4.4 : e.data.kind === "scholar" ? 2.6 : 2.2 });
+      lb.node.classList.add("exp-label");
+      labels.set(id, lb);
+    });
+    Object.entries(w.busy || {}).forEach(([id, user]) => { const e = isle.encounters.get(id); if (e) e.busyBy = user; });
+    applyState();
+    paintLabels();
+    landing(!!w.first_visit);
+  }
+
+  function teardownWorld() {
+    labels.forEach(l => l.remove());
+    labels.clear();
+    if (me) APP.world.scene.remove(me.obj);
+    others.forEach(o => APP.world.scene.remove(o.obj));
+    others.clear();
+    if (isle) { APP.world.scene.remove(isle.group); isle.dispose(); }
+    isle = null; me = null; world = null; revealed.clear();
+  }
+
+  function upsertOther(p, toast) {
+    if (!isle || p.user === myName()) return;
+    let o = others.get(p.user);
+    if (!o) {
+      o = makeAvatar(p.user, false);
+      place(o, p.x, p.z, p.heading);
+      others.set(p.user, o);
+      if (toast) ui.toast(`🧭 ${p.user} 登上了島`);
+      paintTeam();
+      return;
+    }
+    Object.assign(o, { tx: p.x, tz: p.z, th: p.heading });
+  }
+
+  // ================================================================== 進度
+  function applyState() {
+    if (!isle || !st) return;
+    const done = doneSet();
+    isle.encounters.forEach((e, id) => { if (done.has(id) && !e.done) e.setDone(false); });
+    // 剛登島：已打開的關卡直接打開；之後打倒關主時由過場動畫打開（gateCutscene）
+    const inBoss = enc && enc.e.data.kind === "boss";
+    isle.gates.forEach((g, i) => {
+      if (i < st.frontier && !g.isOpen && !inBoss) { g.isOpen = true; g.open(!isle.fresh); }
+    });
+    isle.fresh = false;
+    paintHud();
+    paintLabels();
+  }
+
+  function unlocked(e) {
+    if (!st) return false;
+    if (e.data.zone === -1) return st.frontier >= world.zones.length;
+    return e.data.zone <= st.frontier;
+  }
+
+  function labelHtml(e, id) {
+    const done = doneSet().has(id);
+    const d = e.data;
+    if (d.kind === "boss") {
+      if (done) return `${e.icon} <b>${ui.esc(e.name)}</b><br><span style="color:#9fe0b0">已打倒</span>`;
+      const ready = d.zone < 0 ? st && st.frontier >= world.zones.length : st && st.boss_ready && st.boss_ready[d.zone];
+      return `${e.icon} <b>${ui.esc(e.name)}</b><br>${ready ? "<span style='color:#ffd77a'>可以挑戰！</span>" : "<span style='opacity:.8'>先完成這一區 3 個事件</span>"}`;
+    }
+    if (done) return d.kind === "villager" ? `✓ ${e.name}` : `✓`;
+    if (e.busyBy && e.busyBy !== myName()) return `${e.icon} ${e.name}<br><span style="opacity:.8">${ui.esc(e.busyBy)} 進行中</span>`;
+    if (d.kind === "villager") return `<b style="color:#ffd77a">！</b> ${e.icon} ${e.name}`;
+    return `${e.icon} ${e.name}`;
+  }
+  function paintLabels() {
+    if (!isle) return;
+    labels.forEach((lb, id) => lb.set(labelHtml(isle.encounters.get(id), id)));
+  }
+
+  // ================================================================== 每幀：移動、碰撞、提示
+  function blocked(x, z) {
+    if (!isle) return true;
+    const b = world.bounds;
+    if (x < b.x0 + 0.5 || x > b.x1 - 0.5 || z < b.z0 + 0.5 || z > b.z1 - 0.3) return true;
+    if (isle.height(x, z) < 0.2) return true;                         // 海
+    const fr = st ? st.frontier : 0;
+    if (fr < world.zones.length && z < world.zones[fr].north + 1.0) return true;   // 關卡還沒開
+    for (const zn of world.zones) if (Math.abs(z - zn.north) < 1.0 && Math.abs(x) > 2.4) return true;  // 岩壁
+    for (const p of isle.props) if (Math.hypot(p.x - x, p.z - z) < p.r + PLAYER_R) return true;
+    for (const e of isle.encounters.values()) {
+      if (!e.obj.visible) continue;
+      const r = e.data.kind === "boss" ? 1.6 : e.data.kind === "scholar" ? 1.0 : e.data.kind === "cliff" ? 0 : 0.6;
+      if (r && Math.hypot(e.data.x - x, e.data.z - z) < r + PLAYER_R) return true;
+    }
+    return false;
+  }
+
+  function nearest() {
+    if (!me || !isle) return null;
+    const done = doneSet();
+    let best = null, bd = NEAR;
+    isle.encounters.forEach((e, id) => {
+      if (!e.obj.visible && !done.has(id)) return;
+      const d = Math.hypot(me.x - e.data.x, me.z - e.data.z) - (e.data.kind === "boss" ? 1.2 : 0);
+      if (d < bd && !(done.has(id) && e.data.kind !== "scholar")) { bd = d; best = { id, e }; }
+    });
+    return best;
+  }
+
+  function paintPrompt() {
+    const n = enc || cutscene ? null : nearest();
+    if ((n && n.id) === (near && near.id) && (!n || prompt)) { near = n; return; }
+    if (near && isle.encounters.get(near.id)) isle.encounters.get(near.id).setNear(false);
+    near = n;
+    if (prompt) { prompt.remove(); prompt = null; }
+    if (!n) return;
+    n.e.setNear(true);
+    const verb = { villager: "和村民說話", monster: "驅散迷霧怪", cliff: "搭橋過斷崖", flower: "採奇花", chest: "解開寶箱機關",
+                   scholar: "找老學者修正錯題", boss: `挑戰 ${n.e.name}` }[n.e.data.kind] || "互動";
+    prompt = ui.mount(ui.el("div.chip.harbor-prompt", { html: `${n.e.icon} 按 <kbd>Enter</kbd> ${verb}`, onclick: () => interact() }));
+  }
+
+  function frame(t, now) {
+    const dt = Math.min(0.1, lastT ? (now - lastT) / 1000 : 0.016);
+    lastT = now;
+    if (!isle || !me) return;
+    if (!enc && !cutscene) {
+      let dx = 0, dz = 0;
+      if (keys.has("w") || keys.has("arrowup")) dz -= 1;
+      if (keys.has("s") || keys.has("arrowdown")) dz += 1;
+      if (keys.has("a") || keys.has("arrowleft")) dx -= 1;
+      if (keys.has("d") || keys.has("arrowright")) dx += 1;
+      if (dx || dz) {
+        const len = Math.hypot(dx, dz), step = SPEED * dt;
+        const nx = me.x + dx / len * step, nz = me.z + dz / len * step;
+        if (!blocked(nx, nz)) { me.x = nx; me.z = nz; }
+        else if (!blocked(nx, me.z)) me.x = nx;                       // 沿著障礙物滑過去
+        else if (!blocked(me.x, nz)) me.z = nz;
+        me.h = angleLerp(me.h, Math.atan2(dx, dz), 1 - Math.exp(-dt * 14));
+        me.walk += dt * 10;
+      } else me.walk = 0;
+      if (now - lastSent > SEND_MS) {
+        const moved = !sentAt || Math.abs(sentAt.x - me.x) > 0.04 || Math.abs(sentAt.z - me.z) > 0.04 || Math.abs(sentAt.h - me.h) > 0.05;
+        if (moved) sendPos(now);
+      }
+    }
+    me.obj.position.set(me.x, isle.height(me.x, me.z) + Math.abs(Math.sin(me.walk)) * 0.12, me.z);
+    me.obj.rotation.y = me.h;
+    const k = 1 - Math.exp(-dt * 8);
+    others.forEach(o => {
+      const moving = Math.hypot(o.tx - o.x, o.tz - o.z) > 0.05;
+      o.x += (o.tx - o.x) * k; o.z += (o.tz - o.z) * k; o.h = angleLerp(o.h, o.th, k);
+      o.walk = moving ? o.walk + dt * 10 : 0;
+      o.obj.position.set(o.x, isle.height(o.x, o.z) + Math.abs(Math.sin(o.walk)) * 0.12, o.z);
+      o.obj.rotation.y = o.h;
+    });
+    // 標籤只顯示附近的
+    labels.forEach((lb, id) => {
+      const e = isle.encounters.get(id), d = Math.hypot(e.data.x - me.x, e.data.z - me.z);
+      const show = d < (e.data.kind === "boss" ? 26 : 15) || revealed.has(id);
+      lb.node.style.opacity = show ? "1" : "0";
+    });
+    paintPrompt();
+    if (now - mapAt > 120) { mapAt = now; drawMap(); paintZone(); unblockView(); }
+  }
+
+  /** 擋在相機與焦點（自己，或遭遇時兩人中間）之間的樹與房子先藏起來。 */
+  const camPos = new THREE.Vector3();
+  function unblockView() {
+    if (!isle) return;
+    APP.world.camera.getWorldPosition(camPos);
+    const fx = enc ? (me.x + enc.e.data.x) / 2 : me.x, fz = enc ? (me.z + enc.e.data.z) / 2 : me.z;
+    const dx = fx - camPos.x, dz = fz - camPos.z, len2 = dx * dx + dz * dz || 1;
+    isle.props.forEach(p => {
+      if (!p.obj) return;
+      const t = ((p.x - camPos.x) * dx + (p.z - camPos.z) * dz) / len2;
+      let hide = Math.hypot(p.x - camPos.x, p.z - camPos.z) < p.r + 4.5;      // 緊貼相機的
+      if (!hide && t > 0 && t < 0.97) {
+        const cx = camPos.x + dx * t, cz = camPos.z + dz * t;
+        hide = Math.hypot(p.x - cx, p.z - cz) < p.r + 1.6;
+      }
+      p.obj.visible = !hide;
+    });
+  }
+
+  function sendPos(now) {
+    lastSent = now || performance.now();
+    sentAt = { x: me.x, z: me.z, h: me.h };
+    APP.api.expMove(+me.x.toFixed(2), +me.z.toFixed(2), +me.h.toFixed(3));
+  }
+
+  function onKey(e) {
+    if (!active || typing() || modalOpen()) return;
+    const k = e.key.toLowerCase();
+    if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+      if (enc || cutscene) return;
+      e.preventDefault();
+      if (e.type === "keydown") keys.add(k); else keys.delete(k);
+    } else if (e.type === "keydown" && k === "enter" && !enc && near && !cutscene) {
+      e.preventDefault();
+      keys.clear();
+      interact();
+    } else if (e.type === "keydown" && k === "escape" && enc && ["intro", "question", "info", "result"].includes(enc.phase)) {
+      e.preventDefault();
+      closeEncounter(true);
+    }
+  }
+  const onBlur = () => keys.clear();
+
+  // ================================================================== 相機
+  const camAt = new THREE.Vector3();
+  function followMe() {
+    APP.world.follow(() => (me ? camAt.set(me.x, isle.height(me.x, me.z) + 0.8, me.z) : null));
+    APP.world.flyTo({ target: [me.x, 1, me.z], ...CAM }, 1200, { sway: false, orbit: true });
+  }
+  function lookAt(x, z, opts = {}) {
+    const v = new THREE.Vector3(x, isle.height(x, z) + (opts.dy ?? 1.2), z);
+    APP.world.follow(() => v);
+    APP.world.flyTo({ target: [v.x, v.y, v.z], r: opts.r ?? 10, az: opts.az ?? 0.35, pol: opts.pol ?? 1.15 }, opts.ms ?? 1200, { sway: false, orbit: !!opts.orbit });
+  }
+
+  // ================================================================== 過場
+  function banner(title, sub, ms = 2600) {
+    const node = ui.mount(ui.el("div.title.exp-banner", [ui.el("h1", title), sub ? ui.el("p", sub) : null]));
+    later(ms, () => { node.style.transition = "opacity .8s"; node.style.opacity = "0"; });
+    later(ms + 900, () => node.remove());
+  }
+
+  function landing(firstVisit) {
+    cutscene = true;
+    const b = world.bounds;
+    // 從海上看著船靠岸，再拉到自己身上
+    APP.world.follow(null);
+    APP.world.flyTo({ target: [0, 0, b.z1 + 6], r: 46, az: 0.5, pol: 1.15 }, 1);
+    const boat = isle.boat, from = new THREE.Vector3(14, 0.05, b.z1 + 22), to = boat.position.clone(), t0 = performance.now();
+    boat.position.copy(from);
+    const sail = () => {
+      const k = Math.min(1, (performance.now() - t0) / 2400), e = 1 - Math.pow(1 - k, 3);
+      boat.position.lerpVectors(from, to, e);
+      if (k < 1 && isle) requestAnimationFrame(sail);
+    };
+    requestAnimationFrame(sail);
+    banner(`🏝️ ${world.title}`, "探險島", 2400);
+    later(900, () => APP.world.flyTo({ target: [0, 1, b.z1 - 4], r: 24, az: 0.2, pol: 1.05 }, 1700, { sway: false }));
+    later(2700, () => {
+      cutscene = false;
+      followMe();
+      if (firstVisit) elderIntro();
+    });
+  }
+
+  function elderIntro() {
+    const { el } = ui;
+    const z0 = world.zones[0];
+    ui.modal("🧓 村長", el("div", [
+      el("p", { style: { lineHeight: 1.7 } }, [
+        `歡迎來到「${world.title}」探險島！這座島分成 ${world.zones.length} 區，每一區由一位關主把守。`,
+        `先在${z0.name}幫村民解決問題、驅散迷霧怪，累積燈火，再去挑戰北邊的${z0.boss_name}。`,
+        "打倒所有關主，登上山頂點亮燈塔，就完成了這趟探險。",
+      ]),
+      el("ol", { style: { lineHeight: 1.7, paddingLeft: "20px" } }, RULES.map(r => el("li", r))),
+    ]), [{ text: "出發！" }]);
+  }
+
+  function gateCutscene(zoneIdx) {
+    const g = isle.gates[zoneIdx];
+    if (!g) return;
+    cutscene = true;
+    lookAt(g.x, g.z, { r: 13, az: 0.25, pol: 1.1, ms: 1400 });
+    later(1400, () => {
+      g.isOpen = true;
+      g.open(true);
+      const burst = F.createBurst(0xffd77a, { count: 60 });
+      burst.position.set(g.x, isle.height(g.x, g.z) + 2, g.z);
+      APP.world.scene.add(burst);
+      const next = world.zones[zoneIdx + 1];
+      banner(`${g.zone.gate}打開了！`, next ? `前往 第 ${zoneIdx + 2} 區・${next.name}` : "前往山頂", 2000);
+    });
+    later(3600, () => { cutscene = false; followMe(); });
+  }
+
+  function knockout(pos) {
+    const wave = ui.mount(ui.el("div.exp-wave"));
+    cutscene = true;
+    later(700, () => {
+      place(me, pos.x, pos.z, Math.PI);
+      sentAt = null;
+      APP.world.follow(() => camAt.set(me.x, isle.height(me.x, me.z) + 0.8, me.z));
+    });
+    later(1500, () => { wave.remove(); cutscene = false; ui.toast("🌊 體力耗盡，被浪打回這一區的入口。體力已回滿，東西都還在。", "info", 4500); });
+  }
+
+  function flashRed() {
+    const f = ui.mount(ui.el("div.exp-flash"));
+    later(500, () => f.remove());
+    if (me) {
+      const t0 = performance.now();
+      const wob = () => { const k = (performance.now() - t0) / 400; if (!me) return; me.obj.rotation.z = k < 1 ? Math.sin(k * 20) * 0.2 * (1 - k) : 0; if (k < 1) requestAnimationFrame(wob); };
+      requestAnimationFrame(wob);
+    }
+  }
+
+  function burstAt(x, z, color, dy = 1.4) {
+    const b = F.createBurst(color, { count: 40 });
+    b.position.set(x, isle.height(x, z) + dy, z);
+    APP.world.scene.add(b);
+  }
+
+  function clearCutscene(payload) {
+    cutscene = true;
+    closeEncounter(false);
+    const lz = isle.lighthouse.position.z;
+    lookAt(0, lz, { r: 22, az: 0.3, pol: 1.15, dy: 4, ms: 1800 });
+    later(1800, () => {
+      isle.lightUp();
+      for (let i = 0; i < 6; i++) later(i * 300, () => burstAt((i - 2.5) * 3, lz + 2, [0xffd77a, 0xff9a3c, 0x9fe0b0][i % 3], 8));
+      banner("燈塔點亮了！", `${world.title}　探險完成`, 2600);
+    });
+    later(3800, () => {
+      const mid = (world.bounds.z0 + world.bounds.z1) / 2;
+      APP.world.follow(null);
+      APP.world.flyTo({ target: [0, 2, mid], r: 95, az: 0.4, pol: 0.9 }, 2400, { sway: true });
+    });
+    later(6400, () => { cutscene = false; logbook(payload); });
+  }
+
+  function logbook(p) {
+    const { el } = ui;
+    const stars = Array.from({ length: 3 }, (_, i) => el("span", { style: { animationDelay: `${i * 0.25}s`, opacity: i < p.stars ? 1 : 0.2 } }, "★"));
+    const rows = (p.log || []).slice(-30).map(r => el("div.item.static", [
+      el("span.tag." + (VERDICT[r.verdict] || VERDICT.wrong).cls, (VERDICT[r.verdict] || VERDICT.wrong).text), " ",
+      el("small", `信心 ${r.level}・${QTYPE[r.qtype] ? QTYPE[r.qtype].name : r.qtype}`), el("div", r.prompt || ""),
+      r.verdict !== "ok" && r.correction ? el("div.muted", `正確：${r.correction}`) : null,
+    ]));
+    const mistakes = (p.mistakes || []).map(m => el("div.item.static", [el("b", m.prompt || ""), el("div.muted", m.correction || "")]));
+    ui.modal("📔 航海日誌", el("div", [
+      el("div.bigstars", stars),
+      el("p.sub", { style: { textAlign: "center" } }, `探索度 ${p.exploration.done}/${p.exploration.total}・燈火 ${p.lights}・Lv ${p.level}`),
+      el("label", "這一趟的題目"), el("div.list", { style: { maxHeight: "30vh", overflowY: "auto" } }, rows.length ? rows : [el("div.muted", "（沒有紀錄）")]),
+      mistakes.length ? el("label", "錯題本（第 1、7 天會出現在每日一橋）") : null,
+      mistakes.length ? el("div.list", mistakes) : null,
+    ]), [{ text: "繼續逛逛", cls: "ghost", onclick: () => followMe() }, { text: "回到港口", onclick: () => APP.api.leaveRoom() }]);
+  }
+
+  // ================================================================== 遭遇
+  function interact() {
+    if (!near || enc || cutscene) return;
+    const { id, e } = near;
+    if (e.data.kind === "boss") {
+      const ready = e.data.zone < 0 || (st && st.boss_ready && st.boss_ready[e.data.zone]);
+      if (!ready) { ui.toast(`還不能挑戰${e.name}：先在這一區完成 3 個事件，或拿到 6 點燈火。`, "error"); return; }
+    }
+    keys.clear();
+    if (me) sendPos();                       // 先讓 Server 知道最新位置（Server 會確認距離）
+    later(80, () => APP.api.send("EXP_INTERACT", { encounter_id: id }).then(err => { if (err) ui.toast(err, "error"); }));
+  }
+
+  function openEncounter(pub) {
+    const e = isle.encounters.get(pub.encounter_id);
+    if (!e) return;
+    enc = { id: pub.encounter_id, e, pub, q: pub.question, phase: pub.question ? "intro" : "info", level: 0, charm: false,
+            answer: null, hint: null, battle: pub.battle || null, result: null };
+    keys.clear();
+    if (prompt) { prompt.remove(); prompt = null; }
+    // 鏡頭推近：角色與對象面對面
+    me.h = Math.atan2(e.data.x - me.x, e.data.z - me.z);
+    lookAt((me.x + e.data.x) / 2, (me.z + e.data.z) / 2, { r: e.data.kind === "boss" ? 13 : 10, az: 0.45, pol: 1.05, ms: 900 });
+    document.body.classList.add("exp-focus");
+    renderPanel();
+  }
+
+  function closeEncounter(notify) {
+    if (!enc) return;
+    if (notify) APP.api.send("EXP_LEAVE_ENCOUNTER", {});
+    const r = enc.result;
+    enc = null;
+    if (hud.panel) { hud.panel.remove(); hud.panel = null; }
+    document.body.classList.remove("exp-focus");
+    if (r && r.knocked_out) { knockout(r.knocked_out); return; }
+    if (r && r.gate_opened && r.battle && r.battle.won) { gateCutscene(isle.encounters.get(r.encounter_id).data.zone); return; }
+    if (!cutscene) followMe();
+  }
+
+  function typeLine(node, text) {
+    let i = 0;
+    node.textContent = "";
+    const tick = () => {
+      if (!node.isConnected) return;
+      i = Math.min(text.length, i + 2);
+      node.textContent = text.slice(0, i);
+      if (i < text.length) setTimeout(tick, 22);
+    };
+    tick();
+    node.onclick = () => { i = text.length; node.textContent = text; };
+  }
+
+  function renderPanel() {
+    const { el, button } = ui;
+    if (!enc) return;
+    if (!hud.panel) hud.panel = ui.mount(el("div.deckpanel.exp-panel"));
+    const panel = hud.panel;
+    panel.innerHTML = "";
+    const e = enc.e, q = enc.q;
+    const qt = q && QTYPE[q.type];
+    panel.appendChild(el("div.decktitle", [el("span", e.icon), e.name, qt ? el("span.tag.v-pending", `${qt.name}・${qt.desc}`) : null]));
+    if (enc.battle) panel.appendChild(bossBar(enc.battle));
+    const card = el("div.cardx.in");
+    panel.appendChild(card);
+    const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", e.icon), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
+    const nav = (...btns) => el("div.cardnav", btns);
+    const leave = () => button("離開", () => closeEncounter(true), "small ghost");
+
+    if (enc.phase === "info" || enc.phase === "intro") {
+      const line = el("div.exp-line");
+      card.append(head(e.data.kind === "boss" ? "關主戰" : "遭遇", e.name), line);
+      typeLine(line, enc.pub.line || "……");
+      if (enc.phase === "info") card.append(nav(el("span"), button("好", () => closeEncounter(true), "small")));
+      else card.append(nav(leave(), button(e.data.kind === "boss" ? "⚔️ 應戰" : "接受挑戰 ▸", () => { enc.phase = "question"; renderPanel(); }, "small")));
+      return;
+    }
+    if (enc.phase === "question") return renderQuestion(card, head, nav, leave);
+    if (enc.phase === "wait") {
+      card.append(head("判定中", "🌫️ 老學者正在看你的說法……"), el("div.cardhint", "AI 判定通常只要幾秒；如果太久，會改成你自己對照答案卡。"),
+        el("div.exp-spinner"));
+      return;
+    }
+    if (enc.phase === "check") {
+      const c = enc.check || {};
+      card.append(head("對照答案卡", "你講對了嗎？"),
+        el("label", "你的說法"), el("div.cracked", enc.answer || ""),
+        el("label", `答案卡：${c.name || ""}`), el("div.item.static", [c.content || "", c.source ? el("div.muted", `出處：${c.source}`) : null]),
+        el("div.cardhint", { style: { marginTop: "8px" } }, "老實評分：講到關鍵、意思正確就算對。"),
+        el("div.row.wrap", [
+          button("✔ 講對了", () => selfMark("ok"), "small grow"),
+          button("◐ 部分", () => selfMark("partial"), "small ghost grow"),
+          button("✖ 不對", () => selfMark("wrong"), "small ghost grow"),
+        ]));
+      return;
+    }
+    if (enc.phase === "result") return renderResult(card, head, nav);
+  }
+
+  function bossBar(b) {
+    const { el } = ui;
+    const pips = Array.from({ length: b.hp_max }, (_, i) => el("i" + (i < b.hp ? ".on" : "")));
+    return el("div.exp-bossbar", [el("span", `回合 ${Math.min(b.round, b.max_rounds)} / ${b.max_rounds}`), el("div.pips", pips)]);
+  }
+
+  function renderQuestion(card, head, nav, leave) {
+    const { el, button } = ui;
+    const q = enc.q, kind = q.type;
+    const title = kind === "talk" ? (q.prompt || "") : kind === "fog" ? "這段話裡有一句是錯的，把它找出來" : (q.prompt || "");
+    card.append(head(QTYPE[kind].name, title));
+    if (q.original) card.append(el("label", "你之前的說法"), el("div.cracked", q.original));
+    const problem = el("div.problem");
+    let body;
+    if (kind === "talk") {
+      const ta = el("textarea", { rows: 3, maxLength: 160, placeholder: "用 1–2 句、自己的話說說看……", value: enc.answer || "",
+        oninput: ev => { enc.answer = ev.target.value; meter(); } });
+      const bar = el("div.meterbar", [el("i")]), m = el("div.meter", [bar, el("span")]);
+      const meter = () => {
+        const n = (enc.answer || "").trim().length;
+        m.className = "meter " + (n > 160 ? "over" : n >= 12 ? "good" : n ? "short" : "");
+        bar.firstChild.style.width = Math.min(100, n / 1.6) + "%";
+        m.lastChild.textContent = `${n} / 160`;
+      };
+      meter();
+      const starters = el("div.starters", ["因為……所以……", "也就是說，", "舉例來說，", "關鍵是"].map(s =>
+        el("span.starter", { onclick: () => { ta.value = (ta.value ? ta.value + " " : "") + s.replace(/……/g, ""); enc.answer = ta.value; meter(); ta.focus(); } }, s)));
+      body = el("div.cardbody", [ta, m, starters]);
+      setTimeout(() => ta.focus(), 50);
+    } else if (kind === "fog") {
+      enc.answer = enc.answer || { sentence_id: null, choice: null };
+      const list = el("div.choices", q.sentences.map(s => el("div.choice" + (enc.answer.sentence_id === s.sentence_id ? ".sel" : ""), {
+        onclick: () => { enc.answer.sentence_id = s.sentence_id; renderPanel(); } }, [el("div.ctext", s.text)])));
+      body = el("div.cardbody", [list]);
+      if (q.reason_choices && q.reason_choices.length && enc.answer.sentence_id) {
+        body.append(el("label", "它錯在哪裡？"), el("div.choices", q.reason_choices.map((r, i) => el("div.choice" + (enc.answer.choice === i ? ".sel" : ""), {
+          onclick: () => { enc.answer.choice = i; renderPanel(); } }, [el("div.ctext", r)]))));
+      }
+    } else if (kind === "chain") {
+      enc.answer = enc.answer || [];
+      const placed = enc.answer, byId = Object.fromEntries(q.cards.map(c => [c.card_id, c]));
+      const slots = el("div.exp-slots", q.cards.map((_, i) => {
+        const c = placed[i] && byId[placed[i]];
+        return el("div.exp-slot" + (c ? ".full" : ""), { onclick: () => { if (c) { placed.splice(i, 1); renderPanel(); } } },
+          [el("span.n", String(i + 1)), c ? c.text : "（空的橋板）"]);
+      }));
+      const pool = el("div.fan", q.cards.filter(c => !placed.includes(c.card_id)).map((c, k) =>
+        el("div.mini", { style: { "--k": (k % 3) - 1 }, onclick: () => { placed.push(c.card_id); renderPanel(); } }, c.text)));
+      body = el("div.cardbody", [el("div.cardhint", "從原因到結果，依序點選步驟卡；點橋板上的卡可以拿回來。"), slots, pool]);
+    } else {
+      const grid = q.choices.every(c => c.length <= 6);
+      body = el("div.cardbody", [el("div.choices" + (grid ? ".grid2" : ""), q.choices.map((c, i) =>
+        el("div.choice" + (enc.answer === i ? ".sel" : ""), { onclick: () => { enc.answer = i; renderPanel(); } }, [el("div.ctext", c)])))]);
+    }
+    card.append(body);
+    if (enc.hint) card.append(el("div.sidecard", [el("label", "🗼 燈塔提示"), el("div", enc.hint)]));
+    const hints = (st && st.items && st.items.hint) || 0;
+    const hintBtn = !enc.hint && hints > 0 ? button(`🗼 提示（${hints}）`, () => useItem("hint"), "small ghost") : null;
+    card.append(betRow());
+    const submit = button("送出 ▸", () => submitAnswer(problem), "small");
+    card.append(problem, nav(el("div.row", [leave(), hintBtn]), submit));
+  }
+
+  /** 信心（押）：題目卡下方的三個選項 1–3，送出前一定要選。 */
+  function betRow() {
+    const { el } = ui;
+    const cur = BETS.find(b => b.level === enc.level);
+    const boxes = BETS.map(b => el("button.exp-bet" + (enc.level === b.level ? ".sel" : ""), {
+      type: "button", title: `${b.gain}・${b.loss}`,
+      onclick: () => { enc.level = b.level; renderPanel(); },
+    }, [el("b", String(b.level)), b.title]));
+    const charms = (st && st.items && st.items.charm) || 0;
+    const charm = charms > 0 ? el("label.exp-charm", [
+      el("input", { type: "checkbox", checked: enc.charm, onchange: ev => { enc.charm = ev.target.checked; } }), `🧿 護符（${charms}）`]) : null;
+    return el("div.exp-betbox", [
+      el("div.exp-betrow", [el("span.exp-betlabel", "信心"), el("div.exp-bets", boxes), charm]),
+      el("div.exp-betinfo", cur ? `${cur.gain}・${cur.loss}` : "越有把握，答對拿越多燈火，答錯也扣越多體力。"),
+    ]);
+  }
+
+  function answerReady() {
+    const q = enc.q, a = enc.answer;
+    if (![1, 2, 3].includes(enc.level)) return "請先選信心（1–3）。";
+    if (q.type === "talk") return typeof a === "string" && a.trim().length > 0 && a.trim().length <= 160 ? null : "請先寫下你的說法（1–160 字）。";
+    if (q.type === "fog") {
+      if (!a || !a.sentence_id) return "請先點出錯的那一句。";
+      if (q.reason_choices && q.reason_choices.length && a.choice == null) return "請選它錯在哪裡。";
+      return null;
+    }
+    if (q.type === "chain") return a && a.length === q.cards.length ? null : "請把每一張步驟卡都放上橋板。";
+    return Number.isInteger(a) ? null : "請選一個答案。";
+  }
+
+  function submitAnswer(problem) {
+    const why = answerReady();
+    if (why) { problem.textContent = why; return; }
+    const a = enc.q.type === "talk" ? enc.answer.trim() : enc.answer;
+    const payload = { encounter_id: enc.id, level: enc.level, answer: a, use_charm: !!enc.charm };
+    enc.phase = "wait";
+    renderPanel();
+    APP.api.send("EXP_ANSWER", payload).then(err => { if (err && enc) { enc.phase = "question"; renderPanel(); ui.toast(err, "error"); } });
+  }
+
+  function selfMark(verdict) {
+    if (!enc) return;
+    enc.phase = "wait";
+    renderPanel();
+    APP.api.send("EXP_SELF_MARK", { encounter_id: enc.id, verdict });
+  }
+
+  function useItem(item) {
+    APP.api.send("EXP_USE_ITEM", { item }).then(err => { if (err) ui.toast(err, "error"); });
+  }
+
+  function showResult(res) {
+    if (!enc || res.encounter_id !== enc.id) return;
+    enc.result = res;
+    enc.phase = "result";
+    const e = enc.e, v = res.verdict;
+    if (res.battle) enc.battle = res.battle;
+    if (v === "wrong") flashRed();
+    else burstAt(e.data.x, e.data.z, VERDICT[v].color);
+    if (e.data.kind === "boss" && v === "ok") e.hit();
+    if (res.completed) e.setDone(true);
+    if (res.level_up) ui.toast(`🎉 升到 Lv ${res.level_up}！體力上限 +1`, "info", 4000);
+    renderPanel();
+  }
+
+  function renderResult(card, head, nav) {
+    const { el, button } = ui;
+    const r = enc.result, v = VERDICT[r.verdict] || VERDICT.wrong, q = enc.q;
+    card.classList.add(r.verdict === "ok" ? "gold" : r.verdict === "wrong" ? "crack" : "x");
+    if (r.verdict === "wrong") card.classList.add("shake");
+    card.append(head(`信心 ${enc.level}・${BETS[enc.level - 1].title}`, `${v.icon} ${v.text}`));
+    const gains = [];
+    if (r.lights) gains.push(el("span.exp-gain.pop", `+${r.lights} 🏮`));
+    if (r.hp_loss) gains.push(el("span.exp-gain.loss.pop", `−${r.hp_loss} ❤`));
+    if (r.charm_used) gains.push(el("span.exp-gain.pop", "🧿 護符擋下了傷害"));
+    if (r.reward && r.reward.heal) gains.push(el("span.exp-gain.pop", `+${r.reward.heal} ❤`));
+    if (r.reward && r.reward.item) { const it = ITEMS.find(i => i.key === r.reward.item); gains.push(el("span.exp-gain.pop", `得到 ${it ? it.icon + " " + it.name : r.reward.item}`)); }
+    if (gains.length) card.append(el("div.row.wrap", { style: { margin: "4px 0 8px" } }, gains));
+    // 依題型顯示正解
+    const d = r.detail || {};
+    if (q && q.type === "fog" && d.error_id) {
+      const s = q.sentences.find(x => x.sentence_id === d.error_id);
+      card.append(el("label", "錯的那一句"), el("div.cracked", s ? s.text : ""));
+    } else if (q && q.type === "chain" && d.order) {
+      const byId = Object.fromEntries(q.cards.map(c => [c.card_id, c.text]));
+      card.append(el("label", "正確的順序"), el("div.list", d.order.map((id, i) => el("div.item.static" + (d.correct_positions && d.correct_positions[i] ? "" : ".exp-miss"), `${i + 1}. ${byId[id]}`))));
+    } else if (q && (q.type === "quiz" || q.type === "scenario") && d.answer != null) {
+      card.append(el("label", "正確答案"), el("div.item.static", q.choices[d.answer]));
+    }
+    if (r.verdict !== "ok" && r.correction) card.append(el("label", "正確說法"), el("div.item.static", [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
+    else if (r.verdict === "ok" && r.correction && q && q.type === "talk") card.append(el("div.muted", { style: { marginTop: "6px" } }, `重點：${r.correction}`));
+    if (r.verdict === "wrong" && enc.level >= 2 && e_kind() !== "scholar") card.append(el("div.muted", { style: { marginTop: "6px" } }, "📜 這題記進錯題本了，可以找老學者重講。"));
+    // 下一步
+    const b = r.battle;
+    let next;
+    if (b && b.won) next = button("🏆 勝利！", () => closeEncounter(false), "small");
+    else if (b && b.retreat) { card.append(el("div.cardhint", "回合用完了，先撤退整理一下，再來挑戰。")); next = button("撤退", () => closeEncounter(false), "small"); }
+    else if (r.knocked_out) next = button("……", () => closeEncounter(false), "small");
+    else if (r.next_question) next = button("下一回合 ▸", () => { enc.q = r.next_question; enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.phase = "question"; renderPanel(); }, "small");
+    else next = button("繼續探索", () => closeEncounter(false), "small");
+    card.append(nav(el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next));
+  }
+  const e_kind = () => (enc ? enc.e.data.kind : "");
+
+  // ================================================================== HUD
+  function render() {
+    const { el, button } = ui;
+    hud.zone = ui.mount(el("div.chip.exp-zone"));
+    hud.quest = ui.mount(el("div.chip.exp-quest"));
+    hud.stats = ui.mount(el("div.exp-stats"));
+    hud.team = ui.mount(el("div.exp-team"));
+    ui.mount(el("div.exp-buttons", [
+      APP.lantern(),
+      button("規則", showRules, "small ghost"),
+      button("離開島", confirmLeave, "small ghost"),
+    ]));
+    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・拖曳環視" }));
+    const canvas = el("canvas", { width: MAP.w * 2, height: MAP.h * 2 });
+    canvas.style.width = MAP.w + "px";
+    canvas.style.height = MAP.h + "px";
+    hud.map = ui.mount(el("div.seamap.exp-map", [el("div.maptitle", "🗺️ 探險地圖"), canvas]));
+    hud.mapCtx = canvas.getContext("2d");
+  }
+
+  function showRules() {
+    ui.modal("規則卡：島嶼探險", ui.el("ol", { style: { lineHeight: 1.8, paddingLeft: "20px" } }, RULES.map(r => ui.el("li", r))));
+  }
+  function confirmLeave() {
+    ui.modal("離開探險島？", ui.el("p", "進度已經自動存檔，下次用同一個主題包出航會從這裡接續。"),
+      [{ text: "留下來", cls: "ghost" }, { text: "回到港口", onclick: () => APP.api.leaveRoom() }]);
+  }
+
+  function paintZone() {
+    if (!hud.zone || !me || !isle) return;
+    const zi = isle.zoneAt(me.z);
+    const html = `🏝️ <b>${ui.esc(world.title)}</b>　${zoneName(zi)}　🧭 探索 ${st ? st.exploration.done : 0}/${st ? st.exploration.total : 0}`;
+    if (hud.zone._html !== html) { hud.zone.innerHTML = html; hud.zone._html = html; }
+  }
+
+  function questText() {
+    if (!st || !world) return "";
+    if (st.cleared) return "🏆 已通關！可以繼續探索支線。";
+    const fr = st.frontier, n = world.zones.length;
+    if (fr >= n) return `👑 主線：登上山頂，打倒 <b>${ui.esc(world.summit.boss_name)}</b>`;
+    const zn = world.zones[fr];
+    const zdone = (st.done || []).filter(id => id.startsWith(`z${fr}-`)).length;
+    return st.boss_ready && st.boss_ready[fr]
+      ? `👑 主線：到北邊的${ui.esc(zn.gate)}前挑戰 <b>${ui.esc(zn.boss_name)}</b>`
+      : `👑 主線：在${ui.esc(zn.name)}完成事件（${Math.min(zdone, 3)}/3），再挑戰 <b>${ui.esc(zn.boss_name)}</b>`;
+  }
+
+  function paintHud() {
+    if (!st || !hud.stats) return;
+    const { el } = ui;
+    hud.quest.innerHTML = questText();
+    const hearts = Array.from({ length: st.hp_max }, (_, i) => el("span" + (i < st.hp ? ".on" : ""), "❤"));
+    const items = ITEMS.map(it => {
+      const n = (st.items || {})[it.key] || 0, usable = (it.key === "map" || it.key === "honey") && n > 0;
+      return el("div.exp-item" + (n ? "" : ".empty") + (usable ? ".use" : ""), {
+        title: `${it.name}：${it.desc}${usable ? "（點一下使用）" : ""}`,
+        onclick: () => { if (usable) useItem(it.key); },
+      }, [it.icon, el("b", String(n))]);
+    });
+    hud.stats.innerHTML = "";
+    hud.stats.append(
+      el("div.exp-hearts", hearts),
+      el("div.exp-lv", [el("b", `Lv ${st.level}`), `　🏮 ${st.lights}`]),
+      el("div.exp-items", items),
+    );
+    paintTeam();
+  }
+
+  function paintTeam() {
+    if (!hud.team || !world || !isle) return;
+    const { el } = ui;
+    const rows = [el("div.exp-teamrow.me", [`🧭 ${myName() || ""}（你）`, el("small", me ? zoneName(isle.zoneAt(me.z)) : "")])];
+    others.forEach((o, u) => rows.push(el("div.exp-teamrow", [`🧭 ${u}`, el("small", zoneName(isle.zoneAt(o.tz)))])));
+    hud.team.innerHTML = "";
+    hud.team.append(el("div.maptitle", `👥 島上的探險家 ${others.size + 1}`), ...rows);
+  }
+
+  // ---------------------------------------------------------------- 小地圖（以自己為中心的一塊，含區域、事件、玩家）
+  const MAP = { w: 170, h: 220, span: 52 };          // span：地圖寬度對應幾個單位
+  function drawMap() {
+    if (!hud.mapCtx || !isle || !me) return;
+    const c = hud.mapCtx, img = isle.mapImage, k = MAP.w / MAP.span, H = MAP.h / k;
+    const b = world.bounds;
+    const cx = 0, cz = Math.max(b.z0 + H / 2 - 4, Math.min(b.z1 + 6 - H / 2, me.z - 4));
+    const x0 = cx - MAP.span / 2, z0 = cz - H / 2;
+    const toMap = (x, z) => [(x - x0) * k, (z - z0) * k];
+    c.setTransform(2, 0, 0, 2, 0, 0);
+    c.fillStyle = "#1f5f7c";
+    c.fillRect(0, 0, MAP.w, MAP.h);
+    c.imageSmoothingEnabled = true;
+    c.drawImage(img.canvas, (x0 - img.X0) * img.S, (z0 - img.Z0) * img.S, MAP.span * img.S, H * img.S, 0, 0, MAP.w, MAP.h);
+    // 關卡
+    world.zones.forEach((zn, i) => {
+      const [, py] = toMap(0, zn.north);
+      c.strokeStyle = i < (st ? st.frontier : 0) ? "rgba(159,224,176,.9)" : "rgba(224,85,85,.9)";
+      c.lineWidth = 2;
+      c.setLineDash([4, 3]);
+      c.beginPath(); c.moveTo(0, py); c.lineTo(MAP.w, py); c.stroke();
+      c.setLineDash([]);
+      c.fillStyle = "rgba(0,0,0,.55)";
+      c.font = "10px sans-serif"; c.textAlign = "left"; c.textBaseline = "bottom";
+      const label = i + 1 < world.zones.length ? world.zones[i + 1].name : "山頂";
+      c.fillText(`▲ ${label}`, 4, py - 2);
+    });
+    // 事件
+    const done = doneSet();
+    isle.encounters.forEach((e, id) => {
+      const [px, py] = toMap(e.data.x, e.data.z);
+      if (px < -6 || py < -6 || px > MAP.w + 6 || py > MAP.h + 6) return;
+      const isDone = done.has(id), boss = e.data.kind === "boss";
+      c.beginPath();
+      c.arc(px, py, boss ? 5 : 3.2, 0, Math.PI * 2);
+      c.fillStyle = isDone ? "rgba(200,200,200,.6)" : boss ? "#ff7a5a" : e.data.kind === "scholar" ? "#c9a0ff" : "#ffd77a";
+      c.fill();
+      c.strokeStyle = "rgba(0,0,0,.6)"; c.lineWidth = 1; c.stroke();
+      if (revealed.has(id) && !isDone) { c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.beginPath(); c.arc(px, py, 6.5, 0, Math.PI * 2); c.stroke(); }
+    });
+    const arrow = (p, color, size) => {
+      const [px, py] = toMap(p.x, p.z);
+      c.save(); c.translate(px, py); c.rotate(-p.h + Math.PI);
+      c.fillStyle = color; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(0, -size); c.lineTo(size * 0.6, size * 0.7); c.lineTo(0, size * 0.35); c.lineTo(-size * 0.6, size * 0.7); c.closePath();
+      c.fill(); c.stroke(); c.restore();
+    };
+    others.forEach(o => arrow(o, "#e8eef5", 5));
+    arrow(me, "#ffb627", 7);
+    c.strokeStyle = "rgba(255,215,122,.5)"; c.lineWidth = 2;
+    c.strokeRect(1, 1, MAP.w - 2, MAP.h - 2);
+  }
+
+  // ================================================================== Server 事件
+  function onExp(ev) {
+    const p = ev.payload || {};
+    switch (ev.type) {
+      case "EXP_WORLD":
+        if (active) buildWorld(p);
+        break;
+      case "EXP_STATE": {
+        st = p;
+        applyState();
+        if (enc && enc.phase !== "wait" && enc.phase !== "result") renderPanel();
+        break;
+      }
+      case "EXP_PLAYERS":
+        if (p.user === myName()) {          // 只有被浪打回入口時會收到自己的位置
+          if (me && Math.hypot(me.x - p.x, me.z - p.z) > 2 && !(enc && enc.result && enc.result.knocked_out)) place(me, p.x, p.z, p.heading);
+          return;
+        }
+        upsertOther(p, !!p.joined);
+        break;
+      case "EXP_PLAYER_LEFT": {
+        const o = others.get(p.user);
+        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); paintTeam(); }
+        break;
+      }
+      case "EXP_ENCOUNTER_UPDATE": {
+        const e = isle && isle.encounters.get(p.encounter_id);
+        if (!e) return;
+        if ("busy_by" in p) e.busyBy = p.busy_by;
+        if (p.completed) e.setDone(true);
+        paintLabels();
+        break;
+      }
+      case "EXP_RESULT":
+        if (!enc || p.encounter_id !== enc.id) return;
+        if (p.check) { enc.check = p.check; enc.phase = "check"; renderPanel(); }
+        else showResult(p);
+        break;
+      case "EXP_CLEAR":
+        clearCutscene(p);
+        break;
+    }
+  }
+
+  function onReply(ev) {
+    const p = ev.payload || {};
+    if (ev.action === "EXP_INTERACT") {
+      if (ev.ok && p.encounter) openEncounter(p.encounter);
+    } else if (ev.action === "EXP_ANSWER" || ev.action === "EXP_SELF_MARK") {
+      if (!enc) return;
+      if (!ev.ok) { enc.phase = ev.action === "EXP_ANSWER" ? "question" : "check"; renderPanel(); return; }
+      if (p.pending) { enc.phase = "wait"; renderPanel(); }
+      else if (p.check) { enc.check = p.check; enc.phase = "check"; renderPanel(); }
+      else if (p.result) showResult(p.result);
+    } else if (ev.action === "EXP_USE_ITEM" && ev.ok) {
+      if (p.hint && enc) { enc.hint = p.hint; renderPanel(); }
+      if (p.revealed) {
+        p.revealed.forEach(id => revealed.add(id));
+        ui.toast(`🗺️ 地圖碎片標出了這一區 ${p.revealed.length} 個還沒去過的事件。`);
+      }
+      if (!p.hint && !p.revealed) ui.toast("🍯 吃了蜂蜜，補了 3 點體力。");
+    }
+  }
+
+  // ================================================================== 畫面
+  APP.screens.explore = {
+    enter() {
+      active = true;
+      st = null;
+      render();
+      window.addEventListener("keydown", onKey);
+      window.addEventListener("keyup", onKey);
+      window.addEventListener("blur", onBlur);
+      unframe = APP.world.onFrame(frame);
+      const cached = APP.store.exp;
+      if (cached && cached.world) {
+        st = cached.state;
+        buildWorld(cached.world);
+      } else {
+        ui.veil("🧭 正在駛向探險島……");
+      }
+    },
+    exit() {
+      active = false;
+      pendingOps.forEach(clearTimeout);
+      pendingOps = [];
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
+      window.removeEventListener("blur", onBlur);
+      if (unframe) { unframe(); unframe = null; }
+      keys.clear();
+      enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
+      hud = {};
+      document.body.classList.remove("exp-focus");
+      teardownWorld();
+      st = null;
+      APP.world.follow(null);
+      APP.world.sunFollow(false);
+      APP.world.setHomeVisible(true);
+    },
+    onExp(ev) {
+      if (ev.type === "EXP_WORLD") ui.veil(null);
+      onExp(ev);
+    },
+    onReply,
+    update() {},
+    /** 測試與除錯用。 */
+    debug() {
+      return {
+        me: me && { x: me.x, z: me.z, h: me.h }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
+        others: [...others.keys()], state: st, cutscene,
+      };
+    },
+    /** 測試用：瞬間移動到某個遭遇旁邊。 */
+    debugWarp(id) {
+      const e = isle && isle.encounters.get(id);
+      if (!e) return false;
+      const z = e.data.z + 1.8;
+      place(me, e.data.x, z, Math.PI);
+      sendPos();
+      return true;
+    },
+  };
+})();

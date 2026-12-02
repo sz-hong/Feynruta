@@ -5,7 +5,7 @@
   const ui = APP.ui;
 
   APP.store = { state: {}, screen: null, conn: "disconnected", server: APP.params.get("server") || "http://127.0.0.1:8000",
-                packs: [], rooms: [], learning: {} };
+                packs: [], rooms: [], learning: {}, exp: null };
   let current = null;
 
   function switchTo(name) {
@@ -41,6 +41,7 @@
       case "state": {
         const prevConn = st.conn;
         st.state = ev.state || {};
+        if (ev.screen !== "explore") st.exp = null;
         st.conn = ev.conn || st.conn;
         if (ev.server) st.server = ev.server;
         const changed = new Set(ev.changed || []);
@@ -72,6 +73,11 @@
         break;
       case "boat":
         call("onBoat", ev);
+        break;
+      case "exp":                      // 島嶼探險（specs/expedition.md §11）：保留最近的島與狀態，畫面重建時用
+        if (ev.type === "EXP_WORLD") st.exp = { world: ev.payload, state: null };
+        else if (ev.type === "EXP_STATE" && st.exp) st.exp.state = ev.payload;
+        call("onExp", ev);
         break;
       case "toast":
         ui.toast(ev.text, ev.level);

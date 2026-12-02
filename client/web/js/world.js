@@ -119,7 +119,9 @@
     learning: { target: [13.1, 2.6, -2.0], r: 11.5, az: 2.25, pol: 1.3 },
   };
   const rig = { target: new THREE.Vector3(...PRESETS.login.target), r: PRESETS.login.r, az: PRESETS.login.az, pol: PRESETS.login.pol };
-  let tween = null, orbitEnabled = false, idleSway = true, follow = null, lastNow = 0;
+  let tween = null, orbitEnabled = false, idleSway = true, follow = null, lastNow = 0, sunAt = false;
+  scene.add(env.sun.target);
+  const SUN0 = env.sun.position.clone();
   const user = { az: 0, pol: 0, r: 1, lastInput: -1e9 };
 
   function flyTo(name, ms = 1800, opts = {}) {
@@ -227,7 +229,11 @@
     const t = (now - t0) / 1000;
     const dt = Math.min(0.1, lastNow ? (now - lastNow) / 1000 : 0.016);
     lastNow = now;
-    const followAt = follow ? follow() : null;          // 跟隨目標（大廳裡自己的船）
+    const followAt = follow ? follow() : null;          // 跟隨目標（大廳裡自己的船、探險島上的自己）
+    if (sunAt && followAt) {                             // 陰影只算得到太陽附近一塊，讓太陽跟著玩家走
+      env.sun.position.set(followAt.x - 14, followAt.y + 18, followAt.z + 9);
+      env.sun.target.position.copy(followAt);
+    }
     if (tween && followAt) tween.to.target.set(followAt.x, followAt.y, followAt.z);
     else if (followAt) rig.target.lerp(followAt, 1 - Math.exp(-dt * 4));
     if (tween) {
@@ -342,6 +348,16 @@
     /** 相機跟隨：fn() 回傳 THREE.Vector3（或 null 表示暫時不跟），傳 null 取消。 */
     follow(fn) { follow = fn || null; },
     setBridgeVisible(v) { guides.visible = v; banners.visible = v; },
+    /** 探險島（specs/expedition.md §14）佔用整片海面：把群島的固定場景藏起來。 */
+    setHomeVisible(v) {
+      [islandL, islandR, boat, bridgeheads, banners, guides, gulls, ...fogs].forEach(o => { o.visible = v; });
+      if (v) guides.visible = banners.visible = false;
+    },
+    /** 太陽（與陰影範圍）跟著相機的跟隨目標移動；false 時回到原位。 */
+    sunFollow(on) {
+      sunAt = !!on;
+      if (!on) { env.sun.position.copy(SUN0); env.sun.target.position.set(0, 0, 0); }
+    },
     hasWebGL: !!renderer,
   };
 })();

@@ -38,6 +38,9 @@
     harborEnter: () => call("harborEnter"),
     harborLeave: () => call("harborLeave"),
     boatMove: (x, z, heading) => call("boatMove", x, z, heading),
+    // 島嶼探險（specs/expedition.md §11）
+    expedition: payload => call("expedition", JSON.stringify(payload)),
+    expMove: (x, z, heading) => call("expMove", x, z, heading),
   };
 
   APP.connect = function (onEvent) {

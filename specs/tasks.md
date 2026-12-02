@@ -135,7 +135,8 @@
 | --- | --- | --- | --- |
 | E1 規格：島嶼探險、協定、主題包格式、存檔 | SPEC-EXP | 確認 | ✅ |
 | E2 Server：島的產生、`ExpeditionGame`、判定與信心計分、關主戰、存檔、學習紀錄 | SPEC-EXP §3–§13 | 單元測試涵蓋每種遭遇、關主戰、通關；WebSocket 建立、加入、移動同步、存檔接續 | ✅ |
-| E3 Client：探險港與外圍探險島、3D 探險島、遭遇場景、對話框、HUD、小地圖、過場；移除 bridge／solo | SPEC-EXP §14、§15 | 瀏覽器預覽與 PySide Client 從登島玩到通關 | ⬜ |
+| E3a Client：探險港與外圍探險島、3D 探險島、遭遇場景、題目卡、HUD、小地圖、過場 | SPEC-EXP §14、client-ui §1.2 | 瀏覽器預覽從登島玩到打倒關主；PySide Client 連真的 Server 建立、加入、作答、離開後從存檔接續 | ✅ |
+| E3b 移除 bridge／solo（Server、協定、Client、測試） | SPEC-EXP §15 | 其他模式與學習紀錄的測試全過 | ⬜ |
 | E4 多人：位置同步、遭遇占用、互問、隊友名單 | SPEC-EXP §7、§11 | 兩個 Client 同島完成一次互問 | ⬜ |
 | E5 收尾：航海日誌、獎章對應、README、數值調整 | SPEC-EXP §9、§13 | 完整試玩一座島 | ⬜ |
 

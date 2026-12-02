@@ -1,7 +1,8 @@
 /* 大廳：從空中俯瞰群島（client-ui §1）。每個模式與功能是一座島：
- *   築橋島（築橋對戰）、假面島（真假大考驗）、速橋灣（速橋）、迷霧島（抓冒牌句）、
+ *   探險港（島嶼探險，specs/expedition.md §2）、假面島（真假大考驗）、迷霧島（抓冒牌句）、
  *   每日燈塔（每日一橋）、獎章島（獎章）、圖書塔（學習歷程，在右側主島）。
- * 等人中的多人場次是主群島外圍一圈發光的小島。島上的看板顯示即時資訊（到期題數、獎章數、場次數）。 */
+ * 場次是主群島外圍一圈的島：探險島（較大，可隨時登島）與等人中的真假大考驗小島。
+ * 島上的看板顯示即時資訊（到期題數、獎章數、場次數）。 */
 (function () {
   "use strict";
   const APP = window.APP;
@@ -13,7 +14,7 @@
   function hashCode(s) { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; }
   const STEP_NAMES = { BET: "押", EXPLAIN: "講", CHALLENGE: "挑戰", MARK: "揭曉", REPAIR: "修復", SUMMARY: "結算",
                        AI_PENDING: "判定中", HUNT: "抓冒牌句", DAILY: "每日一橋", FIB_WRITE: "寫說法", FIB_VOTE: "投票" };
-  const MODE_ICON = { bridge: "🌉", fib: "🎭", solo: "🧭", hunt: "🕵️", daily: "📅" };
+  const MODE_ICON = { bridge: "🌉", fib: "🎭", solo: "🧭", hunt: "🕵️", daily: "📅", expedition: "🏝️" };
   let archipelago = null, signs = new Map();
 
   /** 多人場次的小島：排在主群島外圍的一圈（橢圓），從北邊開始左右交替；南邊是港口出生點，不放。 */
@@ -26,7 +27,11 @@
     return new THREE.Vector3(RING.cx + Math.cos(a) * RING.rx * k, 0, RING.cz + Math.sin(a) * RING.rz * k);
   }
 
+  const expOpen = r => r.mode === "expedition" && r.members < r.capacity;
   function roomLabel(r) {
+    if (r.mode === "expedition") {
+      return `🏝️ <b>${ui.esc(r.pack_title || "探險島")}</b><br>代號 ${ui.esc(r.code)}・👥${r.members}/${r.capacity}・${expOpen(r) ? "<span style='color:#ffd77a'>登島 ▸</span>" : "已滿"}`;
+    }
     const open = r.status === "LOBBY" && r.members < r.capacity;
     const status = r.status === "LOBBY" ? (open ? `還缺 ${r.capacity - r.members} 人` : "已滿") : `進行中・${STEP_NAMES[r.current_step] || r.current_step || ""}`;
     return `${MODE_ICON[r.mode] || ""} <b>${ui.esc(r.code)}</b> 👥${r.members}/${r.capacity}・${open ? "<span style='color:#ffd77a'>加入 ▸</span>" : status}`;
@@ -42,25 +47,34 @@
     group = new THREE.Group();
     group.userData.codes = codes;
     APP.world.scene.add(group);
-    rooms.filter(r => ["bridge", "fib", undefined].includes(r.mode)).slice(0, 12).forEach((r, i) => {
-      const seed = hashCode(r.code) % 1000 + 3;
-      const isle = F.createIsland({ radius: 1.9, height: 0.7, hill: 0.45, seed, palms: 1, bushes: 2, rocks: 2, decor: 2 });
+    rooms.filter(r => ["bridge", "fib", "expedition", undefined].includes(r.mode)).slice(0, 12).forEach((r, i) => {
+      const seed = hashCode(r.code) % 1000 + 3, exp = r.mode === "expedition";
+      const isle = exp
+        ? F.createIsland({ radius: 2.6, height: 1.0, hill: 1.6, seed, palms: 2, bushes: 3, rocks: 3, decor: 3, avoid: (x, z) => Math.hypot(x, z + 0.6) < 1.1 })
+        : F.createIsland({ radius: 1.9, height: 0.7, hill: 0.45, seed, palms: 1, bushes: 2, rocks: 2, decor: 2 });
       isle.position.copy(islePosition(i));
-      isle.scale.setScalar(1.35);
+      isle.scale.setScalar(exp ? 1.5 : 1.35);
       const post = F.createLanternPost({ height: 1.3 });
       post.position.set(0.3, isle.userData.heightAt(0.3, 0.4), 0.4);
       isle.add(post);
+      if (exp) {                       // 探險島：山頂有一座小燈塔
+        const lh = F.createLighthouse();
+        lh.scale.setScalar(0.32);
+        lh.position.set(0, isle.userData.heightAt(0, -0.6) - 0.05, -0.6);
+        isle.add(lh);
+      }
       const glow = F.createGlow(glowColor(r), 7, 0.35);
       glow.position.y = 0.4;
       isle.add(glow);
       group.add(isle);
       const entry = { isle, glow, room: r };
-      entry.label = ui.label3d(post, roomLabel(r), { offset: 1.2, onclick: () => joinDialog(entry.room) });
+      entry.label = ui.label3d(post, roomLabel(r), { offset: exp ? 2.6 : 1.2, onclick: () => joinDialog(entry.room) });
       APP.world.pickable(isle, () => joinDialog(entry.room), on => { glow.material.opacity = on ? 0.7 : 0.35; });
       isles.set(r.code, entry);
     });
   }
-  const glowColor = r => (r.status !== "LOBBY" ? 0x6fa8ff : r.members < r.capacity ? 0xffd27a : 0x9aa3ad);
+  const glowColor = r => (r.mode === "expedition" ? (expOpen(r) ? 0x9fe0b0 : 0x9aa3ad)
+    : r.status !== "LOBBY" ? 0x6fa8ff : r.members < r.capacity ? 0xffd27a : 0x9aa3ad);
   function clearIsles() {
     isles.forEach(e => { e.label.remove(); APP.world.unpickable(e.isle); });
     isles.clear();
@@ -69,6 +83,12 @@
 
   // ---------------------------------------------------------------- 對話卷軸
   function joinDialog(r) {
+    if (r.mode === "expedition") {
+      if (!expOpen(r)) { ui.toast("這座探險島的人數已經滿了。", "error"); return; }
+      ui.modal(`🏝️ 登上探險島 ${r.code}`, ui.el("p.sub", `${r.pack_title}　島上目前 ${r.members}/${r.capacity} 人。登島後就可以開始探索，進度各自存檔。`),
+        [{ text: "取消", cls: "ghost" }, { text: "登島 ▸", onclick: () => APP.api.joinRoom(r.code, "A") }]);
+      return;
+    }
     if (r.status !== "LOBBY" || r.members >= r.capacity) { ui.toast(r.status !== "LOBBY" ? "這個場次已經開始了。" : "這個場次已經滿了。", "error"); return; }
     const { el } = ui;
     ui.modal(`加入場次 ${r.code}`, el("div", [
@@ -117,6 +137,23 @@
       } },
     ]);
   }
+
+  function expDialog() {
+    const packs = APP.store.packs || [];
+    if (!packs.length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
+    const { el } = ui;
+    const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, `${p.title}（${p.concepts.length} 區）`)));
+    const size = el("select", [1, 2, 3, 4].map(n => el("option", { value: n, selected: n === 1 }, n === 1 ? "單人探險" : `最多 ${n} 人`)));
+    ui.modal("🧭 出航：島嶼探險", el("div", [
+      el("p.sub", "選一個主題包，群島外圍會出現一座新的探險島。每個概念是一區，打倒每一區的關主、登上山頂點亮燈塔就通關。進度會自動存檔，下次可以接續。"),
+      el("label", "主題包"), packSel,
+      el("label", "人數上限（其他人可以隨時登島）"), size,
+    ]), [
+      { text: "取消", cls: "ghost" },
+      { text: "出航 ▸", onclick: () => { APP.api.expedition({ pack_id: packSel.value, team_size: Number(size.value) }); ui.toast("⛵ 出航中……"); } },
+    ]);
+  }
+  APP.expDialog = expDialog;
 
   function createDialog() {
     if (!(APP.store.packs || []).length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
@@ -203,9 +240,8 @@
 
   // ---------------------------------------------------------------- 群島：每個模式與功能一座島
   const ISLANDS = [
-    { key: "bridge", pos: [-29, -12], name: "🌉 築橋島", desc: "築橋對戰・2–4 人", act: () => createDialog() },
+    { key: "expedition", pos: [-29, -12], name: "🧭 探險港", desc: "島嶼探險・1–4 人", act: () => expDialog() },
     { key: "fib", pos: [-23, -33], name: "🎭 假面島", desc: "真假大考驗・2–6 人", act: () => fibDialog() },
-    { key: "solo", pos: [-26, 9], name: "🧭 速橋灣", desc: "速橋・和 AI 學徒對練", act: () => APP.soloDialog() },
     { key: "hunt", pos: [23, -33], name: "🕵️ 迷霧島", desc: "抓冒牌句・單人", act: () => APP.huntDialog() },
     { key: "daily", pos: [29, -12], name: "📅 每日燈塔", desc: "每日一橋・約 3 分鐘", act: () => APP.dailyDialog() },
     { key: "badges", pos: [26, 9], name: "🏅 獎章島", desc: "12 枚獎章", act: () => openLearning("badges") },
@@ -218,7 +254,23 @@
 
   function landmark(key, isle) {
     const g = new THREE.Group(), h = (x, z) => isle.userData.heightAt(x, z);
-    if (key === "bridge") {
+    if (key === "expedition") {
+      const dock = F.createDock({ length: 2.6 });
+      dock.position.set(1.4, -0.1, 0.8);
+      dock.rotation.y = -Math.PI / 2;
+      g.add(dock);
+      const boat = F.createBoat({ y: 0.05 });
+      boat.position.set(3.6, 0.05, 2.0);
+      boat.rotation.y = Math.PI / 2;
+      g.add(boat);
+      const flag = F.createFlag({ height: 1.6 });
+      flag.position.set(-0.6, h(-0.6, -0.4) - 0.05, -0.4);
+      g.add(flag);
+      const av = F.createAvatar({ color: 0xe2a73c, seed: 9 });
+      av.position.set(0.4, h(0.4, 0.2) - 0.02, 0.2);
+      av.rotation.y = 0.8;
+      g.add(av);
+    } else if (key === "bridge") {
       const n = 7;
       for (let i = 0; i < n; i++) {
         const t = i / (n - 1), stone = F.createStone({ verdict: ["ok", "ok", "partial", "ok", "ok", "ok", "ok"][i], chain: i === 3, glow: 0.4 });
@@ -306,7 +358,10 @@
   function signHtml(it) {
     const L = APP.store.learning || {}, p = L.profile || {}, rooms = APP.store.rooms || [];
     let info = "";
-    if (it.key === "bridge" || it.key === "fib") {
+    if (it.key === "expedition") {
+      const open = rooms.filter(r => r.mode === "expedition" && r.members < r.capacity).length;
+      info = open ? `<span style="color:#ffd77a">外圍有 ${open} 座探險島可以登島</span>` : "點我出航，建立探險島";
+    } else if (it.key === "bridge" || it.key === "fib") {
       const open = rooms.filter(r => r.mode === it.key && r.status === "LOBBY").length;
       info = open ? `<span style="color:#ffd77a">${open} 個場次等人中</span>` : "點我建立場次";
     } else if (it.key === "daily") {
@@ -329,7 +384,8 @@
   /** 船不能穿過的島（模式島與等人中的場次小島）；有 act 的島靠近後可以按 Enter 登島。 */
   function obstacles() {
     const list = ISLANDS.filter(it => it.isle).map(it => ({ x: it.pos[0], z: it.pos[1], r: 3.9, name: it.name, act: it.act }));
-    isles.forEach(e => list.push({ x: e.isle.position.x, z: e.isle.position.z, r: 3.0, name: `場次 ${e.room.code}`, act: () => joinDialog(e.room) }));
+    isles.forEach(e => list.push({ x: e.isle.position.x, z: e.isle.position.z, r: e.room.mode === "expedition" ? 4.2 : 3.0,
+      name: `場次 ${e.room.code}`, act: () => joinDialog(e.room) }));
     list.push({ x: 11.5, z: 0, r: 5.6, name: "📚 圖書塔", act: () => openLearning("history") });
     list.push({ x: -11.5, z: 0, r: 5.6, name: "🗼 拱心燈塔", act: () => APP.showRules() });
     return list;
@@ -360,7 +416,7 @@
     // 小型航海日誌：島上點不到時的備用入口與代號加入
     ui.mount(el("div.board.fade-in", { style: { left: "16px", top: "64px", width: "min(250px, 80vw)" } }, [
       el("h2", { style: { fontSize: "20px" } }, "航海日誌"),
-      el("div.muted", { style: { marginBottom: "8px", lineHeight: 1.6 } }, "開船（WASD／方向鍵）到島邊按 Enter，或直接點島選擇玩法。外圍一圈發光的小島是等人中的場次；海上的其他船是在線的玩家。"),
+      el("div.muted", { style: { marginBottom: "8px", lineHeight: 1.6 } }, "開船（WASD／方向鍵）到島邊按 Enter，或直接點島選擇玩法。外圍一圈的島是進行中的探險島與等人中的場次；海上的其他船是在線的玩家。"),
       ...ISLANDS.map(it => el("div", { style: { marginBottom: "6px" } }, [button(it.name, it.act, "small wide")])),
       el("div", { style: { marginBottom: "6px" } }, [button("📚 圖書塔（學習歷程）", () => openLearning("history"), "small wide")]),
       el("label", { style: { marginTop: "10px" } }, "以代號加入"),
@@ -375,7 +431,7 @@
     spot(APP.world.library, "📚 <b>圖書塔</b><br>學習歷程・歷史與重播・複習", 5.4, () => openLearning("history"));
     spot(APP.world.lighthouse, "🗼 <b>拱心燈塔</b><br>規則卡", 5.2, () => APP.showRules());
     paintSigns();
-    if (!(APP.store.rooms || []).length) ui.mount(el("div.status", "外圍海面還沒有等人中的場次。到築橋島或假面島建立一個吧！"));
+    if (!(APP.store.rooms || []).length) ui.mount(el("div.status", "外圍海面還沒有探險島。到探險港出航，或到假面島建立場次吧！"));
   }
 
   APP.screens.lobby = {
