@@ -70,6 +70,12 @@ def test_deck_supports_finish_without_review():
     assert "finish" in CARDS and "noNext" in CARDS
 
 
+def test_refresh_does_not_replay_card_animation():
+    """點選項時卡片原地重畫，不應再播一次進場動畫（押注卡選了箱子後只動一次）。"""
+    assert "host.refresh = () => { dir = null; paint(); }" in CARDS
+    assert 'dir === null ? ""' in CARDS
+
+
 def test_bridge_stones_are_packed_between_islands():
     """石頭從橋中央緊密排列、不壓到島（world.archSlots），遊戲與重播共用同一套排法。"""
     world = (WEB / "js" / "world.js").read_text(encoding="utf-8")

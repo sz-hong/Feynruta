@@ -358,15 +358,28 @@
       APP.api.joinRoom(c, team);
     };
     // 小型航海日誌：島上點不到時的備用入口與代號加入
-    ui.mount(el("div.board.fade-in", { style: { left: "16px", top: "64px", width: "min(250px, 80vw)" } }, [
-      el("h2", { style: { fontSize: "20px" } }, "航海日誌"),
+    // 航海日誌：可以收折（記住上次的選擇），收起來只剩標題列，讓出海面
+    let folded = false;
+    try { folded = localStorage.getItem("feyn.logbook.folded") === "1"; } catch (e) { /* 無法使用 localStorage 時預設展開 */ }
+    const logBody = el("div.logbody", [
       el("div.muted", { style: { marginBottom: "8px", lineHeight: 1.6 } }, "開船（WASD／方向鍵）到島邊按 Enter，或直接點島選擇玩法。外圍一圈發光的小島是等人中的場次；海上的其他船是在線的玩家。"),
       ...ISLANDS.map(it => el("div", { style: { marginBottom: "6px" } }, [button(it.name, it.act, "small wide")])),
       el("div", { style: { marginBottom: "6px" } }, [button("📚 圖書塔（學習歷程）", () => openLearning("history"), "small wide")]),
       el("label", { style: { marginTop: "10px" } }, "以代號加入"),
       code,
-      el("div.row", { style: { marginTop: "8px" } }, [button("A 隊", () => join("A"), "small blue grow"), button("B 隊", () => join("B"), "small orange grow")]),
+      el("div.row", { style: { marginTop: "8px" } }, [button("A 隊", () => join("A"), "small blue grow"), button("B 隊", () => join("B"), "small orange grow")])
+    ]);
+    const arrow = el("span.fold", folded ? "▸" : "▾");
+    const book = ui.mount(el("div.board.fade-in.logbook" + (folded ? ".folded" : ""), { style: { left: "16px", top: "64px", width: "min(250px, 80vw)" } }, [
+      el("h2", { style: { fontSize: "20px", cursor: "pointer" }, title: "點一下收折／展開", onclick: () => {
+        folded = !folded;
+        book.classList.toggle("folded", folded);
+        arrow.textContent = folded ? "▸" : "▾";
+        try { localStorage.setItem("feyn.logbook.folded", folded ? "1" : "0"); } catch (e) { /* 忽略 */ }
+      } }, [arrow, " 航海日誌"]),
+      logBody,
     ]));
+
     buildArchipelago();
     ISLANDS.forEach(it => {
       signs.set(it.key, ui.label3d(it.isle, signHtml(it), { offset: 4.2, onclick: it.act }));

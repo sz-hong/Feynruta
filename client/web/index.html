@@ -39,13 +39,13 @@
   .board input:focus, .board select:focus, .board textarea:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(226,180,76,.35); }
 
   /* ---------- 卷軸 ---------- */
+  /* 卷軸：上下兩根木軸畫在邊框上（border-image），內容捲動時木軸固定在上下緣，不會跟著文字跑 */
   .scroll { position: absolute; background: linear-gradient(90deg, var(--paper-2), var(--paper) 8%, var(--paper) 92%, var(--paper-2));
-            color: var(--ink); border-radius: 6px; padding: 26px 22px 20px; box-shadow: 0 16px 40px rgba(0,0,0,.5);
-            border-left: 2px solid var(--paper-edge); border-right: 2px solid var(--paper-edge); }
+            color: var(--ink); border-radius: 6px; padding: 14px 22px 8px; box-shadow: 0 16px 40px rgba(0,0,0,.5);
+            border-style: solid; border-width: 12px 2px;
+            border-image-source: linear-gradient(180deg, #b48a4c 0, #6d4a22 12px, var(--paper-edge) 12px, var(--paper-edge) calc(100% - 12px), #a77b42 calc(100% - 12px), #5e3d1a 100%);
+            border-image-slice: 12 2; border-image-width: 12px 2px; border-image-repeat: stretch; }
   .scroll { overflow-x: hidden; }
-  .scroll::before, .scroll::after { content: ""; position: absolute; left: 0; right: 0; height: 12px; border-radius: 6px;
-            background: linear-gradient(180deg, #a77b42, #6d4a22); box-shadow: 0 3px 6px rgba(0,0,0,.45); }
-  .scroll::before { top: 0; } .scroll::after { bottom: 0; }
   .scroll h3 { margin: 0 0 8px; font-family: var(--title); font-size: 20px; color: #5a3410; }
   .scroll .sub { font-size: 13px; color: var(--ink-soft); margin: -4px 0 10px; line-height: 1.5; }
   .scroll input, .scroll textarea, .scroll select { width: 100%; padding: 7px 9px; border: 1.5px solid #b48e55; border-radius: 6px;
@@ -256,6 +256,12 @@
   @keyframes starPop { from { opacity: 0; transform: scale(.2) rotate(-40deg); } }
 
   /* ---------- 港口裡的船（js/harbor.js） ---------- */
+  .logbook h2 { margin-bottom: 8px; user-select: none; }
+  .logbook .fold { display: inline-block; width: 18px; color: var(--gold-2); font-size: 16px; }
+  .logbook .logbody { overflow: hidden; max-height: 640px; transition: max-height .35s ease, opacity .25s ease; }
+  .logbook.folded .logbody { max-height: 0; opacity: 0; }
+  .logbook.folded { padding-bottom: 4px; }
+  .logbook.folded h2 { margin-bottom: 0; }
   .harbor-help { position: absolute; right: 16px; bottom: 16px; font-size: 13px; }
   .seamap { position: absolute; right: 16px; bottom: 58px; padding: 6px 8px 8px; border-radius: 12px;
             background: linear-gradient(180deg, var(--wood-2), var(--wood-dark)); border: 2px solid #2a190b;
