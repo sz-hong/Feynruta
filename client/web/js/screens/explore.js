@@ -296,6 +296,9 @@
       e.preventDefault();
       keys.clear();
       interact();
+    } else if (e.type === "keydown" && k === "l" && !busy()) {
+      e.preventDefault();
+      openLog();
     } else if (e.type === "keydown" && k === "escape" && enc && ["intro", "question", "info", "result"].includes(enc.phase)) {
       e.preventDefault();
       closeEncounter(true);
@@ -417,25 +420,74 @@
       APP.world.follow(null);
       APP.world.flyTo({ target: [0, 2, mid], r: 95, az: 0.4, pol: 0.9 }, 2400, { sway: true });
     });
-    later(6400, () => { cutscene = false; logbook(payload); });
+    later(6400, () => { cutscene = false; logFilter = "all"; logbook(payload, { clear: true }); });
   }
 
-  function logbook(p) {
+  /** 航海日誌（§9）：每一題的題目、你的回答、信心、結果與正確說法（含出處），還有錯題本。
+   *  p：EXP_LOG 的回覆或 EXP_CLEAR；opts.clear＝通關後（顯示星等、「回到港口」）。 */
+  const KIND_ICON = { villager: "🧑‍🌾", monster: "👾", cliff: "🪨", flower: "🌸", chest: "🏺", scholar: "📜", boss: "👑", peer: "🧭" };
+  let logFilter = "all";
+  function logbook(p, opts = {}) {
     const { el } = ui;
-    const stars = Array.from({ length: 3 }, (_, i) => el("span", { style: { animationDelay: `${i * 0.25}s`, opacity: i < p.stars ? 1 : 0.2 } }, "★"));
-    const rows = (p.log || []).slice(-30).map(r => el("div.item.static", [
-      el("span.tag." + (VERDICT[r.verdict] || VERDICT.wrong).cls, (VERDICT[r.verdict] || VERDICT.wrong).text), " ",
-      el("small", `信心 ${r.level}・${QTYPE[r.qtype] ? QTYPE[r.qtype].name : r.qtype}`), el("div", r.prompt || ""),
-      r.verdict !== "ok" && r.correction ? el("div.muted", `正確：${r.correction}`) : null,
+    const log = (p.log || []).slice().reverse();
+    const mistakes = p.mistakes || [];
+    const counts = { all: log.length, miss: log.filter(r => r.verdict !== "ok").length, book: mistakes.length };
+    const body = el("div");
+    const head = [];
+    if (opts.clear) {
+      head.push(el("div.bigstars", Array.from({ length: 3 }, (_, i) => el("span", { style: { animationDelay: `${i * 0.25}s`, opacity: i < p.stars ? 1 : 0.2 } }, "★"))));
+      head.push(el("p.sub", { style: { textAlign: "center" } }, "★ 通關　★ 探索度 ≥ 70%　★ 信心選得準（平均每題 ≥ 1.5 燈火）"));
+    }
+    head.push(el("div.exp-logstats", [
+      el("div", [el("b", `${p.exploration.done}/${p.exploration.total}`), el("small", "探索度")]),
+      el("div", [el("b", String(p.lights)), el("small", "燈火")]),
+      el("div", [el("b", `Lv ${p.level}`), el("small", "等級")]),
+      el("div", [el("b", String(log.length)), el("small", "已答題數")]),
     ]));
-    const mistakes = (p.mistakes || []).map(m => el("div.item.static", [el("b", m.prompt || ""), el("div.muted", m.correction || "")]));
-    ui.modal("📔 航海日誌", el("div", [
-      el("div.bigstars", stars),
-      el("p.sub", { style: { textAlign: "center" } }, `探索度 ${p.exploration.done}/${p.exploration.total}・燈火 ${p.lights}・Lv ${p.level}`),
-      el("label", "這一趟的題目"), el("div.list", { style: { maxHeight: "30vh", overflowY: "auto" } }, rows.length ? rows : [el("div.muted", "（沒有紀錄）")]),
-      mistakes.length ? el("label", "錯題本（第 1、7 天會出現在每日一橋）") : null,
-      mistakes.length ? el("div.list", mistakes) : null,
-    ]), [{ text: "繼續逛逛", cls: "ghost", onclick: () => followMe() }, { text: "回到港口", onclick: () => APP.api.leaveRoom() }]);
+    const tabs = el("div.tabs");
+    const list = el(opts.clear ? "div.list.exp-loglist.clear" : "div.list.exp-loglist");
+    const paint = () => {
+      tabs.innerHTML = "";
+      [["all", "全部"], ["miss", "答錯與部分"], ["book", "錯題本"]].forEach(([k, name]) =>
+        tabs.appendChild(el("div.tab" + (logFilter === k ? ".on" : ""), { onclick: () => { logFilter = k; paint(); } }, `${name}（${counts[k]}）`)));
+      list.innerHTML = "";
+      if (logFilter === "book") {
+        if (!mistakes.length) list.appendChild(el("div.muted", "錯題本是空的。信心 2–3 卻答錯的題目會記在這裡。"));
+        mistakes.forEach(m => list.appendChild(el("div.item.static", [
+          el("b", m.prompt || ""),
+          m.wrong ? el("div.exp-logans", `你說：${m.wrong}`) : null,
+          el("div.exp-logfix", [`正確：${m.correction || ""}`, m.source ? el("span.muted", `　出處：${m.source}`) : null]),
+        ])));
+        if (mistakes.length) list.appendChild(el("div.cardhint", "📜 找第一區村莊的老學者重講，講對就補體力並修正錯題；還沒修正的會在第 1、7 天出現在每日一橋。"));
+        return;
+      }
+      const rows = logFilter === "miss" ? log.filter(r => r.verdict !== "ok") : log;
+      if (!rows.length) list.appendChild(el("div.muted", logFilter === "miss" ? "全部答對！" : "還沒有答過題目。走到事件旁邊按 Enter 開始吧。"));
+      rows.slice(0, 120).forEach(r => {
+        const v = VERDICT[r.verdict] || VERDICT.wrong;
+        const qt = QTYPE[r.qtype] ? QTYPE[r.qtype].name : r.qtype;
+        const delta = [r.lights ? `+${r.lights} 🏮` : null, r.hp_loss ? `−${r.hp_loss} ❤` : null].filter(Boolean).join("　");
+        list.appendChild(el("div.item.static.exp-logrow." + v.cls, [
+          el("div.row.between", [el("span", [`${KIND_ICON[r.kind] || "•"} `, el("span.tag." + v.cls, v.text), ` 信心 ${r.level}・${qt}`]), el("small", delta)]),
+          el("div.exp-logq", r.prompt || ""),
+          r.answer ? el("div.exp-logans", `你的回答：${r.answer}`) : null,
+          r.correction ? el("div.exp-logfix" + (r.verdict === "ok" ? ".ok" : ""), [`${r.verdict === "ok" ? "重點" : "正確說法"}：${r.correction}`,
+            r.source ? el("span.muted", `　出處：${r.source}`) : null]) : null,
+        ]));
+      });
+    };
+    paint();
+    body.append(...head, tabs, list);
+    const buttons = opts.clear
+      ? [{ text: "繼續逛逛", cls: "ghost", onclick: () => followMe() }, { text: "回到港口", onclick: () => APP.api.leaveRoom() }]
+      : [{ text: "關閉" }];
+    ui.modal(opts.clear ? "📔 航海日誌：探險完成！" : "📔 航海日誌", body, buttons);
+  }
+
+  function openLog() {
+    if (enc || (peer && peer.status === "active")) { ui.toast("先完成目前的事件，再打開航海日誌。"); return; }
+    keys.clear();
+    APP.api.send("EXP_LOG", {}).then(err => { if (err) ui.toast(err, "error"); });
   }
 
   // ================================================================== 遭遇
@@ -872,10 +924,11 @@
     hud.team = ui.mount(el("div.exp-team"));
     ui.mount(el("div.exp-buttons", [
       APP.lantern(),
+      button("📔 日誌", openLog, "small ghost"),
       button("規則", showRules, "small ghost"),
       button("離開島", confirmLeave, "small ghost"),
     ]));
-    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・拖曳環視" }));
+    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・<kbd>L</kbd> 航海日誌・拖曳環視" }));
     const canvas = el("canvas", { width: MAP.w * 2, height: MAP.h * 2 });
     canvas.style.width = MAP.w + "px";
     canvas.style.height = MAP.h + "px";
@@ -1050,6 +1103,8 @@
       if (p.pending) { enc.phase = "wait"; renderPanel(); }
       else if (p.check) { enc.check = p.check; enc.phase = "check"; renderPanel(); }
       else if (p.result) showResult(p.result);
+    } else if (ev.action === "EXP_LOG" && ev.ok) {
+      logbook(p);
     } else if (ev.action === "EXP_USE_ITEM" && ev.ok) {
       if (p.hint && enc) { enc.hint = p.hint; renderPanel(); }
       if (p.revealed) {

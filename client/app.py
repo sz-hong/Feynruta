@@ -22,7 +22,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_HTML = WEB_DIR / "index.html"
 SCREENS = ("login", "lobby", "room", "game", "learning", "explore")
 EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
-               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL"}
+               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_LOG"}
 
 try:
     from PySide6.QtWebChannel import QWebChannel

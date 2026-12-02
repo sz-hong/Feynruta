@@ -98,7 +98,12 @@ async def record_report(db, pack, user: str, report: dict, session_id: int, now:
             if result["xp"]:
                 xp_awarded.append({"reason": "review", "amount": result["xp"]})   # 複習光點一律記為 review
     # 新錯題
+    open_points = set()
+    for cid in {c["concept_id"] for c in report.get("concepts", [])}:
+        open_points |= {(cid, e["point_id"]) for e in await db.open_lessons(user, pack.pack_id, cid)}
     for cand in lesson_candidates(report):
+        if (cand["concept_id"], cand["point_id"]) in open_points:   # 這個重點已經在錯題本裡：不重複加入
+            continue
         await db.add_lesson(user, pack.pack_id, cand["concept_id"], cand["point_id"], cand["quote"],
                             cand["correction"], cand["bet_level"], now,
                             now + timedelta(days=1), now + timedelta(days=7))
@@ -215,9 +220,17 @@ async def review(db, user: str, now: datetime) -> dict:
 
 async def replay(db, session_id: int, user: str) -> dict:
     data = await db.replay(session_id)
-    if data is None:
-        raise KeyError(session_id)
     members = await db.session_members(session_id)
+    if data is None:
+        # 島嶼探險沒有整場的重播：回傳本人在這座島上每一趟的航海日誌（expedition §9）
+        visits = [r for r in await db.reports(user) if r["session_id"] == session_id and r.get("mode") == "expedition"]
+        if not visits:
+            raise KeyError(session_id)
+        if user not in members:
+            raise PermissionError(session_id)
+        return {"mode": "expedition", "visits": [
+            {"ended_at": v["ended_at"], "stars": v.get("stars", 0), "xp": v.get("xp", 0),
+             "expedition": v.get("expedition", {}), "log": v.get("log", [])} for v in visits]}
     if user not in members:
         raise PermissionError(session_id)
     team = members[user]

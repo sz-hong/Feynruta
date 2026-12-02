@@ -218,6 +218,7 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_PEER_ANSWER": ExpPeerAnswerPayload,
     "EXP_PEER_GRADE": ExpPeerGradePayload,
     "EXP_PEER_CANCEL": ExpPeerIdPayload,
+    "EXP_LOG": EmptyPayload,
     "HARBOR_ENTER": EmptyPayload,
     "HARBOR_LEAVE": EmptyPayload,
     "BOAT_MOVE": BoatMovePayload,

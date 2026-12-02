@@ -104,6 +104,15 @@ class Hub:
         if conn is not None:
             await conn.send(message)
 
+    @staticmethod
+    def _room_lock(room: Room) -> asyncio.Lock:
+        """同一個場次的「改狀態 → 送出」一次只做一件，訊息才會照狀態改變的順序送到
+        （否則兩人幾乎同時送出時，較舊的 EXP_STATE 可能比較新的晚到，畫面停在舊的數字）。"""
+        lock = getattr(room, "_lock", None)
+        if lock is None:
+            lock = room._lock = asyncio.Lock()
+        return lock
+
     async def dispatch(self, room: Optional[Room], outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         if room is None:
             return
@@ -163,7 +172,8 @@ class Hub:
         save = await self.db.get_expedition_save(user, room.pack_id)
         if room.session_id is not None:
             await self.db.add_session_member(room.session_id, user)
-        await self.dispatch(room, room.game.add_player(user, save))
+        async with self._room_lock(room):
+            await self.dispatch(room, room.game.add_player(user, save))
 
     async def _record_learning(self, room: Room, game: BaseGame) -> None:
         updates = await learning.record_session(self.db, self.packs[room.pack_id], game, room.session_id, self.clock())
@@ -174,7 +184,8 @@ class Hub:
         """背景呼叫 AI（specs/ai.md §2）；結果交回狀態機，由狀態機確認請求編號。"""
         async def on_retry(attempt: int) -> None:
             if room.game is game:
-                await self.dispatch(room, game.on_ai_retry(req.request_id, attempt))
+                async with self._room_lock(room):
+                    await self.dispatch(room, game.on_ai_retry(req.request_id, attempt))
 
         try:
             data = await self.ai.run(req.kind, req.data, on_retry=on_retry)
@@ -185,17 +196,18 @@ class Hub:
         if room.session_id is not None:
             await self.db.log_event(room.session_id, None, "AI_RESULT" if data is not None else "AI_FALLBACK",
                                     {"request_id": req.request_id, "kind": req.kind, "result": data})
-        if data is None:
-            await self.dispatch(room, game.on_ai_failed(req.request_id))
-        else:
-            await self.dispatch(room, game.on_ai_result(req.request_id, data))
+        async with self._room_lock(room):
+            if data is None:
+                await self.dispatch(room, game.on_ai_failed(req.request_id))
+            else:
+                await self.dispatch(room, game.on_ai_result(req.request_id, data))
 
     async def _grace_timer(self, room: Room, user: str) -> None:
         await asyncio.sleep(self.settings.grace_sec)
         self.grace_tasks.pop(user, None)
         if room.game and user in room.game.disconnected:
-            out = room.game.on_grace_expired(user)
-            await self.dispatch(room, out)
+            async with self._room_lock(room):
+                await self.dispatch(room, room.game.on_grace_expired(user))
             if isinstance(room.game, ExpeditionGame):
                 self.lobby.leave_room(user)      # 探險不等人：寬限期滿就離開島（進度已存檔）
                 return
@@ -216,7 +228,8 @@ class Hub:
             task.cancel()
         room = self.lobby.room_of(conn.user)
         if room and room.game:
-            await self.dispatch(room, room.game.on_reconnect(conn.user))
+            async with self._room_lock(room):
+                await self.dispatch(room, room.game.on_reconnect(conn.user))
 
     async def on_disconnected(self, conn: Connection) -> None:
         if conn.kicked or self.connections.get(conn.user) is not conn:
@@ -232,7 +245,8 @@ class Hub:
         if room.game.finished:
             self.lobby.leave_room(conn.user)
             return
-        await self.dispatch(room, room.game.on_disconnect(conn.user))
+        async with self._room_lock(room):
+            await self.dispatch(room, room.game.on_disconnect(conn.user))
         self.grace_tasks[conn.user] = asyncio.create_task(self._grace_timer(room, conn.user))
 
     async def dispatch_lobby_leave(self, room: Room, user: str) -> None:
@@ -266,7 +280,8 @@ class Hub:
             task.cancel()
         if not game.finished:
             # 主動離開不是斷線：不暫停場次，也不把這一場的訊息再送給離開的人（否則回到港口後畫面會停在「暫停／連線中斷」）
-            await self.dispatch(room, game.on_leave(user), exclude=user)
+            async with self._room_lock(room):
+                await self.dispatch(room, game.on_leave(user), exclude=user)
         self.lobby.leave_room(user)
 
     # ------------------------------------------------------------ messages
@@ -288,14 +303,15 @@ class Hub:
             room = self.lobby.room_of(user)
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
-            data, out = room.game.handle(user, msg.type, msg.payload)
-            if msg.type == "EXP_MOVE":          # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
-                await self.dispatch(room, out, exclude=user)
-                return
-            await conn.send(result(msg.req_id, data))
-            if room.session_id is not None:
-                await self.db.log_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
-            await self.dispatch(room, out)
+            async with self._room_lock(room):
+                data, out = room.game.handle(user, msg.type, msg.payload)
+                if msg.type == "EXP_MOVE":          # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
+                    await self.dispatch(room, out, exclude=user)
+                    return
+                await conn.send(result(msg.req_id, data))
+                if room.session_id is not None:
+                    await self.db.log_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
+                await self.dispatch(room, out)
         except ProtocolError as exc:
             await conn.send(error(req_id if isinstance(req_id, int) else None, exc.code, exc.message))
 

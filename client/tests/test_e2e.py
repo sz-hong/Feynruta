@@ -219,6 +219,7 @@ def test_two_players_ask_each_other(qapp, server):
     db = view(b, lambda v: v["status"] == "done")
     assert da["result"]["verdict"] == "wrong" and da["result"]["hp_loss"] == 3 and da["bonus"] == 2
     assert db["result"]["verdict"] == "ok" and db["result"]["lights"] == 3 and db["bonus"] == 1
+    # 兩人幾乎同時評分：最後收到的 EXP_STATE 必須是最新的（Hub 依場次鎖定，訊息照順序送出）
     until(lambda: a.exp["EXP_STATE"]["hp"] == 7 and b.exp["EXP_STATE"]["lights"] == 4)
     for w in (a, b):
         w.ws.close()

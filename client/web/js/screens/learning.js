@@ -125,6 +125,30 @@
     APP.world.setViewShift(Math.min(420, window.innerWidth * 0.44) / 2 + 9);
   }
 
+  /** 島嶼探險：那座島上每一趟的航海日誌（expedition §9）。 */
+  function showExpeditionRecord(data) {
+    const { el, button } = ui;
+    replay = { data, index: 0 };
+    if (panel) { panel.remove(); panel = null; }
+    const lines = [];
+    (data.visits || []).forEach((v, i) => {
+      const e = v.expedition || {}, ex = e.exploration || {};
+      lines.push(el("div.item.static", { style: { background: "rgba(120,80,20,.12)" } }, [
+        el("b", `第 ${i + 1} 趟　${(v.ended_at || "").slice(0, 16).replace("T", " ")}`),
+        el("div.muted", `${e.cleared ? "🏆 通關　" + "★".repeat(v.stars || 0) : "探索中"}　探索 ${ex.done ?? "?"}/${ex.total ?? "?"}　燈火 +${v.xp ?? 0}　答了 ${e.answers ?? (v.log || []).length} 題`)]));
+      (v.log || []).forEach(r => lines.push(el("div.item.static", { html:
+        `${SQUARES[r.verdict] || "⬜"} <small>信心 ${r.level}</small> ${ui.esc(r.prompt || "")}`
+        + (r.answer ? `<br><span class="muted">你的回答：${ui.esc(r.answer)}</span>` : "")
+        + (r.verdict !== "ok" && r.correction ? `<br>✏️ ${ui.esc(r.correction)}${r.source ? `<span class="muted">（${ui.esc(r.source)}）</span>` : ""}` : "") })));
+    });
+    panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(440px, 46vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
+      el("h3", "🏝️ 航海日誌"), el("div.body", el("div.list", lines.length ? lines : [el("p", "沒有紀錄。")])),
+      el("div", { style: { height: "10px" } }),
+      button("📚 回圖書塔", () => { replay = null; renderPanel(); }, "wide"),
+    ]));
+    APP.world.setViewShift(Math.min(440, window.innerWidth * 0.46) / 2 + 9);
+  }
+
   /** 抓冒牌句與每日一橋沒有橋，顯示各輪或各題的結果。 */
   function showSoloRecord(data) {
     const { el, button } = ui;
@@ -163,7 +187,8 @@
     exit() { panel = null; APP.world.setViewShift(0); },
     onLearning() { if (!replay) renderPanel(); },
     onReplay(data) {
-      if (data && ["hunt", "daily"].includes(data.mode)) showSoloRecord(data);
+      if (data && data.mode === "expedition") showExpeditionRecord(data);
+      else if (data && ["hunt", "daily"].includes(data.mode)) showSoloRecord(data);
       else if (data && (data.concepts || []).length) showBridgeRecord(data, 0);
       else ui.toast("這一場沒有可以重播的內容。", "error");
     },

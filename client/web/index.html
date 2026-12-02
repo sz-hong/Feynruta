@@ -341,6 +341,19 @@
   .exp-peerstep { font-size: 14px; color: var(--ink-soft); padding: 2px 4px; }
   .exp-peerstep.ok { color: #2f7a46; font-weight: 700; }
   .exp-peer .exp-bets { flex-wrap: wrap; }
+  .exp-logstats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 4px 0 10px; text-align: center; }
+  .exp-logstats div { background: rgba(120,80,20,.08); border: 1.5px solid #d4b47a; border-radius: 10px; padding: 6px 4px; }
+  .exp-logstats b { display: block; font-size: 18px; color: #5a3410; }
+  .exp-logstats small { color: var(--ink-soft); font-size: 12px; }
+  .exp-loglist { max-height: min(46vh, calc(100vh - 400px)); min-height: 120px; overflow-y: auto; }
+  .exp-loglist.clear { max-height: min(40vh, calc(100vh - 490px)); }
+  .exp-logrow { border-left-width: 5px; }
+  .exp-logrow.v-ok { border-left-color: var(--ok); } .exp-logrow.v-partial { border-left-color: var(--partial); } .exp-logrow.v-wrong { border-left-color: var(--wrong); }
+  .exp-logrow.v-ok, .exp-logrow.v-partial, .exp-logrow.v-wrong { background: rgba(255,255,255,.55); color: var(--ink); }
+  .exp-logq { margin-top: 3px; font-weight: 600; }
+  .exp-logans { font-size: 13px; color: var(--ink-soft); margin-top: 2px; }
+  .exp-logfix { font-size: 13px; margin-top: 2px; color: #8e2318; }
+  .exp-logfix.ok { color: #2f7a46; }
   .exp-gain { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #5a3410; color: #ffe9a8; font-weight: 700; font-size: 14px; }
   .exp-gain.loss { background: #8e2318; color: #ffd9d0; }
   .item.exp-miss { border-color: #b0563e; background: #fbe9df; }

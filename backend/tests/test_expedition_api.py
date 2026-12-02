@@ -163,3 +163,25 @@ def test_peer_questioning_over_websocket(players):
     st = [m["payload"] for m in alice.w.all if m["type"] == "EXP_STATE"][-1]
     assert st["lights"] == 4
     assert alice.w.raw_request("EXP_PEER_INVITE", {"user": "bob"})["payload"]["code"] == "ALREADY_SUBMITTED"
+
+
+def test_history_record_for_expedition_visits(client, players):
+    """學習歷程點一趟探險：沒有 3D 重播，改看那座島上每一趟的航海日誌（expedition §9）。"""
+    alice, carol = players("alice"), players("carol")
+    create(alice, size=1)
+    w = world(alice)
+    walk_to(alice, find(w, "z0-flower-0"))
+    alice.w.request("EXP_INTERACT", {"encounter_id": "z0-flower-0"})
+    alice.w.request("EXP_ANSWER", {"encounter_id": "z0-flower-0", "level": 2, "answer": 0})
+    log = alice.w.request("EXP_LOG", {})["log"]
+    assert log and log[-1]["encounter_id"] == "z0-flower-0"
+    alice.w.request("LEAVE_ROOM", {})
+    alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")
+    hdr = {"Authorization": f"Bearer {alice.token}"}
+    sid = client.get("/me/history", headers=hdr).json()[0]["session_id"]
+    rec = client.get(f"/sessions/{sid}/replay", headers=hdr).json()
+    assert rec["mode"] == "expedition" and len(rec["visits"]) == 1
+    v = rec["visits"][0]
+    assert v["log"][0]["prompt"] and v["log"][0]["level"] == 2 and v["expedition"]["answers"] == 1
+    r = client.get(f"/sessions/{sid}/replay", headers={"Authorization": f"Bearer {carol.token}"})
+    assert r.status_code in (403, 404)                                   # 別人看不到

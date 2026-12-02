@@ -180,6 +180,9 @@ class PeerMixin:
         # 出題者：+1，選「為什麼」卡且對方答對再 +1
         bonus = 1 + int(s["q"][user]["card"] == "why" and pl.verdict == "ok")
         s["bonus"][user] = bonus
+        if bonus == 2:                               # 獎章「深掘者」：出「為什麼」題而且對方答對（§13）
+            asker = self.players[user]
+            asker.counts["deep_questions"] = asker.counts.get("deep_questions", 0) + 1
         out += self._peer_bonus(self.players[user], s, bonus)
         if len(s["graded"]) == 2:
             for a, b in ((s["a"], s["b"]), (s["b"], s["a"])):
@@ -201,7 +204,7 @@ class PeerMixin:
     # ------------------------------------------------------------------ 計分
 
     def _peer_apply_answer(self, p, s: dict, grader: str, verdict: str) -> tuple[dict, list[Outbound]]:
-        from .game import HP_LOSS, LIGHTS_OK, LIGHTS_PARTIAL   # 避免循環匯入
+        from .game import HP_LOSS, LIGHTS_OK, LIGHTS_PARTIAL, add_mistake   # 避免循環匯入
 
         ans, q = s["ans"][p.user], s["q"][grader]
         c = self.pack.concept(s["concept_id"])
@@ -221,9 +224,8 @@ class PeerMixin:
         p.log.append(entry)
         p.visit.append({**entry, "calibration": calibration_points(level, verdict == "ok")})
         if verdict == "wrong" and level >= 2:
-            p.mistakes.append({"id": f"m{len(p.mistakes) + 1}", "concept_id": c.concept_id, "point_id": pt.point_id,
-                               "prompt": q["text"], "wrong": ans["text"], "correction": pt.content,
-                               "source": pt.source, "level": level, "repaired": False})
+            add_mistake(p, {"concept_id": c.concept_id, "point_id": pt.point_id, "prompt": q["text"], "wrong": ans["text"],
+                            "correction": pt.content, "source": pt.source, "level": level})
         result = {"verdict": verdict, "lights": gained, "hp_loss": hp_loss, "correction": pt.content,
                   "source": pt.source, "graded_by": grader}
         if p.level > level_before:

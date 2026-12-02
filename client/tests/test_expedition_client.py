@@ -59,6 +59,8 @@ class FakeWs:
     ("EXP_USE_ITEM", {"item": "honey"}, True, True),
     ("EXP_USE_ITEM", {"item": "charm"}, True, False),
     ("EXP_LEAVE_ENCOUNTER", {}, True, True),
+    ("EXP_LOG", {}, True, True),
+    ("EXP_LOG", {}, False, False),
     # 互問（expedition §7）
     ("EXP_PEER_INVITE", {"user": "bob"}, True, True),
     ("EXP_PEER_INVITE", {"user": ""}, True, False),
@@ -167,13 +169,15 @@ def test_page_loads_explore_scripts_and_screen():
     assert index.index('src="js/mock_expedition.js"') < index.index('src="js/mock_explore.js"') < index.index('src="js/mock.js"')
     explore = (WEB / "js" / "screens" / "explore.js").read_text(encoding="utf-8")
     for name in ("EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM", "expMove",
-                 "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_PEER",
+                 "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_PEER", "EXP_LOG",
                  "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR"):
         assert name in explore
     main = (WEB / "js" / "main.js").read_text(encoding="utf-8")
     assert 'case "exp"' in main and "onExp" in main
     lobby = (WEB / "js" / "screens" / "lobby.js").read_text(encoding="utf-8")
     assert "探險港" in lobby and "APP.api.expedition(" in lobby
+    learning = (WEB / "js" / "screens" / "learning.js").read_text(encoding="utf-8")
+    assert 'data.mode === "expedition"' in learning and "showExpeditionRecord" in learning
 
 
 def test_mock_fixture_matches_server_world():
