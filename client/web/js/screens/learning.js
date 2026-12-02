@@ -117,6 +117,7 @@
     const lines = [];
     for (const team of ["A", "B"]) {
       const list = W.orderStones((c.bridges || {})[team] || []), slots = W.archSlots(list);
+      if (list.length) replayGroup.add(W.bridgeFill(list, W.ARCH.z[team]));
       list.forEach((s, i) => {
         const v = vm[s.stone_id] || { verdict: "pending" };
         const { t, k } = slots[i];

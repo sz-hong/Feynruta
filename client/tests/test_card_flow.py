@@ -77,3 +77,5 @@ def test_bridge_stones_are_packed_between_islands():
     assert "function archSlots" in world and "function orderStones" in world and "ARCH_IN = [0.13, 0.87]" in world
     assert "APP.world.archSlots" in GAME and "W.archSlots(" in learning
     assert "index / (total - 1)" not in GAME and "i / (list.length - 1)" not in learning
+    # 兩端補一般石材，橋從岸邊接到中央（遊戲、預覽、重播）
+    assert "function bridgeFill" in world and GAME.count("bridgeFill(") >= 2 and "W.bridgeFill(" in learning

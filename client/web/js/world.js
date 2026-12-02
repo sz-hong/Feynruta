@@ -294,8 +294,38 @@
     return widths.map(wd => { const t = tAtLength(at + wd * k / 2); at += wd * k; return { t, k }; });
   }
 
+  /** 拱的其餘部分用一般石材補滿，讓橋從岸邊（橋頭）一路接到中央的答題石頭。 */
+  const FILL_COLOR = new THREE.Color(0xb4aa98);
+  function bridgeFill(items, z) {
+    const g = new THREE.Group();
+    const list = typeof items === "number" ? Array.from({ length: items }, () => ({})) : items;
+    if (!list.length) return g;
+    const slots = archSlots(list);
+    const widths = list.map(s => (s.chain ? STONE_W.chain : STONE_W.text) * STONE_GAP * slots[0].k);
+    const first = lengthAt(slots[0].t) - widths[0] / 2, last = lengthAt(slots[slots.length - 1].t) + widths[widths.length - 1] / 2;
+    const k = slots[0].k, unit = 1.05 * k, hgt = 0.62 * k, depth = 1.25 * k;
+    let seed = Math.abs(Math.round(z * 1000)) + 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const lay = (from, to) => {
+      const n = Math.max(1, Math.round((to - from) / unit)), w = (to - from) / n;
+      for (let i = 0; i < n; i++) {
+        const mid = from + w * (i + 0.5), t = tAtLength(mid);
+        const c = FILL_COLOR.clone().offsetHSL(0, 0, (rnd() - 0.5) * 0.08);
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w * 0.96, hgt, depth), new THREE.MeshStandardMaterial({ color: c, roughness: 0.92, flatShading: true }));
+        m.castShadow = m.receiveShadow = true;
+        m.position.copy(archPoint(t, z));
+        m.rotation.z = archAngle(t);
+        g.add(m);
+      }
+    };
+    const shore0 = lengthAt(0.005), shore1 = lengthAt(0.995);
+    if (first - shore0 > 0.3) lay(shore0, first - 0.03);
+    if (shore1 - last > 0.3) lay(last + 0.03, shore1);
+    return g;
+  }
+
   APP.world = {
-    renderer, scene, camera, env, ARCH, ARCH_LEN, archPoint, archAngle, archSlots, orderStones, ground,
+    renderer, scene, camera, env, ARCH, ARCH_LEN, archPoint, archAngle, archSlots, orderStones, bridgeFill, ground,
     islandL, islandR, lighthouse, library, dock, boat, bridgeheads, banners, guides,
     flyTo, pickable, unpickable, onFrame,
     setMist(on) { mistTarget = on ? 0.55 : 0; },

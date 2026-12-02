@@ -117,6 +117,7 @@
     const vm = verdictMap(), hasReveal = !!S().reveal;
     for (const team of ["A", "B"]) {
       const list = displayList(team), slots = archSlots(list);
+      if (list.length) stoneGroup.add(APP.world.bridgeFill(list, APP.world.ARCH.z[team]));   // 兩端補一般石材，接上岸
       list.forEach((s, i) => placeStone(s, team, slots[i], hasReveal && revealedFor === concept ? vm[s.stone_id] : null,
         { drop: animateNew, delay: animateNew ? i * 120 + (team === "B" ? 60 : 0) : 0 }));
     }
@@ -334,6 +335,7 @@
     const plain = Array.from({ length: count - (keystone ? 1 : 0) }, () => ({ chain: false })), mid = Math.floor(plain.length / 2);
     const items = keystone ? [...plain.slice(0, mid), { chain: true }, ...plain.slice(mid)] : plain;
     const slots = archSlots(items);
+    preview.add(W.bridgeFill(items, W.ARCH.z[team]));
     for (let i = 0; i < items.length; i++) {
       const { t, k } = slots[i];
       const s = F.createStone({ neutral: true, chain: items[i].chain });
