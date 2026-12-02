@@ -59,6 +59,23 @@ class FakeWs:
     ("EXP_USE_ITEM", {"item": "honey"}, True, True),
     ("EXP_USE_ITEM", {"item": "charm"}, True, False),
     ("EXP_LEAVE_ENCOUNTER", {}, True, True),
+    # 互問（expedition §7）
+    ("EXP_PEER_INVITE", {"user": "bob"}, True, True),
+    ("EXP_PEER_INVITE", {"user": ""}, True, False),
+    ("EXP_PEER_INVITE", {"user": "bob"}, False, False),
+    ("EXP_PEER_REPLY", {"peer_id": "peer1", "accept": True}, True, True),
+    ("EXP_PEER_REPLY", {"peer_id": "peer1"}, True, False),
+    ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "p1", "card": "why", "text": "為什麼會有季節？請說明"}, True, True),
+    ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "p1", "card": "why", "text": "太短"}, True, False),
+    ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "p1", "card": "must", "text": "為什麼會有季節？請說明"}, True, False),
+    ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "", "card": "why", "text": "為什麼會有季節？請說明"}, True, False),
+    ("EXP_PEER_ANSWER", {"peer_id": "peer1", "level": 2, "text": "地軸傾斜"}, True, True),
+    ("EXP_PEER_ANSWER", {"peer_id": "peer1", "level": 0, "text": "地軸傾斜"}, True, False),
+    ("EXP_PEER_ANSWER", {"peer_id": "peer1", "level": 2, "text": " "}, True, False),
+    ("EXP_PEER_GRADE", {"peer_id": "peer1", "verdict": "ok"}, True, True),
+    ("EXP_PEER_GRADE", {"peer_id": "peer1", "verdict": "maybe"}, True, False),
+    ("EXP_PEER_CANCEL", {"peer_id": "peer1"}, True, True),
+    ("EXP_PEER_CANCEL", {}, True, False),
 ])
 def test_validate_expedition(action, payload, on, ok):
     assert (validate_expedition(action, payload, on) is None) is ok
@@ -150,6 +167,7 @@ def test_page_loads_explore_scripts_and_screen():
     assert index.index('src="js/mock_expedition.js"') < index.index('src="js/mock_explore.js"') < index.index('src="js/mock.js"')
     explore = (WEB / "js" / "screens" / "explore.js").read_text(encoding="utf-8")
     for name in ("EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM", "expMove",
+                 "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_PEER",
                  "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR"):
         assert name in explore
     main = (WEB / "js" / "main.js").read_text(encoding="utf-8")

@@ -133,3 +133,33 @@ def test_leaving_last_player_closes_the_island(players):
     alice.w.request("LEAVE_ROOM", {})
     rooms = bob.w.request("LIST_ROOMS", {})["rooms"]
     assert code not in [r["code"] for r in rooms]
+
+
+def test_peer_questioning_over_websocket(players):
+    """互問（expedition §7）：邀請 → 接受 → 各出一題 → 各答一題 → 各評一次；燈火套用到兩人。"""
+    alice, bob = players("alice"), players("bob")
+    code = create(alice)
+    world(alice)
+    bob.w.request("JOIN_ROOM", {"code": code, "team": "A"})
+    world(bob)
+    send(bob.w.ws, "EXP_MOVE", {"x": 1, "z": 28, "heading": 0})          # 兩人都在第一區的入口附近
+    alice.w.wait(lambda m: m["type"] == "EXP_PLAYERS" and m["payload"].get("x") == 1)
+    pid = alice.w.request("EXP_PEER_INVITE", {"user": "bob"})["peer_id"]
+    inv = bob.w.wait(lambda m: m["type"] == "EXP_PEER")["payload"]
+    assert inv["status"] == "invited" and inv["partner"] == "alice"
+    bob.w.request("EXP_PEER_REPLY", {"peer_id": pid, "accept": True})
+    point = inv["concept"]["points"][0]["point_id"]
+    for p in (alice, bob):
+        p.w.request("EXP_PEER_ASK", {"peer_id": pid, "point_id": point, "card": "why", "text": "為什麼會有季節變化呢？"})
+    for p in (alice, bob):
+        q = p.w.wait(lambda m: m["type"] == "EXP_PEER" and m["payload"]["question"])["payload"]["question"]
+        assert q["card"] == "why"
+        p.w.request("EXP_PEER_ANSWER", {"peer_id": pid, "level": 2, "text": "因為地軸傾斜"})
+    for p in (alice, bob):
+        p.w.wait(lambda m: m["type"] == "EXP_PEER" and m["payload"]["to_grade"])
+        p.w.request("EXP_PEER_GRADE", {"peer_id": pid, "verdict": "ok"})
+    done = alice.w.wait(lambda m: m["type"] == "EXP_PEER" and m["payload"]["status"] == "done")["payload"]
+    assert done["result"]["lights"] == 2 and done["bonus"] == 2            # 押 2 答對 +2；為什麼卡且對方答對 +2
+    st = [m["payload"] for m in alice.w.all if m["type"] == "EXP_STATE"][-1]
+    assert st["lights"] == 4
+    assert alice.w.raw_request("EXP_PEER_INVITE", {"user": "bob"})["payload"]["code"] == "ALREADY_SUBMITTED"

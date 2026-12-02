@@ -18,6 +18,7 @@ from shared.protocol import ErrorCode, ProtocolError, Step, server_message
 from ...packs.schema import Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
+from .peer import PeerMixin
 from .questions import LINES, boss_question, grade, make_question
 from .world import World, build_world
 
@@ -71,6 +72,7 @@ class Player:
     visit: list = field(default_factory=list)
     visit_lights: int = 0
     counts: dict = field(default_factory=dict)
+    peer_done: dict = field(default_factory=dict)       # 區域 → 這一區互問過的玩家（同一對每區一次）
     # 暫態
     current: Optional[dict] = None
     last_move: float = -1e9
@@ -88,7 +90,7 @@ class Player:
                 "lights": self.lights, "items": dict(self.items), "done": sorted(self.done), "bosses": sorted(self.bosses),
                 "attempts": dict(self.attempts), "zone_lights": {str(k): v for k, v in self.zone_lights.items()},
                 "chest_count": self.chest_count, "mistakes": list(self.mistakes), "log": self.log[-200:],
-                "cleared": self.cleared}
+                "cleared": self.cleared, "peer_done": {str(k): list(v) for k, v in self.peer_done.items()}}
 
     @classmethod
     def load(cls, user: str, data: dict) -> "Player":
@@ -103,12 +105,15 @@ class Player:
         p.chest_count = int(data.get("chest_count", 0))
         p.mistakes, p.log = list(data.get("mistakes", [])), list(data.get("log", []))
         p.cleared = bool(data.get("cleared", False))
+        p.peer_done = {int(k): list(v) for k, v in (data.get("peer_done") or {}).items()}
         return p
 
 
-class ExpeditionGame(BaseGame):
+class ExpeditionGame(PeerMixin, BaseGame):
     mode = "expedition"
-    ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM"}}
+    ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
+                              "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
+                              "EXP_PEER_CANCEL"}}
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
@@ -122,6 +127,7 @@ class ExpeditionGame(BaseGame):
         self._saves: list[tuple[str, dict]] = []
         self._reports: list[tuple[str, dict]] = []
         self.chapter_of = {c.concept_id: c.chapter_id for c in pack.concepts}
+        self._peer_init()
 
     # ------------------------------------------------------------------ 成員（可以隨時加入、離開）
 
@@ -144,9 +150,10 @@ class ExpeditionGame(BaseGame):
 
     def remove_player(self, user: str) -> list[Outbound]:
         """離開島（主動離開或斷線寬限期滿）：存檔、交出這一趟的學習紀錄；最後一個人離開時場次結束。"""
-        p = self.players.pop(user, None)
-        if p is None:
+        if user not in self.players:
             return []
+        peer_out = self._peer_cancel_for(user)          # 先通知對方（之後這個人就不在島上了）
+        p = self.players.pop(user)
         self._release(p)
         self._saves.append((user, p.save()))
         if p.visit:                                   # 沒有作答的一趟不寫學習紀錄（不出現在歷史）
@@ -158,17 +165,18 @@ class ExpeditionGame(BaseGame):
         self.disconnected.discard(user)
         if not self.players:
             self.finished = True
-        return [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
+        return peer_out + [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
 
     def on_disconnect(self, user: str) -> list[Outbound]:
         """探險不暫停：離線的人先從畫面上消失，寬限期滿再正式離開（存檔）。"""
         p = self.players.get(user)
         if p is None or self.finished:
             return []
+        peer_out = self._peer_cancel_for(user)
         self.disconnected.add(user)
         self._release(p)
         self._saves.append((user, p.save()))
-        return [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
+        return peer_out + [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
 
     def on_reconnect(self, user: str) -> list[Outbound]:
         if user not in self.players:
@@ -260,7 +268,7 @@ class ExpeditionGame(BaseGame):
     def _on_exp_move(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
         now = self.clock()
-        if now - p.last_move < MOVE_INTERVAL or p.current is not None:
+        if now - p.last_move < MOVE_INTERVAL or p.current is not None or self.in_peer(user, active_only=True):
             return {}, []
         p.last_move = now
         b = self.world.bounds()
@@ -286,6 +294,8 @@ class ExpeditionGame(BaseGame):
         enc = self.world.encounters.get(pl.encounter_id)
         if enc is None:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown encounter")
+        if self.in_peer(user):
+            raise ProtocolError(ErrorCode.BUSY, "in a peer session")
         if p.current is not None:
             if p.current["encounter_id"] == enc.encounter_id:
                 return {"encounter": p.current["public"]}, []
@@ -606,14 +616,14 @@ class ExpeditionGame(BaseGame):
     def _visit_report(self, p: Player) -> dict:
         by_concept: dict[str, list] = {}
         for v in p.visit:
-            if v["qtype"] != "talk" or not v.get("concept_id"):
+            if v["qtype"] not in ("talk", "peer") or not v.get("concept_id"):
                 continue
             by_concept.setdefault(v["concept_id"], []).append({
                 "point_id": v["point_id"], "bet": v["level"], "success": v["verdict"] == "ok",
                 "wrong_text": v["answer"], "correction": v["correction"]})
         # 非重點題（拆、因果、快問、應用）押 2–3 答錯：也進錯題本（對應到最接近的重點）
         for v in p.visit:
-            if v["qtype"] != "talk" and v["verdict"] == "wrong" and v["level"] >= 2 and v.get("concept_id"):
+            if v["qtype"] not in ("talk", "peer") and v["verdict"] == "wrong" and v["level"] >= 2 and v.get("concept_id"):
                 by_concept.setdefault(v["concept_id"], []).append({
                     "point_id": v["point_id"], "bet": v["level"], "success": False,
                     "wrong_text": v["prompt"][:120], "correction": v["correction"]})

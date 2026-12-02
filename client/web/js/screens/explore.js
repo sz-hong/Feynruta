@@ -29,6 +29,7 @@
     talk: { name: "講", desc: "用自己的話解釋" }, fog: { name: "拆", desc: "找出錯的那一句" },
     chain: { name: "因果鏈", desc: "把步驟排成正確順序" }, quiz: { name: "快問快答", desc: "是非或選擇" },
     scenario: { name: "應用", desc: "新情境的選擇題" },
+    peer: { name: "互問", desc: "隊友出的題目" },
   };
   const BETS = [
     { level: 1, title: "不太確定", gain: "答對 +1 燈火", loss: "答錯不扣體力" },
@@ -41,7 +42,7 @@
     "每題都要選信心 1–3：越有把握，答對拿越多燈火，答錯也扣越多體力。",
     "體力歸零回到這一區的入口，拿到的東西都還在。",
     "答錯的題目可以找老學者重講，答對補體力。",
-    "遇到隊友可以互相出題、互相評分（即將開放）。",
+    "遇到隊友可以互相出題、互相評分。",
   ];
   const VERDICT = {
     ok: { icon: "✅", text: "答對了！", color: 0x3fbf6f, cls: "v-ok" },
@@ -53,6 +54,8 @@
   let unframe = null, lastT = 0, lastSent = 0, sentAt = null, active = false, cutscene = false;
   let near = null, prompt = null, hud = {}, labels = new Map(), revealed = new Set(), enc = null, mapAt = 0;
   let pendingOps = [];
+  let peer = null, peerDraft = {}, peerShown = null;     // 互問（expedition §7）：最近一次的 EXP_PEER 與本機草稿
+  const busy = () => !!(enc || cutscene || (peer && peer.status === "active"));
 
   const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
   const myName = () => (APP.store.state || {}).user;
@@ -189,16 +192,24 @@
       const d = Math.hypot(me.x - e.data.x, me.z - e.data.z) - (e.data.kind === "boss" ? 1.2 : 0);
       if (d < bd && !(done.has(id) && e.data.kind !== "scholar")) { bd = d; best = { id, e }; }
     });
+    others.forEach((o, u) => {                         // 其他探險家：可以邀請互問
+      const d = Math.hypot(me.x - o.x, me.z - o.z);
+      if (d < bd) { bd = d; best = { id: "peer:" + u, peer: u }; }
+    });
     return best;
   }
 
   function paintPrompt() {
-    const n = enc || cutscene ? null : nearest();
+    const n = busy() ? null : nearest();
     if ((n && n.id) === (near && near.id) && (!n || prompt)) { near = n; return; }
     if (near && isle.encounters.get(near.id)) isle.encounters.get(near.id).setNear(false);
     near = n;
     if (prompt) { prompt.remove(); prompt = null; }
     if (!n) return;
+    if (n.peer) {
+      prompt = ui.mount(ui.el("div.chip.harbor-prompt", { html: `🧭 按 <kbd>Enter</kbd> 邀請 <b>${ui.esc(n.peer)}</b> 互問`, onclick: () => interact() }));
+      return;
+    }
     n.e.setNear(true);
     const verb = { villager: "和村民說話", monster: "驅散迷霧怪", cliff: "搭橋過斷崖", flower: "採奇花", chest: "解開寶箱機關",
                    scholar: "找老學者修正錯題", boss: `挑戰 ${n.e.name}` }[n.e.data.kind] || "互動";
@@ -209,7 +220,7 @@
     const dt = Math.min(0.1, lastT ? (now - lastT) / 1000 : 0.016);
     lastT = now;
     if (!isle || !me) return;
-    if (!enc && !cutscene) {
+    if (!busy()) {
       let dx = 0, dz = 0;
       if (keys.has("w") || keys.has("arrowup")) dz -= 1;
       if (keys.has("s") || keys.has("arrowdown")) dz += 1;
@@ -278,10 +289,10 @@
     if (!active || typing() || modalOpen()) return;
     const k = e.key.toLowerCase();
     if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
-      if (enc || cutscene) return;
+      if (busy()) return;
       e.preventDefault();
       if (e.type === "keydown") keys.add(k); else keys.delete(k);
-    } else if (e.type === "keydown" && k === "enter" && !enc && near && !cutscene) {
+    } else if (e.type === "keydown" && k === "enter" && !busy() && near) {
       e.preventDefault();
       keys.clear();
       interact();
@@ -429,7 +440,8 @@
 
   // ================================================================== 遭遇
   function interact() {
-    if (!near || enc || cutscene) return;
+    if (!near || busy()) return;
+    if (near.peer) { invitePeer(near.peer); return; }
     const { id, e } = near;
     if (e.data.kind === "boss") {
       const ready = e.data.zone < 0 || (st && st.boss_ready && st.boss_ready[e.data.zone]);
@@ -692,6 +704,165 @@
   }
   const e_kind = () => (enc ? enc.e.data.kind : "");
 
+
+  // ================================================================== 互問（expedition §7）
+  const CARD_INFO = {
+    explain: { name: "說明", hint: "請對方說明一件事", tpl: n => `請用自己的話說明「${n}」是什麼？` },
+    why: { name: "為什麼 ★", hint: "問原因（對方答對，你多 +1 燈火）", tpl: n => `為什麼「${n}」會這樣？請說出原因。` },
+    example: { name: "舉例", hint: "請對方舉例", tpl: n => `可以舉一個和「${n}」有關的例子嗎？` },
+  };
+  const PEER_VERDICT = { ok: "✔ 答對", partial: "◐ 部分", wrong: "✖ 不對" };
+
+  function invitePeer(user) {
+    if (peer && (peer.status === "invited" || peer.status === "active")) { ui.toast("你已經在一個互問裡了。", "error"); return; }
+    keys.clear();
+    if (me) sendPos();
+    later(80, () => APP.api.send("EXP_PEER_INVITE", { user }).then(err => { if (err) ui.toast(err, "error"); }));
+  }
+
+  function peerSend(action, payload) {
+    return APP.api.send(action, { peer_id: peer.peer_id, ...payload }).then(err => { if (err) ui.toast(err, "error"); return !err; });
+  }
+
+  function closePeerUi() {
+    [hud.peerPanel, hud.peerChip].forEach(n => n && n.remove());
+    hud.peerPanel = hud.peerChip = null;
+    document.body.classList.remove("exp-focus");
+  }
+
+  function onPeer(v) {
+    const was = peer && peer.peer_id === v.peer_id ? peer.status : null;
+    peer = v;
+    if (peerDraft.pid !== v.peer_id) peerDraft = { pid: v.peer_id, level: 0 };
+    if (v.status === "cancelled" || v.status === "declined") {
+      closePeerUi();
+      if (v.by && v.by !== myName()) ui.toast(v.status === "declined" ? `${v.partner} 婉拒了互問邀請。` : `${v.partner} 結束了互問。`);
+      peer = null;
+      if (was === "active" && !cutscene) followMe();
+      return;
+    }
+    if (v.status === "active" && was !== "active") {
+      keys.clear();
+      const o = others.get(v.partner);
+      if (o && me) { me.h = Math.atan2(o.x - me.x, o.z - me.z); lookAt((me.x + o.x) / 2, (me.z + o.z) / 2, { r: 10, az: 0.45, pol: 1.05, ms: 900 }); }
+      ui.toast(`🧭 和 ${v.partner} 開始互問！`);
+    }
+    renderPeer();
+  }
+
+  function renderPeer() {
+    const { el, button } = ui;
+    const v = peer;
+    if (!v) return;
+    if (v.status === "invited" && v.role === "inviter") {             // 等對方回覆：畫面下方一個小提示
+      if (hud.peerPanel) { hud.peerPanel.remove(); hud.peerPanel = null; }
+      if (!hud.peerChip) hud.peerChip = ui.mount(el("div.chip.exp-peerchip", [
+        `🧭 已邀請 ${v.partner} 互問，等待回覆……`, button("取消", () => peerSend("EXP_PEER_CANCEL", {}), "small ghost")]));
+      return;
+    }
+    if (hud.peerChip) { hud.peerChip.remove(); hud.peerChip = null; }
+    if (!hud.peerPanel) hud.peerPanel = ui.mount(el("div.deckpanel.exp-panel.exp-peer"));
+    document.body.classList.add("exp-focus");
+    const panel = hud.peerPanel;
+    panel.innerHTML = "";
+    panel.appendChild(el("div.decktitle", [el("span", "🧭"), `互問・${v.partner}`, el("span.tag.v-pending", v.concept.title)]));
+    const card = el("div.cardx.in");
+    panel.appendChild(card);
+    const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", "🧭"), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
+    const nav = (...btns) => el("div.cardnav", btns);
+    const quit = () => button("結束互問", () => peerSend("EXP_PEER_CANCEL", {}), "small ghost");
+    if (v.status === "invited") {
+      card.append(head("邀請", `${v.partner} 邀請你互問`),
+        el("div.cardhint", `主題：${v.concept.title}（第 ${v.zone + 1} 區）。兩人各出一題、各答一題，再看著答案卡互相評分。答題照信心計燈火與體力；出題的人另得 +1 燈火。`),
+        nav(button("婉拒", () => peerSend("EXP_PEER_REPLY", { accept: false }), "small ghost"),
+            button("接受 ▸", () => peerSend("EXP_PEER_REPLY", { accept: true }), "small")));
+      return;
+    }
+    if (v.status === "done") {
+      const r = v.result || {}, vv = VERDICT[r.verdict] || VERDICT.wrong;
+      card.classList.add("gold");
+      card.append(head("互問完成", `${v.partner} 評你：${vv.icon} ${vv.text}`));
+      const gains = [];
+      if (r.lights) gains.push(el("span.exp-gain.pop", `+${r.lights} 🏮`));
+      if (r.hp_loss) gains.push(el("span.exp-gain.loss.pop", `−${r.hp_loss} ❤`));
+      if (v.bonus) gains.push(el("span.exp-gain.pop", `出題 +${v.bonus} 🏮`));
+      if (gains.length) card.append(el("div.row.wrap", { style: { margin: "4px 0 8px" } }, gains));
+      if (r.correction) card.append(el("label", "答案卡"), el("div.item.static", [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
+      if (r.level_up) card.append(el("div.muted", `🎉 升到 Lv ${r.level_up}！`));
+      card.append(nav(el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`),
+        button("完成", () => { closePeerUi(); peer = null; if (r.knocked_out) knockout(r.knocked_out); else if (!cutscene) followMe(); }, "small")));
+      return;
+    }
+    const d = peerDraft;
+    if (!v.asked) {                                                   // 1. 出題
+      const pts = v.concept.points;
+      const pname = (pts.find(p => p.point_id === d.point_id) || {}).name;
+      card.append(head("出題", `從「${v.concept.title}」挑一個重點，出一題給 ${v.partner}`));
+      card.append(el("label", "重點"), el("div.choices", pts.map(p => el("div.choice" + (d.point_id === p.point_id ? ".sel" : ""), {
+        onclick: () => { const old = d.card && pname ? CARD_INFO[d.card].tpl(pname) : null; d.point_id = p.point_id; if (d.card && (!d.text || d.text === old)) d.text = CARD_INFO[d.card].tpl(p.name); renderPeer(); },
+      }, [el("div.ctext", p.name)]))));
+      card.append(el("label", "問題卡"), el("div.exp-bets", Object.entries(CARD_INFO).map(([k, c]) => el("button.exp-bet" + (d.card === k ? ".sel" : ""), {
+        type: "button", title: c.hint,
+        onclick: () => { const old = d.card && pname ? CARD_INFO[d.card].tpl(pname) : null; d.card = k; if (pname && (!d.text || d.text === old)) d.text = c.tpl(pname); renderPeer(); },
+      }, c.name))));
+      const ta = el("textarea", { rows: 2, maxLength: 120, placeholder: "至少 8 個字", value: d.text || "", oninput: ev => { d.text = ev.target.value; count.textContent = `${d.text.trim().length} / 120`; } });
+      const count = el("span.count", `${(d.text || "").trim().length} / 120`);
+      const problem = el("div.problem");
+      card.append(el("label", "問題"), ta, el("div.cardhint", "選「為什麼」卡、而且對方答對，你多拿 1 燈火。"), problem,
+        nav(el("div.row", [quit(), count]), button("送出問題 ▸", () => {
+          if (!d.point_id) { problem.textContent = "請先選一個重點。"; return; }
+          if (!d.card) { problem.textContent = "請選一張問題卡。"; return; }
+          if ((d.text || "").trim().length < 8) { problem.textContent = "問題至少 8 個字。"; return; }
+          peerSend("EXP_PEER_ASK", { point_id: d.point_id, card: d.card, text: d.text.trim() });
+        }, "small")));
+      return;
+    }
+    if (v.question && !v.answered) {                                  // 2. 回答對方的題目
+      const q = v.question;
+      card.append(head(`回答・${CARD_INFO[q.card] ? CARD_INFO[q.card].name : q.card}`, `${v.partner} 問你：${q.text}`),
+        el("div.cardhint", `關於「${q.point_name}」。不看資料，用 1–2 句回答；${v.partner} 會看著答案卡評分。`));
+      const ta = el("textarea", { rows: 3, maxLength: 160, placeholder: "用自己的話回答……", value: d.answer || "", oninput: ev => { d.answer = ev.target.value; } });
+      const cur = BETS.find(b => b.level === d.level);
+      const bets = el("div.exp-betbox", [el("div.exp-betrow", [el("span.exp-betlabel", "信心"), el("div.exp-bets", BETS.map(b => el("button.exp-bet" + (d.level === b.level ? ".sel" : ""), {
+        type: "button", onclick: () => { d.level = b.level; renderPeer(); } }, [el("b", String(b.level)), b.title])))]),
+        el("div.exp-betinfo", cur ? `${cur.gain.replace("（關主扣 2 格血）", "")}・${cur.loss}` : "越有把握，答對拿越多燈火，答錯也扣越多體力。")]);
+      const problem = el("div.problem");
+      card.append(ta, bets, problem, nav(quit(), button("送出回答 ▸", () => {
+        if (![1, 2, 3].includes(d.level)) { problem.textContent = "請先選信心（1–3）。"; return; }
+        if (!(d.answer || "").trim()) { problem.textContent = "請先寫下你的回答。"; return; }
+        peerSend("EXP_PEER_ANSWER", { level: d.level, text: d.answer.trim() });
+      }, "small")));
+      setTimeout(() => ta.focus(), 50);
+      return;
+    }
+    if (v.to_grade && !v.graded) {                                    // 3. 評分
+      const g = v.to_grade, c = g.answer_card;
+      card.append(head("評分", `${v.partner} 的回答（信心 ${g.level}）`),
+        el("label", "你的問題"), el("div.item.static", g.question),
+        el("label", `${v.partner} 回答`), el("div.cracked", g.text),
+        el("label", `答案卡：${c.name}`), el("div.item.static", [c.content, c.source ? el("div.muted", `出處：${c.source}`) : null]),
+        el("div.cardhint", { style: { marginTop: "8px" } }, "公平評分：講到關鍵、意思正確就算答對。評分會套用到對方的燈火與體力。"),
+        el("div.row.wrap", [
+          button("✔ 答對", () => peerSend("EXP_PEER_GRADE", { verdict: "ok" }), "small grow"),
+          button("◐ 部分", () => peerSend("EXP_PEER_GRADE", { verdict: "partial" }), "small ghost grow"),
+          button("✖ 不對", () => peerSend("EXP_PEER_GRADE", { verdict: "wrong" }), "small ghost grow"),
+        ]));
+      return;
+    }
+    // 4. 等對方
+    const step = (ok, text) => el("div.exp-peerstep" + (ok ? ".ok" : ""), [ok ? "✓ " : "… ", text]);
+    card.append(head("互問中", `等 ${v.partner}……`), el("div.list", [
+      step(v.asked, "你出了題"), step(!!v.question, `${v.partner} 出了題`),
+      step(v.answered, "你回答了"), step(!!v.result, `${v.partner} 評了你的回答`),
+      step(v.graded, `你評了 ${v.partner} 的回答`),
+    ]));
+    if (v.result) {
+      const vv = VERDICT[v.result.verdict] || VERDICT.wrong;
+      card.append(el("div.cardhint", { style: { marginTop: "8px" } }, `${v.partner} 評你：${vv.icon} ${vv.text}　+${v.result.lights} 🏮${v.result.hp_loss ? `　−${v.result.hp_loss} ❤` : ""}`));
+    }
+    card.append(el("div.exp-spinner"), nav(quit(), el("span")));
+  }
+
   // ================================================================== HUD
   function render() {
     const { el, button } = ui;
@@ -863,6 +1034,9 @@
       case "EXP_CLEAR":
         clearCutscene(p);
         break;
+      case "EXP_PEER":
+        onPeer(p);
+        break;
     }
   }
 
@@ -914,6 +1088,7 @@
       if (unframe) { unframe(); unframe = null; }
       keys.clear();
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
+      peer = null; peerDraft = {}; peerShown = null;
       hud = {};
       document.body.classList.remove("exp-focus");
       teardownWorld();
@@ -932,9 +1107,12 @@
     debug() {
       return {
         me: me && { x: me.x, z: me.z, h: me.h }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
-        others: [...others.keys()], state: st, cutscene,
+        others: [...others.keys()], state: st, cutscene, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
+          answered: peer.answered, graded: peer.graded, question: !!peer.question, to_grade: !!peer.to_grade, result: peer.result },
       };
     },
+    /** 測試用：直接邀請某人互問（不必走過去）。 */
+    debugInvite(user) { invitePeer(user); },
     /** 測試用：瞬間移動到某個遭遇旁邊。 */
     debugWarp(id) {
       const e = isle && isle.encounters.get(id);

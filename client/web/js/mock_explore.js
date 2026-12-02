@@ -17,7 +17,8 @@
     const judge = opts.judge || "ai";
     const later = opts.later || ((ms, fn) => setTimeout(fn, ms));
     const W = D.world, encs = Object.fromEntries(W.encounters.map(e => [e.encounter_id, e]));
-    let p = null, npcTimer = null;
+    let p = null, npcTimer = null, peer = null, peerSeq = 0;
+    const NPC = "小華";
     const out = (type, payload) => emit({ kind: "exp", type, payload });
     const reply = (action, payload, ok = true) => later(120, () => emit({ kind: "reply", action, ok, payload }));
 
@@ -118,7 +119,81 @@
                                           lights: p.lights, level: p.level, log: p.log, mistakes: p.mistakes.filter(m => !m.repaired) }));
     }
 
+    // ------------------------------------------------------------------ 互問：假玩家「小華」會接受、出題、回答、評分
+    function peerView() {
+      const s = peer, c = W.zones[s.zone], pts = D.points[c.concept_id];
+      const mq = s.q[p.user], tq = s.q[NPC], ta = s.ans[NPC];
+      const ptOf = id => pts.find(x => x.point_id === id) || pts[0];
+      return {
+        peer_id: s.id, partner: NPC, role: s.a === p.user ? "inviter" : "invitee", status: s.status, zone: s.zone, by: s.by || null,
+        concept: { concept_id: c.concept_id, title: c.title, points: pts.map(x => ({ point_id: x.point_id, name: x.name })) },
+        asked: !!mq, question: tq ? { card: tq.card, text: tq.text, point_name: ptOf(tq.point_id).name } : null,
+        answered: !!s.ans[p.user],
+        to_grade: ta && mq ? { text: ta.text, level: ta.level, question: mq.text, card: mq.card,
+                               answer_card: { name: ptOf(mq.point_id).name, content: ptOf(mq.point_id).content, source: "國中自然課本" } } : null,
+        graded: !!s.graded[p.user], result: s.res[p.user] || null, bonus: s.bonus[p.user] || null,
+      };
+    }
+    const peerOut = () => out("EXP_PEER", peerView());
+    function peerFinish() {
+      if (peer.graded[p.user] && peer.graded[NPC]) { peer.status = "done"; peerOut(); peer = null; }
+      else peerOut();
+    }
+    function npcStep() {
+      if (!peer || peer.status !== "active") return;
+      const pts = D.points[W.zones[peer.zone].concept_id];
+      if (!peer.q[NPC]) {
+        peer.q[NPC] = { point_id: pts[0].point_id, card: "why", text: `為什麼「${pts[0].name}」很重要？請說出原因。` };
+        peerOut();
+      }
+      if (peer.q[p.user] && !peer.ans[NPC]) later(1500, () => { if (!peer || peer.ans[NPC]) return; peer.ans[NPC] = { level: 2, text: "因為地軸傾斜，太陽直射的位置會改變。" }; peerOut(); });
+      if (peer.ans[p.user] && !peer.graded[NPC]) later(1500, () => {
+        if (!peer || peer.graded[NPC]) return;
+        const lv = peer.ans[p.user].level;
+        peer.graded[NPC] = "ok";
+        p.lights += LIGHTS_OK[lv];
+        peer.res[p.user] = { verdict: "ok", lights: LIGHTS_OK[lv], hp_loss: 0, correction: pts[0].content, source: "國中自然課本", graded_by: NPC };
+        pushState();
+        peerFinish();
+      });
+    }
+
     const handlers = {
+      EXP_PEER_INVITE(pl) {
+        if (pl.user !== NPC) return "內容格式不正確，請檢查後再送出。";
+        if (peer) return "有人正在進行這個事件，或你已經在另一個事件裡。";
+        const zone = Math.min(frontier(), W.zones.length - 1);
+        peer = { id: `peer${++peerSeq}`, a: p.user, b: NPC, status: "invited", zone, q: {}, ans: {}, graded: {}, res: {}, bonus: {} };
+        later(50, peerOut);
+        later(1200, () => { if (!peer || peer.status !== "invited") return; peer.status = "active"; peerOut(); later(1200, npcStep); });
+        return { peer_id: peer.id };
+      },
+      EXP_PEER_REPLY(pl) {
+        if (!peer || peer.status !== "invited") return "現在還不能做這件事。";
+        if (!pl.accept) { peer.status = "declined"; peer.by = p.user; peerOut(); peer = null; return {}; }
+        peer.status = "active"; peerOut(); later(1000, npcStep); return {};
+      },
+      EXP_PEER_ASK(pl) {
+        if (!peer || peer.status !== "active" || peer.q[p.user]) return "現在還不能做這件事。";
+        peer.q[p.user] = { point_id: pl.point_id, card: pl.card, text: pl.text };
+        peerOut(); npcStep(); return {};
+      },
+      EXP_PEER_ANSWER(pl) {
+        if (!peer || !peer.q[NPC] || peer.ans[p.user]) return "現在還不能做這件事。";
+        peer.ans[p.user] = { level: pl.level, text: pl.text };
+        peerOut(); npcStep(); return {};
+      },
+      EXP_PEER_GRADE(pl) {
+        if (!peer || !peer.ans[NPC] || peer.graded[p.user]) return "現在還不能做這件事。";
+        peer.graded[p.user] = pl.verdict;
+        const bonus = 1 + (peer.q[p.user].card === "why" && pl.verdict === "ok" ? 1 : 0);
+        peer.bonus[p.user] = bonus; p.lights += bonus; pushState();
+        peerFinish(); return {};
+      },
+      EXP_PEER_CANCEL() {
+        if (peer) { peer.status = "cancelled"; peer.by = p.user; peerOut(); peer = null; }
+        return {};
+      },
       EXP_INTERACT(pl) {
         const e = encs[pl.encounter_id];
         if (!e) return "內容格式不正確，請檢查後再送出。";

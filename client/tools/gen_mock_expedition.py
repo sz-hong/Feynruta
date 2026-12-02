@@ -47,7 +47,9 @@ def main() -> None:
             attempts.append({"question": q, "key": key})
         name = attempts[0]["question"].get("point_name", "")
         encounters[e.encounter_id] = {"line": LINES[e.kind].format(name=name), "attempts": attempts}
-    data = {"world": world.public(), "encounters": encounters}
+    points = {c.concept_id: [{"point_id": pt.point_id, "name": pt.name, "content": pt.content} for pt in c.points]
+              for c in pack.concepts}
+    data = {"world": world.public(), "encounters": encounters, "points": points}
     out = ROOT / "client" / "web" / "js" / "mock_expedition.js"
     out.write_text("/* 由 client/tools/gen_mock_expedition.py 產生，請勿手動修改。瀏覽器預覽（?mock）用的探險島與題目。 */\n"
                    "window.FEYN_MOCK_EXP = " + json.dumps(data, ensure_ascii=False) + ";\n", encoding="utf-8")

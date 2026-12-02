@@ -63,4 +63,34 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
         return "請選一個自評結果。"
     if action == "EXP_USE_ITEM" and payload.get("item") not in EXP_ITEMS:
         return "沒有這個道具。"
+    if action.startswith("EXP_PEER_"):
+        return _peer(action, payload)
+    return None
+
+
+PEER_CARDS = {"explain", "why", "example"}
+
+
+def _peer(action: str, p: dict) -> Optional[str]:
+    """互問（expedition §7）。"""
+    if action == "EXP_PEER_INVITE":
+        return None if isinstance(p.get("user"), str) and p["user"] else "要邀請誰？"
+    if not isinstance(p.get("peer_id"), str) or not p["peer_id"]:
+        return "沒有進行中的互問。"
+    if action == "EXP_PEER_REPLY" and not isinstance(p.get("accept"), bool):
+        return "請選接受或拒絕。"
+    if action == "EXP_PEER_ASK":
+        if not p.get("point_id"):
+            return "請選一個重點出題。"
+        if p.get("card") not in PEER_CARDS:
+            return "請選一張問題卡（說明、為什麼、舉例）。"
+        if not (8 <= len((p.get("text") or "").strip()) <= 120):
+            return "問題要 8–120 個字。"
+    if action == "EXP_PEER_ANSWER":
+        if p.get("level") not in (1, 2, 3):
+            return "請先選信心（1–3）。"
+        if not (1 <= len((p.get("text") or "").strip()) <= 160):
+            return "回答要 1–160 個字。"
+    if action == "EXP_PEER_GRADE" and p.get("verdict") not in ("ok", "partial", "wrong"):
+        return "請選一個評分。"
     return None
