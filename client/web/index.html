@@ -255,6 +255,13 @@
 
   /* ---------- 港口裡的船（js/harbor.js） ---------- */
   .harbor-help { position: absolute; right: 16px; bottom: 16px; font-size: 13px; }
+  .seamap { position: absolute; right: 16px; bottom: 58px; padding: 6px 8px 8px; border-radius: 12px;
+            background: linear-gradient(180deg, var(--wood-2), var(--wood-dark)); border: 2px solid #2a190b;
+            box-shadow: 0 10px 26px rgba(0,0,0,.5); }
+  .seamap canvas { display: block; border-radius: 6px; }
+  .maptitle { font-family: var(--title); font-size: 13px; color: var(--gold-2); letter-spacing: 2px; margin: 0 2px 4px; }
+  .maptip { position: absolute; left: 8px; right: 8px; bottom: 10px; text-align: center; font-size: 12px; color: #fff;
+            text-shadow: 0 1px 3px #000; pointer-events: none; }
   .harbor-prompt { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); font-size: 16px; cursor: pointer;
                    border-color: var(--gold); box-shadow: 0 0 16px rgba(255,215,122,.5); animation: promptIn .3s ease-out both; }
   @keyframes promptIn { from { opacity: 0; transform: translate(-50%, 8px); } }

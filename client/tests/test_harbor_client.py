@@ -95,3 +95,10 @@ def test_lobby_camera_follows_own_boat():
     harbor = (WEB / "js" / "harbor.js").read_text(encoding="utf-8")
     assert "follow(fn)" in world
     assert "APP.world.follow(() =>" in harbor and "APP.world.follow(null)" in harbor
+
+
+def test_sea_map_in_corner():
+    harbor = (WEB / "js" / "harbor.js").read_text(encoding="utf-8")
+    index = (WEB / "index.html").read_text(encoding="utf-8")
+    assert "function buildMap" in harbor and "function drawMap" in harbor
+    assert ".seamap" in index and "right: 16px" in index[index.index(".seamap"):index.index(".seamap") + 200]
