@@ -102,3 +102,11 @@ def test_sea_map_in_corner():
     index = (WEB / "index.html").read_text(encoding="utf-8")
     assert "function buildMap" in harbor and "function drawMap" in harbor
     assert ".seamap" in index and "right: 16px" in index[index.index(".seamap"):index.index(".seamap") + 200]
+
+
+def test_logbook_is_collapsible_and_scroll_rods_stay_put():
+    lobby = (WEB / "js" / "screens" / "lobby.js").read_text(encoding="utf-8")
+    index = (WEB / "index.html").read_text(encoding="utf-8")
+    assert "logbook" in lobby and "feyn.logbook.folded" in lobby and ".logbook.folded .logbody" in index
+    # 卷軸的上下木軸畫在邊框上（不會跟著內容捲動）
+    assert "border-image-source" in index and ".scroll::before" not in index
