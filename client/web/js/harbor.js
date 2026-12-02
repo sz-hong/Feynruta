@@ -6,6 +6,7 @@
  *   APP.harbor.start({ obstacles: () => [{x, z, r, name, act}] })   進入大廳
  *   APP.harbor.stop()                                               離開大廳
  *   APP.harbor.onHarbor(ev) / onBoat(ev)                            Server 事件
+ * 右下角的航海地圖顯示海面、所有島（點一下前往）、自己（金色箭頭）與其他船。
  */
 (function () {
   "use strict";
@@ -19,7 +20,7 @@
   const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b, 0x7f8c8d, 0x8e6b3a];
 
   let group = null, me = null, others = new Map(), keys = new Set(), unframe = null, lastT = 0, lastSent = 0, sentAt = null;
-  let opts = null, prompt = null, near = null, help = null, active = false;
+  let opts = null, prompt = null, near = null, help = null, active = false, map = null, mapAt = 0;
 
   const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
   const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
@@ -116,6 +117,7 @@
       }
       paintPrompt();
     }
+    if (now - mapAt > 100) { mapAt = now; drawMap(); }
     const k = 1 - Math.exp(-dt * 8);
     others.forEach(b => {
       b.x += (b.tx - b.x) * k;
@@ -140,6 +142,75 @@
   }
   const onBlur = () => keys.clear();
 
+  // ---------------------------------------------------------------- 航海地圖（畫面右下角）
+  const MAP_W = 230, MAP_H = Math.round(MAP_W * (SEA.z1 - SEA.z0) / (SEA.x1 - SEA.x0));
+  const toMap = (x, z) => [(x - SEA.x0) / (SEA.x1 - SEA.x0) * MAP_W, (z - SEA.z0) / (SEA.z1 - SEA.z0) * MAP_H];
+  const fromMap = (px, py) => [SEA.x0 + px / MAP_W * (SEA.x1 - SEA.x0), SEA.z0 + py / MAP_H * (SEA.z1 - SEA.z0)];
+  const iconOf = name => Array.from(String(name || ""))[0] || "";
+
+  function buildMap() {
+    const { el } = APP.ui;
+    const canvas = el("canvas", { width: MAP_W * 2, height: MAP_H * 2 });
+    canvas.style.width = MAP_W + "px";
+    canvas.style.height = MAP_H + "px";
+    const tip = el("div.maptip");
+    const node = el("div.seamap", [el("div.maptitle", "🧭 航海地圖"), canvas, tip]);
+    const hit = e => {
+      const r = canvas.getBoundingClientRect();
+      const [x, z] = fromMap(e.clientX - r.left, e.clientY - r.top);
+      return (opts && opts.obstacles ? opts.obstacles() : []).find(o => o.act && Math.hypot(o.x - x, o.z - z) < o.r + 2.5);
+    };
+    canvas.addEventListener("mousemove", e => { const o = hit(e); tip.textContent = o ? o.name + "（點一下前往）" : ""; canvas.style.cursor = o ? "pointer" : "default"; });
+    canvas.addEventListener("mouseleave", () => { tip.textContent = ""; });
+    canvas.addEventListener("click", e => { const o = hit(e); if (o) o.act(); });
+    return { node: APP.ui.mount(node), canvas, ctx: canvas.getContext("2d") };
+  }
+
+  function drawMap() {
+    if (!map) return;
+    const c = map.ctx;
+    c.setTransform(2, 0, 0, 2, 0, 0);
+    const g = c.createLinearGradient(0, 0, 0, MAP_H);
+    g.addColorStop(0, "#1b4f6e"); g.addColorStop(1, "#246f8c");
+    c.fillStyle = g;
+    c.fillRect(0, 0, MAP_W, MAP_H);
+    c.strokeStyle = "rgba(255,255,255,.08)";
+    c.lineWidth = 1;
+    for (let x = -40; x <= 40; x += 20) { const [px] = toMap(x, 0); c.beginPath(); c.moveTo(px, 0); c.lineTo(px, MAP_H); c.stroke(); }
+    for (let z = -40; z <= 20; z += 20) { const [, py] = toMap(0, z); c.beginPath(); c.moveTo(0, py); c.lineTo(MAP_W, py); c.stroke(); }
+    const scale = MAP_W / (SEA.x1 - SEA.x0);
+    const obs = opts && opts.obstacles ? opts.obstacles() : [];
+    c.textAlign = "center"; c.textBaseline = "middle";
+    obs.forEach(o => {
+      const [px, py] = toMap(o.x, o.z), r = Math.max(3, o.r * scale);
+      const room = o.name && o.name.startsWith("場次");
+      c.fillStyle = room ? "#e9c46a" : "#d8c48f";
+      c.strokeStyle = room ? "#fff2b0" : "#7a9a52";
+      c.lineWidth = room ? 1.5 : 2;
+      c.beginPath(); c.arc(px, py, r, 0, Math.PI * 2); c.fill(); c.stroke();
+      if (!room) { c.font = `${Math.max(9, r * 1.2)}px sans-serif`; c.fillText(iconOf(o.name), px, py + 0.5); }
+    });
+    if (near) {
+      const [px, py] = toMap(near.x, near.z);
+      c.strokeStyle = "#ffd77a"; c.lineWidth = 2;
+      c.beginPath(); c.arc(px, py, near.r * scale + 4, 0, Math.PI * 2); c.stroke();
+    }
+    const arrow = (b, color, size) => {
+      const [px, py] = toMap(b.x, b.z);
+      c.save();
+      c.translate(px, py);
+      c.rotate(-b.h);                       // 地圖 +x 向右、+y 向南；船頭方向 (cos h, -sin h)
+      c.fillStyle = color; c.strokeStyle = "rgba(0,0,0,.6)"; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(size, 0); c.lineTo(-size * 0.7, size * 0.6); c.lineTo(-size * 0.35, 0); c.lineTo(-size * 0.7, -size * 0.6); c.closePath();
+      c.fill(); c.stroke();
+      c.restore();
+    };
+    others.forEach(b => arrow(b, "#e8eef5", 4.5));
+    if (me) arrow(me, "#ffb627", 6.5);
+    c.strokeStyle = "rgba(255,215,122,.5)"; c.lineWidth = 2;
+    c.strokeRect(1, 1, MAP_W - 2, MAP_H - 2);
+  }
+
   APP.harbor = {
     SEA,
     start(o) {
@@ -150,12 +221,16 @@
       window.addEventListener("keyup", onKey);
       window.addEventListener("blur", onBlur);
       if (!unframe) unframe = APP.world.onFrame(frame);
+      map = buildMap();
       help = APP.ui.mount(APP.ui.el("div.chip.harbor-help", { html: "⛵ <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 開船・靠近島按 <kbd>Enter</kbd> 登島" }));
+      const at = new THREE.Vector3();
+      APP.world.follow(() => (me ? at.set(me.x, 0, me.z) : null));   // 相機以較低的角度跟著自己的船
       APP.api.harborEnter();
     },
     stop() {
       if (!active) return;
       active = false;
+      APP.world.follow(null);
       APP.api.harborLeave();
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);
@@ -165,8 +240,8 @@
       removeBoat(me); me = null;
       others.forEach(removeBoat); others.clear();
       if (group) { APP.world.scene.remove(group); group = null; }
-      [prompt, help].forEach(n => n && n.remove());
-      prompt = help = near = null;
+      [prompt, help, map && map.node].forEach(n => n && n.remove());
+      prompt = help = near = map = null;
       sentAt = null;
     },
     /** HARBOR_ENTER 的回覆：自己的船與所有船的快照。 */

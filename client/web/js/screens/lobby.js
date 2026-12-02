@@ -380,7 +380,7 @@
 
   APP.screens.lobby = {
     enter() {
-      APP.world.flyTo("lobby", 2600, { sway: true });
+      APP.world.flyTo("lobby", 2600, { sway: false, orbit: true });   // 可拖曳環視、滾輪縮放
       APP.world.setBridgeVisible(false);
       APP.world.setViewShift(-Math.min(250, window.innerWidth * 0.8) / 2 - 8);   // 左側有航海日誌，畫面中心往右移
       render();
