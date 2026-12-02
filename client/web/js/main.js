@@ -67,6 +67,12 @@
       case "reply":
         call("onReply", ev);
         break;
+      case "harbor":
+        call("onHarbor", ev);
+        break;
+      case "boat":
+        call("onBoat", ev);
+        break;
       case "toast":
         ui.toast(ev.text, ev.level);
         break;

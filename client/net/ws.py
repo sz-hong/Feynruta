@@ -59,6 +59,14 @@ class WsClient(QObject):
             self._outbox.append(msg)   # 尚未認證或重連中：認證成功後依序送出
         return self._req
 
+    def fire(self, msg_type: str, payload: Optional[dict] = None) -> bool:
+        """不需要回覆、可以丟掉的訊息（例如港口裡的船位置）：沒有 req_id，斷線時不排隊。"""
+        if self._sock is None or not self._authed:
+            return False
+        msg = client_message(msg_type, payload or {})
+        self._sock.sendTextMessage(json.dumps(msg, ensure_ascii=False))
+        return True
+
     # ------------------------------------------------------------------ internals
 
     def _connect(self) -> None:

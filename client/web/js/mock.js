@@ -378,6 +378,22 @@
       loadLearning: learning,
       replay(id) { emit({ kind: "replay", data: replayData(id) }); },
       rules() { return RULES; },
+      // 港口：兩艘假玩家的船在海上繞圈
+      harborEnter() {
+        const npc = [{ user: "小華", x: -6, z: 12, heading: 1.2 }, { user: "阿明", x: 8, z: 16, heading: 2.4 }];
+        later(300, () => emit({ kind: "harbor", me: { user: st.user, x: 0, z: 17, heading: Math.PI / 2 }, boats: [{ user: st.user, x: 0, z: 17, heading: Math.PI / 2 }, ...npc] }));
+        clearInterval(st._harborTimer);
+        let t = 0;
+        st._harborTimer = setInterval(() => {
+          t += 0.25;
+          npc.forEach((b, i) => {
+            const a = t * 0.25 + i * 3;
+            emit({ kind: "boat", type: "BOAT_UPDATE", user: b.user, x: (i ? 10 : -10) + Math.cos(a) * 7, z: 12 + Math.sin(a) * 4, heading: -a - Math.PI / 2 });
+          });
+        }, 250);
+      },
+      harborLeave() { clearInterval(st._harborTimer); },
+      boatMove() {},
     };
 
     function autoplay(user) {

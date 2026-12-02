@@ -249,6 +249,15 @@
   .bigstars span { display: inline-block; animation: starPop .5s cubic-bezier(.3,1.6,.5,1) both; }
   @keyframes starPop { from { opacity: 0; transform: scale(.2) rotate(-40deg); } }
 
+  /* ---------- 港口裡的船（js/harbor.js） ---------- */
+  .harbor-help { position: absolute; right: 16px; bottom: 16px; font-size: 13px; }
+  .harbor-prompt { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); font-size: 16px; cursor: pointer;
+                   border-color: var(--gold); box-shadow: 0 0 16px rgba(255,215,122,.5); animation: promptIn .3s ease-out both; }
+  @keyframes promptIn { from { opacity: 0; transform: translate(-50%, 8px); } }
+  .harbor-prompt:hover { background: rgba(40,30,10,.85); }
+  kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin: 0 1px; border-radius: 4px; background: #f4e6c4; color: #3a2208;
+        font: 700 12px/18px var(--font); text-align: center; box-shadow: 0 2px 0 #8a6a3c; }
+
   /* ---------- 標題 ---------- */
   .title { position: absolute; left: 0; right: 0; top: 9vh; text-align: center; pointer-events: none; }
   .title h1 { margin: 0; font-family: var(--title); font-size: clamp(40px, 7vw, 84px); letter-spacing: .25em; color: #fff3d6;
@@ -290,6 +299,7 @@
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script src="js/hud.js"></script>
 <script src="js/cards.js"></script>
+<script src="js/harbor.js"></script>
 <script src="js/world.js"></script>
 <script src="js/mock.js"></script>
 <script src="js/bridge.js"></script>

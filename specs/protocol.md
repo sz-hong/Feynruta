@@ -1,6 +1,6 @@
 # 規格：通訊協定
 
-> 規格編號：SPEC-PROTO · 版本：3.0（2026-12-01，規則 v8：多模式）· 狀態：**已核可**
+> 規格編號：SPEC-PROTO · 版本：3.1（2026-12-02，港口裡的船）· 狀態：**已核可**
 > 本文件是 Server 與 Client 的契約，實作於 `shared/protocol.py`。對應書面報告「方法」章 3-3（循序圖）。
 
 ## 目錄
@@ -105,6 +105,13 @@
 | `RECALL_MARK` | 每日一橋自評（對照模式） | `item_id`、`verdict`（`ok`／`partial`／`wrong`） | — |
 | `FIB_WRITE` | 真假大考驗：寫假說法 | `round`、`text`（4–80 字） | — |
 | `FIB_VOTE` | 真假大考驗：投票 | `round`、`option_id` | — |
+| `HARBOR_ENTER` | 進入港口（大廳），出現自己的船；在場次中時回 `WRONG_STEP` | — | `{me:{user, x, z, heading}, boats:[{user, x, z, heading}]}`（含自己） |
+| `HARBOR_LEAVE` | 離開港口（船消失） | — | —（可不帶 `req_id`） |
+| `BOAT_MOVE` | 自己船的位置與船頭方向（弧度） | `x`、`z`、`heading` | **不回覆**、不帶 `req_id`；Server 把座標限制在海面範圍（x −50～50、z −50～24），每人每 0.05 秒最多處理一次 |
+
+### 5.1 港口裡的船
+
+大廳是一片群島港口，每個在大廳的玩家有一艘船（client-ui §1.1）。船只是大廳的呈現，與遊戲規則和學習紀錄無關，Server 不寫入資料庫。Client 進入大廳時送 `HARBOR_ENTER`，離開大廳時送 `HARBOR_LEAVE`；開船時約每 0.1 秒送一次 `BOAT_MOVE`。建立或加入場次成功、或連線中斷時，Server 會自動讓船離開港口。
 
 ## 6. Server → Client 訊息
 
@@ -140,6 +147,8 @@
 | `SESSION_SYNC` | 重連者 | 還原完整狀態 | 場次、目前步驟、已公開內容、本人私有資訊 |
 | `SESSION_END` | 全場 | 場次結束 | `reason`（`NORMAL`／`CREATOR_LEFT`／`ABANDONED`） |
 | `KICKED` | 舊連線 | 同帳號在別處登入 | — |
+| `BOAT_UPDATE` | 港口裡的其他人 | 某人的船出現或移動 | `user`、`x`、`z`、`heading`；剛進港口時多 `joined: true` |
+| `BOAT_LEFT` | 港口裡的其他人 | 某人的船消失（`HARBOR_LEAVE`、建立或加入場次成功、離線） | `user` |
 
 ## 7. 錯誤碼
 

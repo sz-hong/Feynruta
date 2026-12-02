@@ -220,9 +220,31 @@ class MainWindow(QMainWindow):
         self.ws.send(action, payload, reply)
         return None
 
+    # ------------------------------------------------------------------ 港口裡的船（protocol §4.4）
+
+    def harbor_enter(self) -> None:
+        """在大廳時進入港口：Server 回傳所有船的位置，之後別人的船移動時會推送 BOAT_UPDATE。"""
+        def reply(msg: dict) -> None:
+            if msg["type"] == "RESULT":
+                p = msg.get("payload") or {}
+                self.bridge.emit_event("harbor", me=p.get("me"), boats=p.get("boats", []))
+        self.ws.send("HARBOR_ENTER", {}, reply)
+
+    def harbor_leave(self) -> None:
+        self.ws.fire("HARBOR_LEAVE", {})
+
+    def boat_move(self, x: float, z: float, heading: float) -> None:
+        try:
+            self.ws.fire("BOAT_MOVE", {"x": float(x), "z": float(z), "heading": float(heading)})
+        except ValueError:   # 座標超出協定範圍：不送
+            pass
+
     def _on_message(self, msg: dict) -> None:
-        changed = self.state.apply(msg)
         t = msg.get("type")
+        if t in ("BOAT_UPDATE", "BOAT_LEFT"):
+            self.bridge.emit_event("boat", type=t, **(msg.get("payload") or {}))
+            return
+        changed = self.state.apply(msg)
         if t == "LOBBY_STATUS" and self.state.step is None:
             if self.screen != "room":
                 self.screen = "room"
@@ -248,3 +270,4 @@ class MainWindow(QMainWindow):
         self.push_state({"conn"})
         if status == "connected" and self.screen == "lobby":
             self._refresh_rooms()
+            self.harbor_enter()          # 重新連線後船要重新出現

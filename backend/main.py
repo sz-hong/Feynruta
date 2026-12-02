@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from shared.protocol import (
+    HARBOR_TYPES,
     LOBBY_TYPES,
     ErrorCode,
     ProtocolError,
@@ -31,6 +32,7 @@ from .ai.client import AIBackend, AIRunner, AIUnavailable
 from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
 from .config import Settings, get_settings
+from .game.harbor import Harbor
 from .game.lobby import APPRENTICE_PREFIX, Lobby, Room, default_machine
 from .game.machine import AIRequest, GameMachine, Outbound
 from .learning import service as learning
@@ -79,6 +81,7 @@ class Hub:
         self.tokens = TokenStore()
         self.packs = load_packs(settings.packs_dir)
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
+        self.harbor = Harbor()
         self.connections: dict[str, Connection] = {}
         self.grace_tasks: dict[str, asyncio.Task] = {}
 
@@ -216,6 +219,7 @@ class Hub:
         if conn.kicked or self.connections.get(conn.user) is not conn:
             return
         self.connections.pop(conn.user, None)
+        await self._harbor_out(self.harbor.leave(conn.user))
         room = self.lobby.room_of(conn.user)
         if room is None:
             return
@@ -272,6 +276,9 @@ class Hub:
             if msg.type in LOBBY_TYPES:
                 await self._lobby(conn, msg)
                 return
+            if msg.type in HARBOR_TYPES:
+                await self._harbor(conn, msg)
+                return
             room = self.lobby.room_of(user)
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
@@ -283,6 +290,28 @@ class Hub:
         except ProtocolError as exc:
             await conn.send(error(req_id if isinstance(req_id, int) else None, exc.code, exc.message))
 
+    async def _harbor_out(self, out) -> None:
+        for users, message in out:
+            for u in users:
+                await self.send_to(u, message)
+
+    async def _harbor(self, conn: Connection, msg) -> None:
+        """港口裡的船（protocol §4.4）：在場次中的人沒有船；BOAT_MOVE 不回覆，避免來回流量。"""
+        user = conn.user
+        if msg.type == "HARBOR_ENTER":
+            if self.lobby.room_of(user) is not None:
+                raise ProtocolError(ErrorCode.WRONG_STEP, "in a room")
+            snapshot, out = self.harbor.enter(user)
+            await conn.send(result(msg.req_id, snapshot))
+            await self._harbor_out(out)
+        elif msg.type == "HARBOR_LEAVE":
+            await self._harbor_out(self.harbor.leave(user))
+            if msg.req_id is not None:
+                await conn.send(result(msg.req_id, {}))
+        else:
+            p = msg.payload
+            await self._harbor_out(self.harbor.move(user, p.x, p.z, p.heading))
+
     async def _lobby(self, conn: Connection, msg) -> None:
         user = conn.user
         if msg.type == "LIST_ROOMS":
@@ -292,6 +321,7 @@ class Hub:
             if p.mode in ("solo", "hunt", "daily"):
                 await self._prepare([user], p.pack_id, list(p.concept_ids), p.mode == "solo", p.mode)
             room, out = self.lobby.create_room(user, p)
+            await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
                 room.session_id = await self.db.create_session(
                     room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode,
@@ -300,6 +330,7 @@ class Hub:
             await self.dispatch(room, out)
         elif msg.type == "JOIN_ROOM":
             room, out = self.lobby.join_room(user, msg.payload)
+            await self._harbor_out(self.harbor.leave(user))
             await conn.send(result(msg.req_id, {"room": {"code": room.code, "teams": room.teams,
                                                         "capacity": room.capacity}}))
             await self.dispatch(room, out)

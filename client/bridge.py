@@ -109,6 +109,18 @@ class GameBridge(QObject):
     def replay(self, session_id: int) -> None:
         self.win._replay(session_id)
 
+    @Slot()
+    def harborEnter(self) -> None:  # noqa: N802
+        self.win.harbor_enter()
+
+    @Slot()
+    def harborLeave(self) -> None:  # noqa: N802
+        self.win.harbor_leave()
+
+    @Slot(float, float, float)
+    def boatMove(self, x: float, z: float, heading: float) -> None:  # noqa: N802
+        self.win.boat_move(x, z, heading)
+
     @Slot(result=str)
     def rules(self) -> str:
         return RULE_CARD
