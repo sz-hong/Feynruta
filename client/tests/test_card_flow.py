@@ -68,3 +68,9 @@ def test_js_syntax(path):
 
 def test_deck_supports_finish_without_review():
     assert "finish" in CARDS and "noNext" in CARDS
+
+
+def test_refresh_does_not_replay_card_animation():
+    """點選項時卡片原地重畫，不應再播一次進場動畫（押注卡選了箱子後只動一次）。"""
+    assert "host.refresh = () => { dir = null; paint(); }" in CARDS
+    assert 'dir === null ? ""' in CARDS
