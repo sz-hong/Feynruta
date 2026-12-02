@@ -9,7 +9,7 @@ _CONCEPT_SCOPED = ("bridges", "questions", "answer_card", "reveal")
 _SYNC_FIELDS = (
     "mode", "step", "concept_id", "actors", "concepts", "teams", "assignment", "assignment_meta", "bridges",
     "questions", "chat", "answer_card", "reveal", "repair_todo", "score", "paused", "challenged",
-    "hunt_round", "hunt_results", "daily_items", "daily_results",
+    "hunt_round", "hunt_results", "daily_items", "daily_results", "fib_round", "fib_options",
 )
 
 
@@ -39,6 +39,9 @@ class GameState:
         self.daily_items: Optional[list[dict]] = None
         self.daily_results: dict[str, dict] = {}
         self.recall_checks: dict[str, dict] = {}
+        self.fib_round: Optional[dict] = None
+        self.fib_options: Optional[dict] = None
+        self.fib_results: dict[int, dict] = {}
         self.score: Optional[dict] = None
         self.paused = False
         self.pause: Optional[dict] = None              # SESSION_PAUSED 的 payload（誰離線、寬限秒數）
@@ -159,6 +162,19 @@ class GameState:
         self.hunt_results[p.get("round")] = p
         return {"hunt_results"}
 
+    def _on_fib_round(self, p):
+        self.fib_round = p
+        self.fib_options = None
+        return {"fib_round", "fib_options"}
+
+    def _on_fib_options(self, p):
+        self.fib_options = p
+        return {"fib_options"}
+
+    def _on_fib_result(self, p):
+        self.fib_results[p.get("round")] = p
+        return {"fib_results"}
+
     def _on_daily_items(self, p):
         self.daily_items = p.get("items", [])
         return {"daily_items"}
@@ -235,6 +251,7 @@ class GameState:
             hinted_points=sorted(p for p in self.hinted_points if p is not None),
             submitted_steps=sorted(self.submitted_steps), challenged=self.challenged,
             hunt_results={str(k): v for k, v in self.hunt_results.items()}, recall_checks=self.recall_checks,
+            fib_results={str(k): v for k, v in self.fib_results.items()},
         )
         return d
 

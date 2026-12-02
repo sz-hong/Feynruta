@@ -140,9 +140,15 @@ class MainWindow(QMainWindow):
                      if m["type"] == "RESULT" else None)
 
     def create_room(self, payload: dict) -> None:
-        payload = {**payload, "mode": "bridge"}
-        if len(payload.get("concept_ids") or []) != 1:
+        """多人場次：築橋對戰（bridge，1 個概念）或真假大考驗（fib，1–3 個概念）。"""
+        mode = "fib" if payload.get("mode") == "fib" else "bridge"
+        payload = {**payload, "mode": mode}
+        n = len(payload.get("concept_ids") or [])
+        if mode == "bridge" and n != 1:
             self.toast("築橋對戰一場只玩 1 個概念，請選 1 個。", "error")
+            return
+        if mode == "fib" and not 1 <= n <= 3:
+            self.toast("真假大考驗請選 1 到 3 個概念。", "error")
             return
         self.ws.send("CREATE_ROOM", payload, self._lobby_reply)
 

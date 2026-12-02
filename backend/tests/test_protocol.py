@@ -31,13 +31,15 @@ def test_error_codes_cover_protocol_table():
         "ALREADY_IN_ROOM", "TEAM_FULL", "SETTINGS_LOCKED", "NOT_READY", "NOT_CREATOR", "WRONG_STEP",
         "NOT_YOUR_TURN", "ALREADY_SUBMITTED", "TOO_MANY_STONES", "STONE_TOO_LONG",
         "HINT_LIMIT", "APPEAL_LIMIT", "SESSION_PAUSED", "AI_UNAVAILABLE",
+        "TOO_CLOSE",   # spec: interfaces §7.1（真假大考驗）
     }
     assert {c.value for c in ErrorCode} == expected
 
 
 def test_steps_v8():
     assert {s.value for s in Step} == {"BET", "EXPLAIN", "CHALLENGE", "AI_PENDING", "MARK", "REPAIR",
-                                       "SUMMARY", "HUNT", "DAILY"}
+                                       "SUMMARY", "HUNT", "DAILY",
+                                       "FIB_WRITE", "FIB_VOTE"}   # spec: interfaces §7.1
 
 
 def test_cards_v8():
@@ -143,11 +145,11 @@ INVALID = [
     # REPAIR：v8 沒有 flag_responses
     {"type": "REPAIR", "payload": {"items": [], "flag_responses": []}},
     # CREATE_ROOM
-    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "team_size": 3}},
+    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "team_size": 4}},   # spec: §7.1 上限 3
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "team_size": 0}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a", "b", "c", "d"], "mode": "hunt"}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "group"}},
-    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "fib"}},
+    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "quiz"}},   # spec: §7.1 新增 fib，未知模式仍不合法
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "hunt", "difficulty": "nightmare"}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "solo", "probe": True}},
     {"type": "JOIN_ROOM", "payload": {"code": "X", "team": "C"}},

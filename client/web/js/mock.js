@@ -5,7 +5,7 @@
  *   ?mock                     使用假伺服器
  *   &user=小明                 自動登入
  *   &jump=CHALLENGE           直接跳到某一步（BET EXPLAIN CHALLENGE MARK REPAIR SUMMARY）
- *   &mode=hunt|daily          直接開始抓冒牌句或每日一橋
+ *   &mode=hunt|daily|fib      直接開始抓冒牌句、每日一橋或真假大考驗
  *   &screen=lobby|room|learning
  *   &judge=manual             使用對照模式（自評），預設為 AI 判定
  */
@@ -43,6 +43,7 @@
       mode: null, step: null, concept_id: null, actors: [], concepts: [], teams: {}, assignment: {}, bridges: null, questions: {},
       chat: [], answer_card: null, reveal: null, repair_todo: null, score: null, challenged: false,
       hunt_round: null, hunt_results: {}, daily_items: null, daily_results: {}, recall_checks: {},
+      fib_round: null, fib_options: null, fib_results: {},
       paused: false, user: user || null, connected: !!user, lobby: null, ai_status: null, learning_update: null,
       ended: null, kicked: false, pause: null, assignment_meta: {}, my_team: null, meta: {}, hints_left: 2,
       hinted_points: [], submitted_steps: [],
@@ -62,9 +63,10 @@
     };
     const toast = (text, level = "info") => emit({ kind: "toast", text, level });
     const rooms = () => [
-      { code: "K7Q2", pack_title: "國中自然：季節與太陽", members: 1, capacity: 2, status: "LOBBY", current_step: null },
-      { code: "M3XA", pack_title: "國中自然：季節與太陽", members: 3, capacity: 4, status: "LOBBY", current_step: null },
-      { code: "Z9RT", pack_title: "國中自然：季節與太陽", members: 4, capacity: 4, status: "PLAYING", current_step: "CHALLENGE" },
+      { code: "K7Q2", mode: "bridge", pack_title: "國中自然：季節與太陽", members: 1, capacity: 2, status: "LOBBY", current_step: null },
+      { code: "M3XA", mode: "bridge", pack_title: "國中自然：季節與太陽", members: 3, capacity: 4, status: "LOBBY", current_step: null },
+      { code: "F5MK", mode: "fib", pack_title: "國中自然：季節與太陽", members: 2, capacity: 6, status: "LOBBY", current_step: null },
+      { code: "Z9RT", mode: "bridge", pack_title: "國中自然：季節與太陽", members: 4, capacity: 4, status: "PLAYING", current_step: "CHALLENGE" },
     ];
     const setStep = (step, actors) => { st.step = step; st.actors = actors || [st.user, opp]; push(["step", "actors"]); };
 
@@ -101,6 +103,18 @@
       const f = FOG[st._hunt];
       st.hunt_round = { round: st._hunt + 1, total: FOG.length, concept_id: st.concept_id, difficulty: st._difficulty, sentences: f.sentences,
         marked_sentence_id: st._difficulty === "easy" ? f.errors[0] : null, reason_choices: st._difficulty === "hard" ? [] : f.reason_choices };
+    }
+    const FIB_Q = [{ point_id: "p1", name: "地軸傾斜", content: POINTS[0].content }, { point_id: "p4", name: "距離的角色", content: POINTS[3].content }];
+    function startFib() {
+      st.mode = "fib"; st.concepts = [PACKS[0].concepts[0]]; st.teams = { A: [st.user, opp], B: [] }; screen = "game"; st._fib = 0;
+      fibRound();
+      push(["screen", "mode", "concepts", "teams", "concept_id"]);
+    }
+    function fibRound() {
+      const q = FIB_Q[st._fib];
+      st.fib_round = { round: st._fib + 1, total: FIB_Q.length, concept_id: "seasons-cause", point_id: q.point_id, prompt: `關於「${q.name}」，哪一個說法是對的？` };
+      st.fib_options = null; st.step = "FIB_WRITE"; st.actors = [st.user, opp];
+      push(["step", "actors", "fib_round", "fib_options"]);
     }
     function startDaily() {
       st.mode = "daily"; st.concepts = [PACKS[0].concepts[0]]; st.teams = { A: [st.user], B: [] }; screen = "game";
@@ -225,6 +239,31 @@
         });
         return res;
       },
+      FIB_WRITE(p) {
+        st._fake = p.text;
+        later(900, () => {
+          const q = FIB_Q[st._fib];
+          st._opts = [{ option_id: "o1", text: "地球離太陽比較近的時候就是夏天", mine: false }, { option_id: "o2", text: q.content, mine: false, truth: true },
+            { option_id: "o3", text: p.text, mine: true }];
+          st.fib_options = { round: st._fib + 1, options: st._opts.map(({ option_id, text, mine }) => ({ option_id, text, mine })) };
+          st.step = "FIB_VOTE"; push(["fib_options", "step"]);
+        });
+      },
+      FIB_VOTE(p) {
+        later(900, () => {
+          const q = FIB_Q[st._fib], truth = st._opts.find(o => o.truth).option_id;
+          const res = { round: st._fib + 1, truth_option_id: truth, my_vote: p.option_id, fooled: 1, points: (p.option_id === truth ? 2 : 0) + 1,
+            options: st._opts.map(o => ({ option_id: o.option_id, text: o.text, is_truth: !!o.truth, votes: o.mine ? 1 : o.option_id === p.option_id ? 1 : 0 })),
+            correction: { name: q.name, content: q.content, source: "國中自然課本第 3 冊" } };
+          st.fib_results[res.round] = res; push(["fib_results"]);
+          st._fib += 1;
+          if (st._fib < FIB_Q.length) fibRound();
+          else { st.score = { xp: Object.values(st.fib_results).reduce((a, r) => a + r.points, 0), rounds: FIB_Q.length,
+                   truth_hits: Object.values(st.fib_results).filter(r => r.my_vote === r.truth_option_id).length, fooled: FIB_Q.length };
+                 st.learning_update = { xp_awarded: [], new_badges: [], lesson_added: 0, stage_changes: [] };
+                 push(["score", "learning_update"]); setStep("SUMMARY", []); }
+        });
+      },
       RECALL(p) {
         later(500, () => { st.recall_checks[p.item_id] = { name: "重點", content: POINTS.find(x => x.point_id === st.daily_items.find(i => i.item_id === p.item_id).point_id).content, source: "國中自然課本第 3 冊" };
           push(["recall_checks"]); });
@@ -243,13 +282,15 @@
       },
     };
     const ALLOWED = { BET: ["BET"], EXPLAIN: ["SUBMIT_STONES", "USE_HINT"], CHALLENGE: ["CHALLENGE", "ANSWER", "CHAT"],
-      MARK: ["SELF_MARK", "DISPUTE", "CHAT"], REPAIR: ["REPAIR"], HUNT: ["HUNT"], DAILY: ["RECALL", "RECALL_MARK"] };
+      MARK: ["SELF_MARK", "DISPUTE", "CHAT"], REPAIR: ["REPAIR"], HUNT: ["HUNT"], DAILY: ["RECALL", "RECALL_MARK"],
+      FIB_WRITE: ["FIB_WRITE"], FIB_VOTE: ["FIB_VOTE"] };
 
     function send(action, json) {
       const p = JSON.parse(json || "{}");
       if (!(ALLOWED[st.step] || []).includes(action)) return "現在還不能做這件事。";
       if (action === "SUBMIT_STONES" && (p.stones || []).length < 2) return "句數不符合規定：至少 2 句；上限為「重點數 + 1」句（至少可寫 5 句）。";
       if (action === "CHALLENGE" && st.challenged) return "這一步你已經送出過了。";
+      if (action === "FIB_WRITE" && (p.text || "").length < 4) return "內容格式不正確，請檢查後再送出。";
       if (action === "CHALLENGE" && !p.target_stone_id) return "這一步還沒輪到你。";
       if (action === "CHALLENGE" && (p.text || "").length < 8) return "內容格式不正確，請檢查後再送出。";
       if (action === "USE_HINT" && st.hints_left <= 0) return "這一場的提示已經用完，或這個重點已經用過提示。";
@@ -315,6 +356,7 @@
       createRoom(json) {
         const p = JSON.parse(json);
         if (!(p.concept_ids || []).length) { toast("請選 1 到 3 個概念。", "error"); return; }
+        st._pendingMode = p.mode;
         lobbyStatus(st.user, { A: [st.user], B: [] }, p.team_size || 1, !!p.ai_fill);
         screen = "room"; push(["screen", "lobby"]);
         later(2500, () => { if (screen !== "room") return; st.lobby.teams.B.push(opp); lobbyStatus(st.user, st.lobby.teams, p.team_size || 1, !!p.ai_fill); push(["lobby"]); });
@@ -329,7 +371,7 @@
         const p = JSON.parse(json || "{}");
         later(600, () => (p.mode === "hunt" ? startHunt(p.difficulty) : p.mode === "daily" ? startDaily() : startGame(true)));
       },
-      startGame() { startGame(false); },
+      startGame() { if (st._pendingMode === "fib") startFib(); else startGame(false); },
       leaveRoom() { const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
       send,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },
@@ -343,7 +385,7 @@
       st = blank(user); conn = "connected"; screen = "lobby";
       emit({ kind: "packs", packs: PACKS });
       const jump = (params.get("jump") || "").toUpperCase(), scr = params.get("screen"), m = params.get("mode");
-      if (m === "hunt") startHunt(params.get("difficulty")); else if (m === "daily") startDaily();
+      if (m === "hunt") startHunt(params.get("difficulty")); else if (m === "daily") startDaily(); else if (m === "fib") startFib();
       if (scr === "room") api.createRoom(JSON.stringify({ pack_id: "jh-science-seasons", concept_ids: ["seasons-cause"], team_size: 1 }));
       if (jump) {
         startGame(false);
