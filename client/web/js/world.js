@@ -318,6 +318,15 @@
         g.add(m);
       }
     };
+    // 承座石（拱腳）：坐在兩端橋頭的石台上，從石台頂一直墊到拱的末端，接縫不再懸空
+    const slabTop = ARCH.y0 - 0.45, topY = ARCH.y0 + hgt / 2 + 0.06;
+    for (const sx of [-1, 1]) {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(1.3, topY - slabTop, depth * 1.08),
+        new THREE.MeshStandardMaterial({ color: FILL_COLOR.clone().offsetHSL(0, 0, -0.04), roughness: 0.95, flatShading: true }));
+      base.castShadow = base.receiveShadow = true;
+      base.position.set(sx * 8.3, (slabTop + topY) / 2, z);
+      g.add(base);
+    }
     const shore0 = lengthAt(0.005), shore1 = lengthAt(0.995);
     if (first - shore0 > 0.3) lay(shore0, first - 0.03);
     if (shore1 - last > 0.3) lay(last + 0.03, shore1);
