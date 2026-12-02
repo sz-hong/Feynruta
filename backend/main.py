@@ -125,13 +125,14 @@ class Hub:
         if conn is not None:
             await conn.send(message)
 
-    async def dispatch(self, room: Optional[Room], outbound: list[Outbound]) -> None:
+    async def dispatch(self, room: Optional[Room], outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         if room is None:
             return
         for ob in outbound:
             users = room.game.recipients(ob) if room.game else self.lobby.recipients(room, ob)
             for u in users:
-                await self.send_to(u, ob.message)
+                if u != exclude:
+                    await self.send_to(u, ob.message)
         await self._after_dispatch(room)
 
     async def _after_dispatch(self, room: Room) -> None:
@@ -258,9 +259,12 @@ class Hub:
             await self.dispatch_lobby_leave(room, user)
             return
         game = room.game
+        task = self.grace_tasks.pop(user, None)
+        if task:
+            task.cancel()
         if not game.finished:
-            await self.dispatch(room, game.on_disconnect(user))
-            await self.dispatch(room, game.on_grace_expired(user))
+            # 主動離開不是斷線：不暫停場次，也不把這一場的訊息再送給離開的人（否則回到港口後畫面會停在「暫停／連線中斷」）
+            await self.dispatch(room, game.on_leave(user), exclude=user)
         self.lobby.leave_room(user)
 
     # ------------------------------------------------------------ messages

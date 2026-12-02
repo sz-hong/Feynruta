@@ -55,12 +55,20 @@ class GameState:
         self.hints_left = 2
         self.hinted_points: set[str] = set()
         self.challenged = False
+        self.left_room = False                         # 剛按「離開」：舊場次之後的訊息不再套用
 
     # ------------------------------------------------------------------ apply
+
+    # 只屬於某一場的訊息：主動離開場次後（left_room）忽略，避免舊場次的訊息殘留到下一場
+    _ROOM_SCOPED = {"SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED", "PEER_RECONNECTED", "SESSION_END"}
 
     def apply(self, msg: dict) -> set[str]:
         t = msg.get("type")
         p: dict[str, Any] = msg.get("payload") or {}
+        if t in ("LOBBY_STATUS", "GAME_START", "SESSION_SYNC"):
+            self.left_room = False                 # 進了新的場次
+        elif t in self._ROOM_SCOPED and self.left_room:
+            return set()
         handler = getattr(self, "_on_" + str(t).lower(), None)
         if handler is None:
             return set()
@@ -78,6 +86,8 @@ class GameState:
         return {"lobby"}
 
     def _on_game_start(self, p):
+        self.paused = False          # 新的一場：不沿用上一場的暫停狀態
+        self.pause = None
         self.mode = p.get("mode")
         self.concepts = p.get("concepts", [])
         self.teams = p.get("teams", {})
@@ -216,6 +226,9 @@ class GameState:
 
     def _on_session_sync(self, p):
         changed = set()
+        if p.get("submitted_step"):          # 重連前已經送出的步驟（protocol §6 SESSION_SYNC）
+            self.submitted_steps.add(p["submitted_step"])
+            changed.add("local")
         for key in _SYNC_FIELDS:
             if key in p:
                 value = p[key]
@@ -266,6 +279,10 @@ class GameState:
             self.hinted_points.add(payload.get("point_id"))
         elif action == "CHALLENGE":
             self.challenged = True
+        elif action == "SELF_MARK":
+            self.submitted_steps.add("MARK")
+        elif action == "REPAIR":
+            self.submitted_steps.add("REPAIR")
 
     def to_validation_context(self) -> ValidationContext:
         points = self.assignment.get(self.concept_id, []) if self.concept_id else []
