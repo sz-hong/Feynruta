@@ -12,7 +12,7 @@ from .redact import redact
 from .schemas import SCHEMAS
 
 PROMPTS = Path(__file__).parent / "prompts"
-EFFORT = {"verify_bridge": "medium", "verify_repair": "medium", "judge_question": "low", "generate_fog": "low"}
+EFFORT = {"verify_repair": "medium", "generate_fog": "low"}
 _REDACT_FIELDS = {"text", "why_wrong", "target_text", "original"}
 
 

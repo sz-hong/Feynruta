@@ -112,7 +112,7 @@ class ExpeditionGame(BaseGame):
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
-        super().__init__({"A": [], "B": []}, creator, (), rng, grace_sec, judge)
+        super().__init__({"A": [], "B": []}, creator, rng, grace_sec, judge)
         self.pack = pack
         self.world: World = build_world(pack)
         self.step = Step.EXPLORE
@@ -149,7 +149,8 @@ class ExpeditionGame(BaseGame):
             return []
         self._release(p)
         self._saves.append((user, p.save()))
-        self._reports.append((user, self._visit_report(p)))
+        if p.visit:                                   # 沒有作答的一趟不寫學習紀錄（不出現在歷史）
+            self._reports.append((user, self._visit_report(p)))
         for coll in (self.humans, self.members, self.teams["A"]):
             if user in coll:
                 coll.remove(user)

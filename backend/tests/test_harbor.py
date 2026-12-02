@@ -154,7 +154,7 @@ def test_boat_leaves_when_player_creates_room(players):
     alice, bob = players("alice"), players("bob")
     alice.w.request("HARBOR_ENTER", {})
     bob.w.request("HARBOR_ENTER", {})
-    bob.w.request("CREATE_ROOM", {"mode": "bridge", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1})
+    bob.w.request("CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1})
     left = alice.w.wait(lambda m: m["type"] == "BOAT_LEFT")["payload"]
     assert left == {"user": "bob"}
     assert bob.w.raw_request("HARBOR_ENTER", {})["payload"]["code"] == "WRONG_STEP"

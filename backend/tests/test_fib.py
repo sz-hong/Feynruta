@@ -12,7 +12,7 @@ import random
 import pytest
 
 from backend.game.fib import FibGame, too_close
-from backend.game.machine import Audience, Outbound
+from backend.game.base import Audience, Outbound
 from backend.packs.schema import Pack
 from backend.tests.conftest import make_pack_dict
 from shared.protocol import ErrorCode, ProtocolError, parse_client_message, server_message
@@ -446,7 +446,7 @@ def test_write_errors():
     g.write("a1")
     g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "FIB_WRITE", {"round": 1, "text": "另一個不同的假說法"})
     g.err(ErrorCode.NOT_YOUR_TURN, "zz", "FIB_WRITE", {"round": 1, "text": "陌生人的假說法"})
-    g.err(ErrorCode.WRONG_STEP, "a2", "BET", {"concept_id": "c1", "bets": [{"point_id": "p1", "level": 1}]})
+    g.err(ErrorCode.WRONG_STEP, "a2", "HUNT", {"round": 1, "sentence_ids": [], "reason": None})
 
 
 def test_too_close_is_not_submitted_and_can_rewrite():
@@ -777,7 +777,7 @@ def test_all_abandon_ends_session():
 
 def test_recipients():
     g = Fib()
-    msg = server_message("CHAT", {"from": "a1", "text": "x"})
+    msg = server_message("STEP", {"step": "FIB_WRITE"})
     assert g.m.recipients(Outbound(Audience("all"), msg)) == {"a1", "a2", "b1"}
     assert g.m.recipients(Outbound(Audience("user", "b1"), msg)) == {"b1"}
 

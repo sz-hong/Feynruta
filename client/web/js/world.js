@@ -21,19 +21,12 @@
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 400);
   const env = F.createEnvironment(scene);
 
-  // ---------------------------------------------------------------- 固定場景：兩座主島、燈塔、橋頭、圖書塔、碼頭
-  const ARCH = { x0: -8, x1: 8, y0: 1.9, rise: 3.4, z: { A: -2.5, B: 2.5 } };
-  const archPoint = (t, z) => new THREE.Vector3(ARCH.x0 + (ARCH.x1 - ARCH.x0) * t, ARCH.y0 + Math.sin(Math.PI * t) * ARCH.rise, z);
-  const archAngle = t => Math.atan2(Math.PI * ARCH.rise * Math.cos(Math.PI * t), ARCH.x1 - ARCH.x0);
-  let ARCH_LEN = 0;
-  for (let i = 0; i < 64; i++) ARCH_LEN += archPoint(i / 64, 0).distanceTo(archPoint((i + 1) / 64, 0));
-
-  const bridgeZone = sx => (x, z) => sx * x > 0.2 && Math.abs(z) < 4.4;
+  // ---------------------------------------------------------------- 固定場景：兩座主島、燈塔、圖書塔、碼頭
   const islandL = F.createIsland({ radius: 4.8, seed: 3, palms: 4, bushes: 7,
-    avoid: (x, z) => bridgeZone(1)(x, z) || Math.hypot(x + 2.4, z + 1.0) < 1.6 || Math.hypot(x + 1, z - 2.4) < 1.6 });
+    avoid: (x, z) => Math.hypot(x + 2.4, z + 1.0) < 1.6 || Math.hypot(x + 1, z - 2.4) < 1.6 });
   islandL.position.x = -11.5;
   const islandR = F.createIsland({ radius: 4.8, seed: 11, palms: 4, bushes: 7,
-    avoid: (x, z) => bridgeZone(-1)(x, z) || Math.hypot(x - 1.6, z + 2.0) < 1.8 || Math.hypot(x - 0.8, z - 3.3) < 1.5 });
+    avoid: (x, z) => Math.hypot(x - 1.6, z + 2.0) < 1.8 || Math.hypot(x - 0.8, z - 3.3) < 1.5 });
   islandR.position.x = 11.5;
   scene.add(islandL, islandR);
   const groundL = (x, z) => islandL.userData.heightAt(x - islandL.position.x, z - islandL.position.z);
@@ -73,26 +66,6 @@
     fire.userData.update = t => { fire.material.opacity = 0.65 + Math.sin(t * 9) * 0.1 + Math.sin(t * 23) * 0.06; };
     islandL.add(fire);
   }
-
-  const bridgeheads = new THREE.Group();
-  for (const sx of [-1, 1]) {
-    const bh = F.createBridgehead({ seed: sx > 0 ? 5 : 8 });
-    bh.position.set(sx * 8.4, ARCH.y0 - 0.45 - bh.userData.topY, 0);
-    bridgeheads.add(bh);
-  }
-  scene.add(bridgeheads);
-  const banners = new THREE.Group();
-  for (const sx of [-1, 1]) for (const team of ["A", "B"]) {
-    const z = ARCH.z[team], b = F.createTeamBanner(team, { height: 2.3 });
-    b.position.set(sx * 9.9, ground(sx * 9.9, z) - 0.05, z + (z > 0 ? 1.05 : -1.05));
-    b.rotation.y = sx < 0 ? 0 : Math.PI;
-    banners.add(b);
-  }
-  scene.add(banners);
-  const guides = new THREE.Group();
-  guides.add(F.createArchGuide(t => archPoint(t, ARCH.z.A), 0x9fb4ff));
-  guides.add(F.createArchGuide(t => archPoint(t, ARCH.z.B), 0xffc9a0));
-  scene.add(guides);
 
   const gulls = F.createGullFlock({ count: 4, radius: 10 });
   gulls.position.set(0, 10, -3);
@@ -273,85 +246,17 @@
   setTimeout(hideLoading, 400);   // 背景分頁不會跑 requestAnimationFrame，也要把載入畫面拿掉
   requestAnimationFrame(loop);
 
-  // ---------------------------------------------------------------- 石頭在拱上的位置（遊戲與重播共用）
-  // 從橋中央往兩側緊密排列，只用兩座島之間的海面（不壓到島）；放不下時一起縮小。
-  const ARCH_IN = [0.13, 0.87];
-  const STONE_W = { text: 1.2, chain: 1.4 }, STONE_GAP = 1.03, STONE_K = 1.1;
-  const arcS = [0], ARC_N = 240;
-  for (let i = 1; i <= ARC_N; i++) arcS.push(arcS[i - 1] + archPoint((i - 1) / ARC_N, 0).distanceTo(archPoint(i / ARC_N, 0)));
-  const lengthAt = t => { const x = Math.max(0, Math.min(1, t)) * ARC_N, i = Math.min(ARC_N - 1, Math.floor(x)); return arcS[i] + (arcS[i + 1] - arcS[i]) * (x - i); };
-  function tAtLength(len) {
-    let lo = 0, hi = ARC_N;
-    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (arcS[mid] <= len) lo = mid; else hi = mid; }
-    return (lo + (len - arcS[lo]) / Math.max(1e-6, arcS[lo + 1] - arcS[lo])) / ARC_N;
-  }
-  /** 拱心石（因果鏈句）移到中間。 */
-  function orderStones(list) {
-    const rest = list.filter(s => !s.chain), keys = list.filter(s => s.chain), mid = Math.floor(rest.length / 2);
-    return [...rest.slice(0, mid), ...keys, ...rest.slice(mid)];
-  }
-  /** items：石頭陣列（看 chain）或數量；回傳每塊的 {t, k}（拱上位置與縮放）。 */
-  function archSlots(items) {
-    const list = typeof items === "number" ? Array.from({ length: items }, () => ({})) : items;
-    const widths = list.map(s => (s.chain ? STONE_W.chain : STONE_W.text) * STONE_GAP);
-    const a = lengthAt(ARCH_IN[0]), b = lengthAt(ARCH_IN[1]), sum = widths.reduce((x, y) => x + y, 0);
-    const k = sum * STONE_K > b - a ? (b - a) / sum : STONE_K;
-    let at = (a + b) / 2 - sum * k / 2;
-    return widths.map(wd => { const t = tAtLength(at + wd * k / 2); at += wd * k; return { t, k }; });
-  }
-
-  /** 拱的其餘部分用一般石材補滿，讓橋從岸邊（橋頭）一路接到中央的答題石頭。 */
-  const FILL_COLOR = new THREE.Color(0xb4aa98);
-  function bridgeFill(items, z) {
-    const g = new THREE.Group();
-    const list = typeof items === "number" ? Array.from({ length: items }, () => ({})) : items;
-    if (!list.length) return g;
-    const slots = archSlots(list);
-    const widths = list.map(s => (s.chain ? STONE_W.chain : STONE_W.text) * STONE_GAP * slots[0].k);
-    const first = lengthAt(slots[0].t) - widths[0] / 2, last = lengthAt(slots[slots.length - 1].t) + widths[widths.length - 1] / 2;
-    const k = slots[0].k, unit = 1.05 * k, hgt = 0.62 * k, depth = 1.25 * k;
-    let seed = Math.abs(Math.round(z * 1000)) + 7;
-    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const lay = (from, to) => {
-      const n = Math.max(1, Math.round((to - from) / unit)), w = (to - from) / n;
-      for (let i = 0; i < n; i++) {
-        const mid = from + w * (i + 0.5), t = tAtLength(mid);
-        const c = FILL_COLOR.clone().offsetHSL(0, 0, (rnd() - 0.5) * 0.08);
-        const m = new THREE.Mesh(new THREE.BoxGeometry(w * 0.96, hgt, depth), new THREE.MeshStandardMaterial({ color: c, roughness: 0.92, flatShading: true }));
-        m.castShadow = m.receiveShadow = true;
-        m.position.copy(archPoint(t, z));
-        m.rotation.z = archAngle(t);
-        g.add(m);
-      }
-    };
-    // 承座石（拱腳）：坐在兩端橋頭的石台上，從石台頂一直墊到拱的末端，接縫不再懸空
-    const slabTop = ARCH.y0 - 0.45, topY = ARCH.y0 + hgt / 2 + 0.06;
-    for (const sx of [-1, 1]) {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(1.3, topY - slabTop, depth * 1.08),
-        new THREE.MeshStandardMaterial({ color: FILL_COLOR.clone().offsetHSL(0, 0, -0.04), roughness: 0.95, flatShading: true }));
-      base.castShadow = base.receiveShadow = true;
-      base.position.set(sx * 8.3, (slabTop + topY) / 2, z);
-      g.add(base);
-    }
-    const shore0 = lengthAt(0.005), shore1 = lengthAt(0.995);
-    if (first - shore0 > 0.3) lay(shore0, first - 0.03);
-    if (shore1 - last > 0.3) lay(last + 0.03, shore1);
-    return g;
-  }
-
   APP.world = {
-    renderer, scene, camera, env, ARCH, ARCH_LEN, archPoint, archAngle, archSlots, orderStones, bridgeFill, ground,
-    islandL, islandR, lighthouse, library, dock, boat, bridgeheads, banners, guides,
+    renderer, scene, camera, env, ground,
+    islandL, islandR, lighthouse, library, dock, boat,
     flyTo, pickable, unpickable, onFrame,
     setMist(on) { mistTarget = on ? 0.55 : 0; },
     setViewShift(px) { viewShift = px; },
     /** 相機跟隨：fn() 回傳 THREE.Vector3（或 null 表示暫時不跟），傳 null 取消。 */
     follow(fn) { follow = fn || null; },
-    setBridgeVisible(v) { guides.visible = v; banners.visible = v; },
     /** 探險島（specs/expedition.md §14）佔用整片海面：把群島的固定場景藏起來。 */
     setHomeVisible(v) {
-      [islandL, islandR, boat, bridgeheads, banners, guides, gulls, ...fogs].forEach(o => { o.visible = v; });
-      if (v) guides.visible = banners.visible = false;
+      [islandL, islandR, boat, gulls, ...fogs].forEach(o => { o.visible = v; });
     },
     /** 太陽（與陰影範圍）跟著相機的跟隨目標移動；false 時回到原位。 */
     sunFollow(on) {

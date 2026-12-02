@@ -36,7 +36,7 @@ def test_error_text_all_codes(code):
 
 
 # ======================================================================
-# v8（interfaces §6.9）：各模式的遊戲畫面狀態、start_solo、規則卡
+# interfaces §6.9：各模式的遊戲畫面狀態、start_single、規則卡
 # ======================================================================
 
 import json  # noqa: E402
@@ -70,22 +70,6 @@ def _sent(win, monkeypatch):
 
 
 MODE_FLOW = {
-    "bridge": [
-        ("GAME_START", {"mode": "bridge", "concepts": [{"concept_id": "c1", "title": "季節", "point_count": 3}],
-                        "teams": {"A": ["alice"], "B": ["bob"]}}),
-        ("ASSIGNMENT", {"concept_id": "c1", "stage": "novice", "bet_mode": "per_point", "sampled": None,
-                        "primer": None, "points": [{"point_id": "p1", "name": "地軸"}]}),
-        ("STEP", {"concept_id": "c1", "step": "CHALLENGE", "actors": ["alice", "bob"]}),
-        ("STONES_REVEALED", {"bridges": {"A": [{"stone_id": "sa1", "kind": "text", "text": "甲", "chain": False}],
-                                         "B": [{"stone_id": "sb1", "kind": "text", "text": "乙", "chain": False}]}}),
-    ],
-    "solo": [
-        ("GAME_START", {"mode": "solo", "concepts": [{"concept_id": "c1", "title": "季節", "point_count": 3}],
-                        "teams": {"A": ["alice"], "B": ["AI學徒B"]}}),
-        ("ASSIGNMENT", {"concept_id": "c1", "stage": "expert", "bet_mode": "single", "sampled": None,
-                        "primer": "短文", "points": [{"point_id": "p1", "name": None}]}),
-        ("STEP", {"concept_id": "c1", "step": "BET", "actors": ["alice"]}),
-    ],
     "hunt": [
         ("GAME_START", {"mode": "hunt", "concepts": [{"concept_id": "c1", "title": "季節", "point_count": 3}],
                         "teams": {"A": ["alice"], "B": []}}),
@@ -129,8 +113,7 @@ def test_game_screen_state_for_each_mode(win, mode):
         assert list(st["daily_results"]) == ["d1"]
         # spec: 未規定 RECALL_RESULT 後是否保留 recall_checks；只檢查是 dict
         assert isinstance(st["recall_checks"], dict)
-    if mode in ("bridge", "solo"):
-        assert st["challenged"] is False
+    assert "challenged" not in st and "bridges" not in st
 
 
 def test_hunt_and_recall_actions_go_to_websocket(win, monkeypatch):
@@ -152,30 +135,22 @@ def test_hunt_and_recall_actions_go_to_websocket(win, monkeypatch):
     assert len(sent) == n
 
 
-def test_challenge_then_challenged_blocks_second(win, monkeypatch):
+def test_removed_bridge_actions_are_blocked(win, monkeypatch):
     sent = _sent(win, monkeypatch)
-    for t, p in MODE_FLOW["bridge"]:
+    for t, p in MODE_FLOW["hunt"][:3]:
         win._on_message(_msg(t, p))
-    ch = {"concept_id": "c1", "target_stone_id": "sb1", "card": "why", "text": "為什麼這句是對的呢？",
-          "flag_stone_id": None}
-    assert win.bridge.send("CHALLENGE", json.dumps(ch)) == ""
-    assert sent[-1][0] == "CHALLENGE"
-    # spec: 「本人 CHALLENGE 成功後為真」——Server 的 RESULT 由 MainWindow 交給 GameState（note_sent）；
-    # 這裡直接模擬成功後的狀態
-    win.state.note_sent("CHALLENGE", ch)
-    n = len(sent)
-    assert win.bridge.send("CHALLENGE", json.dumps(ch))  # ALREADY_SUBMITTED 的白話說明
-    assert len(sent) == n
+    ch = {"concept_id": "c1", "target_stone_id": "sb1", "card": "why", "text": "為什麼這句是對的呢？"}
+    assert win.bridge.send("CHALLENGE", json.dumps(ch))     # v9 移除：白話錯誤，不送出
+    assert sent == []
 
 
 @pytest.mark.parametrize("payload", [
-    {"mode": "solo", "pack_id": "test-pack", "concept_ids": ["c1"]},
     {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1", "c2"], "difficulty": "hard"},
     {"mode": "daily", "pack_id": "test-pack"},
 ])
-def test_start_solo_accepts_single_player_modes(win, monkeypatch, payload):
+def test_start_single_accepts_single_player_modes(win, monkeypatch, payload):
     sent = _sent(win, monkeypatch)
-    win.start_solo(dict(payload))
+    win.start_single(dict(payload))
     assert [t for t, _ in sent] == ["CREATE_ROOM"]
     out = sent[0][1]
     assert out["mode"] == payload["mode"] and out["pack_id"] == "test-pack"
@@ -184,13 +159,12 @@ def test_start_solo_accepts_single_player_modes(win, monkeypatch, payload):
 
 
 @pytest.mark.parametrize("payload", [
-    {"mode": "solo", "pack_id": "test-pack", "concept_ids": ["c1"]},
     {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"], "difficulty": "easy"},
     {"mode": "daily", "pack_id": "test-pack"},
 ])
-def test_bridge_solo_slot_accepts_single_player_modes(win, monkeypatch, payload):
+def test_bridge_single_slot_accepts_single_player_modes(win, monkeypatch, payload):
     sent = _sent(win, monkeypatch)
-    win.bridge.solo(json.dumps(payload))
+    win.bridge.single(json.dumps(payload))
     assert [t for t, _ in sent] == ["CREATE_ROOM"]
     assert sent[0][1]["mode"] == payload["mode"]
 
@@ -198,8 +172,14 @@ def test_bridge_solo_slot_accepts_single_player_modes(win, monkeypatch, payload)
 def test_rules_has_three_mode_cards(win):
     text = win.bridge.rules()
     assert isinstance(text, str)
-    for want in ("築橋", "抓冒牌句", "每日一橋"):
+    for want in ("島嶼探險", "抓冒牌句", "真假大考驗", "每日一橋"):
         assert want in text, want
-    # game-rules v8 §1 的關鍵句
-    assert "挑戰" in text and "揭曉" in text and "修復" in text
-    assert "🟩" in text
+    assert "關主" in text and "信心 1–3" in text and "🟩" in text
+    assert "築橋" not in text and "速橋" not in text
+
+
+@pytest.mark.parametrize("mode", ["solo", "bridge"])
+def test_removed_modes_are_not_sent(win, monkeypatch, mode):
+    sent = _sent(win, monkeypatch)
+    win.start_single({"mode": mode, "pack_id": "test-pack", "concept_ids": ["c1"]})
+    assert sent == []

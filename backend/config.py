@@ -12,8 +12,6 @@ class Settings:
     auth_timeout_sec: float = 5
     grace_sec: float = 60
     discuss_sec: float = 60
-    hints_per_game: int = 2
-    appeals_per_game: int = 2
     ai: str = "off"                      # "off" / "fake" / "claude"
     ai_model: str = "claude-opus-5-5"
 

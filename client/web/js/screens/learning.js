@@ -1,13 +1,15 @@
-/* 學習歷程：圖書塔。分頁：歷史（點選後在 3D 場景重播）、歷程（校準曲線）、獎章、複習（再挑戰）。 */
+/* 學習歷程：圖書塔。分頁：歷史（點選後看那一場的紀錄）、歷程（校準曲線）、獎章、複習（再挑戰）。
+ * 築橋對戰與速橋已移除（v9）：過去的築橋場次仍可查看文字紀錄，但不再重播 3D 的橋。 */
 (function () {
   "use strict";
   const APP = window.APP;
-  const ui = APP.ui, F = window.FEYN;
+  const ui = APP.ui;
   APP.screens = APP.screens || {};
 
   const TIERS = { bronze: ["銅", "#c98a4b"], silver: ["銀", "#c7ced6"], gold: ["金", "#f0c24a"], single: ["達成", "#8ff0b0"] };
   const STAGE_NAMES = { novice: "新手", transition: "新手", expert: "熟練" };
-  const MODE_NAMES = { bridge: "🌉 築橋對戰", solo: "🧭 速橋", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", group: "🌉 讀書會（舊）" };
+  const MODE_NAMES = { expedition: "🏝️ 島嶼探險", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗",
+                       bridge: "🌉 築橋對戰（舊）", solo: "🧭 速橋（舊）", group: "🌉 讀書會（舊）" };
   const REASONS = { point_ok: "一次講對", point_hint_ok: "用提示後講對", bet: "押注", chain: "因果鏈句", question: "提問", flag: "紅旗",
     repair: "修復", hunt: "抓冒牌句", daily: "每日一橋", review: "複習加給", fog: "迷霧講法（舊）", fog_clear: "迷霧沒有錯句（舊）",
     lesson: "錯題再挑戰（舊）", lesson_flip: "錯題翻轉（舊）", floor: "整場最低為 0", session: "場次（舊紀錄）" };
@@ -16,7 +18,7 @@
   const VERDICT_NAMES = { ok: "✔ 正確", partial: "◐ 不完整", wrong: "✖ 錯誤", irrelevant: "無關", pending: "暫定" };
   const DUE = { waiting: "未到期", d1: "第 1 天再挑戰", d7: "第 7 天再挑戰" };
 
-  let tab = "history", panel = null, replay = null, replayGroup = null, replayTimers = [];
+  let tab = "history", panel = null, replay = null;
 
   function calibrationChart(points) {
     const c = document.createElement("canvas");
@@ -50,7 +52,7 @@
       const rows = L.history || [];
       body = rows.length ? el("div.list", rows.map(r => el("div.item", { onclick: () => { ui.toast("正在取出這一場的紀錄……"); APP.api.replay(r.session_id); } }, [
         el("div.row.between", [el("b", (r.ended_at || "").slice(0, 16).replace("T", " ")),
-          el("span", ["bridge", "solo", "group"].includes(r.mode) ? "★".repeat(r.stars || 0) + "☆".repeat(Math.max(0, 3 - (r.stars || 0))) : "")]),
+          el("span", ["expedition", "bridge", "solo", "group"].includes(r.mode) ? "★".repeat(r.stars || 0) + "☆".repeat(Math.max(0, 3 - (r.stars || 0))) : "")]),
         el("div.muted", `${MODE_NAMES[r.mode] || r.mode}　${r.pack_id}　分數 ${r.xp ?? 0}　▸ 點我看紀錄`),
       ]))) : el("p", "還沒有玩過的場次。");
     } else if (tab === "profile") {
@@ -95,62 +97,37 @@
     APP.world.setViewShift(-(Math.min(560, window.innerWidth * 0.54) / 2 + 9));
   }
 
-  // ---------------------------------------------------------------- 重播：把某一場的兩座橋放回群島
-  function clearReplay() {
-    replayTimers.forEach(clearTimeout); replayTimers = [];
-    if (replayGroup) APP.world.scene.remove(replayGroup);
-    replayGroup = null;
-  }
-
-  function showReplay(data, index) {
+  // ---------------------------------------------------------------- 舊的築橋場次：文字紀錄（不再重播 3D 的橋）
+  function showBridgeRecord(data, index) {
     const { el, button } = ui;
-    clearReplay();
     replay = { data, index };
-    const W = APP.world, c = data.concepts[index];
+    const c = data.concepts[index];
     if (!c) return;
-    W.flyTo("game", 1800, { orbit: true });
-    W.setBridgeVisible(true);
     if (panel) { panel.remove(); panel = null; }
-    replayGroup = new THREE.Group();
-    W.scene.add(replayGroup);
     const vm = {}; (c.verdicts || []).forEach(v => { vm[v.stone_id] = v; });
     const lines = [];
     for (const team of ["A", "B"]) {
-      const list = W.orderStones((c.bridges || {})[team] || []), slots = W.archSlots(list);
-      if (list.length) replayGroup.add(W.bridgeFill(list, W.ARCH.z[team]));
-      list.forEach((s, i) => {
+      ((c.bridges || {})[team] || []).forEach(s => {
         const v = vm[s.stone_id] || { verdict: "pending" };
-        const { t, k } = slots[i];
-        replayTimers.push(setTimeout(() => {
-          const obj = F.createStone({ verdict: v.verdict, chain: s.chain, glow: 0.7 });
-          obj.scale.setScalar(k);
-          obj.position.copy(W.archPoint(t, W.ARCH.z[team]));
-          obj.rotation.z = W.archAngle(t);
-          replayGroup.add(obj);
-          const b = F.createBurst(F.VERDICT_COLORS[v.verdict] || 0xffd27a, { count: 20 });
-          b.position.copy(obj.position);
-          W.scene.add(b);
-        }, 500 + (i * 2 + (team === "B" ? 1 : 0)) * 260));
         lines.push(el("div.item.static", { html: `${team} 隊 <span class="tag v-${v.verdict}">${VERDICT_NAMES[v.verdict] || v.verdict}</span> ${s.chain ? "⛓ " : ""}${ui.esc(s.text)}`
           + (s.author ? `<span class="muted">（${ui.esc(s.author)}）</span>` : "") + (v.correction ? `<br>✏️ 更正：${ui.esc(v.correction)}` : "") }));
       });
     }
     const sc = data.score || {};
-    panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(400px, 42vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
-      el("h3", `重播：${c.title || c.concept_id}`),
-      el("div.sub", `亮度 ${Math.round(sc.brightness || 0)} / ${sc.max || 0}　${"★".repeat(sc.stars || 0)}　（不顯示對手是誰寫的）`),
-      data.concepts.length > 1 ? el("div.tabs", data.concepts.map((cc, i) => el("div.tab" + (i === index ? ".on" : ""), { onclick: () => showReplay(data, i) }, cc.title || cc.concept_id))) : null,
-      el("div.body", el("div.list", lines)),
+    panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(420px, 44vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
+      el("h3", `築橋紀錄：${c.title || c.concept_id}`),
+      el("div.sub", `亮度 ${Math.round(sc.brightness || 0)} / ${sc.max || 0}　${"★".repeat(sc.stars || 0)}　（築橋對戰已停止；這是過去的紀錄）`),
+      data.concepts.length > 1 ? el("div.tabs", data.concepts.map((cc, i) => el("div.tab" + (i === index ? ".on" : ""), { onclick: () => showBridgeRecord(data, i) }, cc.title || cc.concept_id))) : null,
+      el("div.body", el("div.list", lines.length ? lines : [el("p", "沒有紀錄。")])),
       el("div", { style: { height: "10px" } }),
-      button("📚 回圖書塔", () => { clearReplay(); replay = null; W.setBridgeVisible(false); W.flyTo("learning", 1800); renderPanel(); }, "wide"),
+      button("📚 回圖書塔", () => { replay = null; renderPanel(); }, "wide"),
     ]));
-    APP.world.setViewShift(Math.min(400, window.innerWidth * 0.42) / 2 + 9);
+    APP.world.setViewShift(Math.min(420, window.innerWidth * 0.44) / 2 + 9);
   }
 
   /** 抓冒牌句與每日一橋沒有橋，顯示各輪或各題的結果。 */
   function showSoloRecord(data) {
     const { el, button } = ui;
-    clearReplay();
     replay = { data, index: 0 };
     if (panel) { panel.remove(); panel = null; }
     let lines;
@@ -176,7 +153,6 @@
       const { el, button } = ui;
       tab = APP.learningTabNext || "history"; APP.learningTabNext = null; replay = null;
       APP.world.flyTo("learning", 2200);
-      APP.world.setBridgeVisible(false);
       ui.mount(el("div.topbar", [
         el("div.chip", { html: `📚 圖書塔　<b style="color:#ffd77a">${ui.esc(APP.store.state.user || "")}</b>` }), el("div.grow"),
         APP.lantern(), button("規則", APP.showRules, "small ghost"), button("⚓ 回港口", () => APP.api.showScreen("lobby"), "small"),
@@ -184,11 +160,11 @@
       renderPanel();
       APP.api.loadLearning();
     },
-    exit() { clearReplay(); panel = null; APP.world.setViewShift(0); },
+    exit() { panel = null; APP.world.setViewShift(0); },
     onLearning() { if (!replay) renderPanel(); },
     onReplay(data) {
       if (data && ["hunt", "daily"].includes(data.mode)) showSoloRecord(data);
-      else if (data && (data.concepts || []).length) showReplay(data, 0);
+      else if (data && (data.concepts || []).length) showBridgeRecord(data, 0);
       else ui.toast("這一場沒有可以重播的內容。", "error");
     },
     update() {},

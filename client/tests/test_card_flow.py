@@ -34,24 +34,23 @@ def test_cards_api():
         assert helper in CARDS
 
 
-@pytest.mark.parametrize("panel", ["betPanel", "explainPanel", "repairPanel", "summaryPanel", "challengePanel", "markPanel",
-                                   "huntPanel", "dailyPanel", "fibWritePanel", "fibVotePanel"])
+@pytest.mark.parametrize("panel", ["huntPanel", "dailyPanel", "fibWritePanel", "fibVotePanel"])
 def test_steps_use_cards(panel):
     assert "APP.deck(" in _function(GAME, panel)
 
 
-@pytest.mark.parametrize("panel,action", [("betPanel", '"BET"'), ("explainPanel", '"SUBMIT_STONES"'), ("repairPanel", '"REPAIR"'),
-                                          ("challengePanel", '"CHALLENGE"'), ("challengePanel", '"ANSWER"'), ("markPanel", '"SELF_MARK"'),
-                                          ("markPanel", '"DISPUTE"'), ("huntPanel", '"HUNT"'), ("dailyPanel", '"RECALL"'),
+@pytest.mark.parametrize("panel,action", [("huntPanel", '"HUNT"'), ("dailyPanel", '"RECALL"'),
                                           ("dailyPanel", '"RECALL_MARK"'), ("fibWritePanel", '"FIB_WRITE"'), ("fibVotePanel", '"FIB_VOTE"')])
 def test_cards_still_send_protocol_actions(panel, action):
     body = _function(GAME, panel)
     assert f"send({action}" in body
 
 
-def test_explain_has_keystone_and_preview_stones():
-    body = _function(GAME, "explainPanel")
-    assert 'key: "chain"' in body and "showPreview(" in body and "USE_HINT" in body
+@pytest.mark.parametrize("name", ["betPanel", "explainPanel", "challengePanel", "markPanel", "repairPanel",
+                                  "placeStone", "animateDrop", "playReveal"])
+def test_bridge_panels_removed(name):
+    """v9：築橋對戰與速橋移除（specs/expedition.md §15）。"""
+    assert f"function {name}(" not in GAME
 
 
 def test_card_styles_present():
@@ -76,21 +75,7 @@ def test_refresh_does_not_replay_card_animation():
     assert 'dir === null ? ""' in CARDS
 
 
-def test_bridge_stones_are_packed_between_islands():
-    """石頭從橋中央緊密排列、不壓到島（world.archSlots），遊戲與重播共用同一套排法。"""
+def test_bridge_geometry_removed_from_world():
     world = (WEB / "js" / "world.js").read_text(encoding="utf-8")
-    learning = (WEB / "js" / "screens" / "learning.js").read_text(encoding="utf-8")
-    assert "function archSlots" in world and "function orderStones" in world and "ARCH_IN = [0.13, 0.87]" in world
-    assert "APP.world.archSlots" in GAME and "W.archSlots(" in learning
-    assert "index / (total - 1)" not in GAME and "i / (list.length - 1)" not in learning
-    # 兩端補一般石材，橋從岸邊接到中央（遊戲、預覽、重播）
-    assert "function bridgeFill" in world and GAME.count("bridgeFill(") >= 2 and "W.bridgeFill(" in learning
-
-
-def test_each_answer_drops_a_stone():
-    """每完成一張講解卡（或修好一塊石頭），卡片先讓開，看石頭落到橋上，再出下一張。"""
-    assert "Math.max(220, wait)" in CARDS
-    explain, repair = _function(GAME, "explainPanel"), _function(GAME, "repairPanel")
-    assert "stageDrop(" in explain and "paintPreview(new Set([c.key]))" in explain
-    assert "stageDrop(" in repair and "repairStone(" in repair
-    assert "function animateDrop" in GAME and ".deckpanel.away" in INDEX
+    for name in ("archSlots", "orderStones", "bridgeFill", "archPoint", "setBridgeVisible"):
+        assert name not in world, name

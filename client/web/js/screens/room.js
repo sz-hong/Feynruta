@@ -49,7 +49,6 @@
     const isCreator = lobby.creator === st.user;
     let msg;
     if (lobby.missing === 0) msg = "人數到齊，可以出航！";
-    else if (lobby.ai_fill_slots && lobby.ai_fill_slots === lobby.missing) msg = `還缺 ${lobby.missing} 人；現在開始的話由 AI 學徒補位。`;
     else msg = `還缺 ${lobby.missing} 人才能開始`;
     const teamCol = (team, cls) => el("div.grow", [
       el("div", { style: { fontWeight: 700, color: team === "A" ? "#a9b6ff" : "#ffbe94", marginBottom: "4px" } }, `${team} 隊`),
@@ -70,7 +69,6 @@
   APP.screens.room = {
     enter() {
       APP.world.flyTo("room", 2200, { sway: true });
-      APP.world.setBridgeVisible(true);
       const { el, button } = ui;
       ui.mount(el("div.topbar", [
         el("div.chip", "🏝 場次大廳"), el("div.grow"), APP.lantern(), button("規則", APP.showRules, "small ghost"),

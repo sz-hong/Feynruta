@@ -22,18 +22,15 @@ def msg(t, p=None):
 
 def test_to_dict_is_json_serialisable_and_has_derived_fields():
     st = GameState("alice")
-    st.apply(msg("GAME_START", {"concepts": [{"concept_id": "c1", "title": "季節", "point_count": 4}],
-                                "teams": {"A": ["alice"], "B": ["bob"]}, "order": ["c1"]}))
-    st.apply(msg("ASSIGNMENT", {"concept_id": "c1", "stage": "novice", "points": [{"point_id": "p1", "name": "地軸"}]}))
-    st.apply(msg("STEP", {"concept_id": "c1", "step": "BET", "actors": ["alice", "bob"]}))
-    st.note_sent("USE_HINT", {"point_id": "p1"})
+    st.apply(msg("GAME_START", {"mode": "fib", "concepts": [{"concept_id": "c1", "title": "季節", "point_count": 4}],
+                                "teams": {"A": ["alice"], "B": ["bob"]}}))
+    st.apply(msg("STEP", {"concept_id": None, "step": "FIB_WRITE", "actors": ["alice", "bob"]}))
+    st.apply(msg("FIB_RESULT", {"round": 1, "points": 2}))
     d = st.to_dict()
-    text = json.dumps(d, ensure_ascii=False)          # 集合都已轉成串列
+    text = json.dumps(d, ensure_ascii=False)          # 鍵都已轉成字串
     assert "季節" in text
-    assert d["my_team"] == "A" and d["step"] == "BET" and d["user"] == "alice"
-    assert d["meta"]["stage"] == "novice"
-    assert d["hints_left"] == 1 and d["hinted_points"] == ["p1"]
-    assert isinstance(d["submitted_steps"], list)
+    assert d["my_team"] == "A" and d["step"] == "FIB_WRITE" and d["user"] == "alice"
+    assert d["fib_results"] == {"1": {"round": 1, "points": 2}}
 
 
 def test_pause_payload_kept_until_resumed():
@@ -85,20 +82,21 @@ def test_send_valid_action_goes_to_websocket(win, monkeypatch):
     win.state.connected = True
     win.state.apply(msg("GAME_START", {"concepts": [{"concept_id": "c1", "title": "x", "point_count": 4}],
                                        "teams": {"A": ["alice"], "B": ["bob"]}}))
-    win.state.apply(msg("STEP", {"concept_id": "c1", "step": "CHALLENGE", "actors": ["alice", "bob"]}))
-    assert win.bridge.send("CHAT", json.dumps({"text": "你好"})) == ""
-    assert sent == [("CHAT", {"text": "你好"})]
+    win.state.apply(msg("STEP", {"concept_id": None, "step": "FIB_VOTE", "actors": ["alice", "bob"]}))
+    vote = {"round": 1, "option_id": "o2"}
+    assert win.bridge.send("FIB_VOTE", json.dumps(vote)) == ""
+    assert sent == [("FIB_VOTE", vote)]
 
 
 def test_server_message_switches_screen_and_pushes_state(win):
     win.state.user = "alice"
     win._on_message(msg("LOBBY_STATUS", {"code": "K7Q2", "creator": "alice", "teams": {"A": ["alice"], "B": []},
-                                         "capacity": 2, "missing": 1, "can_start": False, "ai_fill_slots": 0}))
+                                         "capacity": 2, "missing": 1, "can_start": False}))
     assert win.screen == "room"
     ev = win.events[-1]
     assert ev["screen"] == "room" and "lobby" in ev["changed"] and ev["state"]["lobby"]["missing"] == 1
-    win._on_message(msg("STEP", {"concept_id": "c1", "step": "BET", "actors": ["alice"]}))
-    assert win.screen == "game" and win.events[-1]["state"]["step"] == "BET"
+    win._on_message(msg("STEP", {"concept_id": None, "step": "FIB_WRITE", "actors": ["alice"]}))
+    assert win.screen == "game" and win.events[-1]["state"]["step"] == "FIB_WRITE"
 
 
 def test_kicked_goes_back_to_login_with_notice(win):
@@ -130,7 +128,7 @@ def test_show_screen_and_rules(win):
     assert win.screen == "learning"
     win.bridge.showScreen("game")               # 只能由 Server 狀態切到遊戲
     assert win.screen == "learning"
-    assert "築橋" in win.bridge.rules()          # v8：規則卡（game-rules §1）
+    assert "島嶼探險" in win.bridge.rules()      # 規則卡（expedition §1）
 
 
 def test_connection_status_is_pushed(win):

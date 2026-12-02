@@ -1,4 +1,4 @@
-"""三種狀態機共用的部分（specs/interfaces.md §6.2）：分送對象、斷線與暫停、AI 請求的排隊與套用。
+"""各模式狀態機（抓冒牌句、每日一橋、真假大考驗、島嶼探險）共用的部分（specs/interfaces.md §6.2）：分送對象、斷線與暫停、AI 請求的排隊與套用。
 
 狀態機是純邏輯、不碰網路：每個操作回傳 Outbound 清單，由傳輸層依 audience 分送。
 """
@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from typing import Iterable, Literal, Optional
+from typing import Literal, Optional
 
 from shared.protocol import ErrorCode, ProtocolError, Step, server_message
 
@@ -48,7 +48,7 @@ class BaseGame:
     ALLOWED: dict[Step, set[str]] = {}
     ALLOWED_WHEN_FINISHED: set[str] = set()
 
-    def __init__(self, teams: dict[str, list[str]], creator: str, apprentices: Iterable[str] = (),
+    def __init__(self, teams: dict[str, list[str]], creator: str,
                  rng: Optional[random.Random] = None, grace_sec: float = 60,
                  judge: Literal["manual", "ai"] = "manual") -> None:
         self.teams = {t: list(teams.get(t, [])) for t in TEAMS}
@@ -57,14 +57,13 @@ class BaseGame:
         self.grace_sec = grace_sec
         self.judge = judge
         self.members = [u for t in TEAMS for u in self.teams[t]]
-        self.apprentices: set[str] = set(apprentices)
-        self.humans = [u for u in self.members if u not in self.apprentices]
+        self.humans = list(self.members)
         self.team_of = {u: t for t in TEAMS for u in self.teams[t]}
         self.active: set[str] = set(self.members)
         self.disconnected: set[str] = set()
         self.paused = False
         self.finished = False
-        self.step: Step = Step.BET
+        self.step: Step = Step.SUMMARY        # 子類別在建構時設定第一個步驟
         self.done: set[str] = set()
         self.score_public: Optional[dict] = None
         self.xp_items: dict[str, list[tuple[str, int]]] = {u: [] for u in self.humans}
@@ -95,7 +94,7 @@ class BaseGame:
         if a.kind == "all":
             return set(self.humans)
         if a.kind == "team":
-            return {u for u in self.teams.get(a.key or "", []) if u not in self.apprentices}
+            return set(self.teams.get(a.key or "", []))
         return {a.key} if a.key in self.humans else set()
 
     def _step_msg(self) -> Outbound:

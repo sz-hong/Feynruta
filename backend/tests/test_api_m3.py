@@ -1,18 +1,18 @@
-"""interfaces §5.6、§6.7、§6.8：速橋／對戰經 WebSocket、LEARNING_UPDATE、REST（歷史、學習歷程、複習、重播）、
-每日一橋的錯題與到期概念。
+"""interfaces §5.6、§6.7、§6.8：LEARNING_UPDATE、REST（歷史、學習歷程、複習、重播）、每日一橋的錯題與到期概念。
+v9：學習紀錄的來源從速橋改為島嶼探險（specs/expedition.md §13）；押 2–3 卻講錯的重點進錯題本。
 
 AI 關閉（對照模式，玩家自評）；時間以 create_app(..., clock=...) 注入。
 """
 from __future__ import annotations
 
-import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.config import Settings
-from backend.tests.test_api_ws import Player, play_bridge_ws, token_for
+from backend.tests.test_api_ws import Player, send, token_for
 
 main = pytest.importorskip("backend.main")
 
@@ -62,72 +62,65 @@ def players(client):
         p.close()
 
 
-def start(creator: Player, payload: dict, joiners=()):
-    """建立場次；bridge 需加入與 START_GAME，solo／hunt／daily 建立後立即開始。"""
-    code = creator.w.request("CREATE_ROOM", payload)["code"]
-    for p, team in joiners:
-        p.w.request("JOIN_ROOM", {"code": code, "team": team})
-    if payload.get("mode", "bridge") == "bridge":
-        creator.w.request("START_GAME")
-    return code
+EXP = {"mode": "expedition", "pack_id": "test-pack", "team_size": 2}
+VILLAGER = "z0-villager-0"            # 負責 c1 的重點 p1
 
 
-def play(players_teams, verdict=lambda name, pid: "ok", level=3):
-    return play_bridge_ws(players_teams, verdict=verdict, level=level)
+def enter(p: Player, payload=None) -> dict:
+    """出航並登上探險島，回傳 EXP_WORLD。"""
+    p.w.request("CREATE_ROOM", payload or EXP)
+    w = p.w.wait(lambda m: m["type"] == "EXP_WORLD")["payload"]
+    p.w.wait(lambda m: m["type"] == "EXP_STATE")
+    return w
 
 
-def leave(p: Player):
-    """離開已結束的場次，並把目前收到的訊息全部標為已取用（下一場從頭等待）。"""
-    p.w.raw_request("LEAVE_ROOM")
+def talk(p: Player, world: dict, eid: str, level: int, verdict: str) -> dict:
+    """走到村民旁邊、用自己的話解釋（沒有 AI：對照答案卡自評）。"""
+    e = next(x for x in world["encounters"] if x["encounter_id"] == eid)
+    time.sleep(0.06)                   # 移動有節流
+    send(p.w.ws, "EXP_MOVE", {"x": e["x"], "z": e["z"] + 1, "heading": 0})
+    q = p.w.request("EXP_INTERACT", {"encounter_id": eid})["encounter"]["question"]
+    assert q["type"] == "talk" and q["point_id"] == "p1"
+    check = p.w.request("EXP_ANSWER", {"encounter_id": eid, "level": level, "answer": "地軸是傾斜的，所以有季節"})
+    assert "check" in check
+    return p.w.request("EXP_SELF_MARK", {"encounter_id": eid, "verdict": verdict})["result"]
+
+
+def leave(p: Player) -> dict:
+    """離開探險島：這一趟寫入學習紀錄，回傳 LEARNING_UPDATE；之後的等待從頭開始。"""
+    p.w.request("LEAVE_ROOM")
+    up = p.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")["payload"]
     p.w.mark_all_used()
-
-
-SOLO_C1 = {"pack_id": "test-pack", "concept_ids": ["c1"], "mode": "solo"}
-BRIDGE_C1 = {"pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1}
+    return up
 
 
 def review_xp(update):
     return sum(x["amount"] for x in update["xp_awarded"] if x["reason"] == "review")
 
 
-def p1_wrong(name, pid):
-    return "wrong" if pid == "p1" else "ok"
-
-
 # ======================================================================
-# solo / bridge over websocket + LEARNING_UPDATE
+# expedition over websocket + LEARNING_UPDATE
 # ======================================================================
 
-def test_solo_game_over_websocket(players):
+def test_expedition_visit_sends_learning_update(players):
     alice = players("alice")
-    start(alice, SOLO_C1)
-    info = play([(alice, "A")])["alice"]
-    asg = info["asg"]
-    assert asg["bet_mode"] == "per_point"          # spec §6.3-1：只有熟練為 single
-    assert asg["stage"] == "novice"
-    assert asg["primer"]                             # 第一次玩這個概念：附預習短文
-    assert asg["sampled"] is None
-    assert info["game_start"]["mode"] == "solo"
-    assert info["reveal"]["sampled"] is None
-    up = info["update"]
+    w = enter(alice)
+    res = talk(alice, w, VILLAGER, 3, "ok")
+    assert res["verdict"] == "ok" and res["lights"] == 3 and res["completed"]
+    up = leave(alice)
     assert {"xp_awarded", "new_badges", "lesson_added", "stage_changes"} <= set(up)
-    for x in up["xp_awarded"]:
-        assert {"reason", "amount"} <= set(x)
-    assert up["lesson_added"] == 0
-    assert isinstance(up["stage_changes"], list)
-    assert {"code": "all_lit", "name": "全島通明", "tier": "single"} in [
-        {k: b[k] for k in ("code", "name", "tier")} for b in up["new_badges"]]
-    score = [m["payload"] for m in alice.w.all if m["type"] == "SCORE_REPORT" and "max" in m["payload"]]
-    if not score:
-        score = [alice.w.wait(lambda m: m["type"] == "SCORE_REPORT" and "max" in m["payload"])["payload"]]
-    assert score[-1]["max"] == 10 and score[-1]["stars"] == 3
+    assert up["lesson_added"] == 0 and isinstance(up["stage_changes"], list)
 
 
 def test_learning_update_only_to_self(players):
     alice, bob = players("alice"), players("bob")
-    start(alice, BRIDGE_C1, joiners=[(bob, "B")])
-    info = play([(alice, "A"), (bob, "B")])
-    assert info["alice"]["update"] and info["bob"]["update"]
+    code = alice.w.request("CREATE_ROOM", EXP)["code"]
+    w = alice.w.wait(lambda m: m["type"] == "EXP_WORLD")["payload"]
+    bob.w.request("JOIN_ROOM", {"code": code, "team": "A"})
+    wb = bob.w.wait(lambda m: m["type"] == "EXP_WORLD")["payload"]
+    talk(alice, w, VILLAGER, 2, "ok")
+    talk(bob, wb, VILLAGER, 2, "ok")      # 進度各自獨立：同一位村民兩個人都可以完成
+    assert leave(alice) and leave(bob)
     assert len([m for m in alice.w.all if m["type"] == "LEARNING_UPDATE"]) == 1
     assert len([m for m in bob.w.all if m["type"] == "LEARNING_UPDATE"]) == 1
 
@@ -154,25 +147,26 @@ def test_rest_empty_user(client):
     assert rev["lessons"] == [] and rev["concepts_due"] == []
 
 
-def test_history_profile_review_after_solo(client, players, clock):
+def test_history_profile_review_after_expedition(client, players, clock):
     alice = players("alice")
-    start(alice, SOLO_C1)
-    play([(alice, "A")])
+    w = enter(alice)
+    talk(alice, w, VILLAGER, 3, "ok")
+    leave(alice)
     h = client.get("/me/history", headers=hdr(alice.token)).json()
     assert len(h) == 1
     assert {"session_id", "pack_id", "mode", "stars", "xp", "ended_at"} <= set(h[0])
-    assert h[0]["pack_id"] == "test-pack" and h[0]["mode"] == "solo" and h[0]["stars"] == 3
+    assert h[0]["pack_id"] == "test-pack" and h[0]["mode"] == "expedition" and h[0]["xp"] == 3
 
     prof = client.get("/me/profile", headers=hdr(alice.token)).json()
     assert {"total_xp", "xp_by_reason", "calibration_curve", "badges", "stages", "due_reviews",
             "mode_counts"} <= set(prof)
-    assert prof["mode_counts"].get("solo") == 1
+    assert prof["mode_counts"].get("expedition") == 1
     assert prof["total_xp"] > 0
     assert sum(prof["xp_by_reason"].values()) == prof["total_xp"]
     assert len(prof["calibration_curve"]) == 1
     pt = prof["calibration_curve"][0]
     assert pt["session_id"] == h[0]["session_id"]
-    assert pt["average"] == 3                       # 每條重點押 3 箱且講對
+    assert pt["average"] == 3                       # 押 3 且講對
     codes = {b["code"] for b in prof["badges"]}
     assert len(prof["badges"]) == 12
     assert "daily" in codes and "author" not in codes     # spec §6.8：出題人改為每日一橋
@@ -193,10 +187,10 @@ def test_history_profile_review_after_solo(client, players, clock):
 
 def test_lesson_day0_then_flip_on_day7(client, players, clock):
     alice = players("alice")
-    start(alice, SOLO_C1)
-    info = play([(alice, "A")], verdict=p1_wrong, level=3)
-    up0 = info["alice"]["update"]
-    assert up0["lesson_added"] == 1                 # 押 3 箱卻講錯
+    w = enter(alice)
+    assert talk(alice, w, VILLAGER, 3, "wrong")["hp_loss"] == 3
+    up0 = leave(alice)
+    assert up0["lesson_added"] == 1                 # 押 3 卻講錯
     assert review_xp(up0) == 0
     rev = client.get("/me/review", headers=hdr(alice.token)).json()
     assert len(rev["lessons"]) == 1
@@ -208,12 +202,10 @@ def test_lesson_day0_then_flip_on_day7(client, players, clock):
     clock.now = DAY0 + timedelta(days=7)
     assert client.get("/me/review", headers=hdr(alice.token)).json()["lessons"][0].get("due") == "d7"
 
-    leave(alice)
-    start(alice, SOLO_C1)
-    info = play([(alice, "A")], level=3)
-    assert info["alice"]["asg"]["primer"] is None   # 已玩過：不再附預習短文
-    up7 = info["alice"]["update"]
-    # 錯題第 7 天再挑戰成功 +4；該概念已到期且全部講對 +4
+    w = enter(alice)                                # 從存檔接續：村民的委託還在
+    assert talk(alice, w, VILLAGER, 3, "ok")["completed"]
+    up7 = leave(alice)
+    # 錯題第 7 天再挑戰成功 +4；該概念已到期且這一趟全部講對 +4
     assert review_xp(up7) == 8
     assert any(b["code"] == "flipper" and b["tier"] == "bronze" for b in up7["new_badges"])
     assert client.get("/me/review", headers=hdr(alice.token)).json()["lessons"] == []
@@ -224,24 +216,24 @@ def test_lesson_day0_then_flip_on_day7(client, players, clock):
 
 def test_failed_rechallenge_on_day7_gives_no_review_xp(client, players, clock):
     alice = players("alice")
-    start(alice, SOLO_C1)
-    play([(alice, "A")], verdict=p1_wrong, level=3)
-    clock.now = DAY0 + timedelta(days=7)
+    w = enter(alice)
+    talk(alice, w, VILLAGER, 3, "wrong")
     leave(alice)
-    start(alice, SOLO_C1)
-    info = play([(alice, "A")], verdict=p1_wrong, level=1)
-    assert review_xp(info["alice"]["update"]) == 0
+    clock.now = DAY0 + timedelta(days=7)
+    w = enter(alice)
+    talk(alice, w, VILLAGER, 1, "wrong")
+    assert review_xp(leave(alice)) == 0
     lessons = client.get("/me/review", headers=hdr(alice.token)).json()["lessons"]
     assert any(les["point_id"] == "p1" for les in lessons)
 
 
 def test_daily_after_lesson_uses_due_items(client, players, clock):
     alice = players("alice")
-    start(alice, SOLO_C1)
-    play([(alice, "A")], verdict=p1_wrong, level=3)
+    w = enter(alice)
+    talk(alice, w, VILLAGER, 3, "wrong")
     leave(alice)
     clock.now = DAY0 + timedelta(days=1, hours=1)
-    start(alice, {"mode": "daily", "pack_id": "test-pack"})
+    alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
     alice.w.wait(lambda m: m["type"] == "GAME_START" and m["payload"]["mode"] == "daily")
     items = alice.w.wait(lambda m: m["type"] == "DAILY_ITEMS")["payload"]["items"]
     # spec §6.8 daily_items：到期錯題 → 到期概念 → 不足 3 題補練習題
@@ -258,9 +250,9 @@ def test_daily_after_lesson_uses_due_items(client, players, clock):
     up = alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")["payload"]
     assert review_xp(up) == 4 + 4                   # 錯題第 1 天 +4；到期概念講對 +4
     h = client.get("/me/history", headers=hdr(alice.token)).json()
-    assert [x["mode"] for x in h] == ["daily", "solo"]
+    assert [x["mode"] for x in h] == ["daily", "expedition"]
     prof = client.get("/me/profile", headers=hdr(alice.token)).json()
-    assert prof["mode_counts"] == {"solo": 1, "daily": 1}
+    assert prof["mode_counts"] == {"expedition": 1, "daily": 1}
     daily_badge = next(b for b in prof["badges"] if b["code"] == "daily")
     assert daily_badge["value"] == 1
     r = client.get(f"/sessions/{h[0]['session_id']}/replay", headers=hdr(alice.token))
@@ -271,62 +263,21 @@ def test_daily_after_lesson_uses_due_items(client, players, clock):
 # replay
 # ======================================================================
 
-def test_replay_permissions_and_opponent_authors(client, players):
-    alice, bob, carol = players("alice"), players("bob"), players("carol")
-    start(alice, BRIDGE_C1, joiners=[(bob, "B")])
-    play([(alice, "A"), (bob, "B")])
+def test_replay_permissions(client, players):
+    alice, carol = players("alice"), players("carol")
+    alice.w.request("CREATE_ROOM", {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"], "difficulty": "easy"})
+    while True:
+        rnd = alice.w.wait(lambda m: m["type"] == "HUNT_ROUND")["payload"]
+        alice.w.request("HUNT", {"round": rnd["round"], "sentence_ids": [rnd["marked_sentence_id"]],
+                                 "reason": {"choice": 0, "text": None}})
+        alice.w.wait(lambda m: m["type"] == "HUNT_RESULT")
+        if rnd["round"] == rnd["total"]:
+            break
+    alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")
     sid = client.get("/me/history", headers=hdr(alice.token)).json()[0]["session_id"]
-    assert client.get("/me/history", headers=hdr(bob.token)).json()[0]["session_id"] == sid
-    assert client.get("/me/history", headers=hdr(alice.token)).json()[0]["mode"] == "bridge"
-
     assert client.get(f"/sessions/{sid}/replay").status_code == 401
     r = client.get(f"/sessions/{sid}/replay", headers=hdr(carol.token))
     assert r.status_code == 403 and r.json()["code"] == "NOT_YOUR_TURN"
     r = client.get(f"/sessions/{sid + 999}/replay", headers=hdr(alice.token))
     assert r.status_code == 404 and r.json()["code"] == "ROOM_NOT_FOUND"
-
-    ra = client.get(f"/sessions/{sid}/replay", headers=hdr(alice.token)).json()
-    assert {"teams", "concepts", "score"} <= set(ra)
-    c = ra["concepts"][0]
-    assert c["concept_id"] == "c1"
-    assert c["bridges"]["A"] and all(s.get("author") == "alice" for s in c["bridges"]["A"])
-    assert c["bridges"]["B"] and all("author" not in s for s in c["bridges"]["B"])
-    assert len(c["questions"]) == 2
-    assert {"brightness", "max", "stars"} <= set(ra["score"])
-    cb = client.get(f"/sessions/{sid}/replay", headers=hdr(bob.token)).json()["concepts"][0]
-    assert all(s.get("author") == "bob" for s in cb["bridges"]["B"])
-    assert all("author" not in s for s in cb["bridges"]["A"])
-
-
-def test_solo_replay(client, players):
-    alice = players("alice")
-    start(alice, SOLO_C1)
-    play([(alice, "A")])
-    sid = client.get("/me/history", headers=hdr(alice.token)).json()[0]["session_id"]
-    rd = client.get(f"/sessions/{sid}/replay", headers=hdr(alice.token)).json()
-    assert rd["teams"]["A"] == ["alice"]
-    assert len(rd["teams"]["B"]) == 1 and rd["teams"]["B"][0].startswith("AI學徒")
-    assert all(s.get("author") == "alice" for s in rd["concepts"][0]["bridges"]["A"])
-
-
-# ======================================================================
-# stages from DB
-# ======================================================================
-
-def test_stage_from_db_used_in_bridge_game(settings, players):
-    from backend.store.db import Database
-
-    alice, bob = players("alice"), players("bob")
-
-    async def set_stage():
-        db = Database(settings.db_path)
-        await db.init()
-        await db.set_stage("bob", "test-pack", "ch1", "expert", False)
-    asyncio.run(set_stage())
-    start(alice, BRIDGE_C1, joiners=[(bob, "B")])
-    a = alice.w.wait(lambda m: m["type"] == "ASSIGNMENT")["payload"]
-    b = bob.w.wait(lambda m: m["type"] == "ASSIGNMENT")["payload"]
-    assert a["stage"] == "novice" and a["bet_mode"] == "per_point"
-    assert b["stage"] == "expert" and b["bet_mode"] == "single" and b["sampled"] is None
-    assert all(p["name"] is None for p in b["points"])
-    assert a["primer"] is None and b["primer"] is None   # 對戰不附預習短文
+    assert client.get(f"/sessions/{sid}/replay", headers=hdr(alice.token)).json()["mode"] == "hunt"

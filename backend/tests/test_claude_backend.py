@@ -12,6 +12,7 @@ from backend.ai.client import FatalAIError, RetryableAIError
 
 CARD = {"concept_id": "c", "points": [{"point_id": "p1", "name": "n", "content": "地軸傾斜", "source": "s"}],
         "acceptable": []}
+FOG_IN = {"answer_card": CARD, "misconceptions": [{"id": "m1", "wrong": "離太陽近", "correct": "入射角", "why": "w"}]}
 
 
 def _message(payload: dict, stop_reason: str = "end_turn") -> dict:
@@ -32,13 +33,14 @@ async def test_request_shape_and_parsed_output():
     def handler(request):
         seen["body"] = json.loads(request.content)
         seen["headers"] = request.headers
-        return httpx2.Response(200, json=_message({"stones": [{
-            "stone_id": "s1", "verdict": "ok", "point_id": "p1", "note": "", "correction": None, "confidence": 0.9}]}))
+        return httpx2.Response(200, json=_message({"items": [{
+            "key": "k1", "verdict": "ok", "why_ok": True, "too_similar": False}]}))
 
     ai = ClaudeAI(_client(handler))
-    out = await ai.call("verify_bridge", {"answer_card": CARD, "stones": [
-        {"stone_id": "s1", "kind": "text", "text": "我的電話 0912345678，地軸傾斜", "chain": False}]}, timeout=5)
-    assert out["stones"][0]["verdict"] == "ok"
+    out = await ai.call("verify_repair", {"answer_card": CARD, "items": [
+        {"key": "k1", "concept_id": "c", "point_id": "p1", "chain": False, "text": "我的電話 0912345678，地軸傾斜",
+         "why_wrong": None, "original": None, "point_content": "地軸傾斜"}]}, timeout=5)
+    assert out["items"][0]["verdict"] == "ok"
     body = seen["body"]
     assert body["model"] == "claude-opus-5-5"
     assert body["output_config"]["effort"] == "medium"
@@ -56,13 +58,13 @@ async def test_request_shape_and_parsed_output():
 async def test_status_errors_are_classified(status, exc):
     ai = ClaudeAI(_client(lambda r: httpx2.Response(status, json={"type": "error", "error": {"type": "x", "message": "m"}})))
     with pytest.raises(exc):
-        await ai.call("judge_question", {"question_id": "q", "card": "cause", "text": "為什麼", "target_text": "t"}, 5)
+        await ai.call("generate_fog", FOG_IN, 5)
 
 
 async def test_refusal_is_fatal():
-    ai = ClaudeAI(_client(lambda r: httpx2.Response(200, json=_message({"targeted": True, "deep": True}, "refusal"))))
+    ai = ClaudeAI(_client(lambda r: httpx2.Response(200, json=_message({"sentences": [], "reason_choices": [], "correct_choice": 0}, "refusal"))))
     with pytest.raises(FatalAIError):
-        await ai.call("judge_question", {"question_id": "q", "card": "cause", "text": "為什麼", "target_text": "t"}, 5)
+        await ai.call("generate_fog", FOG_IN, 5)
 
 
 async def test_connection_error_is_retryable():
@@ -70,5 +72,4 @@ async def test_connection_error_is_retryable():
         raise httpx2.ConnectError("down", request=request)
 
     with pytest.raises(RetryableAIError):
-        await ClaudeAI(_client(handler)).call("judge_question", {"question_id": "q", "card": "cause",
-                                                                   "text": "為什麼", "target_text": "t"}, 5)
+        await ClaudeAI(_client(handler)).call("generate_fog", FOG_IN, 5)

@@ -1,7 +1,7 @@
 """以真實 Claude 跑提示詞測試輸入並列出結果，供人工檢查（specs/ai.md §5）。
 
 需要 ANTHROPIC_API_KEY；不屬於自動測試。用法：
-    python -m backend.ai.eval_prompts [verify_bridge|verify_repair|judge_question|generate_fog ...]
+    python -m backend.ai.eval_prompts [verify_repair|generate_fog ...]
 """
 from __future__ import annotations
 

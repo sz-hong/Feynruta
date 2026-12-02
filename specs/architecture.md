@@ -114,7 +114,7 @@ class GameMachine:
 
 ```python
 class Judge(Protocol):
-    async def verify_bridge(self, card: AnswerCard, stones: list[Stone]) -> BridgeVerdict: ...
+    # verify_bridge、judge_question 已在 v9 移除（築橋對戰與速橋，expedition.md §15）
     async def verify_repair(self, card: AnswerCard, items: list[RepairItem]) -> RepairVerdict: ...
 ```
 

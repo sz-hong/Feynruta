@@ -1,4 +1,4 @@
-"""interfaces §2.8、§6.7：Lobby（含 v8 的 mode）；FR-LOB-1～6。"""
+"""interfaces §2.8、§6.7：Lobby；FR-LOB-1～6。v9：築橋對戰與速橋移除，等人的場次只剩真假大考驗（fib）。"""
 from __future__ import annotations
 
 import itertools
@@ -17,9 +17,9 @@ def lobby(packs):
     return Lobby(packs, code_factory=lambda: next(codes))
 
 
-def create(lobby, user, team_size=1, concepts=("c1",), pack_id="test-pack", **kw):
+def create(lobby, user, team_size=1, concepts=("c1",), pack_id="test-pack", mode="fib", **kw):
     return lobby.create_room(user, CreateRoomPayload(pack_id=pack_id, concept_ids=list(concepts), team_size=team_size,
-                                                     **kw))
+                                                     mode=mode, **kw))
 
 
 def join(lobby, user, code, team):
@@ -48,19 +48,17 @@ def test_create_room(lobby):
     assert room.teams == {"A": ["alice"], "B": []}
     assert room.status == "LOBBY" and room.game is None
     assert lobby.room_of("alice") is room
-    st = statuses(lobby, room, outs)
-    assert st
-    p, rec = st[-1]
-    assert p["capacity"] == 4 and p["missing"] == 3 and p["can_start"] is False
+    p, rec = statuses(lobby, room, outs)[-1]
+    assert p["capacity"] == 4 and p["missing"] == 1 and p["can_start"] is False     # 真假大考驗 2 人就能開始
     assert p["teams"] == {"A": ["alice"], "B": []}
-    assert p["mode"] == "bridge"
+    assert p["mode"] == "fib" and "ai_fill_slots" not in p
     assert rec == {"alice"}
-    assert room.mode == "bridge"
 
 
 def test_create_errors(lobby):
     err(ErrorCode.INVALID_MESSAGE, create, lobby, "alice", 1, ("c1",), "no-such-pack")
     err(ErrorCode.INVALID_MESSAGE, create, lobby, "alice", 1, ("zz",))
+    err(ErrorCode.INVALID_MESSAGE, create, lobby, "alice", 4)        # fib 最多 6 人
     create(lobby, "alice")
     err(ErrorCode.ALREADY_IN_ROOM, create, lobby, "alice")
 
@@ -69,15 +67,14 @@ def test_join_updates_missing(lobby):
     room, _ = create(lobby, "alice", team_size=2)
     _, outs = join(lobby, "bob", room.code, "B")
     p, rec = statuses(lobby, room, outs)[-1]
-    assert p["missing"] == 2 and p["can_start"] is False
+    assert p["missing"] == 0 and p["can_start"] is True
     assert rec == {"alice", "bob"}
     join(lobby, "carol", room.code, "A")
     _, outs = join(lobby, "dave", room.code, "B")
-    p, rec = statuses(lobby, room, outs)[-1]
-    assert p["missing"] == 0 and p["can_start"] is True
-    assert rec == {"alice", "bob", "carol", "dave"}
+    assert statuses(lobby, room, outs)[-1][1] == {"alice", "bob", "carol", "dave"}
     assert room.teams == {"A": ["alice", "carol"], "B": ["bob", "dave"]}
     assert lobby.room_of("dave") is room
+    err(ErrorCode.TEAM_FULL, join, lobby, "erin", room.code, "A")
 
 
 def test_join_errors(lobby):
@@ -99,27 +96,14 @@ def test_start_errors_and_success(lobby):
     err(ErrorCode.NOT_CREATOR, lobby.start_game, "bob")
     outs = lobby.start_game("alice")
     assert room.status == "PLAYING" and room.game is not None
-    assert Step(room.game.step) == Step.BET
+    assert Step(room.game.step) == Step.FIB_WRITE
     types = [ob.message["type"] for ob in outs]
-    assert {"GAME_START", "ASSIGNMENT", "STEP"} <= set(types)
+    assert {"GAME_START", "STEP"} <= set(types)
     for ob in outs:
-        rec = lobby.recipients(room, ob)
-        if ob.message["type"] == "ASSIGNMENT":
-            assert len(rec) == 1
-        if ob.message["type"] in ("GAME_START", "STEP"):
-            assert rec == {"alice", "bob"}
-    # 開始後加入 → SETTINGS_LOCKED
+        assert lobby.recipients(room, ob) <= {"alice", "bob"}
+    # 開始後加入 → SETTINGS_LOCKED；開始後不能再開始
     err(ErrorCode.SETTINGS_LOCKED, join, lobby, "carol", room.code, "B")
-
-
-def test_start_with_2v2(lobby):
-    room, _ = create(lobby, "a1", team_size=2, concepts=("c2",))
-    join(lobby, "b1", room.code, "B")
-    join(lobby, "a2", room.code, "A")
-    err(ErrorCode.NOT_READY, lobby.start_game, "a1")
-    join(lobby, "b2", room.code, "B")
-    lobby.start_game("a1")
-    assert room.status == "PLAYING"
+    err(ErrorCode.WRONG_STEP, lobby.start_game, "alice")
 
 
 def test_list_rooms(lobby):
@@ -131,13 +115,10 @@ def test_list_rooms(lobby):
     assert set(rooms) == {r1.code, r2.code}
     for r in rooms.values():
         assert {"code", "pack_title", "mode", "members", "capacity", "status", "current_step"} <= set(r)
-        assert r["mode"] == "bridge"
-        assert r["pack_title"] == "測試主題包"
-    assert rooms[r1.code]["status"] == "PLAYING" and rooms[r1.code]["current_step"] == "BET"
-    assert rooms[r2.code]["status"] == "LOBBY"
-    assert rooms[r2.code]["capacity"] == 4
-    m1 = rooms[r1.code]["members"]
-    assert (m1 == 2) if isinstance(m1, int) else (len(m1) == 2)
+        assert r["mode"] == "fib" and r["pack_title"] == "測試主題包"
+    assert rooms[r1.code]["status"] == "PLAYING" and rooms[r1.code]["current_step"] == "FIB_WRITE"
+    assert rooms[r2.code]["status"] == "LOBBY" and rooms[r2.code]["capacity"] == 4
+    assert rooms[r1.code]["members"] == 2
 
 
 def test_member_leave_updates_status(lobby):
@@ -149,8 +130,7 @@ def test_member_leave_updates_status(lobby):
     assert p["missing"] == 1 and p["can_start"] is False
     assert "alice" in rec and "bob" not in rec
     assert room.teams["B"] == []
-    # 離開後可加入別的場次
-    join(lobby, "bob", room.code, "B")
+    join(lobby, "bob", room.code, "B")       # 離開後可以再加入
 
 
 def test_creator_leave_dissolves(lobby):
@@ -170,46 +150,28 @@ def test_creator_leave_dissolves(lobby):
 
 def test_default_code_factory_unique(packs):
     lb = Lobby(packs)
-    r1, _ = lb.create_room("alice", CreateRoomPayload(pack_id="test-pack", concept_ids=["c1"], team_size=1))
-    r2, _ = lb.create_room("bob", CreateRoomPayload(pack_id="test-pack", concept_ids=["c1"], team_size=1))
+    r1, _ = lb.create_room("alice", CreateRoomPayload(mode="fib", pack_id="test-pack", concept_ids=["c1"]))
+    r2, _ = lb.create_room("bob", CreateRoomPayload(mode="fib", pack_id="test-pack", concept_ids=["c1"]))
     assert r1.code and r2.code and r1.code != r2.code
 
 
 # ======================================================================
-# v8 modes (§6.7)
+# 各模式（§6.7；expedition §2）
 # ======================================================================
 
-@pytest.mark.parametrize("mode,concepts", [
-    ("bridge", ()), ("bridge", ("c1", "c2")), ("solo", ()), ("solo", ("c1", "c2")), ("hunt", ()),
-])
+@pytest.mark.parametrize("mode,concepts", [("fib", ()), ("fib", ("c1", "c2", "c3", "c4")), ("hunt", ())])
 def test_concept_count_per_mode(lobby, mode, concepts):
-    err(ErrorCode.INVALID_MESSAGE, create, lobby, "alice", 1, concepts, "test-pack", mode=mode)
+    if len(concepts) > 3:
+        with pytest.raises(Exception):         # 超過 3 個概念由協定擋下
+            create(lobby, "alice", 1, concepts, "test-pack", mode=mode)
+    else:
+        err(ErrorCode.INVALID_MESSAGE, create, lobby, "alice", 1, concepts, "test-pack", mode=mode)
     assert lobby.room_of("alice") is None
 
 
-@pytest.mark.parametrize("mode", ["bridge", "solo", "hunt"])
+@pytest.mark.parametrize("mode", ["fib", "hunt"])
 def test_unknown_concept_per_mode(lobby, mode):
     err(ErrorCode.INVALID_MESSAGE, create, lobby, "alice", 1, ("zz",), "test-pack", mode=mode)
-
-
-def test_solo_starts_immediately(lobby):
-    room, outs = create(lobby, "alice", mode="solo")
-    assert room.mode == "solo"
-    assert room.status == "PLAYING" and room.game is not None
-    assert room.teams == {"A": ["alice"], "B": ["AI學徒B"]}
-    assert Step(room.game.step) == Step.BET
-    assert room.game.mode == "solo"
-    types = [ob.message["type"] for ob in outs]
-    assert {"GAME_START", "ASSIGNMENT", "STEP"} <= set(types)
-    for ob in outs:
-        assert lobby.recipients(room, ob) <= {"alice"}
-    assert lobby.room_of("alice") is room
-
-
-def test_solo_ignores_team_size(lobby):
-    room, _ = create(lobby, "alice", team_size=2, concepts=("c2",), mode="solo", ai_fill=False)
-    assert room.status == "PLAYING"
-    assert room.teams["A"] == ["alice"] and len(room.teams["B"]) == 1
 
 
 @pytest.mark.parametrize("concepts", [("c1",), ("c1", "c2", "c3")])
@@ -224,27 +186,32 @@ def test_hunt_starts_immediately(lobby, concepts):
         assert lobby.recipients(room, ob) <= {"alice"}
 
 
-def test_join_non_bridge_room_team_full(lobby):
-    solo_room, _ = create(lobby, "alice", mode="solo")
+def test_expedition_starts_immediately_and_joins_anytime(lobby):
+    room, outs = create(lobby, "alice", team_size=2, concepts=(), mode="expedition")
+    assert room.status == "PLAYING" and Step(room.game.step) == Step.EXPLORE and outs == []
+    assert room.capacity == 2
+    join(lobby, "bob", room.code, "B")                       # 不分隊，一律放在 A
+    assert room.teams == {"A": ["alice", "bob"], "B": []}
+    err(ErrorCode.TEAM_FULL, join, lobby, "carol", room.code, "A")
+
+
+def test_join_single_player_room_team_full(lobby):
     hunt_room, _ = create(lobby, "carol", mode="hunt")
-    for code in (solo_room.code, hunt_room.code):
-        for team in ("A", "B"):
-            err(ErrorCode.TEAM_FULL, join, lobby, "bob", code, team)
+    for team in ("A", "B"):
+        err(ErrorCode.TEAM_FULL, join, lobby, "bob", hunt_room.code, team)
     assert lobby.room_of("bob") is None
 
 
 def test_list_rooms_includes_mode(lobby):
-    b, _ = create(lobby, "alice")
+    f, _ = create(lobby, "alice")
     h, _ = create(lobby, "carol", mode="hunt")
-    s, _ = create(lobby, "dave", mode="solo")
+    e, _ = create(lobby, "dave", concepts=(), mode="expedition")
     rooms = {r["code"]: r for r in lobby.list_rooms()}
-    assert rooms[b.code]["mode"] == "bridge"
-    assert rooms[h.code]["mode"] == "hunt"
-    assert rooms[s.code]["mode"] == "solo"
-    assert rooms[h.code]["status"] == "PLAYING"
+    assert (rooms[f.code]["mode"], rooms[h.code]["mode"], rooms[e.code]["mode"]) == ("fib", "hunt", "expedition")
+    assert rooms[h.code]["status"] == "PLAYING" and rooms[e.code]["current_step"] == "EXPLORE"
 
 
 def test_already_in_room_across_modes(lobby):
     create(lobby, "alice", mode="hunt")
     err(ErrorCode.ALREADY_IN_ROOM, create, lobby, "alice")
-    err(ErrorCode.ALREADY_IN_ROOM, create, lobby, "alice", 1, ("c1",), "test-pack", mode="solo")
+    err(ErrorCode.ALREADY_IN_ROOM, create, lobby, "alice", 1, (), "test-pack", mode="expedition")

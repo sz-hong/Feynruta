@@ -8,7 +8,7 @@ import pytest
 
 from client.rules.validate import ValidationContext, validate
 from client.state.game_state import GameState
-from client.tests.test_validate import ALL_ACTIONS, valid_payload
+from client.tests.test_validate import ALL_ACTIONS, VALID
 from shared.protocol import server_message
 
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -21,7 +21,7 @@ FIB_VALID = {
 
 
 def fctx(step, **kw):
-    base = dict(me="a1", my_team="A", step=step, actors=["a1", "a2", "b1"])
+    base = dict(me="a1", step=step, actors=["a1", "a2", "b1"])
     base.update(kw)
     return ValidationContext(**base)
 
@@ -45,17 +45,16 @@ def test_fib_actions_wrong_step_cross():
     assert validate("FIB_WRITE", dict(FIB_VALID["FIB_WRITE"]), fctx("FIB_VOTE")) == "WRONG_STEP"
 
 
-@pytest.mark.parametrize("step", ["BET", "EXPLAIN", "CHALLENGE", "MARK", "REPAIR", "HUNT", "DAILY", "SUMMARY",
-                                  "AI_PENDING"])
+@pytest.mark.parametrize("step", ["HUNT", "DAILY", "SUMMARY", "AI_PENDING"])
 @pytest.mark.parametrize("action", ["FIB_WRITE", "FIB_VOTE"])
 def test_fib_actions_wrong_in_other_steps(step, action):
     assert validate(action, dict(FIB_VALID[action]), fctx(step)) == "WRONG_STEP"
 
 
 @pytest.mark.parametrize("step", list(FIB_STEPS))
-@pytest.mark.parametrize("action", ALL_ACTIONS)
+@pytest.mark.parametrize("action", [a for a in ALL_ACTIONS if not a.startswith("FIB_")])
 def test_other_actions_wrong_in_fib_steps(step, action):
-    assert validate(action, valid_payload(action), fctx(step)) == "WRONG_STEP"
+    assert validate(action, dict(VALID[action]), fctx(step)) == "WRONG_STEP"
 
 
 @pytest.mark.parametrize("step", list(FIB_STEPS))
@@ -187,7 +186,7 @@ def test_rules_has_fib_card(win):
     text = win.bridge.rules()
     assert isinstance(text, str)
     assert "真假大考驗" in text
-    for want in ("築橋", "抓冒牌句", "每日一橋"):
+    for want in ("島嶼探險", "抓冒牌句", "每日一橋"):
         assert want in text, want
     # game-rules v8 §1 真假大考驗的關鍵句
     assert "選中真的" in text and "+2" in text

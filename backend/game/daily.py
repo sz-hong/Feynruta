@@ -25,7 +25,7 @@ class DailyGame(BaseGame):
     def __init__(self, pack: Pack, player: str, items: list[dict],
                  judge: Literal["manual", "ai"] = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60) -> None:
-        super().__init__({"A": [player], "B": []}, player, (), rng, grace_sec, judge)
+        super().__init__({"A": [player], "B": []}, player, rng, grace_sec, judge)
         self.pack = pack
         self.player = player
         self.items = [dict(it) for it in items]

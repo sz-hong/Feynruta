@@ -549,6 +549,7 @@ def test_leaving_produces_a_learning_report_and_ends_when_empty(seasons):
     assert any(p["bet"] == 3 and not p["success"] for p in pts)   # 錯題本的來源
     g.remove_player("bob")
     assert g.finished
+    assert g.take_reports() == []          # bob 這一趟沒有作答：不寫學習紀錄
 
 
 def test_disconnect_does_not_pause_and_reconnect_resends_world(seasons):

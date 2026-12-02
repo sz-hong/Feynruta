@@ -61,7 +61,6 @@
   APP.screens.login = {
     enter() {
       APP.world.flyTo("login", first ? 1 : 2200, { sway: true });
-      APP.world.setBridgeVisible(false);
       first = false;
       busy = false;
       render();

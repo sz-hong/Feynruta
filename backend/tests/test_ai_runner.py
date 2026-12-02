@@ -19,7 +19,6 @@ from backend.ai.client import (
 )
 from backend.ai.fake import FakeAI
 from backend.ai.redact import redact
-from shared.protocol import DEEP_CARDS, Card
 
 MASK = "［已遮蔽］"  # spec: 「［已遮蔽］」（取全形中括號內字串為遮蔽記號）
 
@@ -70,7 +69,7 @@ ANSWER_CARD = {
 
 def test_constants():
     assert MAX_ATTEMPTS == 3
-    assert TIMEOUTS == {"verify_bridge": 15, "verify_repair": 15, "judge_question": 10, "generate_fog": 30}
+    assert TIMEOUTS == {"verify_repair": 15, "generate_fog": 30}
     for exc in (RetryableAIError, FatalAIError, AIUnavailable):
         assert issubclass(exc, Exception)
 
@@ -80,19 +79,19 @@ def test_constants():
 async def test_runner_success_first_try():
     be = Recorder([{"answer": 1}])
     log, on_retry = retry_log()
-    out = await AIRunner(be).run("judge_question", {"x": 1}, on_retry=on_retry)
+    out = await AIRunner(be).run("verify_repair", {"x": 1}, on_retry=on_retry)
     assert out == {"answer": 1}
     assert len(be.calls) == 1
     kind, data, timeout = be.calls[0]
-    assert kind == "judge_question" and data == {"x": 1}
-    assert 0 < timeout <= TIMEOUTS["judge_question"]
+    assert kind == "verify_repair" and data == {"x": 1}
+    assert 0 < timeout <= TIMEOUTS["verify_repair"]
     assert log == []
 
 
 async def test_runner_retries_then_succeeds():
     be = Recorder([RetryableAIError("t1"), RetryableAIError("t2"), {"ok": 3}])
     log, on_retry = retry_log()
-    out = await AIRunner(be).run("verify_bridge", {}, on_retry=on_retry)
+    out = await AIRunner(be).run("generate_fog", {}, on_retry=on_retry)
     assert out == {"ok": 3}
     assert len(be.calls) == 3
     # spec: 先 await on_retry(下一次的嘗試序號)（2、3），再重試
@@ -103,7 +102,7 @@ async def test_runner_gives_up_after_max_attempts():
     be = Recorder([RetryableAIError("a")] * 5)
     log, on_retry = retry_log()
     with pytest.raises(AIUnavailable):
-        await AIRunner(be).run("verify_bridge", {}, on_retry=on_retry)
+        await AIRunner(be).run("generate_fog", {}, on_retry=on_retry)
     assert len(be.calls) == 3
     assert log == [2, 3]
 
@@ -119,7 +118,7 @@ async def test_runner_custom_max_attempts():
 
 async def test_runner_without_on_retry():
     be = Recorder([RetryableAIError("a"), {"done": True}])
-    out = await AIRunner(be).run("judge_question", {})
+    out = await AIRunner(be).run("verify_repair", {})
     assert out == {"done": True}
     assert len(be.calls) == 2
 
@@ -128,7 +127,7 @@ async def test_runner_fatal_not_retried():
     be = Recorder([FatalAIError("bad request"), {"never": True}])
     log, on_retry = retry_log()
     with pytest.raises(AIUnavailable):
-        await AIRunner(be).run("verify_bridge", {}, on_retry=on_retry)
+        await AIRunner(be).run("generate_fog", {}, on_retry=on_retry)
     assert len(be.calls) == 1
     assert log == []
 
@@ -137,7 +136,7 @@ async def test_runner_total_timeout():
     be = Recorder([("sleep", 2.0)])
     t0 = time.monotonic()
     with pytest.raises(AIUnavailable):
-        await AIRunner(be, timeouts={"verify_bridge": 0.2}).run("verify_bridge", {})
+        await AIRunner(be, timeouts={"generate_fog": 0.2}).run("generate_fog", {})
     assert time.monotonic() - t0 < 1.5
 
 
@@ -147,7 +146,7 @@ async def test_runner_total_timeout_spans_retries():
     be = Recorder([("sleep", 0.15, err), ("sleep", 0.15, err), ("sleep", 0.15)])
     t0 = time.monotonic()
     with pytest.raises(AIUnavailable):
-        await AIRunner(be, timeouts={"judge_question": 0.25}).run("judge_question", {})
+        await AIRunner(be, timeouts={"verify_repair": 0.25}).run("verify_repair", {})
     assert time.monotonic() - t0 < 1.0
     assert len(be.calls) <= 2
 
@@ -169,7 +168,7 @@ async def test_runner_default_timeouts_used():
     be = Recorder([{"ok": 1}])
     await AIRunner(be).run("generate_fog", {})
     assert be.calls[0][2] <= TIMEOUTS["generate_fog"]
-    assert be.calls[0][2] > TIMEOUTS["verify_bridge"]  # 不是用別的 kind 的逾時
+    assert be.calls[0][2] > TIMEOUTS["verify_repair"]  # 不是用別的 kind 的逾時
 
 
 async def test_runner_unknown_kind():
@@ -181,9 +180,8 @@ async def test_runner_unknown_kind():
 async def test_runner_with_fake_backend():
     fake = FakeAI(fail_times=2)
     log, on_retry = retry_log()
-    out = await AIRunner(fake).run("judge_question", {"question_id": "q1", "card": "explain", "text": "這是什麼意思呢",
-                                                      "target_text": "地軸傾斜"}, on_retry=on_retry)
-    assert out["targeted"] is True
+    out = await AIRunner(fake).run("verify_repair", {"items": [{"key": "k1", "text": "地軸傾斜"}]}, on_retry=on_retry)
+    assert out["items"][0]["verdict"] == "ok"
     assert log == [2, 3]
     assert len(fake.calls) == 3
 
@@ -191,19 +189,19 @@ async def test_runner_with_fake_backend():
 async def test_runner_with_fake_backend_all_fail():
     fake = FakeAI(fail_times=3)
     with pytest.raises(AIUnavailable):
-        await AIRunner(fake).run("judge_question", {"question_id": "q1", "card": "explain", "text": "x" * 8,
-                                                    "target_text": "y"})
+        await AIRunner(fake).run("verify_repair", {"items": [{"key": "k1", "text": "地軸傾斜"}]})
     assert len(fake.calls) == 3
 
 
 # ---------------------------------------------------------------- FakeAI
 
 async def test_fake_records_calls():
-    fake = FakeAI(responses={"judge_question": {"targeted": False, "deep": False}})
-    data = {"question_id": "q1", "card": "explain", "text": "請問這是什麼", "target_text": "t"}
-    out = await fake.call("judge_question", data, 10)
-    assert out == {"targeted": False, "deep": False}
-    assert fake.calls == [("judge_question", data)]
+    canned = {"items": [{"key": "k1", "verdict": "wrong", "why_ok": False, "too_similar": False}]}
+    fake = FakeAI(responses={"verify_repair": canned})
+    data = {"items": [{"key": "k1", "text": "地軸傾斜"}]}
+    out = await fake.call("verify_repair", data, 10)
+    assert out == canned
+    assert fake.calls == [("verify_repair", data)]
 
 
 async def test_fake_callable_response():
@@ -211,65 +209,39 @@ async def test_fake_callable_response():
 
     def resp(data):
         seen.append(data)
-        return {"targeted": data["card"] == "explain", "deep": False}
+        return {"items": [{"key": it["key"], "verdict": "partial", "why_ok": False, "too_similar": False} for it in data["items"]]}
 
-    fake = FakeAI(responses={"judge_question": resp})
-    out = await fake.call("judge_question", {"question_id": "q", "card": "explain", "text": "t" * 8, "target_text": "x"}, 5)
-    assert out == {"targeted": True, "deep": False}
-    assert seen and seen[0]["card"] == "explain"
+    fake = FakeAI(responses={"verify_repair": resp})
+    out = await fake.call("verify_repair", {"items": [{"key": "k1", "text": "地軸傾斜"}]}, 5)
+    assert out["items"][0]["verdict"] == "partial"
+    assert seen and seen[0]["items"][0]["key"] == "k1"
 
 
 async def test_fake_fail_times_retryable():
     fake = FakeAI(fail_times=2)
-    data = {"question_id": "q", "card": "explain", "text": "t" * 8, "target_text": "x"}
+    data = {"items": [{"key": "k1", "text": "地軸傾斜"}]}
     for _ in range(2):
         with pytest.raises(RetryableAIError):
-            await fake.call("judge_question", data, 5)
-    out = await fake.call("judge_question", data, 5)
-    assert out["targeted"] is True
+            await fake.call("verify_repair", data, 5)
+    out = await fake.call("verify_repair", data, 5)
+    assert out["items"][0]["verdict"] == "ok"
     assert len(fake.calls) == 3
 
 
 async def test_fake_fatal():
     fake = FakeAI(fail_times=1, fatal=True)
-    data = {"question_id": "q", "card": "explain", "text": "t" * 8, "target_text": "x"}
+    data = {"items": [{"key": "k1", "text": "地軸傾斜"}]}
     with pytest.raises(FatalAIError):
-        await fake.call("judge_question", data, 5)
-    out = await fake.call("judge_question", data, 5)
-    assert out["targeted"] is True
+        await fake.call("verify_repair", data, 5)
+    out = await fake.call("verify_repair", data, 5)
+    assert out["items"][0]["verdict"] == "ok"
 
 
 async def test_fake_delay():
     fake = FakeAI(delay=0.2)
     t0 = time.monotonic()
-    await fake.call("judge_question", {"question_id": "q", "card": "explain", "text": "t" * 8, "target_text": "x"}, 5)
+    await fake.call("verify_repair", {"items": [{"key": "k1", "text": "地軸傾斜"}]}, 5)
     assert time.monotonic() - t0 >= 0.18
-
-
-async def test_fake_default_verify_bridge():
-    fake = FakeAI()
-    data = {
-        "concept_id": "c1",
-        "answer_card": ANSWER_CARD,
-        "stones": [
-            {"stone_id": "s1", "kind": "text", "text": "地軸是傾斜的", "chain": False},
-            {"stone_id": "s2", "kind": "text", "text": "陽光直射就熱", "chain": False},
-            {"stone_id": "s3", "kind": "text", "text": "我喜歡吃蘋果", "chain": False},
-            {"stone_id": "s4", "kind": "text", "text": "因為地軸傾斜所以有四季", "chain": True},
-        ],
-    }
-    out = await fake.call("verify_bridge", data, 15)
-    by_id = {s["stone_id"]: s for s in out["stones"]}
-    assert set(by_id) == {"s1", "s2", "s3", "s4"}
-    assert by_id["s1"]["verdict"] == "ok" and by_id["s1"]["point_id"] == "p1"
-    assert by_id["s1"]["confidence"] == pytest.approx(0.9)
-    assert by_id["s2"]["verdict"] == "ok" and by_id["s2"]["point_id"] == "p2"
-    # spec: 共有字元 < 2 → irrelevant
-    assert by_id["s3"]["verdict"] == "irrelevant"
-    # spec: 因果鏈句 → ok、point_id=None
-    assert by_id["s4"]["verdict"] == "ok" and by_id["s4"]["point_id"] is None
-    for s in out["stones"]:
-        assert {"stone_id", "verdict", "point_id", "note", "correction", "confidence"} <= set(s)
 
 
 async def test_fake_default_verify_repair():
@@ -285,14 +257,6 @@ async def test_fake_default_verify_repair():
     assert set(got) == {"k1", "k2"}
     for it in got.values():
         assert it["verdict"] == "ok" and it["why_ok"] is True and it["too_similar"] is False
-
-
-@pytest.mark.parametrize("card", [c.value for c in Card])
-async def test_fake_default_judge_question(card):
-    fake = FakeAI()
-    out = await fake.call("judge_question", {"question_id": "q1", "card": card, "text": "請問這一句是什麼意思",
-                                             "target_text": "地軸傾斜"}, 10)
-    assert out == {"targeted": True, "deep": Card(card) in DEEP_CARDS}
 
 
 async def test_fake_default_generate_fog():

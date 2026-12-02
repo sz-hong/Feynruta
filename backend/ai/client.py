@@ -6,9 +6,7 @@ import time
 from typing import Awaitable, Callable, Optional, Protocol
 
 TIMEOUTS: dict[str, float] = {
-    "verify_bridge": 15,
     "verify_repair": 15,
-    "judge_question": 10,
     "generate_fog": 30,
 }
 MAX_ATTEMPTS = 3
