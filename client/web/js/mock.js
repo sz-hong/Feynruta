@@ -6,6 +6,7 @@
  *   &user=小明                 自動登入
  *   &jump=CHALLENGE           直接跳到某一步（BET EXPLAIN CHALLENGE MARK REPAIR SUMMARY）
  *   &mode=hunt|daily|fib      直接開始抓冒牌句、每日一橋或真假大考驗
+ *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者）
  *   &screen=lobby|room|learning
  *   &judge=manual             使用對照模式（自評），預設為 AI 判定
  */
@@ -51,7 +52,7 @@
   }
 
   APP.createMock = function (emit, params) {
-    let screen = "login", conn = "disconnected", st = blank(), fast = false;
+    let screen = "login", conn = "disconnected", st = blank(), fast = false, exp = null;
     const opp = "小華", judge = params.get("judge") === "manual" ? "manual" : "ai";
     const later = (ms, fn) => (fast ? fn() : setTimeout(fn, ms));
     const clone = o => JSON.parse(JSON.stringify(o));
@@ -63,8 +64,8 @@
     };
     const toast = (text, level = "info") => emit({ kind: "toast", text, level });
     const rooms = () => [
-      { code: "K7Q2", mode: "bridge", pack_title: "國中自然：季節與太陽", members: 1, capacity: 2, status: "LOBBY", current_step: null },
-      { code: "M3XA", mode: "bridge", pack_title: "國中自然：季節與太陽", members: 3, capacity: 4, status: "LOBBY", current_step: null },
+      { code: "W4TX", mode: "expedition", pack_title: "國中自然：季節與太陽", members: 2, capacity: 4, status: "PLAYING", current_step: "EXPLORE" },
+      { code: "B8LN", mode: "expedition", pack_title: "國中自然：季節與太陽", members: 1, capacity: 1, status: "PLAYING", current_step: "EXPLORE" },
       { code: "F5MK", mode: "fib", pack_title: "國中自然：季節與太陽", members: 2, capacity: 6, status: "LOBBY", current_step: null },
       { code: "Z9RT", mode: "bridge", pack_title: "國中自然：季節與太陽", members: 4, capacity: 4, status: "PLAYING", current_step: "CHALLENGE" },
     ];
@@ -286,6 +287,7 @@
       FIB_WRITE: ["FIB_WRITE"], FIB_VOTE: ["FIB_VOTE"] };
 
     function send(action, json) {
+      if (action.startsWith("EXP_")) return exp ? exp.send(action, json) : "你不在探險島上。";
       const p = JSON.parse(json || "{}");
       if (!(ALLOWED[st.step] || []).includes(action)) return "現在還不能做這件事。";
       if (action === "SUBMIT_STONES" && (p.stones || []).length < 2) return "句數不符合規定：至少 2 句；上限為「重點數 + 1」句（至少可寫 5 句）。";
@@ -336,7 +338,7 @@
       ready() {
         push(["screen", "all"]);
         if (st.user) emit({ kind: "packs", packs: PACKS });
-        const user = params.get("user") || (params.get("jump") || params.get("screen") ? "小明" : null);
+        const user = params.get("user") || (params.get("jump") || params.get("screen") || params.get("mode") ? "小明" : null);
         if (user && !st.user) autoplay(user);
       },
       login(server, user, pw) {
@@ -361,7 +363,15 @@
         screen = "room"; push(["screen", "lobby"]);
         later(2500, () => { if (screen !== "room") return; st.lobby.teams.B.push(opp); lobbyStatus(st.user, st.lobby.teams, p.team_size || 1, !!p.ai_fill); push(["lobby"]); });
       },
+      expedition(json) {
+        const p = JSON.parse(json || "{}");
+        screen = "explore"; push(["screen"]);
+        exp = APP.createMockExpedition(emit, { judge, later, preset: params.get("preset") });
+        later(300, () => exp && exp.start(st.user, p.pack_id));
+      },
+      expMove(x, z, h) { if (exp) exp.move(x, z, h); },
       joinRoom(code, team) {
+        if (rooms().some(r => r.code === code && r.mode === "expedition")) { api.expedition("{}"); return; }
         const teams = { A: [opp], B: [] }; teams[team].push(st.user);
         lobbyStatus(opp, teams, 1, false);
         screen = "room"; push(["screen", "lobby"]);
@@ -372,7 +382,7 @@
         later(600, () => (p.mode === "hunt" ? startHunt(p.difficulty) : p.mode === "daily" ? startDaily() : startGame(true)));
       },
       startGame() { if (st._pendingMode === "fib") startFib(); else startGame(false); },
-      leaveRoom() { const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
+      leaveRoom() { if (exp) { exp.leave(); exp = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
       send,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },
       loadLearning: learning,
@@ -402,6 +412,7 @@
       emit({ kind: "packs", packs: PACKS });
       const jump = (params.get("jump") || "").toUpperCase(), scr = params.get("screen"), m = params.get("mode");
       if (m === "hunt") startHunt(params.get("difficulty")); else if (m === "daily") startDaily(); else if (m === "fib") startFib();
+      if (m === "explore") { fast = false; api.expedition("{}"); return; }
       if (scr === "room") api.createRoom(JSON.stringify({ pack_id: "jh-science-seasons", concept_ids: ["seasons-cause"], team_size: 1 }));
       if (jump) {
         startGame(false);

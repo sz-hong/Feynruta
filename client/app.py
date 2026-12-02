@@ -14,13 +14,14 @@ from PySide6.QtWidgets import QLabel, QMainWindow
 from client.bridge import GameBridge
 from client.net.rest import RestClient
 from client.net.ws import WsClient
-from client.rules.validate import validate
+from client.rules.validate import validate, validate_expedition
 from client.state.game_state import GameState
 from client.ui.common import error_text
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_HTML = WEB_DIR / "index.html"
-SCREENS = ("login", "lobby", "room", "game", "learning")
+SCREENS = ("login", "lobby", "room", "game", "learning", "explore")
+EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM"}
 
 try:
     from PySide6.QtWebChannel import QWebChannel
@@ -58,6 +59,7 @@ class MainWindow(QMainWindow):
             self.setCentralWidget(self.view)
         else:
             self.setCentralWidget(QLabel("此電腦無法顯示 3D 遊戲畫面（需要 QtWebEngine）。"))
+        self.exp: dict = {}                     # 島嶼探險：最近一次的 EXP_WORLD／EXP_STATE（畫面重新載入時重送）
         self.ws.message.connect(self._on_message)
         self.ws.status_changed.connect(self._on_status)
 
@@ -76,6 +78,10 @@ class MainWindow(QMainWindow):
         self.push_state({"screen", "all"})
         if self.packs:
             self.bridge.emit_event("packs", packs=self.packs)
+        if self.screen == "explore":
+            for t in ("EXP_WORLD", "EXP_STATE"):
+                if t in self.exp:
+                    self.bridge.emit_event("exp", type=t, payload=self.exp[t])
 
     def toast(self, text: str, level: str = "info") -> None:
         self.bridge.emit_event("toast", text=text, level=level)
@@ -136,8 +142,11 @@ class MainWindow(QMainWindow):
     def _refresh_rooms(self) -> None:
         if not self.state.connected:
             return
-        self.ws.send("LIST_ROOMS", {}, lambda m: self.bridge.emit_event("rooms", rooms=m["payload"].get("rooms", []))
-                     if m["type"] == "RESULT" else None)
+        def done(m: dict) -> None:
+            if m["type"] == "RESULT":
+                self.rooms = m["payload"].get("rooms", [])
+                self.bridge.emit_event("rooms", rooms=self.rooms)
+        self.ws.send("LIST_ROOMS", {}, done)
 
     def create_room(self, payload: dict) -> None:
         """多人場次：築橋對戰（bridge，1 個概念）或真假大考驗（fib，1–3 個概念）。"""
@@ -163,16 +172,38 @@ class MainWindow(QMainWindow):
                 self.set_screen("lobby")
         self.ws.send("CREATE_ROOM", payload, reply)
 
+    def start_expedition(self, payload: dict) -> None:
+        """島嶼探險（specs/expedition.md §2）：建立後立即登島；畫面在收到 EXP_WORLD 時切換。"""
+        try:
+            size = max(1, min(4, int(payload.get("team_size", 1))))
+        except (TypeError, ValueError):
+            size = 1
+        if not payload.get("pack_id"):
+            self.toast("請先選一個主題包。", "error")
+            return
+        self.ws.send("CREATE_ROOM", {"mode": "expedition", "pack_id": payload["pack_id"], "team_size": size}, self._exp_reply)
+
+    def _exp_reply(self, msg: dict) -> None:
+        if msg["type"] == "ERROR":
+            self.toast(error_text(msg["payload"]["code"]), "error")
+
     def _join_room(self, code: str, team: str) -> None:
+        room = next((r for r in getattr(self, "rooms", []) if r.get("code") == code), None)
+        if room is not None and room.get("mode") == "expedition":
+            self.ws.send("JOIN_ROOM", {"code": code, "team": "A"}, self._exp_reply)
+            return
         self.ws.send("JOIN_ROOM", {"code": code, "team": team}, self._lobby_reply)
 
     def _lobby_reply(self, msg: dict) -> None:
         if msg["type"] == "ERROR":
             self.toast(error_text(msg["payload"]["code"]), "error")
+        elif ((msg.get("payload") or {}).get("room") or {}).get("mode") == "expedition":
+            pass                         # 以代號登上探險島：等 EXP_WORLD 再切畫面
         elif self.state.step is None and self.screen != "room":
             self.set_screen("room")
 
     def _leave_room(self) -> None:
+        self.exp = {}
         self.ws.send("LEAVE_ROOM", {})
         user = self.state.user
         self.state.reset()
@@ -205,6 +236,8 @@ class MainWindow(QMainWindow):
 
     def send(self, action: str, payload: dict) -> Optional[str]:
         """先做合法性檢查（課程 Client 4），合法才送出；回傳 None 或白話錯誤訊息。"""
+        if action in EXP_ACTIONS:
+            return self._exp_send(action, payload)
         problem = validate(action, payload, self.state.to_validation_context())
         if problem:
             return error_text(problem)
@@ -220,6 +253,38 @@ class MainWindow(QMainWindow):
 
         self.ws.send(action, payload, reply)
         return None
+
+    # ------------------------------------------------------------------ 島嶼探險（specs/expedition.md §11）
+
+    def _exp_send(self, action: str, payload: dict) -> Optional[str]:
+        problem = validate_expedition(action, payload, bool(self.exp))
+        if problem:
+            return problem
+
+        def reply(msg: dict) -> None:
+            ok = msg["type"] == "RESULT"
+            p = msg.get("payload") or {}
+            if not ok:
+                self.toast(error_text(p.get("code", "INVALID_MESSAGE")), "error")
+            self.bridge.emit_event("reply", action=action, ok=ok, payload=p)
+
+        self.ws.send(action, payload, reply)
+        return None
+
+    def exp_move(self, x: float, z: float, heading: float) -> None:
+        if not self.exp:
+            return
+        try:
+            self.ws.fire("EXP_MOVE", {"x": float(x), "z": float(z), "heading": float(heading)})
+        except ValueError:
+            pass
+
+    def _on_exp_message(self, t: str, payload: dict) -> None:
+        if t in ("EXP_WORLD", "EXP_STATE"):
+            self.exp[t] = payload
+        if t == "EXP_WORLD" and self.screen != "explore":
+            self.set_screen("explore")
+        self.bridge.emit_event("exp", type=t, payload=payload)
 
     # ------------------------------------------------------------------ 港口裡的船（protocol §4.4）
 
@@ -245,7 +310,15 @@ class MainWindow(QMainWindow):
         if t in ("BOAT_UPDATE", "BOAT_LEFT"):
             self.bridge.emit_event("boat", type=t, **(msg.get("payload") or {}))
             return
+        if isinstance(t, str) and t.startswith("EXP_"):
+            self._on_exp_message(t, msg.get("payload") or {})
+            return
         changed = self.state.apply(msg)
+        if self.screen == "explore" and t not in ("KICKED",):
+            # 在探險島上：畫面只由 EXP_* 訊息驅動，不切到配對室或對戰畫面
+            if changed:
+                self.push_state(changed)
+            return
         if t == "LOBBY_STATUS" and self.state.step is None:
             if self.screen != "room":
                 self.screen = "room"

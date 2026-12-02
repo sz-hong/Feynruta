@@ -126,3 +126,32 @@ _CHECKS = {
     "CHALLENGE": _challenge,
     "CHAT": _chat,
 }
+
+
+# ---------------------------------------------------------------------- 島嶼探險（specs/expedition.md §11）
+
+EXP_ITEMS = {"hint", "map", "honey"}
+
+
+def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional[str]:
+    """探險訊息的合法性檢查；回傳白話的錯誤說明或 None。"""
+    if not on_island:
+        return "你不在探險島上。"
+    if action in ("EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK"):
+        if not isinstance(payload.get("encounter_id"), str) or not payload["encounter_id"]:
+            return "沒有指定遭遇。"
+    if action == "EXP_ANSWER":
+        if payload.get("level") not in (1, 2, 3):
+            return "請先選信心（1–3 個木箱）。"
+        ans = payload.get("answer")
+        if isinstance(ans, str) and not (1 <= len(ans.strip()) <= 160):
+            return "回答要 1–160 個字。"
+        if ans is None or ans == [] or (isinstance(ans, dict) and not ans.get("sentence_id")):
+            return "還沒有作答。"
+        if isinstance(ans, list) and len(ans) > 8:
+            return "卡片太多。"
+    if action == "EXP_SELF_MARK" and payload.get("verdict") not in ("ok", "partial", "wrong"):
+        return "請選一個自評結果。"
+    if action == "EXP_USE_ITEM" and payload.get("item") not in EXP_ITEMS:
+        return "沒有這個道具。"
+    return None
