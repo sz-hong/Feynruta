@@ -1,7 +1,7 @@
-"""端對端測試：真的啟動 Server（uvicorn），PySide6 Client（MainWindow）透過網路玩完各種模式（規則 v8）。
+"""端對端測試：真的啟動 Server（uvicorn），PySide6 Client（MainWindow）透過網路玩各種模式。
 
-涵蓋課程 Server 1–8、Client 1–5 的主要路徑：註冊登入、配對與缺額、步驟控制、
-動作轉送、合法性檢查、斷線偵測；以及速橋、抓冒牌句、每日一橋與學習歷程。
+涵蓋課程 Server 1–8、Client 1–5 的主要路徑：註冊登入、建立與加入、動作轉送、合法性檢查；
+以及島嶼探險（兩人同島、AI 判定、存檔接續、學習歷程）、抓冒牌句、每日一橋。
 """
 from __future__ import annotations
 
@@ -106,161 +106,95 @@ def _login(until, server, names):
     return wins
 
 
-def _opp(w):
-    return "B" if w.state.my_team == "A" else "A"
+PACK = "jh-science-seasons"
 
 
-def _challenge_and_answer(until, send, wins, cid, flag=None):
-    """每位真人挑戰一次，並回答所有針對自己隊的問題。"""
-    for w in wins:
-        target = next(s["stone_id"] for s in w.state.bridges[_opp(w)] if not s["chain"])
-        send(w, "CHALLENGE", {"concept_id": cid, "target_stone_id": target, "card": "why",
-                              "text": "為什麼會這樣呢？請說明原因", "flag_stone_id": flag(w) if flag else None})
-        until(lambda: w.state.challenged)
-    for w in wins:
-        mine = {s["stone_id"] for s in w.state.bridges[w.state.my_team]}
-        for q in list(w.state.questions.values()):
-            if q["target_stone_id"] in mine and not q.get("answer"):
-                w.send("ANSWER", {"question_id": q["question_id"], "text": "因為陽光的入射角度不同"})
+def _replies(w, action):
+    return [e for e in w.bridge.sent if e["kind"] == "reply" and e["action"] == action]
 
 
-def _repair_all(until, send, wins):
-    for w in wins:
-        todo = (w.state.repair_todo or {}).get("items") or []
-        if todo and w.state.user in w.state.actors:
-            items = [{"point_id": it["point_id"], "chain": it["chain"], "text": "重新講對",
-                      "why_wrong": "原本以為是距離" if it["needs_why"] else None} for it in todo]
-            send(w, "REPAIR", {"items": items})
+def _exp_events(w, t):
+    return [e["payload"] for e in w.bridge.sent if e["kind"] == "exp" and e["type"] == t]
 
 
-def test_two_clients_play_a_full_game(qapp, server):
+def _encounter(w, eid):
+    return next(e for e in w.exp["EXP_WORLD"]["encounters"] if e["encounter_id"] == eid)
+
+
+def _interact(until, send, w, eid):
+    """走到遭遇旁邊（EXP_MOVE 不需回覆）再按 Enter（EXP_INTERACT），回傳題目。"""
+    e = _encounter(w, eid)
+    time.sleep(0.06)                                   # Server 的移動節流
+    w.exp_move(e["x"], e["z"] + 1, 0.0)
+    n = len(_replies(w, "EXP_INTERACT"))
+    send(w, "EXP_INTERACT", {"encounter_id": eid})
+    until(lambda: len(_replies(w, "EXP_INTERACT")) > n)
+    r = _replies(w, "EXP_INTERACT")[-1]
+    assert r["ok"], r
+    return r["payload"]["encounter"]["question"]
+
+
+def test_two_players_on_one_expedition_island(qapp, server):
+    """探險港出航 → 外圍的探險島出現 → 另一人登島 → 互相看得到 → 作答 → 離開 → 從存檔接續、學習歷程有紀錄。"""
     until, send = _helpers(qapp)
     wins = _login(until, server, ("alice", "bob"))
     a, b = wins["alice"], wins["bob"]
+    a.start_expedition({"pack_id": PACK, "team_size": 2})
+    until(lambda: a.screen == "explore" and "EXP_STATE" in a.exp)
+    assert a.exp["EXP_WORLD"]["first_visit"] is True and a.exp["EXP_STATE"]["hp"] == 10
+    b._refresh_rooms()
+    until(lambda: any(r.get("mode") == "expedition" for r in getattr(b, "rooms", [])))
+    code = next(r["code"] for r in b.rooms if r["mode"] == "expedition")
+    b._join_room(code, "B")                            # 不分隊：一律登上同一座島
+    until(lambda: b.screen == "explore" and "EXP_WORLD" in b.exp)
+    assert [p["user"] for p in b.exp["EXP_WORLD"]["players"]] == ["alice"]
+    until(lambda: any(p.get("user") == "bob" and p.get("joined") for p in _exp_events(a, "EXP_PLAYERS")))
+    # alice 採奇花（是非題，由 Server 判定）
+    q = _interact(until, send, a, "z0-flower-0")
+    assert q["type"] == "quiz" and len(q["choices"]) == 2
+    assert a.send("EXP_ANSWER", {"encounter_id": "z0-flower-0", "level": 0, "answer": 0})   # 沒選信心：不送出
+    send(a, "EXP_ANSWER", {"encounter_id": "z0-flower-0", "level": 1, "answer": 0})
+    until(lambda: _replies(a, "EXP_ANSWER"))
+    result = _replies(a, "EXP_ANSWER")[-1]["payload"]["result"]
+    assert result["verdict"] in ("ok", "wrong")
+    # bob 看得到 alice 移動
+    until(lambda: any(p.get("user") == "alice" and "joined" not in p for p in _exp_events(b, "EXP_PLAYERS")))
+    # alice 離開島 → 學習紀錄；再出航時從存檔接續
+    a._leave_room()
+    until(lambda: a.screen == "lobby" and a.state.learning_update is not None)
+    a.start_expedition({"pack_id": PACK, "team_size": 1})
+    until(lambda: a.screen == "explore" and "EXP_STATE" in a.exp)
+    assert a.exp["EXP_WORLD"]["first_visit"] is False
+    a._leave_room()
+    until(lambda: a.screen == "lobby")
 
-    # 配對：建立者看到還缺 1 人，加入後缺額為 0（Server 2）
-    a.ws.send("CREATE_ROOM", {"mode": "bridge", "pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"],
-                              "team_size": 1}, a._lobby_reply)
-    until(lambda: a.state.lobby is not None)
-    assert a.state.lobby["missing"] == 1 and a.state.lobby["mode"] == "bridge"
-    b._join_room(a.state.lobby["code"], "B")
-    until(lambda: a.state.lobby["missing"] == 0 and b.state.lobby is not None)
+    def learning(key):
+        found = [e[key] for e in a.bridge.sent if e["kind"] == "learning" and key in e]
+        return found[-1] if found else None
 
-    a.ws.send("START_GAME", {})
-    until(lambda: a.state.step == "BET" and b.state.step == "BET")
-    assert a.screen == "game" and a.state.mode == "bridge"
-    # 不合法動作在 Client 端就被擋下（Client 4）
-    assert a.send("SUBMIT_STONES", {"concept_id": a.state.concept_id, "stones": [], "chain": ""}) is not None
-
-    cid = a.state.concept_id
-    for w in (a, b):
-        send(w, "BET", {"concept_id": cid, "bets": [{"point_id": p["point_id"], "level": 2} for p in w.state.assignment[cid]]})
-    until(lambda: a.state.step == "EXPLAIN" and b.state.step == "EXPLAIN")
-    for w in (a, b):
-        send(w, "SUBMIT_STONES", {"concept_id": cid, "stones": [{"text": "地軸傾斜約 23.5 度"}, {"text": "陽光越直射越熱"}],
-                                  "chain": "因為地軸傾斜所以有季節", "input": {"pasted_stones": []}})
-    until(lambda: a.state.step == "CHALLENGE" and b.state.bridges is not None)
-
-    # 轉送：挑戰的問題與聊天顯示在另一個 Client（Server 6、Client 3）
-    send(a, "CHAT", {"text": "我覺得第二句怪怪的"})
-    until(lambda: len(b.state.chat) == 1)
-    _challenge_and_answer(until, send, (a, b), cid, flag=lambda w: w.state.bridges[_opp(w)][1]["stone_id"])
-    until(lambda: len(a.state.questions) == 2 and len(b.state.questions) == 2)
-    assert a.send("CHALLENGE", {"concept_id": cid, "target_stone_id": a.state.bridges["B"][0]["stone_id"], "card": "why",
-                                "text": "再問一次可以嗎可以嗎"}) is not None   # 只能挑戰一次
-    until(lambda: a.state.step == "MARK" and a.state.answer_card is not None)
-    for w in (a, b):
-        stones = [s for s in w.state.bridges[w.state.my_team] if s.get("author") == w.state.user]
-        pts = [p["point_id"] for p in w.state.assignment[cid]]
-        marks = [{"stone_id": s["stone_id"], "point_id": None if s["chain"] else pts[0], "verdict": "ok"} for s in stones]
-        send(w, "SELF_MARK", {"concept_id": cid, "marks": marks})
-    until(lambda: a.state.reveal is not None and a.state.step in ("REPAIR", "SUMMARY"))
-    assert any(v["flag_count"] for v in a.state.reveal["verdicts"])
-    _repair_all(until, send, (a, b))
-    until(lambda: a.state.step == "SUMMARY" and a.state.score and "xp" in a.state.score)
-    assert 0 < a.state.score["brightness"] <= a.state.score["max"]
-
-    # 斷線偵測：bob 的連線中斷（Server 8、Client 5）
-    b.ws._sock.abort()
-    until(lambda: b.ws._authed is False)
-
-
-def test_ai_mode_with_apprentices(qapp, ai_server):
-    """1 對 1 由 AI 學徒補成 2 對 2；AI 驗橋，挑戰結束直接揭曉（不經過自評）。"""
-    until, send = _helpers(qapp)
-    wins = _login(until, ai_server, ("carol", "dave"))
-    a, b = wins["carol"], wins["dave"]
-    a.ws.send("CREATE_ROOM", {"mode": "bridge", "pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"],
-                              "team_size": 2, "ai_fill": True}, a._lobby_reply)
-    until(lambda: a.state.lobby is not None)
-    b._join_room(a.state.lobby["code"], "B")
-    until(lambda: a.state.lobby["missing"] == 2 and a.state.lobby["ai_fill_slots"] == 2)
-    a.ws.send("START_GAME", {})
-    until(lambda: a.state.step == "BET" and b.state.step == "BET")
-    assert any(u.startswith("AI學徒") for u in a.state.teams["A"])
-    cid = a.state.concept_id
-    for w in (a, b):
-        send(w, "BET", {"concept_id": cid, "bets": [{"point_id": p["point_id"], "level": 2} for p in w.state.assignment[cid]]})
-    until(lambda: a.state.step == "EXPLAIN" and b.state.step == "EXPLAIN")
-    for w in (a, b):
-        send(w, "SUBMIT_STONES", {"concept_id": cid, "stones": [{"text": "地軸傾斜約 23.5 度"}, {"text": "月亮是起司做的"}],
-                                  "chain": "因為地軸傾斜所以有季節", "input": {"pasted_stones": []}})
-    until(lambda: a.state.step == "CHALLENGE" and b.state.bridges is not None)
-    until(lambda: len(a.state.questions) >= 2)          # 兩位學徒各問一題
-    _challenge_and_answer(until, send, (a, b), cid)
-    until(lambda: a.state.reveal is not None and a.state.step in ("REPAIR", "SUMMARY", "AI_PENDING"))
-    verdicts = {v["stone_id"]: v["verdict"] for v in a.state.reveal["verdicts"]}
-    assert "irrelevant" in verdicts.values() and "ok" in verdicts.values()
-    _repair_all(until, send, (a, b))
-    until(lambda: a.state.step == "SUMMARY" and a.state.score and "xp" in a.state.score)
+    a.bridge.sent.clear()                              # 大廳畫面先前取過一次（當時還沒有紀錄）
+    a.bridge.showScreen("learning")
+    a.refresh_learning()
+    until(lambda: learning("history") and learning("profile") is not None)
+    assert [h["mode"] for h in learning("history")] == ["expedition"]
+    assert learning("profile")["mode_counts"] == {"expedition": 1}
     for w in (a, b):
         w.ws.close()
 
 
-def test_solo_speed_bridge_and_learning_history(qapp, server):
-    """速橋：學徒的橋藏 1 句錯；插中後揭曉 → 學習更新 → 學習歷程讀得到歷史、獎章與重播。"""
+def test_expedition_talk_judged_by_ai(qapp, ai_server):
+    """有 AI：村民的「講」送出後等待判定，結果以 EXP_RESULT 回來（不需要自評）。"""
     until, send = _helpers(qapp)
-    w = _login(until, server, ("erin",))["erin"]
-    w.start_solo({"pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"], "mode": "solo"})
-    until(lambda: w.state.step == "BET")
-    assert w.screen == "game" and w.state.mode == "solo"
-    cid = w.state.concept_id
-    meta = w.state.meta
-    assert meta["bet_mode"] == "per_point" and meta["primer"]
-    pts = [p["point_id"] for p in w.state.assignment[cid]]
-    send(w, "BET", {"concept_id": cid, "bets": [{"point_id": pid, "level": 3} for pid in pts]})
-    until(lambda: w.state.step == "EXPLAIN")
-    send(w, "SUBMIT_STONES", {"concept_id": cid, "stones": [{"text": "夏天比較熱是因為離太陽比較近"}, {"text": "地軸傾斜"}],
-                              "chain": "因為地軸傾斜所以有季節", "input": {"pasted_stones": []}})
-    until(lambda: w.state.step == "CHALLENGE" and len(w.state.questions) == 1)   # 學徒問 1 題
-    planted = next(s["stone_id"] for s in w.state.bridges["B"] if "離太陽比較近" in s["text"])
-    _challenge_and_answer(until, send, (w,), cid, flag=lambda _w: planted)
-    until(lambda: w.state.step == "MARK")
-    mine = [s for s in w.state.bridges["A"] if s.get("author") == "erin"]
-    marks = [{"stone_id": mine[0]["stone_id"], "point_id": pts[0], "verdict": "wrong"},
-             {"stone_id": mine[1]["stone_id"], "point_id": pts[1], "verdict": "ok"},
-             {"stone_id": mine[2]["stone_id"], "point_id": None, "verdict": "ok"}]
-    send(w, "SELF_MARK", {"concept_id": cid, "marks": marks})
-    until(lambda: w.state.step == "REPAIR")
-    assert next(v for v in w.state.reveal["verdicts"] if v["stone_id"] == planted)["verdict"] == "wrong"
-    _repair_all(until, send, (w,))
-    until(lambda: w.state.step == "SUMMARY" and w.state.learning_update is not None)
-    assert w.state.score["max"] == 3 * len(pts) + 1
-    assert any(i["reason"] == "flag" and i["amount"] == 2 for i in w.state.score["xp_items"])
-    assert w.state.learning_update["lesson_added"] >= 1      # 押 3 箱但講錯的重點進錯題本
-
-    def learning(key):
-        found = [e[key] for e in w.bridge.sent if e["kind"] == "learning" and key in e]
-        return found[-1] if found else None
-
-    w.bridge.showScreen("learning")
-    assert w.screen == "learning"
-    until(lambda: learning("history") is not None and learning("profile") is not None and learning("review") is not None)
-    assert len(learning("history")) == 1 and len(learning("profile")["badges"]) == 12
-    assert learning("profile")["calibration_curve"]
-    assert len(learning("review")["lessons"]) >= 1
-    w.bridge.replay(learning("history")[0]["session_id"])
-    until(lambda: any(e["kind"] == "replay" for e in w.bridge.sent))
+    w = _login(until, ai_server, ("dora",))["dora"]
+    w.start_expedition({"pack_id": PACK, "team_size": 1})
+    until(lambda: w.screen == "explore" and "EXP_STATE" in w.exp)
+    q = _interact(until, send, w, "z0-villager-0")
+    assert q["type"] == "talk"
+    send(w, "EXP_ANSWER", {"encounter_id": "z0-villager-0", "level": 2, "answer": "地球的自轉軸傾斜約 23.5 度"})
+    until(lambda: _replies(w, "EXP_ANSWER"))
+    assert _replies(w, "EXP_ANSWER")[-1]["payload"] == {"pending": "ai"}
+    until(lambda: _exp_events(w, "EXP_RESULT"))
+    assert _exp_events(w, "EXP_RESULT")[-1]["encounter_id"] == "z0-villager-0"
     w.ws.close()
 
 
@@ -268,7 +202,7 @@ def test_hunt_mode(qapp, server):
     """抓冒牌句：每輪送出後立即揭曉，最後結算並寫入學習紀錄。"""
     until, send = _helpers(qapp)
     w = _login(until, server, ("fay",))["fay"]
-    w.start_solo({"pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"], "mode": "hunt", "difficulty": "normal"})
+    w.start_single({"pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"], "mode": "hunt", "difficulty": "normal"})
     until(lambda: w.state.step == "HUNT" and w.state.hunt_round is not None)
     assert w.state.mode == "hunt"
     total = w.state.hunt_round["total"]
@@ -287,7 +221,7 @@ def test_daily_mode(qapp, server):
     """每日一橋（沒有 AI）：作答 → 對照答案卡自評 → 方塊成績。"""
     until, send = _helpers(qapp)
     w = _login(until, server, ("gus",))["gus"]
-    w.start_solo({"pack_id": "jh-science-seasons", "mode": "daily"})
+    w.start_single({"pack_id": "jh-science-seasons", "mode": "daily"})
     until(lambda: w.state.step == "DAILY" and w.state.daily_items)
     items = w.state.daily_items
     assert len(items) == 3 and all(it["kind"] == "practice" for it in items)   # 新玩家：補 3 題練習

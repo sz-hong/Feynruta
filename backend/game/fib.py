@@ -36,7 +36,7 @@ class FibGame(BaseGame):
 
     def __init__(self, pack: Pack, concept_ids: list[str], teams: dict[str, list[str]], creator: str,
                  rng: Optional[random.Random] = None, grace_sec: float = 60, rounds: int = DEFAULT_ROUNDS) -> None:
-        super().__init__(teams, creator, (), rng, grace_sec, "manual")
+        super().__init__(teams, creator, rng, grace_sec, "manual")
         self.pack = pack
         self.concept_ids = list(concept_ids)
         pool = [(cid, p) for cid in self.concept_ids for p in pack.concept(cid).points]

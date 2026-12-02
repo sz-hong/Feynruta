@@ -149,21 +149,21 @@ class MainWindow(QMainWindow):
         self.ws.send("LIST_ROOMS", {}, done)
 
     def create_room(self, payload: dict) -> None:
-        """多人場次：築橋對戰（bridge，1 個概念）或真假大考驗（fib，1–3 個概念）。"""
-        mode = "fib" if payload.get("mode") == "fib" else "bridge"
-        payload = {**payload, "mode": mode}
+        """等人的多人場次：真假大考驗（fib，1–3 個概念）。島嶼探險用 start_expedition。"""
+        payload = {k: v for k, v in payload.items() if k in ("pack_id", "concept_ids", "team_size")}
+        payload["mode"] = "fib"
         n = len(payload.get("concept_ids") or [])
-        if mode == "bridge" and n != 1:
-            self.toast("築橋對戰一場只玩 1 個概念，請選 1 個。", "error")
-            return
-        if mode == "fib" and not 1 <= n <= 3:
+        if not 1 <= n <= 3:
             self.toast("真假大考驗請選 1 到 3 個概念。", "error")
             return
         self.ws.send("CREATE_ROOM", payload, self._lobby_reply)
 
-    def start_solo(self, payload: dict) -> None:
-        """單人模式：速橋（solo）、抓冒牌句（hunt）、每日一橋（daily），建立後立即開始（interfaces §6.9）。"""
-        mode = payload.get("mode") if payload.get("mode") in ("solo", "hunt", "daily") else "solo"
+    def start_single(self, payload: dict) -> None:
+        """單人模式：抓冒牌句（hunt）、每日一橋（daily），建立後立即開始（interfaces §6.9）。"""
+        mode = payload.get("mode")
+        if mode not in ("hunt", "daily"):
+            self.toast("沒有這個模式。", "error")
+            return
         payload = {**payload, "team_size": 1, "mode": mode}
 
         def reply(msg: dict) -> None:
@@ -244,10 +244,7 @@ class MainWindow(QMainWindow):
 
         def reply(msg: dict) -> None:
             ok = msg["type"] == "RESULT"
-            if ok:
-                self.state.note_sent(action, payload)
-                self.push_state({"local"})
-            else:
+            if not ok:
                 self.toast(error_text(msg["payload"]["code"]), "error")
             self.bridge.emit_event("reply", action=action, ok=ok, payload=msg.get("payload") or {})
 

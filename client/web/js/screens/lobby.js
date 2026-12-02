@@ -12,9 +12,9 @@
   let isles = new Map(), group = null, spots = [], timer = null;
 
   function hashCode(s) { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; }
-  const STEP_NAMES = { BET: "押", EXPLAIN: "講", CHALLENGE: "挑戰", MARK: "揭曉", REPAIR: "修復", SUMMARY: "結算",
-                       AI_PENDING: "判定中", HUNT: "抓冒牌句", DAILY: "每日一橋", FIB_WRITE: "寫說法", FIB_VOTE: "投票" };
-  const MODE_ICON = { bridge: "🌉", fib: "🎭", solo: "🧭", hunt: "🕵️", daily: "📅", expedition: "🏝️" };
+  const STEP_NAMES = { SUMMARY: "結算", AI_PENDING: "判定中", HUNT: "抓冒牌句", DAILY: "每日一橋", FIB_WRITE: "寫說法", FIB_VOTE: "投票",
+                       EXPLORE: "探索中" };
+  const MODE_ICON = { fib: "🎭", hunt: "🕵️", daily: "📅", expedition: "🏝️" };
   let archipelago = null, signs = new Map();
 
   /** 多人場次的小島：排在主群島外圍的一圈（橢圓），從北邊開始左右交替；南邊是港口出生點，不放。 */
@@ -47,7 +47,7 @@
     group = new THREE.Group();
     group.userData.codes = codes;
     APP.world.scene.add(group);
-    rooms.filter(r => ["bridge", "fib", "expedition", undefined].includes(r.mode)).slice(0, 12).forEach((r, i) => {
+    rooms.filter(r => ["fib", "expedition"].includes(r.mode)).slice(0, 12).forEach((r, i) => {
       const seed = hashCode(r.code) % 1000 + 3, exp = r.mode === "expedition";
       const isle = exp
         ? F.createIsland({ radius: 2.6, height: 1.0, hill: 1.6, seed, palms: 2, bushes: 3, rocks: 3, decor: 3, avoid: (x, z) => Math.hypot(x, z + 0.6) < 1.1 })
@@ -155,53 +155,6 @@
   }
   APP.expDialog = expDialog;
 
-  function createDialog() {
-    if (!(APP.store.packs || []).length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
-    const { el } = ui;
-    const pick = conceptPicker(false);
-    const size = el("select", [el("option", { value: 1 }, "1 對 1"), el("option", { value: 2 }, "2 對 2")]);
-    const ai = el("input", { type: "checkbox", style: { width: "auto", marginRight: "8px" } });
-    ui.modal("🌉 建立築橋對戰", el("div", [
-      el("p.sub", "選主題與要練習的 1 個概念。押 → 講 → 挑戰 → 揭曉 → 修復，約 12 分鐘。建立者會在 A 隊。"),
-      el("label", "主題包"), pick.packSel,
-      el("label", "概念"), pick.box,
-      el("label", "每隊人數"), size,
-      el("label", { style: { display: "flex", alignItems: "center", fontWeight: 400 } }, [ai, "人數不足時由 AI 學徒補位"]),
-    ]), [
-      { text: "取消", cls: "ghost" },
-      { text: "建立", onclick: () => {
-        const ids = pick.selected();
-        if (ids.length !== 1) { ui.toast("請選 1 個概念。", "error"); return false; }
-        APP.api.createRoom({ mode: "bridge", pack_id: pick.packSel.value, concept_ids: ids, team_size: Number(size.value), ai_fill: ai.checked });
-      } },
-    ]);
-  }
-
-  APP.soloDialog = function (preset) {
-    if (!(APP.store.packs || []).length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
-    const { el } = ui;
-    const pick = conceptPicker(false);
-    if (preset) {
-      pick.packSel.value = preset.pack_id;
-      pick.packSel.onchange();
-      const r = pick.box.querySelector(`input[value="${preset.concept_id}"]`);
-      if (r) r.checked = true;
-    }
-    ui.modal("🧭 速橋：和 AI 學徒對練（約 8 分鐘）", el("div", [
-      el("p.sub", "和築橋對戰一樣的 5 步。學徒會問你 1 題；學徒的橋裡藏了 1 句錯，挑戰時把它找出來。"),
-      el("label", "主題包"), pick.packSel,
-      el("label", "概念"), pick.box,
-    ]), [
-      { text: "取消", cls: "ghost" },
-      { text: "出航", onclick: () => {
-        const ids = pick.selected();
-        if (ids.length !== 1) { ui.toast("請選 1 個概念。", "error"); return false; }
-        APP.api.solo({ pack_id: pick.packSel.value, concept_ids: ids, team_size: 1, mode: "solo" });
-        ui.toast("出航中……");
-      } },
-    ]);
-  };
-
   APP.huntDialog = function () {
     if (!(APP.store.packs || []).length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
     const { el } = ui;
@@ -219,7 +172,7 @@
       { text: "開始", onclick: () => {
         const ids = pick.selected();
         if (ids.length < 1 || ids.length > 3) { ui.toast("請選 1 到 3 個概念。", "error"); return false; }
-        APP.api.solo({ mode: "hunt", pack_id: pick.packSel.value, concept_ids: ids, difficulty: diff.value });
+        APP.api.single({ mode: "hunt", pack_id: pick.packSel.value, concept_ids: ids, difficulty: diff.value });
       } },
     ]);
   };
@@ -234,7 +187,7 @@
       el("label", "主題包"), packSel,
     ]), [
       { text: "取消", cls: "ghost" },
-      { text: "開始", onclick: () => APP.api.solo({ mode: "daily", pack_id: packSel.value, concept_ids: [] }) },
+      { text: "開始", onclick: () => APP.api.single({ mode: "daily", pack_id: packSel.value, concept_ids: [] }) },
     ]);
   };
 
@@ -270,20 +223,6 @@
       av.position.set(0.4, h(0.4, 0.2) - 0.02, 0.2);
       av.rotation.y = 0.8;
       g.add(av);
-    } else if (key === "bridge") {
-      const n = 7;
-      for (let i = 0; i < n; i++) {
-        const t = i / (n - 1), stone = F.createStone({ verdict: ["ok", "ok", "partial", "ok", "ok", "ok", "ok"][i], chain: i === 3, glow: 0.4 });
-        stone.scale.setScalar(0.42);
-        stone.position.set(-1.6 + 3.2 * t, h(0, 0) + 0.35 + Math.sin(Math.PI * t) * 1.1, 0);
-        stone.rotation.z = Math.atan2(Math.PI * 1.1 * Math.cos(Math.PI * t), 3.2);
-        g.add(stone);
-      }
-      for (const [team, x] of [["A", -1.9], ["B", 1.9]]) {
-        const b = F.createTeamBanner(team, { height: 1.3 });
-        b.position.set(x, h(x, 0.9) - 0.05, 0.9);
-        g.add(b);
-      }
     } else if (key === "fib") {
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2, x = Math.cos(a) * 1.4, z = Math.sin(a) * 1.4;
@@ -298,15 +237,6 @@
       const flag = F.createFlag({ height: 1.5 });
       flag.position.set(0, h(0, 0) - 0.05, 0);
       g.add(flag);
-    } else if (key === "solo") {
-      const dock = F.createDock({ length: 2.4 });
-      dock.position.set(1.6, -0.1, 0.6);
-      dock.rotation.y = -Math.PI / 2;
-      g.add(dock);
-      const boat = F.createBoat({ y: 0.05 });
-      boat.position.set(3.4, 0.05, 1.8);
-      boat.rotation.y = Math.PI / 2;
-      g.add(boat);
     } else if (key === "hunt") {
       const post = F.createLanternPost({ height: 1.4 });
       post.position.set(0, h(0, 0) - 0.05, 0);
@@ -361,7 +291,7 @@
     if (it.key === "expedition") {
       const open = rooms.filter(r => r.mode === "expedition" && r.members < r.capacity).length;
       info = open ? `<span style="color:#ffd77a">外圍有 ${open} 座探險島可以登島</span>` : "點我出航，建立探險島";
-    } else if (it.key === "bridge" || it.key === "fib") {
+    } else if (it.key === "fib") {
       const open = rooms.filter(r => r.mode === it.key && r.status === "LOBBY").length;
       info = open ? `<span style="color:#ffd77a">${open} 個場次等人中</span>` : "點我建立場次";
     } else if (it.key === "daily") {
@@ -370,8 +300,7 @@
     } else if (it.key === "badges") {
       const got = (p.badges || []).filter(b => b.tier).length;
       info = p.badges ? `已獲得 ${got} / ${p.badges.length} 枚` : "看看你的獎章";
-    } else if (it.key === "solo") info = "一個人也能築橋";
-    else if (it.key === "hunt") info = "找出講解裡的錯句";
+    } else if (it.key === "hunt") info = "找出講解裡的錯句";
     return `<b>${it.name}</b><br><span style="opacity:.85">${it.desc}</span><br>${info}`;
   }
 
@@ -450,7 +379,6 @@
   APP.screens.lobby = {
     enter() {
       APP.world.flyTo("lobby", 2600, { sway: false, orbit: true });   // 可拖曳環視、滾輪縮放
-      APP.world.setBridgeVisible(false);
       APP.world.setViewShift(-Math.min(250, window.innerWidth * 0.8) / 2 - 8);   // 左側有航海日誌，畫面中心往右移
       render();
       buildIsles(APP.store.rooms || []);

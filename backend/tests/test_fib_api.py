@@ -181,12 +181,6 @@ def test_capacity_is_twice_team_size(players, team_size, capacity):
     assert st["can_start"] is False
 
 
-def test_bridge_still_accepts_team_size_2(players):
-    alice = players("alice")
-    alice.w.request("CREATE_ROOM", {"mode": "bridge", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 2})
-    assert lobby(alice)["capacity"] == 4
-
-
 # ======================================================================
 # lobby: missing / can_start / join either team
 # ======================================================================
@@ -227,16 +221,11 @@ def test_join_team_b_and_start_two_players(players):
         assert rnd["round"] == 1 and rnd["total"] == 3
 
 
-def test_ai_fill_ignored(players):
-    alice, bob = players("alice"), players("bob")
-    code = fib_room(alice, ai_fill=True)
-    st = lobby(alice)
-    assert st["missing"] == 1 and not st.get("ai_fill_slots")
-    bob.w.request("JOIN_ROOM", {"code": code, "team": "B"})
-    alice.w.request("START_GAME")
-    gs = alice.w.wait(lambda m: m["type"] == "GAME_START")["payload"]
-    members = set(gs["teams"]["A"]) | set(gs["teams"]["B"])
-    assert members == {"alice", "bob"}                              # 不補學徒
+def test_ai_fill_is_rejected(players):
+    """v9 移除 AI 學徒補位：ai_fill 是多餘欄位。"""
+    alice = players("alice")
+    expect_error(alice, "CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1"], "ai_fill": True},
+                 "INVALID_MESSAGE")
 
 
 # ======================================================================

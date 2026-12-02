@@ -21,7 +21,6 @@ from shared.protocol import (
     LOBBY_TYPES,
     ErrorCode,
     ProtocolError,
-    Step,
     error,
     parse_client_message,
     result,
@@ -34,8 +33,8 @@ from .auth.tokens import TokenStore
 from .config import Settings, get_settings
 from .game.expedition import ExpeditionGame
 from .game.harbor import Harbor
-from .game.lobby import APPRENTICE_PREFIX, Lobby, Room, default_machine
-from .game.machine import AIRequest, GameMachine, Outbound
+from .game.base import AIRequest, BaseGame, Outbound
+from .game.lobby import Lobby, Room, default_machine
 from .learning import service as learning
 from .packs.loader import load_packs
 from .store.db import Database
@@ -75,7 +74,7 @@ class Hub:
                  clock: Optional[Callable[[], datetime]] = None):
         self.settings = settings
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（階段與預習短文）
+        self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（每日一橋的題目）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
         self.db = Database(settings.db_path)
@@ -87,37 +86,16 @@ class Hub:
         self.grace_tasks: dict[str, asyncio.Task] = {}
 
     def _make_machine(self, room: Room):
-        """依模式建立狀態機（interfaces §6.7）；階段、預習短文、每日題目由 _prepare 事先備好。"""
+        """依模式建立狀態機（interfaces §6.7）；每日一橋的題目由 _prepare 事先備好。"""
         judge = "ai" if self.ai is not None else "manual"
-        kw = {"grace_sec": self.settings.grace_sec}
-        if room.mode in ("bridge", "solo"):
-            kw.update(hints_per_game=self.settings.hints_per_game, appeals_per_game=self.settings.appeals_per_game)
         setup, self._setup = self._setup, {}
-        return default_machine(self.packs[room.pack_id], room, judge=judge, stages=setup.get("stages"),
-                               primers=setup.get("primers", ()), items=setup.get("items"), **kw)
+        return default_machine(self.packs[room.pack_id], room, judge=judge, items=setup.get("items"),
+                               grace_sec=self.settings.grace_sec)
 
-    async def _prepare(self, users: list[str], pack_id: str, concept_ids: list[str], solo: bool,
-                       mode: str = "bridge") -> None:
-        """依資料庫決定每人的階段（場次概念所在章節）、速橋的預習短文、每日一橋的題目（interfaces §6.7）。"""
+    async def _prepare(self, user: str, pack_id: str) -> None:
+        """每日一橋：建立狀態機前從資料庫取出今天的題目（interfaces §6.7）。"""
         pack = self.packs.get(pack_id)
-        if pack is not None and mode == "daily":
-            self._setup = {"items": await learning.daily_items(self.db, pack, users[0], self.clock(), random.Random())}
-            return
-        if pack is None or not concept_ids:
-            self._setup = {}
-            return
-        known = {c.concept_id for c in pack.concepts}
-        if concept_ids[0] not in known:
-            self._setup = {}
-            return
-        chapter = pack.concept(concept_ids[0]).chapter_id
-        stages = {u: (await self.db.get_stage(u, pack_id, chapter))[0] for u in users}
-        primers = set()
-        if solo:
-            for cid in concept_ids:
-                if cid in known and all([await self.db.get_mastery(u, pack_id, cid) is None for u in users]):
-                    primers.add(cid)
-        self._setup = {"stages": stages, "primers": primers}
+        self._setup = {"items": await learning.daily_items(self.db, pack, user, self.clock(), random.Random())} if pack else {}
 
     # ------------------------------------------------------------ sending
 
@@ -187,12 +165,12 @@ class Hub:
             await self.db.add_session_member(room.session_id, user)
         await self.dispatch(room, room.game.add_player(user, save))
 
-    async def _record_learning(self, room: Room, game: GameMachine) -> None:
+    async def _record_learning(self, room: Room, game: BaseGame) -> None:
         updates = await learning.record_session(self.db, self.packs[room.pack_id], game, room.session_id, self.clock())
         for user, payload in updates.items():
             await self.send_to(user, server_message("LEARNING_UPDATE", payload))
 
-    async def _run_ai(self, room: Room, game: GameMachine, req: AIRequest) -> None:
+    async def _run_ai(self, room: Room, game: BaseGame, req: AIRequest) -> None:
         """背景呼叫 AI（specs/ai.md §2）；結果交回狀態機，由狀態機確認請求編號。"""
         async def on_retry(attempt: int) -> None:
             if room.game is game:
@@ -349,8 +327,8 @@ class Hub:
             await conn.send(result(msg.req_id, {"rooms": self.lobby.list_rooms()}))
         elif msg.type == "CREATE_ROOM":
             p = msg.payload
-            if p.mode in ("solo", "hunt", "daily"):
-                await self._prepare([user], p.pack_id, list(p.concept_ids), p.mode == "solo", p.mode)
+            if p.mode == "daily":
+                await self._prepare(user, p.pack_id)
             room, out = self.lobby.create_room(user, p)
             await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
@@ -374,13 +352,10 @@ class Hub:
             await conn.send(result(msg.req_id, {}))
         elif msg.type == "START_GAME":
             room = self.lobby.room_of(user)
-            if room is not None:
-                humans = [u for u in room.members() if u not in room.apprentices]
-                await self._prepare(humans, room.pack_id, room.concept_ids, False)
             out = self.lobby.start_game(user)
             room.session_id = await self.db.create_session(
                 room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode, "team_size": room.team_size},
-                [(u, t) for t, ms in room.teams.items() for u in ms if u not in room.apprentices])
+                [(u, t) for t, ms in room.teams.items() for u in ms])
             await conn.send(result(msg.req_id, {}))
             await self.dispatch(room, out)
 
@@ -431,8 +406,6 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
 
     @app.post("/auth/register", status_code=201)
     async def register(body: Credentials):
-        if body.username.startswith(APPRENTICE_PREFIX):
-            raise ApiError(409, ErrorCode.USERNAME_TAKEN)
         hashed = await asyncio.to_thread(hash_password, body.password)
         if not await hub.db.create_user(body.username, hashed):
             raise ApiError(409, ErrorCode.USERNAME_TAKEN)

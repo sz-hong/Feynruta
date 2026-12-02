@@ -1,6 +1,7 @@
 # 規格：通訊協定
 
-> 規格編號：SPEC-PROTO · 版本：3.1（2026-12-02，港口裡的船）· 狀態：**已核可**
+> 規格編號：SPEC-PROTO · 版本：4.0（2026-12-02，v9：移除築橋對戰與速橋）· 狀態：**已核可**
+> **v9**：築橋對戰（`bridge`）與速橋（`solo`）的步驟、訊息與錯誤碼已移除（見文末「已移除（v9）」）。島嶼探險的訊息（`EXP_*`）見 [expedition.md §11](expedition.md)。
 > 本文件是 Server 與 Client 的契約，實作於 `shared/protocol.py`。對應書面報告「方法」章 3-3（循序圖）。
 
 ## 目錄
@@ -46,7 +47,7 @@
 - **外層格式**（固定）：
 
   ```json
-  { "type": "SUBMIT_STONES", "req_id": 12, "payload": { } }
+  { "type": "EXP_INTERACT", "req_id": 12, "payload": { } }
   ```
 
 - **請求與回應**：Client 送出的每則訊息帶遞增的 `req_id`；Server 以 `RESULT`（成功）或 `ERROR`（失敗）回覆並帶相同 `req_id`。Server 主動推送的訊息 `req_id` 為 `null`。
@@ -57,19 +58,7 @@
 
 ## 4. 步驟與可動作者
 
-每場有一個 `mode`：`bridge`（築橋對戰）、`solo`（速橋）、`hunt`（抓冒牌句）、`daily`（每日一橋）、`fib`（真假大考驗）。每場只玩 1 個概念（`hunt`、`fib` 可選 1–3 個概念作為題源）。
-
-**築橋類（`bridge`、`solo`）**：
-
-| 步驟代碼 | 規則書 | 可動作者 | 允許的訊息 | 完成條件 |
-| --- | --- | --- | --- | --- |
-| `BET` | 押 | 所有真人 | `BET` | 全員送出 |
-| `EXPLAIN` | 講 | 所有真人 | `SUBMIT_STONES`、`USE_HINT` | 全員送出 → 兩座橋同時公開 |
-| `CHALLENGE` | 挑戰 | 所有真人 | `CHALLENGE`、`ANSWER`、`CHAT` | 全員送出挑戰，且所有問題都被回答 |
-| `AI_PENDING` | 等待 AI | — | 無（`APPEAL` 除外） | AI 回應或失敗 |
-| `MARK` | 對照模式自評 | 所有真人 | `SELF_MARK`、`DISPUTE`、`CHAT` | 全員自評完成 → 揭曉 |
-| `REPAIR` | 修復 | 有待修項目的真人 | `REPAIR` | 全員送出（沒有人需要修復時直接結算） |
-| `SUMMARY` | 結算 | — | `APPEAL` | — |
+每場有一個 `mode`：`expedition`（島嶼探險，步驟 `EXPLORE`，見 expedition.md §11）、`hunt`（抓冒牌句）、`daily`（每日一橋）、`fib`（真假大考驗）。`hunt`、`fib` 可選 1–3 個概念作為題源。
 
 **抓冒牌句（`hunt`）**：`HUNT`（玩家送 `HUNT`，每輪一次，所有輪結束 → `SUMMARY`）。
 
@@ -77,7 +66,7 @@
 
 **每日一橋（`daily`）**：`DAILY`（玩家送 `RECALL`；對照模式時另送 `RECALL_MARK`；全部題目有結果 → `SUMMARY`）。
 
-推進：完成條件達成時自動推進；建立者可送 `ADVANCE` 強制推進。任何步驟都可送 `APPEAL`（揭曉後的築橋類）。
+推進：完成條件達成時自動推進；建立者可送 `ADVANCE` 強制推進。等待 AI 時的步驟是 `AI_PENDING`；結束後是 `SUMMARY`。
 
 ## 5. Client → Server 訊息
 
@@ -85,21 +74,11 @@
 | --- | --- | --- | --- |
 | `AUTH` | 認證（含重連） | `token` | `{user}`；若在場次中另推送 `SESSION_SYNC` |
 | `LIST_ROOMS` | 場次清單 | — | `{rooms:[{code, pack_title, mode, members, capacity, status, current_step}]}` |
-| `CREATE_ROOM` | 建立場次 | `mode`（`bridge` 預設／`solo`／`hunt`／`daily`／`fib`）、`pack_id`、`concept_ids`（`bridge`／`solo` 恰 1 個；`hunt`／`fib` 1–3 個；`daily` 可省略）、`team_size`（`bridge` 1–2；`fib` 1–3，容量為 2 倍）、`ai_fill`（`bridge`）、`difficulty`（`easy`／`normal`／`hard`，`hunt`） | `{code}`；`solo`／`hunt`／`daily` 建立後立即開始 |
-| `JOIN_ROOM` | 加入並選隊（`bridge`、`fib`） | `code`、`team`（`A`／`B`） | `{room}` |
+| `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`hunt`／`daily`／`fib`）、`pack_id`、`concept_ids`（`hunt`／`fib` 1–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib` 1–3，容量為 2 倍；`expedition` 1–4）、`difficulty`（`easy`／`normal`／`hard`，`hunt`） | `{code}`；`expedition`／`hunt`／`daily` 建立後立即開始 |
+| `JOIN_ROOM` | 加入（`fib` 選隊；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`） | `{room}`（含 `mode`） |
 | `LEAVE_ROOM` | 離開場次 | — | — |
 | `START_GAME` | 建立者開始 | — | — |
 | `ADVANCE` | 建立者強制推進 | — | — |
-| `BET` | 押注 | `concept_id`、`bets:[{point_id, level}]`；熟練（`bet_mode="single"`）為恰一筆 `{point_id: "*", level}` | — |
-| `SUBMIT_STONES` | 送出講解 | `concept_id`、`stones:[{kind:"text"|"code"|"math", text}]`、`chain`（因果鏈句）、`input:{pasted_stones:[index], reference_declared: bool|null}`（因果鏈句的索引為 -1） | `{stone_ids}` |
-| `USE_HINT` | 燈塔（只在 `EXPLAIN`） | `concept_id`、`point_id` | `{hint}`（僅本人） |
-| `CHALLENGE` | 挑戰對方的橋 | `concept_id`、`target_stone_id`（對方的石頭）、`card`（`explain`／`why`／`example`）、`text`（≥ 8 字）、`flag_stone_id`（對方的石頭或 null） | `{question_id}` |
-| `ANSWER` | 回答 | `question_id`、`text` | — |
-| `CHAT` | 聊天（`CHALLENGE`、`MARK`） | `text`（≤ 200 字） | — |
-| `SELF_MARK` | 對照模式自評 | `concept_id`、`marks:[{stone_id, point_id|null, verdict:"ok"|"partial"|"wrong"|"irrelevant"}]` | — |
-| `DISPUTE` | 對照模式質疑 | `stone_id` | — |
-| `APPEAL` | 申訴 | `stone_id`、`reason` | `{appeal_id, correction, source}` |
-| `REPAIR` | 修復 | `items:[{point_id|null, chain:bool, text, why_wrong}]` | — |
 | `HUNT` | 抓冒牌句作答 | `round`、`sentence_ids:[...]`（0–2 句）、`reason:{choice|null, text|null}`（或 null） | 該輪結果（同 `HUNT_RESULT`） |
 | `RECALL` | 每日一橋作答 | `item_id`、`text`（1–160 字） | — |
 | `RECALL_MARK` | 每日一橋自評（對照模式） | `item_id`、`verdict`（`ok`／`partial`／`wrong`） | — |
@@ -119,19 +98,11 @@
 | --- | --- | --- | --- |
 | `RESULT` | 請求者 | 請求成功 | `req_id`、回傳資料 |
 | `ERROR` | 請求者 | 請求失敗 | `req_id`、`code`、`message` |
-| `LOBBY_STATUS` | 場次成員 | 大廳狀態 | `mode`、`teams:{A:[...],B:[...]}`、`capacity`、**`missing`**、`can_start`、`ai_fill_slots` |
+| `LOBBY_STATUS` | 場次成員 | 大廳狀態（`fib`） | `mode`、`teams:{A:[...],B:[...]}`、`capacity`、**`missing`**、`can_start` |
 | `GAME_START` | 全場 | 開始 | `mode`、`concepts:[{concept_id, title, point_count}]`、`teams` |
-| `ASSIGNMENT` | 本人 | 指派（築橋類） | `concept_id`、`stage`（`novice`／`expert`）、`bet_mode`、`sampled`、`primer`、`points:[{point_id, name}]`（熟練時 `name` 為 null） |
 | `STEP` | 全場 | 目前步驟 | `concept_id`、`step`、`actors` |
-| `STONES_REVEALED` | 全場 | 兩座橋同時公開 | `bridges:{A:[stone], B:[stone]}`；stone＝`{stone_id, kind, text, chain}`（**對手畫面不含作者**） |
-| `QUESTION_POSTED` | 全場 | 新問題（紅旗位置保密到揭曉） | `question_id`、`target_stone_id`、`card`、`text`、`from_team` |
-| `ANSWER_POSTED` | 全場 | 新回答 | `question_id`、`text`（不含回答者） |
-| `CHAT` | 全場 | 聊天 | `from`、`text` |
 | `AI_STATUS` | 全場 | AI 處理狀態 | `request_id`、`kind`、`attempt`、`state`（`working`／`retrying`／`fallback`） |
-| `MARK_REQUEST` | 全場 | 進入對照模式 | `answer_card` |
-| `REVEAL` | 每人一則 | 揭曉 | `concept_id`、`order`、`verdicts:[{stone_id, team, verdict, point_id, note, correction, flag_count, pasted}]`、`sampled`（本人） |
-| `REPAIR_TODO` | 本人 | 待修清單 | `items:[{concept_id, point_id, chain, original, needs_why}]` |
-| `SCORE_REPORT` | 全場＋本人 | 結算 | 築橋類全場：`brightness`、`max`、`stars`；本人：`xp`、`xp_items`；`hunt`：`xp`、`rounds`、`hits`；`daily`：`xp`、`grid` |
+| `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`hunt`：`xp`、`rounds`、`hits`；`daily`：`xp`、`grid` |
 | `HUNT_ROUND` | 本人 | 抓冒牌句的一輪 | `round`、`total`、`concept_id`、`difficulty`、`sentences:[{sentence_id, text}]`、`marked_sentence_id`（簡單）、`reason_choices`（簡單、普通） |
 | `HUNT_RESULT` | 本人 | 該輪結果 | `round`、`error_sentence_ids`、`corrections:[{sentence_id, correct}]`、`correct_choice`、`points` |
 | `DAILY_ITEMS` | 本人 | 每日一橋題目 | `items:[{item_id, kind:"lesson"|"concept"|"practice", concept_id, point_id, prompt}]` |
@@ -167,13 +138,10 @@
 | `WRONG_STEP` | 目前步驟不允許這個動作 |
 | `NOT_YOUR_TURN` | 你不是這一步的可動作者 |
 | `ALREADY_SUBMITTED` | 這一步已送出過 |
-| `TOO_MANY_STONES` | 句數超過上限 |
-| `STONE_TOO_LONG` | 單句超過字數上限 |
-| `HINT_LIMIT` | 燈塔次數用完，或該重點已用過 |
-| `APPEAL_LIMIT` | 申訴次數用完 |
 | `SESSION_PAUSED` | 場次暫停中 |
 | `AI_UNAVAILABLE` | AI 暫時無法使用（已切換備案） |
 | `TOO_CLOSE` | 真假大考驗的假說法太接近正確答案 |
+| `TOO_FAR`／`LOCKED`／`BUSY` | 島嶼探險：離遭遇點太遠／區域或關主還沒解鎖／遭遇正被使用或自己在別的遭遇中（expedition.md §11） |
 
 ## 8. 循序圖
 
@@ -213,7 +181,7 @@ sequenceDiagram
     S-->>B: GAME_START + ASSIGNMENT（私有）+ STEP {BET}
 ```
 
-### 8.3 築橋對戰：押、講、挑戰
+### 8.3 築橋對戰：押、講、挑戰（已移除，v9；保留作為歷史紀錄）
 
 ```mermaid
 sequenceDiagram
@@ -239,7 +207,7 @@ sequenceDiagram
     A->>S: ANSWER
 ```
 
-### 8.4 揭曉（M1 對照模式）與修復
+### 8.4 揭曉（M1 對照模式）與修復（已移除，v9）
 
 ```mermaid
 sequenceDiagram
@@ -259,7 +227,7 @@ sequenceDiagram
     S-->>B: STEP {SUMMARY} + SCORE_REPORT
 ```
 
-### 8.5 AI 驗橋與逾時備案（M2）
+### 8.5 AI 驗橋與逾時備案（M2；已移除，v9。探險的 AI 判定見 expedition.md §8）
 
 ```mermaid
 sequenceDiagram
@@ -326,3 +294,14 @@ sequenceDiagram
     C->>S: RECALL_MARK {item_id, verdict}（對照模式）
     S-->>C: RECALL_RESULT
 ```
+
+## 已移除（v9）
+
+島嶼探險取代築橋對戰與速橋（expedition.md §15）。以下協定內容已從 `shared/protocol.py` 移除，Server 收到時回 `INVALID_MESSAGE`：
+
+- 模式：`bridge`、`solo`；`CREATE_ROOM.ai_fill`（AI 學徒補位）；`LOBBY_STATUS.ai_fill_slots`。
+- 步驟：`BET`、`EXPLAIN`、`CHALLENGE`、`MARK`、`REPAIR`。
+- Client → Server：`BET`、`SUBMIT_STONES`、`USE_HINT`、`CHALLENGE`、`ANSWER`、`CHAT`、`SELF_MARK`、`DISPUTE`、`APPEAL`、`REPAIR`。
+- Server → Client：`ASSIGNMENT`、`STONES_REVEALED`、`QUESTION_POSTED`、`ANSWER_POSTED`、`CHAT`、`MARK_REQUEST`、`REVEAL`、`REPAIR_TODO`。
+- 錯誤碼：`TOO_MANY_STONES`、`STONE_TOO_LONG`、`HINT_LIMIT`、`APPEAL_LIMIT`。
+- `SESSION_SYNC` 的 `submitted_step`。

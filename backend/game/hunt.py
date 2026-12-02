@@ -22,7 +22,7 @@ class HuntGame(BaseGame):
     def __init__(self, pack: Pack, concept_ids: list[str], player: str,
                  difficulty: Literal["easy", "normal", "hard"] = "normal",
                  rng: Optional[random.Random] = None, grace_sec: float = 60) -> None:
-        super().__init__({"A": [player], "B": []}, player, (), rng, grace_sec, "manual")
+        super().__init__({"A": [player], "B": []}, player, rng, grace_sec, "manual")
         self.pack = pack
         self.player = player
         self.difficulty = difficulty

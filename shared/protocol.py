@@ -11,10 +11,6 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 MAX_FRAME_BYTES = 64 * 1024
-MAX_STONE_CHARS = 80
-MAX_CODE_CHARS = 2000
-MAX_CHAT_CHARS = 200
-MIN_QUESTION_CHARS = 8
 
 
 class ErrorCode(str, Enum):
@@ -31,10 +27,6 @@ class ErrorCode(str, Enum):
     WRONG_STEP = "WRONG_STEP"
     NOT_YOUR_TURN = "NOT_YOUR_TURN"
     ALREADY_SUBMITTED = "ALREADY_SUBMITTED"
-    TOO_MANY_STONES = "TOO_MANY_STONES"
-    STONE_TOO_LONG = "STONE_TOO_LONG"
-    HINT_LIMIT = "HINT_LIMIT"
-    APPEAL_LIMIT = "APPEAL_LIMIT"
     SESSION_PAUSED = "SESSION_PAUSED"
     AI_UNAVAILABLE = "AI_UNAVAILABLE"
     TOO_CLOSE = "TOO_CLOSE"
@@ -53,35 +45,14 @@ class ProtocolError(Exception):
 
 
 class Step(str, Enum):
-    BET = "BET"
-    EXPLAIN = "EXPLAIN"
-    CHALLENGE = "CHALLENGE"
+    # 築橋對戰／速橋的 BET、EXPLAIN、CHALLENGE、MARK、REPAIR 已移除（v9，specs/expedition.md §15）
     AI_PENDING = "AI_PENDING"
-    MARK = "MARK"
-    REPAIR = "REPAIR"
     SUMMARY = "SUMMARY"
     HUNT = "HUNT"
     DAILY = "DAILY"
     FIB_WRITE = "FIB_WRITE"
     FIB_VOTE = "FIB_VOTE"
     EXPLORE = "EXPLORE"          # 島嶼探險（specs/expedition.md）
-
-
-class Verdict(str, Enum):
-    OK = "ok"
-    PARTIAL = "partial"
-    WRONG = "wrong"
-    IRRELEVANT = "irrelevant"
-    PENDING = "pending"  # 暫定：被質疑或 AI 信心不足，不計分
-
-
-class Card(str, Enum):
-    EXPLAIN = "explain"   # 說明
-    WHY = "why"           # 為什麼（深層）
-    EXAMPLE = "example"   # 舉例
-
-
-DEEP_CARDS = {Card.WHY}
 
 
 class _Strict(BaseModel):
@@ -100,98 +71,16 @@ class EmptyPayload(_Strict):
 
 
 class CreateRoomPayload(_Strict):
-    mode: Literal["bridge", "solo", "hunt", "daily", "fib", "expedition"] = "bridge"
+    mode: Literal["expedition", "hunt", "daily", "fib"]
     pack_id: str
     concept_ids: list[str] = Field(default_factory=list, max_length=3)
-    team_size: int = Field(default=1, ge=1, le=4)       # bridge 1–2、fib 1–3（由大廳檢查）；expedition 1–4
-    ai_fill: bool = False
+    team_size: int = Field(default=1, ge=1, le=4)       # fib 1–3（由大廳檢查）；expedition 1–4
     difficulty: Literal["easy", "normal", "hard"] = "normal"
 
 
 class JoinRoomPayload(_Strict):
     code: str
     team: Literal["A", "B"]
-
-
-class PointBet(_Strict):
-    point_id: str
-    level: int = Field(ge=1, le=3)
-
-
-class BetPayload(_Strict):
-    concept_id: str
-    bets: list[PointBet] = Field(min_length=1)
-
-
-class StoneIn(_Strict):
-    kind: Literal["text", "code", "math"] = "text"
-    text: str = Field(min_length=1)
-
-
-class InputMeta(_Strict):
-    pasted_stones: list[int] = Field(default_factory=list)
-    """含有貼上內容的石頭索引（對應 stones 的位置；因果鏈句以 -1 表示）。"""
-    reference_declared: Optional[bool] = None
-
-
-class SubmitStonesPayload(_Strict):
-    concept_id: str
-    stones: list[StoneIn] = Field(min_length=1)
-    chain: str = Field(min_length=1)
-    input: InputMeta = Field(default_factory=InputMeta)
-
-
-class UseHintPayload(_Strict):
-    concept_id: str
-    point_id: str
-
-
-class ChallengePayload(_Strict):
-    concept_id: str
-    target_stone_id: str
-    card: Card
-    text: str = Field(min_length=MIN_QUESTION_CHARS)
-    flag_stone_id: Optional[str] = None
-
-
-class AnswerPayload(_Strict):
-    question_id: str
-    text: str = Field(min_length=1)
-
-
-class ChatPayload(_Strict):
-    text: str = Field(min_length=1, max_length=MAX_CHAT_CHARS)
-
-
-class Mark(_Strict):
-    stone_id: str
-    point_id: Optional[str] = None
-    verdict: Literal["ok", "partial", "wrong", "irrelevant"]
-
-
-class SelfMarkPayload(_Strict):
-    concept_id: str
-    marks: list[Mark]
-
-
-class DisputePayload(_Strict):
-    stone_id: str
-
-
-class AppealPayload(_Strict):
-    stone_id: str
-    reason: str = Field(min_length=1)
-
-
-class RepairItem(_Strict):
-    point_id: Optional[str] = None
-    chain: bool = False
-    text: str = Field(min_length=1)
-    why_wrong: Optional[str] = None
-
-
-class RepairPayload(_Strict):
-    items: list[RepairItem] = Field(default_factory=list)
 
 
 class HuntReason(_Strict):
@@ -280,16 +169,6 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "LEAVE_ROOM": EmptyPayload,
     "START_GAME": EmptyPayload,
     "ADVANCE": EmptyPayload,
-    "BET": BetPayload,
-    "SUBMIT_STONES": SubmitStonesPayload,
-    "USE_HINT": UseHintPayload,
-    "CHALLENGE": ChallengePayload,
-    "ANSWER": AnswerPayload,
-    "CHAT": ChatPayload,
-    "SELF_MARK": SelfMarkPayload,
-    "DISPUTE": DisputePayload,
-    "APPEAL": AppealPayload,
-    "REPAIR": RepairPayload,
     "HUNT": HuntPayload,
     "RECALL": RecallPayload,
     "RECALL_MARK": RecallMarkPayload,
@@ -310,9 +189,7 @@ LOBBY_TYPES = {"LIST_ROOMS", "CREATE_ROOM", "JOIN_ROOM", "LEAVE_ROOM", "START_GA
 HARBOR_TYPES = {"HARBOR_ENTER", "HARBOR_LEAVE", "BOAT_MOVE"}   # 港口（大廳）裡的船，不需要在場次中
 
 SERVER_TYPES = {
-    "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "ASSIGNMENT", "STEP",
-    "STONES_REVEALED", "QUESTION_POSTED", "ANSWER_POSTED", "CHAT", "AI_STATUS", "LEARNING_UPDATE",
-    "MARK_REQUEST", "REVEAL", "REPAIR_TODO", "SCORE_REPORT",
+    "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "STEP", "AI_STATUS", "LEARNING_UPDATE", "SCORE_REPORT",
     "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR",

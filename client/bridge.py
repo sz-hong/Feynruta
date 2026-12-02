@@ -77,8 +77,8 @@ class GameBridge(QObject):
         self.win._join_room(code.strip().upper(), team)
 
     @Slot(str)
-    def solo(self, payload: str) -> None:
-        self.win.start_solo(_load(payload))
+    def single(self, payload: str) -> None:
+        self.win.start_single(_load(payload))
 
     @Slot()
     def startGame(self) -> None:  # noqa: N802

@@ -1,7 +1,7 @@
 """中途離開與重連（interfaces §5、protocol §6）。
 
 - 主動離開（LEAVE_ROOM）不是斷線：不暫停、不把這一場之後的訊息送給離開的人。
-- 重連時 SESSION_SYNC 帶 submitted_step，Client 才不會要求重送已送出的步驟。
+（v9：築橋對戰與速橋移除後，以抓冒牌句（單人）與真假大考驗（多人）驗證。）
 """
 from __future__ import annotations
 
@@ -37,34 +37,37 @@ def players(client):
         p.close()
 
 
-def _bridge_room(alice, bob):
-    code = alice.w.request("CREATE_ROOM", {"mode": "bridge", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1})["code"]
+def _fib_room(alice, bob):
+    code = alice.w.request("CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1})["code"]
     bob.w.request("JOIN_ROOM", {"code": code, "team": "B"})
     alice.w.request("START_GAME", {})
     for p in (alice, bob):
-        p.w.step("BET")
+        p.w.step("FIB_WRITE")
 
 
 def _types_after(p, start):
     return [m["type"] for m in p.w.all[start:]]
 
 
-def test_leave_solo_mid_game_sends_nothing_room_scoped_to_leaver(players):
+HUNT = {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"]}
+
+
+def test_leave_single_player_mid_game_sends_nothing_room_scoped_to_leaver(players):
     alice = players("alice")
-    alice.w.request("CREATE_ROOM", {"mode": "solo", "pack_id": "test-pack", "concept_ids": ["c1"]})
-    alice.w.step("BET")
+    alice.w.request("CREATE_ROOM", HUNT)
+    alice.w.step("HUNT")
     start = len(alice.w.all)
     alice.w.request("LEAVE_ROOM", {})
     alice.w.request("LIST_ROOMS", {})
     assert not ROOM_SCOPED & set(_types_after(alice, start))
     # 可以馬上開新的一場
-    alice.w.request("CREATE_ROOM", {"mode": "solo", "pack_id": "test-pack", "concept_ids": ["c1"]})
-    alice.w.step("BET")
+    alice.w.request("CREATE_ROOM", HUNT)
+    alice.w.step("HUNT")
 
 
 def test_leave_multiplayer_does_not_pause_others(players):
     alice, bob = players("alice"), players("bob")
-    _bridge_room(alice, bob)
+    _fib_room(alice, bob)
     a0, b0 = len(alice.w.all), len(bob.w.all)
     alice.w.request("LEAVE_ROOM", {})
     left = bob.w.wait(lambda m: m["type"] == "PEER_DISCONNECTED")
@@ -73,17 +76,3 @@ def test_leave_multiplayer_does_not_pause_others(players):
     assert "SESSION_PAUSED" not in _types_after(bob, b0)
     alice.w.request("LIST_ROOMS", {})
     assert not ROOM_SCOPED & set(_types_after(alice, a0))
-
-
-def test_sync_reports_submitted_step_after_reconnect(client, players):
-    alice, bob = players("alice"), players("bob")
-    _bridge_room(alice, bob)
-    asg = alice.w.wait(lambda m: m["type"] == "ASSIGNMENT")["payload"]
-    alice.w.request("BET", {"concept_id": asg["concept_id"], "bets": [{"point_id": p["point_id"], "level": 2} for p in asg["points"]]})
-    alice.close()
-    again = Player(client, "alice")
-    try:
-        sync = again.w.wait(lambda m: m["type"] == "SESSION_SYNC")["payload"]
-        assert sync["step"] == "BET" and sync["submitted_step"] == "BET"
-    finally:
-        again.close()

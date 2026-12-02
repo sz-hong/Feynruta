@@ -8,19 +8,6 @@ from pydantic import BaseModel
 VerdictValue = Literal["ok", "partial", "wrong", "irrelevant"]
 
 
-class StoneVerdict(BaseModel):
-    stone_id: str
-    verdict: VerdictValue
-    point_id: Optional[str]
-    note: str
-    correction: Optional[str]
-    confidence: float
-
-
-class BridgeVerdict(BaseModel):
-    stones: list[StoneVerdict]
-
-
 class RepairItemVerdict(BaseModel):
     key: str
     verdict: VerdictValue
@@ -30,11 +17,6 @@ class RepairItemVerdict(BaseModel):
 
 class RepairVerdict(BaseModel):
     items: list[RepairItemVerdict]
-
-
-class QuestionJudgement(BaseModel):
-    targeted: bool
-    deep: bool
 
 
 class FogSentenceOut(BaseModel):
@@ -50,8 +32,6 @@ class FogOut(BaseModel):
 
 
 SCHEMAS: dict[str, type[BaseModel]] = {
-    "verify_bridge": BridgeVerdict,
     "verify_repair": RepairVerdict,
-    "judge_question": QuestionJudgement,
     "generate_fog": FogOut,
 }

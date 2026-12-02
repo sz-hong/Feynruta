@@ -11,7 +11,7 @@ import random
 import pytest
 
 from backend.game.hunt import HuntGame
-from backend.game.machine import Audience, Outbound
+from backend.game.base import Audience, Outbound
 from backend.packs.schema import Pack
 from backend.tests.conftest import make_pack_dict
 from shared.protocol import ErrorCode, ProtocolError, Step, parse_client_message, server_message
@@ -468,9 +468,8 @@ def test_sentence_from_other_round_invalid():
 def test_other_messages_wrong_step():
     h = Hunt()
     h.start()
-    h.err(ErrorCode.WRONG_STEP, "BET", {"concept_id": "c1", "bets": [{"point_id": "p1", "level": 1}]})
     h.err(ErrorCode.WRONG_STEP, "RECALL", {"item_id": "d1", "text": "x"})
-    h.err(ErrorCode.WRONG_STEP, "CHAT", {"text": "嗨"})
+    h.err(ErrorCode.WRONG_STEP, "FIB_VOTE", {"round": 1, "option_id": "o1"})
 
 
 def test_non_member_rejected():

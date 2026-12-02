@@ -25,7 +25,7 @@
     listRooms: () => call("listRooms"),
     createRoom: payload => call("createRoom", JSON.stringify(payload)),
     joinRoom: (code, team) => call("joinRoom", code, team),
-    solo: payload => call("solo", JSON.stringify(payload)),
+    single: payload => call("single", JSON.stringify(payload)),     // 單人模式：抓冒牌句、每日一橋
     startGame: () => call("startGame"),
     leaveRoom: () => call("leaveRoom"),
     /** 回傳 Promise<string>：空字串＝已送出；否則是 Python 合法性檢查的錯誤說明。 */

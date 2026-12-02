@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from backend.ai.fake import FakeAI
 from backend.config import Settings, get_settings
-from backend.tests.test_api_ws import Player, play_bridge_ws
+from backend.tests.test_api_ws import Player, send
 
 main = pytest.importorskip("backend.main")
 
@@ -55,20 +55,18 @@ def players():
         p.close()
 
 
-def start_1v1(client, players):
-    a, b = players(client, "alice"), players(client, "bob")
-    code = a.w.request("CREATE_ROOM", {"pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1})["code"]
-    b.w.request("JOIN_ROOM", {"code": code, "team": "B"})
-    a.w.request("START_GAME")
-    return a, b
+VILLAGER = "z0-villager-0"
 
 
-def content_text(name, pid):
-    return CONTENT[pid]
-
-
-def steps_seen(p):
-    return [m["payload"]["step"] for m in p.w.all if m["type"] == "STEP"]
+def talk(client, players, name="alice"):
+    """登上探險島，走到村民旁邊，押 2 用自己的話解釋；回傳 (玩家, EXP_ANSWER 的回覆)。"""
+    p = players(client, name)
+    p.w.request("CREATE_ROOM", {"mode": "expedition", "pack_id": "test-pack", "team_size": 1})
+    w = p.w.wait(lambda m: m["type"] == "EXP_WORLD")["payload"]
+    e = next(x for x in w["encounters"] if x["encounter_id"] == VILLAGER)
+    send(p.w.ws, "EXP_MOVE", {"x": e["x"], "z": e["z"] + 1, "heading": 0})
+    p.w.request("EXP_INTERACT", {"encounter_id": VILLAGER})
+    return p, p.w.request("EXP_ANSWER", {"encounter_id": VILLAGER, "level": 2, "answer": CONTENT["p1"]})
 
 
 # ======================================================================
@@ -95,68 +93,48 @@ def test_get_settings_ai_env(monkeypatch):
 
 
 # ======================================================================
-# bridge end to end over WebSocket
+# expedition（講）over WebSocket（specs/expedition.md §8）
 # ======================================================================
 
-def test_ai_mode_reveals_without_mark(make_client, players):
+def test_ai_mode_judges_talk_without_self_mark(make_client, players):
     fake = FakeAI()
     client = make_client(ai="fake", ai_backend=fake)
-    a, b = start_1v1(client, players)
-    info = play_bridge_ws([(a, "A"), (b, "B")], manual=False, point_text=content_text)
-    for p in (a, b):
-        assert "MARK_REQUEST" not in p.w.types()
-        assert "MARK" not in steps_seen(p)
-        assert info[p.name]["score"]["xp"] > 0
-    kinds = {k for k, _ in fake.calls}
-    assert {"verify_bridge", "judge_question"} <= kinds
-    assert "generate_fog" not in kinds
-    for _, data in fake.calls:
-        for s in data.get("stones", []):
-            assert "author" not in s
+    alice, res = talk(client, players)
+    assert res == {"pending": "ai"}
+    out = alice.w.wait(lambda m: m["type"] == "EXP_RESULT")["payload"]
+    assert out["encounter_id"] == VILLAGER and out["verdict"] == "ok" and out["lights"] == 2 and out["completed"]
+    kinds = [k for k, _ in fake.calls]
+    assert kinds == ["verify_repair"]
+    item = fake.calls[0][1]["items"][0]
+    assert item["point_id"] == "p1" and item["text"] == CONTENT["p1"] and "alice" not in str(fake.calls[0][1])
 
 
-def test_ai_failure_falls_back_to_mark(make_client, players):
-    backend = Router(FakeAI(), verify_bridge=FakeAI(fail_times=3))
+def test_ai_failure_falls_back_to_self_check(make_client, players):
+    backend = Router(FakeAI(), verify_repair=FakeAI(fail_times=3))
     client = make_client(ai="fake", ai_backend=backend)
-    a, b = start_1v1(client, players)
-    play_bridge_ws([(a, "A"), (b, "B")], manual=True, point_text=content_text)
-    for p in (a, b):
-        assert "MARK_REQUEST" in p.w.types()
-        st = [m["payload"] for m in p.w.all if m["type"] == "AI_STATUS" and m["payload"]["kind"] == "verify_bridge"]
-        assert any(x["state"] == "fallback" for x in st)
-        assert {x["attempt"] for x in st if x["state"] == "retrying"} == {2, 3}
+    alice, res = talk(client, players)
+    assert res == {"pending": "ai"}
+    out = alice.w.wait(lambda m: m["type"] == "EXP_RESULT")["payload"]
+    assert out["encounter_id"] == VILLAGER and {"name", "content", "source"} <= set(out["check"])
+    st = [m["payload"] for m in alice.w.all if m["type"] == "AI_STATUS" and m["payload"]["kind"] == "verify_repair"]
+    assert any(x["state"] == "fallback" for x in st)
+    assert {x["attempt"] for x in st if x["state"] == "retrying"} == {2, 3}
+    done = alice.w.request("EXP_SELF_MARK", {"encounter_id": VILLAGER, "verdict": "partial"})["result"]
+    assert done["verdict"] == "partial" and done["lights"] == 1
 
 
 def test_fake_setting_without_injection(make_client, players):
     client = make_client(ai="fake")
-    a, b = start_1v1(client, players)
-    play_bridge_ws([(a, "A"), (b, "B")], manual=False, point_text=content_text)
-    for p in (a, b):
-        assert "MARK_REQUEST" not in p.w.types()
+    alice, res = talk(client, players)
+    assert res == {"pending": "ai"}
+    assert alice.w.wait(lambda m: m["type"] == "EXP_RESULT")["payload"]["verdict"] == "ok"
 
 
-def test_ai_off_uses_manual_mark(make_client, players):
+def test_ai_off_uses_answer_card(make_client, players):
     client = make_client(ai="off")
-    a, b = start_1v1(client, players)
-    play_bridge_ws([(a, "A"), (b, "B")], manual=True)
-    for p in (a, b):
-        assert "MARK" in steps_seen(p)
-        assert "AI_STATUS" not in p.w.types()
-
-
-def test_solo_ai_mode(make_client, players):
-    fake = FakeAI()
-    client = make_client(ai="fake", ai_backend=fake)
-    alice = players(client, "alice")
-    alice.w.request("CREATE_ROOM", {"mode": "solo", "pack_id": "test-pack", "concept_ids": ["c1"]})
-    info = play_bridge_ws([(alice, "A")], manual=False, point_text=content_text)
-    assert "MARK" not in steps_seen(alice)
-    vb = [d for k, d in fake.calls if k == "verify_bridge"]
-    assert vb
-    # spec §6.3-5：verify_bridge 只含真人的石頭（學徒的錯句不送 AI）
-    wrong = "錯誤一"
-    assert all(s["text"] != wrong for s in vb[-1]["stones"])
-    assert {s["stone_id"] for s in vb[-1]["stones"]} == info["alice"]["mine"]
+    alice, res = talk(client, players)
+    assert res["check"]["content"] == CONTENT["p1"]
+    assert "AI_STATUS" not in alice.w.types()
 
 
 # ======================================================================

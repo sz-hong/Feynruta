@@ -13,7 +13,7 @@ import pytest
 from backend.ai.client import AIRunner, AIUnavailable
 from backend.ai.fake import FakeAI
 from backend.game.daily import DailyGame
-from backend.game.machine import AIRequest, Audience, Outbound
+from backend.game.base import AIRequest, Audience, Outbound
 from shared.protocol import ErrorCode, ProtocolError, Step, parse_client_message, server_message
 
 P = "p1"
@@ -262,7 +262,7 @@ def test_other_messages_wrong_step(pack):
     d = Daily(pack)
     d.start()
     d.err(ErrorCode.WRONG_STEP, "HUNT", {"round": 1, "sentence_ids": [], "reason": None})
-    d.err(ErrorCode.WRONG_STEP, "BET", {"concept_id": "c1", "bets": [{"point_id": "p1", "level": 1}]})
+    d.err(ErrorCode.WRONG_STEP, "FIB_WRITE", {"round": 1, "text": "一個假說法"})
 
 
 def test_non_member_rejected(pack):

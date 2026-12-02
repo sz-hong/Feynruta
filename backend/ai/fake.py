@@ -4,41 +4,15 @@ from __future__ import annotations
 import asyncio
 from typing import Callable, Optional, Union
 
-from shared.protocol import DEEP_CARDS, Card
-
 from .client import FatalAIError, RetryableAIError
 
 Response = Union[dict, Callable[[dict], dict]]
 
 
-def _overlap(a: str, b: str) -> int:
-    return len(set(a) & set(b) - set(" ，。、的是在有和與"))
-
-
 def default_output(kind: str, data: dict) -> dict:
-    if kind == "verify_bridge":
-        points = data["answer_card"]["points"]
-        out = []
-        for s in data["stones"]:
-            if s.get("chain"):
-                out.append({"stone_id": s["stone_id"], "verdict": "ok", "point_id": None,
-                            "note": "", "correction": None, "confidence": 0.9})
-                continue
-            best = max(points, key=lambda p: _overlap(s["text"], p["content"]), default=None)
-            score = _overlap(s["text"], best["content"]) if best else 0
-            if best is None or score < 2:
-                out.append({"stone_id": s["stone_id"], "verdict": "irrelevant", "point_id": None,
-                            "note": "", "correction": None, "confidence": 0.9})
-            else:
-                out.append({"stone_id": s["stone_id"], "verdict": "ok", "point_id": best["point_id"],
-                            "note": "", "correction": None, "confidence": 0.9})
-        return {"stones": out}
     if kind == "verify_repair":
         return {"items": [{"key": it["key"], "verdict": "ok", "why_ok": True, "too_similar": False}
                           for it in data["items"]]}
-    if kind == "judge_question":
-        card = Card(data["card"])
-        return {"targeted": True, "deep": card in DEEP_CARDS}
     if kind == "generate_fog":
         m = data["misconceptions"][0]
         points = data["answer_card"]["points"]

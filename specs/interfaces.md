@@ -3,6 +3,7 @@
 > 規格編號：SPEC-IFACE · 版本：1.2（2026-11-30，新增 §4 M2、§5 M3）· 狀態：**已核可**
 > 本文件定義 M0／M1 各模組的 Python 介面，**測試與實作都以本文件為準**（TDD：測試依本文件與驗收條件撰寫）。
 > 協定細節見 [protocol.md](protocol.md)，規則見 [game-rules.md](game-rules.md)，需求見 [requirements.md](requirements.md)。
+> **v9（2026-12-02）**：築橋對戰與速橋移除（expedition.md §15）。`backend/game/machine.py`（`GameMachine`）、AI 學徒、申訴、`ai_fill` 已刪除；各模式的狀態機改繼承 `backend/game/base.py` 的 `BaseGame`（`Outbound`、`AIRequest`、`Audience` 也從這裡匯入）。`scoring.py` 只剩 `calibration_points`。`client/rules/validate.py` 的 `ValidationContext` 只剩 `me`、`step`、`actors`、`paused`、`connected`；`GameState` 不再有石頭、提問、聊天、揭曉、修復、指派等欄位。島嶼探險的介面見 expedition.md。以下標題中標為「築橋類」的章節（§2.6–§2.7、§4.3–§4.7、§4.9、§5.2、§6.3–§6.4）只保留作為歷史紀錄。
 
 所有程式從 repo 根目錄執行：`uvicorn backend.main:app`、`python -m client.main`、`pytest`。
 
@@ -67,7 +68,7 @@
 `PointStatus` 為 `Enum`：`INITIAL_OK`、`HINT_OK`、`REPAIRED_WITH_WHY`、`REPAIRED`、`NONE`。
 
 
-### 2.7 `backend/game/machine.py`
+### 2.7 `backend/game/machine.py`（已移除，v9）
 
 ```python
 @dataclass(frozen=True)
@@ -314,7 +315,7 @@ class ClaudeAI:  # 符合 AIBackend；以 Anthropic SDK 呼叫 Claude
 def redact(text: str) -> str   # 手機號碼（09 開頭 10 碼，可含 - 或空白）、身分證字號（1 英文 + 1/2 + 8 數字）、email → 「［已遮蔽］」
 ```
 
-### 4.3 `GameMachine` 新參數與方法
+### 4.3 `GameMachine` 新參數與方法（已移除，v9）
 
 ```python
 @dataclass(frozen=True)
@@ -371,7 +372,7 @@ class GameMachine:
 - `judge_question`：`{"targeted": true, "deep": card 屬於深層卡}`。
 - `generate_fog`：取 `misconceptions[0]`：句子為答案卡前 2 條重點的 `content`（對句）＋ `wrong`（錯句，`misconception` 為該 id），`reason_choices` 為 `[correct, 另一條重點的 content, "其實沒有錯"]`，`correct_choice=0`。
 
-### 4.5 AI 學徒補位（`apprentices`）
+### 4.5 AI 學徒補位（`apprentices`；已移除，v9）
 
 - 學徒是 `members` 的一員（會分到重點、出現在 `teams`），但**不在 `actors`**、不收任何訊息（`GameMachine.recipients` 與 `Lobby.recipients` 都不含學徒）、不出現在 `final_xp`。
 - 學徒的動作由狀態機自動完成：
@@ -382,12 +383,12 @@ class GameMachine:
 - 計分：學徒的石頭不計入任何人的亮度、光點與押注；某隊某重點的亮度只看**分給真人的重點**；`brightness_max` 的每座橋重點數＝分給該隊真人的重點數，`chain_slots`＝真人人數 × 概念數。插在學徒石頭上的旗照一般規則計分。
 - 全部真人都放棄 → `SESSION_END {reason: "ABANDONED"}`（學徒不算）。
 
-### 4.6 申訴 `APPEAL`（FR-JUDGE-4，兩種模式皆可用）
+### 4.6 申訴 `APPEAL`（FR-JUDGE-4；已移除，v9）
 
 - 任何步驟都可送（場次暫停除外）；`stone_id` 不存在 → `INVALID_MESSAGE`；該石頭所屬概念尚未揭曉 → `WRONG_STEP`；不是自己隊的石頭 → `NOT_YOUR_TURN`；同一人對同一石頭第二次 → `ALREADY_SUBMITTED`；每人每場第 3 次 → `APPEAL_LIMIT`。
 - 回傳 `{appeal_id, correction, source}`：判定的重點的 `content` 與 `source`（判定沒有對應重點時兩者為 `None`）。申訴不改變分數（計分以揭曉時為準），只記錄於事件紀錄供教師複查。
 
-### 4.7 大廳（`ai_fill`）
+### 4.7 大廳（`ai_fill`；已移除，v9）
 
 - `Room` 新增 `ai_fill: bool`（來自 `CREATE_ROOM`）與 `apprentices: list[str]`（開始時填入）。
 - `LOBBY_STATUS` 新增 `ai_fill_slots`：`ai_fill` 為真且兩隊都至少有 1 位真人時為 `missing`，否則 0。`can_start`：`missing == 0`，或 `ai_fill_slots == missing > 0`。
@@ -399,7 +400,7 @@ class GameMachine:
 - `settings.ai == "claude"` → 以 `ClaudeAI` 建 `AIRunner`；`"fake"` → `FakeAI()`；`"off"` → 不建，所有場次 `judge="manual"`。`create_app(settings, ai_backend=None)` 可直接注入 `AIBackend`（測試用）。
 - 每次 `dispatch` 後取出 `take_ai_requests()`，每個請求以 `asyncio.create_task` 執行 `AIRunner.run`（不阻塞事件迴圈）；`on_retry` → `on_ai_retry`；成功 → `on_ai_result`；`AIUnavailable` → `on_ai_failed`；結果都經 `dispatch` 送出。場次已結束或換了新的狀態機時丟棄結果。
 
-### 4.9 Client：3D 揭曉
+### 4.9 Client：3D 揭曉（已移除，v9）
 
 - 揭曉在遊戲畫面的 3D 場景中播放（§3.3），依 `REVEAL.order` 逐句把石頭放上兩座橋，✔ 綠、◐ 黃、✖ 紅、暫定灰、無關淡藍；被插旗的句子插著紅旗。Three.js 為本機的 `client/web/three.min.js`（r160，授權檔 `THREE_LICENSE.txt`），`qwebchannel.js` 由 Qt 內建的 `qrc:///qtwebchannel/qwebchannel.js` 提供。
 - `GameState` 新增 `ai_status`（`AI_STATUS` 的 payload；進入非 `AI_PENDING` 的步驟時清為 `None`），遊戲畫面顯示「AI 判定中（第 n 次）」或「AI 暫時無法使用，改為對照模式」。
@@ -422,7 +423,7 @@ class GameMachine:
 | `LEARNING_UPDATE`（S→C，本人） | 場次結束並寫入資料庫後送出：`xp_awarded:[{reason, amount}]`、`new_badges:[{code, name, tier}]`、`lesson_added: int`、`stage_changes:[{pack_id, chapter_id, from, to}]`。 |
 | REST | `GET /me/history`、`GET /me/profile`、`GET /me/review`、`GET /sessions/{id}/replay`（§5.6）；都需 `Authorization: Bearer`，否則 `401 UNAUTHORIZED`。 |
 
-### 5.2 `GameMachine` 新參數
+### 5.2 `GameMachine` 新參數（已移除，v9）
 
 ```python
 GameMachine(..., mode: Literal["group", "solo"] = "group",
@@ -584,7 +585,7 @@ async def replay(db, session_id, user) -> dict  # 非該場成員 → Permission
 
 `start()`、`handle(user, msg_type, payload) -> (dict, list[Outbound])`、`on_disconnect`、`on_reconnect`（送 `SESSION_SYNC`）、`on_grace_expired`、`snapshot_for(user)`、`recipients(outbound)`、`final_xp() -> dict[真人, int]`、`learning_report() -> dict[真人, dict]`、`replay_data() -> dict`、`take_ai_requests()`、`on_ai_retry`、`on_ai_result`、`on_ai_failed`；屬性 `mode`、`step`、`concept_id`、`members`、`humans`、`active`、`disconnected`、`paused`、`finished`、`creator`、`score_public`（結算後的全場欄位）。斷線、暫停、寬限逾時、`SESSION_PAUSED` 時拒絕動作、非成員 `NOT_YOUR_TURN`、`ADVANCE` 只限建立者（`NOT_CREATOR`）等規則同 §2.7。
 
-### 6.3 築橋類：`backend/game/machine.py` 的 `GameMachine`
+### 6.3 築橋類：`backend/game/machine.py` 的 `GameMachine`（已移除，v9）
 
 ```python
 GameMachine(pack, concept_ids: list[str],            # 恰 1 個概念
@@ -605,7 +606,7 @@ GameMachine(pack, concept_ids: list[str],            # 恰 1 個概念
 9. `REPAIR`：不在 actors → `NOT_YOUR_TURN`；重複 → `ALREADY_SUBMITTED`。全部送出 → AI 模式且有項目時 `verify_repair`（`AI_PENDING`），否則依 M1 視為修好 → `SUMMARY`：`SCORE_REPORT`（all：`brightness`、`max`、`stars`；user：`xp`、`xp_items:[{reason, amount}]`），`finished=True`。
 10. `APPEAL`：同 §4.6（揭曉後任何步驟，含 `SUMMARY`）。
 
-### 6.4 築橋類計分（game-rules v8 §7.1、§7.2）
+### 6.4 築橋類計分（game-rules v8 §7.1、§7.2；已移除，v9）
 
 - `success(user, point)`：本人寫了該重點的非貼上石頭且判定 `ok`、沒有該重點的 `wrong` 石頭、未對該重點用燈塔。
 - 個人 `xp_items` 的 `reason`：`point_ok`（+3）、`point_hint_ok`（+2，用燈塔後講對）、`bet`（每個押注一筆：`calibration_points(level, success)`，可為負；`per_point` 每條負責重點一筆，`single` 每條抽查重點一筆）、`chain`（✔ +2、◐ +1）、`question`（被回答：+1；`why` 卡且 AI 判定 `deep=true` +2；AI 判定 `targeted=false` 0）、`flag`（`wrong` +2、`partial` 0、`ok`／`irrelevant` −1、`pending` 0）、`repair`（說出為什麼錯 +2、其他 +1）。`final_xp` 為加總，最低 0。學徒不計任何分數。
