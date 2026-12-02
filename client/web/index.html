@@ -140,8 +140,12 @@
   .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ffd77a, #3fbf6f); transition: width 1.2s; }
 
   /* ---------- 卡片引導器（js/cards.js） ---------- */
-  .deckpanel { position: absolute; right: 18px; top: 66px; width: min(420px, 44vw); max-height: calc(100vh - 140px);
-               display: flex; flex-direction: column; }
+  /* 主要互動視窗置中（上方留給步驟列，下方留給狀態列） */
+  .deckpanel { position: absolute; left: 0; right: 0; top: 58px; bottom: 64px; margin: auto; height: fit-content;
+               width: min(540px, 92vw); max-height: calc(100vh - 128px); display: flex; flex-direction: column; }
+  .deckpanel > .decktitle { justify-content: center; }
+  .deckpanel > .decksub { text-align: center; }
+  .centerpanel { left: 0 !important; right: 0 !important; top: 58px !important; bottom: 64px; margin: auto; height: fit-content; }
   .deckpanel > .decktitle { font-family: var(--title); font-size: 18px; color: var(--gold-2); text-shadow: 0 2px 0 #000;
                letter-spacing: 2px; margin: 0 4px 2px; display: flex; align-items: center; gap: 8px; }
   .deckpanel > .decksub { font-size: 13px; color: #e8d6b0; margin: 0 4px 6px; line-height: 1.5; text-shadow: 0 1px 2px #000; }
@@ -159,7 +163,7 @@
                box-shadow: 0 8px 18px rgba(0,0,0,.35); z-index: 0; }
   .cardx { position: relative; z-index: 1; background: linear-gradient(180deg, #fffaf0, var(--paper) 60%, #efdcb2); color: var(--ink);
            border: 2px solid #b48e55; border-radius: 14px; padding: 14px 16px 10px; box-shadow: 0 16px 34px rgba(0,0,0,.5);
-           display: flex; flex-direction: column; max-height: calc(100vh - 190px); overflow-y: auto; transform-origin: 50% 100%; }
+           display: flex; flex-direction: column; max-height: calc(100vh - 200px); overflow-y: auto; transform-origin: 50% 100%; }
   .cardx.gold { border-color: #c08a2c; box-shadow: 0 0 0 3px rgba(255,215,122,.45), 0 16px 34px rgba(0,0,0,.5); }
   .cardx.crack { background: linear-gradient(180deg, #fff6ee, #f6e1cf 60%, #ecc9b0); border-color: #b0563e; }
   .cardx.in { animation: cardIn .35s ease-out both; }
