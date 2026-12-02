@@ -8,6 +8,7 @@
  *     submit: { text, done, doneText, onclick: async () => bool },
  *     onAdvance(card, index, el),       // 完成一張卡時（給 3D 動畫用，例如石頭飛上橋）
  *     onMove(),                         // 換卡後（給外部更新狀態用）
+ *     finish: { text, onclick: async () => bool },   // 沒有檢查桌時，最後一張按下去就送出
  *   });
  *
  * 卡片只在客戶端收集答案，最後一次送出，因此協定不變。
@@ -61,6 +62,7 @@
     const host = el("div.deck");
     let dir = 0;
 
+    const val = x => (typeof x === "function" ? x() : x);
     const readyOf = c => { const r = c.ready ? c.ready() : true; return r === true || r === undefined ? true : r; };
 
     function go(i, d) {
@@ -72,10 +74,16 @@
       opts.onMove && opts.onMove();
     }
 
-    function advance(cardEl) {
+    async function advance(cardEl, btn) {
       const c = cards[state.i];
       const r = readyOf(c);
       if (r !== true) { APP.ui.toast(r, "error"); cardEl.classList.remove("shake"); void cardEl.offsetWidth; cardEl.classList.add("shake"); return; }
+      if (state.i === cards.length - 1 && !opts.review && opts.finish) {
+        if (btn) btn.disabled = true;
+        const ok = await opts.finish.onclick();
+        if (!ok && btn) btn.disabled = false;
+        return;
+      }
       if (opts.onAdvance) opts.onAdvance(c, state.i, cardEl);
       cardEl.classList.add("out");
       setTimeout(() => go(state.i + 1, 1), 220);
@@ -93,21 +101,22 @@
       const c = cards[state.i];
       const last = state.i === cards.length - 1;
       const body = c.body();
-      const nextText = c.nextText ? c.nextText() : last ? (opts.review ? "完成，攤開檢查 ▶" : "完成") : "下一張 ▶";
+      const nextText = c.nextText ? c.nextText() : last ? (opts.review ? "完成，攤開檢查 ▶" : opts.finish ? opts.finish.text : "完成") : "下一張 ▶";
+      const nextBtn = (last && !opts.review && !opts.finish && !c.nextText) || c.noNext ? el("span") : button(nextText, () => advance(view, nextBtn), "small");
       const nav = el("div.cardnav", [
-        state.i > 0 ? button("◀", () => go(state.i - 1, -1), "small ghost") : el("span"),
+        state.i > 0 && !opts.noBack ? button("◀", () => go(state.i - 1, -1), "small ghost") : el("span"),
         el("span.count", `${state.i + 1} / ${cards.length}`),
-        (last && !opts.review && !c.nextText) ? el("span") : button(nextText, () => advance(view), "small"),
+        nextBtn,
       ]);
       const view = el("div.cardx" + (c.tone ? "." + c.tone : "") + (dir > 0 ? ".in-r" : dir < 0 ? ".in-l" : ".in"), [
         el("div.cardhead", [c.icon ? el("span.cardicon", c.icon) : null, el("div", [
-          c.kicker ? el("div.kicker", c.kicker) : null, el("div.cardtitle", { html: c.title })])]),
-        c.hint ? el("div.cardhint", { html: c.hint }) : null,
+          c.kicker ? el("div.kicker", c.kicker) : null, el("div.cardtitle", { html: val(c.title) })])]),
+        val(c.hint) ? el("div.cardhint", { html: val(c.hint) }) : null,
         el("div.cardbody", body),
         nav,
       ]);
       view.addEventListener("keydown", e => {
-        if (e.key === "Enter" && !e.shiftKey && e.target.tagName !== "TEXTAREA" && e.target.tagName !== "BUTTON") { e.preventDefault(); advance(view); }
+        if (e.key === "Enter" && !e.shiftKey && e.target.tagName !== "TEXTAREA" && e.target.tagName !== "BUTTON" && !c.noNext) { e.preventDefault(); advance(view, nextBtn); }
       });
       return view;
     }
@@ -118,7 +127,7 @@
       const fan = el("div.fan", cards.map((c, i) => el("div.mini" + (c.tone ? "." + c.tone : ""), {
         style: { "--k": String(i - (cards.length - 1) / 2), animationDelay: (i * 60) + "ms" },
         title: "點一下回去修改", onclick: () => go(i, -1),
-      }, [el("div.minititle", [c.icon ? c.icon + " " : "", el("span", { html: c.title })]),
+      }, [el("div.minititle", [c.icon ? c.icon + " " : "", el("span", { html: val(c.title) })]),
         el("div.minibody", { html: (c.summary ? c.summary() : "") || "<span class='muted'>（空白）</span>" })])));
       const submit = button(s.done ? (s.doneText || "已送出 ✔") : (s.text || "送出"), async () => {
         if (problems.length) { APP.ui.toast(problems[0], "error"); return; }
