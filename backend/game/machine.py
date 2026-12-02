@@ -739,6 +739,8 @@ class GameMachine(BaseGame):
             "reveal": {**self.reveal_public, **self.reveal_private.get(user, {})} if self.revealed else None,
             "repair_todo": self.repair_todo.get(user),
             "challenged": user in self.challenged,
+            # 本人在目前步驟已經送出（押、講、自評、修復）：重連後畫面顯示「已送出」而不是再問一次
+            "submitted_step": self.step.value if user in self.done else None,
         }
 
     # ------------------------------------------------------------------ 學習紀錄（§6.4）
