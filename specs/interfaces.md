@@ -679,3 +679,47 @@ Client 已改為全 3D 遊戲畫面：網路、狀態、合法性檢查在 Pytho
 - `GameState`：新增 `mode`（`GAME_START`）、`hunt_round`（`HUNT_ROUND`）、`hunt_results: dict[round, result]`（`HUNT_RESULT`）、`daily_items`（`DAILY_ITEMS`）、`daily_results: dict[item_id, result]`（`RECALL_RESULT`）、`recall_checks: dict[item_id, answer]`（`RECALL_CHECK`）、`challenged`（本人 `CHALLENGE` 成功後為真；換概念時重設）。移除 `fog`、`interleave_item`、`asked_own`、`must_asked`、`flags_moved`。`to_dict()` 的衍生值改為 `my_team`、`meta`、`hints_left`、`hinted_points`、`submitted_steps`、`challenged`，並含上述新欄位。
 - `MainWindow.start_solo(payload)` 接受 `mode` 為 `solo`、`hunt`、`daily` 的 `CREATE_ROOM` payload（`GameBridge.solo(json)` 同）。`GameBridge.rules()` 回傳三種模式的規則卡（game-rules v8 §1）。
 - 網頁：大廳加入「抓冒牌句」「每日一橋」的入口；遊戲畫面依 `mode` 顯示築橋類 5 步（押、講、挑戰、揭曉、修復、結算）、抓冒牌句（每輪句子、選句、原因、結果）、每日一橋（題目、作答、自評、方塊結果）；學習歷程顯示各模式名稱與新的 12 枚獎章。`?mock` 假伺服器依 v8 更新。
+
+---
+
+## 7. 真假大考驗（`fib`，規則 v8 §5.5）
+
+> 版本：2.1（2026-12-02）。第二階段。不影響 §6 的其他模式。
+
+### 7.1 `shared/protocol.py`
+
+- `Step` 新增 `FIB_WRITE`、`FIB_VOTE`；`ErrorCode` 新增 `TOO_CLOSE`。
+- `CreateRoomPayload.mode` 新增 `"fib"`；`team_size` 上限改為 3（`bridge` 仍只接受 1–2，超過 → `INVALID_MESSAGE`）。
+- `FibWritePayload`：`round: int ≥ 1`、`text`（4–80 字）。`FibVotePayload`：`round: int ≥ 1`、`option_id: str`。
+- `SERVER_TYPES` 新增 `FIB_ROUND`、`FIB_OPTIONS`、`FIB_RESULT`。
+
+### 7.2 `backend/game/fib.py` 的 `FibGame`
+
+```python
+FibGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: str, rng=None, grace_sec=60, rounds=3)
+too_close(fake: str, truth: str) -> bool        # 模組層級函式
+```
+
+- `too_close`：兩者先去掉所有空白與標點（Unicode 類別 P*、Z*、S*）；相同、或 fake 包含整個 truth、或 `difflib.SequenceMatcher(None, a, b).ratio() >= 0.8` → `True`。
+- 題目：所選概念全部重點以 `rng` 洗牌後取前 `rounds` 條（不足全取）。`prompt` 為「關於「{重點名稱}」，哪一個說法是對的？」，正確答案為重點 `content`。
+- `start()`：`GAME_START`（`mode="fib"`）、`STEP {FIB_WRITE}`、`FIB_ROUND`（all）。
+- `FIB_WRITE`：只在 `FIB_WRITE`（否則 `WRONG_STEP`）；`round` 不是目前這一輪 → `WRONG_STEP`；同一輪第二次 → `ALREADY_SUBMITTED`；`too_close` → `TOO_CLOSE`（不算送出，可以重寫）。全部在場真人送出後：建立選項並進入 `FIB_VOTE`（`STEP`），每人一則 `FIB_OPTIONS`。
+- 選項：每個不同的假說法（去掉前後空白後完全相同者合併）一個選項，加上正確答案一個選項；以 `rng` 洗牌；`option_id` 依序為 `o1`、`o2`…；`mine` 表示該選項含本人的說法。
+- `FIB_VOTE`：只在 `FIB_VOTE`；`round` 不對 → `WRONG_STEP`；未知選項 → `INVALID_MESSAGE`；投自己寫的選項 → `INVALID_MESSAGE`；第二次 → `ALREADY_SUBMITTED`。全部在場真人投完：每人一則 `FIB_RESULT`；然後還有題目 → 下一輪（`STEP {FIB_WRITE}`、`FIB_ROUND`），否則 `STEP {SUMMARY}`、每人 `SCORE_REPORT {xp, rounds, truth_hits, fooled}`、`finished=True`。
+- 計分（`xp_items`）：選中真的 `("fib_truth", 2)`；本人的說法每被一位**其他**玩家選中 `("fib_fool", 1)`。
+- `FIB_RESULT.options[].votes` 為票數；不揭露作者與投票者。
+- `ADVANCE`（建立者）：`FIB_WRITE` 中強制進入投票（沒寫的人該輪沒有選項）；`FIB_VOTE` 中強制公布（沒投的人該輪 0 分）。
+- 斷線、暫停、寬限逾時同 §6.2；放棄的玩家不再被等待。
+- `learning_report()`：`{"mode": "fib", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "counts": {"fog_hits": truth_hits, "fib_fooled": fooled}, "fib": {"rounds", "truth_hits", "fooled"}}`。`replay_data()`：`{"mode": "fib", "rounds": [{round, point_id, prompt, correction, options(含 is_truth、votes)}]}`（不含作者與投票者）。
+
+### 7.3 大廳、Hub、學習紀錄
+
+- `fib` 場次：`capacity = team_size × 2`；可任選 A／B 隊加入；`missing = max(0, 2 − 人數)`；`can_start` 為人數 ≥ 2（不需滿員）；`ai_fill` 忽略、不補學徒。`concept_ids` 1–3 個，否則 `INVALID_MESSAGE`。
+- Hub 以 `FibGame` 建立狀態機；學習紀錄 `record_session` 對 `fib` 只存結果與獎章（`fog_hits` 已計入迷霧獵人）。`history`、`profile.mode_counts`、`replay` 照 §6.8。
+
+### 7.4 Client
+
+- `validate`：`FIB_WRITE` 步驟允許 `FIB_WRITE`；`FIB_VOTE` 步驟允許 `FIB_VOTE`。
+- `GameState` 新增 `fib_round`（`FIB_ROUND`）、`fib_options`（`FIB_OPTIONS`）、`fib_results: dict[round, result]`（`FIB_RESULT`）；`to_dict()` 包含這三者（`fib_results` 的鍵轉成字串）。
+- 網頁：大廳加入「🎭 真假大考驗」入口（建立：主題包、1–3 個概念、人數上限 4／6）；場次大廳沿用；遊戲畫面依步驟顯示寫說法、投票、公布（真的選項、票數、你騙到幾人、正確說法）；結算顯示選中真的次數與騙到人數。`?mock&mode=fib` 可預覽。
+- 規則卡加入真假大考驗（game-rules v8 §1）。
