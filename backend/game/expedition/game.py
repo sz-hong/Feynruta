@@ -1,0 +1,632 @@
+"""島嶼探險狀態機（specs/expedition.md）。
+
+和其他模式不同的地方：
+- 玩家可以隨時加入或離開（add_player／remove_player），每個人的進度各自獨立、各自存檔。
+- 有人離線不會暫停場次；最後一個人離開時場次結束。
+- Hub 用 take_saves()／take_reports() 取出要寫入資料庫的存檔與學習紀錄（同 take_ai_requests 的做法）。
+"""
+from __future__ import annotations
+
+import math
+import random
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+from shared.protocol import ErrorCode, ProtocolError, Step, server_message
+
+from ...packs.schema import Pack
+from ..base import ALL, BaseGame, Outbound, to_user
+from ..scoring import calibration_points
+from .questions import LINES, boss_question, grade, make_question
+from .world import World, build_world
+
+START_HP = 10
+LIGHTS_OK = {1: 1, 2: 2, 3: 3}
+LIGHTS_PARTIAL = {1: 0, 2: 1, 3: 1}
+HP_LOSS = {1: 0, 2: 1, 3: 3}
+HINT_CAP = 2
+REACH = 3.5                 # 互動距離（規格 2.5，留一點延遲的餘裕）
+MOVE_INTERVAL = 0.05
+BOSS_MIN_DONE = 3
+BOSS_MIN_LIGHTS = 6
+BOSS_MAX_ROUNDS = 8
+FLOWER_HEAL = 2
+SCHOLAR_HEAL = 3
+HONEY_HEAL = 3
+ITEM_MAX = 3
+CHEST_REWARDS = ("charm", "honey", "map")
+KIND_QTYPE = {"villager": "talk", "monster": "fog", "cliff": "chain", "flower": "quiz", "chest": "scenario"}
+VERIFY = "verify_repair"
+
+
+def level_for(lights: int) -> int:
+    """Lv1 → Lv2 需要 10 燈火，之後每一級多 5（10、25、45、70……）。"""
+    level, need, step = 1, 10, 10
+    while lights >= need:
+        level += 1
+        step += 5
+        need += step
+    return level
+
+
+@dataclass
+class Player:
+    user: str
+    x: float = 0.0
+    z: float = 0.0
+    heading: float = math.pi / 2
+    hp: int = START_HP
+    lights: int = 0
+    items: dict = field(default_factory=lambda: {"hint": 0, "charm": 0, "map": 0, "honey": 0})
+    done: set = field(default_factory=set)              # 已完成的遭遇
+    bosses: set = field(default_factory=set)            # 已打倒的關主
+    attempts: dict = field(default_factory=dict)        # 遭遇 id → 已作答次數
+    zone_lights: dict = field(default_factory=dict)     # 區域 → 在這一區拿到的燈火
+    chest_count: int = 0
+    mistakes: list = field(default_factory=list)        # 押 2–3 答錯的題目（老學者可以修）
+    log: list = field(default_factory=list)             # 航海日誌
+    cleared: bool = False
+    # 這一趟（加入後到離開）的學習紀錄
+    visit: list = field(default_factory=list)
+    visit_lights: int = 0
+    counts: dict = field(default_factory=dict)
+    # 暫態
+    current: Optional[dict] = None
+    last_move: float = -1e9
+
+    @property
+    def level(self) -> int:
+        return level_for(self.lights)
+
+    @property
+    def hp_max(self) -> int:
+        return START_HP + self.level - 1
+
+    def save(self) -> dict:
+        return {"x": round(self.x, 2), "z": round(self.z, 2), "heading": round(self.heading, 3), "hp": self.hp,
+                "lights": self.lights, "items": dict(self.items), "done": sorted(self.done), "bosses": sorted(self.bosses),
+                "attempts": dict(self.attempts), "zone_lights": {str(k): v for k, v in self.zone_lights.items()},
+                "chest_count": self.chest_count, "mistakes": list(self.mistakes), "log": self.log[-200:],
+                "cleared": self.cleared}
+
+    @classmethod
+    def load(cls, user: str, data: dict) -> "Player":
+        p = cls(user)
+        p.x, p.z, p.heading = float(data.get("x", 0)), float(data.get("z", 0)), float(data.get("heading", math.pi / 2))
+        p.lights = int(data.get("lights", 0))
+        p.hp = max(1, min(int(data.get("hp", START_HP)), p.hp_max))
+        p.items.update({k: int(v) for k, v in (data.get("items") or {}).items() if k in p.items})
+        p.done, p.bosses = set(data.get("done", [])), set(data.get("bosses", []))
+        p.attempts = {k: int(v) for k, v in (data.get("attempts") or {}).items()}
+        p.zone_lights = {int(k): int(v) for k, v in (data.get("zone_lights") or {}).items()}
+        p.chest_count = int(data.get("chest_count", 0))
+        p.mistakes, p.log = list(data.get("mistakes", [])), list(data.get("log", []))
+        p.cleared = bool(data.get("cleared", False))
+        return p
+
+
+class ExpeditionGame(BaseGame):
+    mode = "expedition"
+    ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM"}}
+
+    def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
+                 grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
+        super().__init__({"A": [], "B": []}, creator, (), rng, grace_sec, judge)
+        self.pack = pack
+        self.world: World = build_world(pack)
+        self.step = Step.EXPLORE
+        self.players: dict[str, Player] = {}
+        self.busy: dict[str, str] = {}            # 遭遇 id → 正在使用的玩家
+        self.clock = clock or time.monotonic
+        self._saves: list[tuple[str, dict]] = []
+        self._reports: list[tuple[str, dict]] = []
+        self.chapter_of = {c.concept_id: c.chapter_id for c in pack.concepts}
+
+    # ------------------------------------------------------------------ 成員（可以隨時加入、離開）
+
+    def add_player(self, user: str, save: Optional[dict] = None) -> list[Outbound]:
+        if user in self.players:
+            return self._welcome(user)
+        p = Player.load(user, save) if save else Player(user)
+        z0 = self.world.zones[min(self.frontier(p), len(self.world.zones) - 1)]
+        p.x, p.z = z0.entrance if not save or self.frontier(p) < len(self.world.zones) else (0.0, z0.north - 3)
+        if p.hp <= 0:
+            p.hp = p.hp_max
+        self.players[user] = p
+        self.humans.append(user)
+        self.members.append(user)
+        self.teams["A"].append(user)
+        self.team_of[user] = "A"
+        self.active.add(user)
+        self.xp_items[user] = []
+        return self._welcome(user) + [self._broadcast_pos(p, joined=True)]
+
+    def remove_player(self, user: str) -> list[Outbound]:
+        """離開島（主動離開或斷線寬限期滿）：存檔、交出這一趟的學習紀錄；最後一個人離開時場次結束。"""
+        p = self.players.pop(user, None)
+        if p is None:
+            return []
+        self._release(p)
+        self._saves.append((user, p.save()))
+        self._reports.append((user, self._visit_report(p)))
+        for coll in (self.humans, self.members, self.teams["A"]):
+            if user in coll:
+                coll.remove(user)
+        self.active.discard(user)
+        self.disconnected.discard(user)
+        if not self.players:
+            self.finished = True
+        return [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
+
+    def on_disconnect(self, user: str) -> list[Outbound]:
+        """探險不暫停：離線的人先從畫面上消失，寬限期滿再正式離開（存檔）。"""
+        p = self.players.get(user)
+        if p is None or self.finished:
+            return []
+        self.disconnected.add(user)
+        self._release(p)
+        self._saves.append((user, p.save()))
+        return [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
+
+    def on_reconnect(self, user: str) -> list[Outbound]:
+        if user not in self.players:
+            return []
+        self.disconnected.discard(user)
+        return self._welcome(user) + [self._broadcast_pos(self.players[user], joined=True)]
+
+    def on_grace_expired(self, user: str) -> list[Outbound]:
+        if user not in self.disconnected:
+            return []
+        return self.remove_player(user)
+
+    def on_leave(self, user: str) -> list[Outbound]:
+        return self.remove_player(user)
+
+    def take_saves(self) -> list[tuple[str, dict]]:
+        out, self._saves = self._saves, []
+        return out
+
+    def take_reports(self) -> list[tuple[str, dict]]:
+        out, self._reports = self._reports, []
+        return out
+
+    def recipients(self, outbound: Outbound) -> set[str]:
+        a = outbound.audience
+        online = {u for u in self.players if u not in self.disconnected}
+        if a.kind == "all":
+            return online
+        return {a.key} & online
+
+    # ------------------------------------------------------------------ 進度
+
+    def frontier(self, p: Player) -> int:
+        """已依序打倒的區域關主數（= 可以進入的最北區域）。"""
+        n = 0
+        for zn in self.world.zones:
+            if f"z{zn.index}-boss" in p.bosses:
+                n += 1
+            else:
+                break
+        return n
+
+    def exploration(self, p: Player) -> dict:
+        total = [e for e in self.world.encounters.values() if e.kind not in ("boss", "scholar")]
+        done = sum(1 for e in total if e.encounter_id in p.done)
+        return {"done": done, "total": len(total)}
+
+    def _state(self, p: Player) -> dict:
+        zone = self.world.zone_of_z(p.z)
+        return {"hp": p.hp, "hp_max": p.hp_max, "lights": p.lights, "level": p.level, "items": dict(p.items),
+                "zone": zone, "frontier": self.frontier(p), "exploration": self.exploration(p),
+                "done": sorted(p.done), "bosses": sorted(p.bosses), "cleared": p.cleared,
+                "mistakes_open": sum(1 for m in p.mistakes if not m.get("repaired")),
+                "boss_ready": {z.index: self._boss_ready(p, z.index) for z in self.world.zones}}
+
+    def _state_msg(self, p: Player) -> Outbound:
+        return Outbound(to_user(p.user), server_message("EXP_STATE", self._state(p)))
+
+    def _welcome(self, user: str) -> list[Outbound]:
+        p = self.players[user]
+        others = [{"user": q.user, "x": round(q.x, 2), "z": round(q.z, 2), "heading": round(q.heading, 3)}
+                  for q in self.players.values() if q.user != user and q.user not in self.disconnected]
+        world = {**self.world.public(), "me": {"user": user, "x": round(p.x, 2), "z": round(p.z, 2), "heading": round(p.heading, 3)},
+                 "players": others, "busy": dict(self.busy), "first_visit": not p.log and not p.done}
+        return [Outbound(to_user(user), server_message("EXP_WORLD", world)), self._state_msg(p)]
+
+    def _broadcast_pos(self, p: Player, joined: bool = False) -> Outbound:
+        payload = {"user": p.user, "x": round(p.x, 2), "z": round(p.z, 2), "heading": round(p.heading, 3)}
+        if joined:
+            payload["joined"] = True
+        return Outbound(ALL, server_message("EXP_PLAYERS", payload))
+
+    def snapshot_for(self, user: str) -> dict:
+        snap = super().snapshot_for(user)
+        snap["expedition"] = self._state(self.players[user]) if user in self.players else None
+        return snap
+
+    def start(self) -> list[Outbound]:
+        return []
+
+    # ------------------------------------------------------------------ 訊息
+
+    def _player(self, user: str) -> Player:
+        p = self.players.get(user)
+        if p is None:
+            raise ProtocolError(ErrorCode.NOT_YOUR_TURN, "not on this island")
+        return p
+
+    def _on_exp_move(self, user, pl) -> tuple[dict, list[Outbound]]:
+        p = self._player(user)
+        now = self.clock()
+        if now - p.last_move < MOVE_INTERVAL or p.current is not None:
+            return {}, []
+        p.last_move = now
+        b = self.world.bounds()
+        x = max(b["x0"], min(b["x1"], pl.x))
+        fr = self.frontier(p)
+        north_limit = self.world.zones[fr].north + 1.0 if fr < len(self.world.zones) else b["z0"]
+        z = max(north_limit, min(b["z1"], pl.z))
+        p.x, p.z, p.heading = x, z, math.remainder(pl.heading, 2 * math.pi)
+        return {}, [self._broadcast_pos(p)]
+
+    def _boss_ready(self, p: Player, zone: int) -> bool:
+        done = sum(1 for e in self.world.zone_encounters(zone) if e.encounter_id in p.done and e.kind != "scholar")
+        return done >= BOSS_MIN_DONE or p.zone_lights.get(zone, 0) >= BOSS_MIN_LIGHTS
+
+    def _unlocked(self, p: Player, enc) -> bool:
+        fr = self.frontier(p)
+        if enc.zone == -1:
+            return fr >= len(self.world.zones)
+        return enc.zone <= fr
+
+    def _on_exp_interact(self, user, pl) -> tuple[dict, list[Outbound]]:
+        p = self._player(user)
+        enc = self.world.encounters.get(pl.encounter_id)
+        if enc is None:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown encounter")
+        if p.current is not None:
+            if p.current["encounter_id"] == enc.encounter_id:
+                return {"encounter": p.current["public"]}, []
+            raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
+        if not self._unlocked(p, enc):
+            raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
+        if math.hypot(p.x - enc.x, p.z - enc.z) > REACH:
+            raise ProtocolError(ErrorCode.TOO_FAR)
+        holder = self.busy.get(enc.encounter_id)
+        if holder is not None and holder != user and enc.kind not in ("scholar",):
+            raise ProtocolError(ErrorCode.BUSY, f"{holder} is using it")
+        if enc.encounter_id in p.done or enc.encounter_id in p.bosses:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already completed")
+        cur = {"encounter_id": enc.encounter_id, "kind": enc.kind, "hint_used": False}
+        public = {**enc.public(), "line": "", "question": None}
+        if enc.kind == "boss":
+            zone = enc.zone
+            if zone >= 0 and not self._boss_ready(p, zone):
+                raise ProtocolError(ErrorCode.LOCKED, f"complete {BOSS_MIN_DONE} encounters or earn {BOSS_MIN_LIGHTS} lights in this zone first")
+            concept_ids = enc.ref.get("concept_ids") or [enc.concept_id]
+            hp = enc.ref.get("hp", 3)
+            cur["battle"] = {"hp": hp, "hp_max": hp, "round": 0, "last_type": None, "concept_ids": concept_ids}
+            name = self.world.zones[zone].boss_name if zone >= 0 else "守塔者"
+            public["line"] = LINES["boss"].format(boss=name)
+            public["boss_name"] = name
+            self._next_boss_question(p, cur)
+            public["question"] = cur["question"]
+            public["battle"] = {"hp": hp, "hp_max": hp, "round": 1, "max_rounds": BOSS_MAX_ROUNDS}
+        elif enc.kind == "scholar":
+            open_m = [m for m in p.mistakes if not m.get("repaired")]
+            public["line"] = LINES["scholar"]
+            if not open_m:
+                public["line"] = "你目前沒有答錯的題目，繼續探索吧！"
+                return {"encounter": public}, []
+            m = open_m[0]
+            q, key = make_question(self.pack, "talk", m["concept_id"], {"point_id": m["point_id"]}, 0, self.rng,
+                                   {"original": m.get("wrong") or m.get("prompt")})
+            cur.update(qtype="talk", key=key, mistake=m["id"])
+            public["question"] = q
+        else:
+            qtype = KIND_QTYPE[enc.kind]
+            attempt = p.attempts.get(enc.encounter_id, 0)
+            q, key = make_question(self.pack, qtype, enc.concept_id, enc.ref, attempt, self.rng)
+            cur.update(qtype=qtype, key=key)
+            name = q.get("point_name", "")
+            public["line"] = LINES[enc.kind].format(name=name)
+            public["question"] = q
+        cur["public"] = public
+        p.current = cur
+        self.busy[enc.encounter_id] = user
+        return {"encounter": public}, [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {
+            "encounter_id": enc.encounter_id, "busy_by": user}))]
+
+    def _next_boss_question(self, p: Player, cur: dict) -> None:
+        b = cur["battle"]
+        qtype, q, key = boss_question(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng)
+        b["last_type"] = qtype
+        cur.update(qtype=qtype, key=key, awaiting=None)
+        cur.setdefault("public", {})
+        cur["question"] = q
+
+    def _current(self, p: Player, encounter_id: str) -> dict:
+        cur = p.current
+        if cur is None or cur["encounter_id"] != encounter_id:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not in this encounter")
+        return cur
+
+    def _on_exp_answer(self, user, pl) -> tuple[dict, list[Outbound]]:
+        p = self._player(user)
+        cur = self._current(p, pl.encounter_id)
+        if cur.get("awaiting"):
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
+        if "qtype" not in cur:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "nothing to answer here")
+        if pl.use_charm and p.items["charm"] <= 0:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
+        qtype, answer = cur["qtype"], pl.answer
+        cur.update(level=pl.level, use_charm=pl.use_charm)
+        if qtype == "talk":
+            if not isinstance(answer, str):
+                raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer must be text")
+            cur["text"] = answer.strip()
+            key = cur["key"]
+            if self.judge == "ai":
+                cur["awaiting"] = "ai"
+                self._request(VERIFY, {"items": [{"key": cur["encounter_id"], "concept_id": key["concept_id"],
+                                                  "point_id": key["point_id"], "chain": False, "text": cur["text"],
+                                                  "why_wrong": None, "original": None,
+                                                  "point_content": key["answer_card"]["content"]}]},
+                              {"user": user, "encounter_id": cur["encounter_id"]})
+                return {"pending": "ai"}, []
+            cur["awaiting"] = "self"
+            return {"check": key["answer_card"]}, []
+        try:
+            plain = answer.model_dump() if hasattr(answer, "model_dump") else answer
+            verdict, detail = grade(qtype, cur["key"], plain)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, str(exc)) from exc
+        cur["answer_text"] = str(plain)
+        result, out = self._apply(p, cur, verdict, detail)
+        return {"result": result}, out
+
+    def _on_exp_self_mark(self, user, pl) -> tuple[dict, list[Outbound]]:
+        p = self._player(user)
+        cur = self._current(p, pl.encounter_id)
+        if cur.get("awaiting") != "self":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no self-check pending")
+        result, out = self._apply(p, cur, pl.verdict, {})
+        return {"result": result}, out
+
+    def _on_exp_leave_encounter(self, user, pl) -> tuple[dict, list[Outbound]]:
+        p = self._player(user)
+        if p.current is None:
+            return {}, []
+        return {}, self._release(p)
+
+    def _on_exp_use_item(self, user, pl) -> tuple[dict, list[Outbound]]:
+        p = self._player(user)
+        item = pl.item
+        if p.items.get(item, 0) <= 0:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no such item left")
+        data: dict = {}
+        if item == "honey":
+            p.hp = min(p.hp_max, p.hp + HONEY_HEAL)
+        elif item == "map":
+            zone = self.world.zone_of_z(p.z)
+            data["revealed"] = [e.encounter_id for e in self.world.zone_encounters(zone) if e.encounter_id not in p.done]
+        elif item == "hint":
+            cur = p.current
+            if cur is None or "key" not in cur or cur.get("hint_used"):
+                raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint inside an encounter, once")
+            cur["hint_used"] = True
+            key = cur["key"]
+            data["hint"] = key.get("hint") or (key.get("correction", "")[:12] + "……")
+        p.items[item] -= 1
+        return data, [self._state_msg(p)]
+
+    # ------------------------------------------------------------------ AI
+
+    def _apply_ai(self, rid, kind, meta, result):
+        p = self.players.get(meta["user"])
+        if p is None or p.current is None or p.current["encounter_id"] != meta["encounter_id"]:
+            return []
+        entry = next(it for it in result["items"] if it.get("key") == meta["encounter_id"])
+        verdict = entry.get("verdict")
+        verdict = verdict if verdict in ("ok", "partial") else "wrong"
+        res, out = self._apply(p, p.current, verdict, {})
+        return out + [Outbound(to_user(p.user), server_message("EXP_RESULT", res))]
+
+    def _ai_fallback(self, rid, kind, meta):
+        p = self.players.get(meta.get("user"))
+        if p is None or p.current is None or p.current["encounter_id"] != meta.get("encounter_id"):
+            return []
+        p.current["awaiting"] = "self"
+        return [Outbound(to_user(p.user), server_message("EXP_RESULT", {
+            "encounter_id": p.current["encounter_id"], "check": p.current["key"]["answer_card"]}))]
+
+    # ------------------------------------------------------------------ 計分與結果
+
+    def _release(self, p: Player) -> list[Outbound]:
+        cur, p.current = p.current, None
+        if cur and self.busy.get(cur["encounter_id"]) == p.user:
+            del self.busy[cur["encounter_id"]]
+            return [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": cur["encounter_id"], "busy_by": None}))]
+        return []
+
+    def _count(self, p: Player, key: str, n: int = 1) -> None:
+        p.counts[key] = p.counts.get(key, 0) + n
+
+    def _apply(self, p: Player, cur: dict, verdict: str, detail: dict) -> tuple[dict, list[Outbound]]:
+        enc = self.world.encounters[cur["encounter_id"]]
+        level, key, qtype = cur["level"], cur["key"], cur["qtype"]
+        first_try = p.attempts.get(enc.encounter_id, 0) == 0
+        p.attempts[enc.encounter_id] = p.attempts.get(enc.encounter_id, 0) + 1
+        cur["awaiting"] = None
+        gained = LIGHTS_OK[level] if verdict == "ok" else LIGHTS_PARTIAL[level] if verdict == "partial" else 0
+        if cur.get("hint_used"):
+            gained = min(gained, HINT_CAP)
+        hp_loss = HP_LOSS[level] if verdict == "wrong" else 0
+        charm_used = False
+        if hp_loss and cur.get("use_charm") and p.items["charm"] > 0:
+            p.items["charm"] -= 1
+            hp_loss, charm_used = 0, True
+        level_before = p.level
+        p.lights += gained
+        p.visit_lights += gained
+        zone = enc.zone if enc.zone >= 0 else len(self.world.zones)
+        p.zone_lights[zone] = p.zone_lights.get(zone, 0) + gained
+        p.hp = max(0, p.hp - hp_loss)
+        success = verdict == "ok"
+        entry = {"encounter_id": enc.encounter_id, "kind": enc.kind, "qtype": qtype, "concept_id": key.get("concept_id"),
+                 "point_id": key.get("point_id"), "prompt": self._prompt_text(cur), "answer": cur.get("text") or cur.get("answer_text"),
+                 "level": level, "verdict": verdict, "lights": gained, "hp_loss": hp_loss,
+                 "correction": key.get("correction"), "source": key.get("source", "")}
+        p.log.append(entry)
+        p.visit.append({**entry, "calibration": calibration_points(level, success)})
+        result = {"encounter_id": enc.encounter_id, "verdict": verdict, "detail": detail, "lights": gained,
+                  "hp_loss": hp_loss, "charm_used": charm_used, "correction": key.get("correction"),
+                  "source": key.get("source", ""), "reward": None, "completed": False}
+        if p.level > level_before:
+            p.hp = min(p.hp_max, p.hp + 1)
+            result["level_up"] = p.level
+        # 錯題（押 2–3 答錯）
+        if verdict == "wrong" and level >= 2 and cur.get("mistake") is None:
+            p.mistakes.append({"id": f"m{len(p.mistakes) + 1}", "concept_id": key["concept_id"], "point_id": key["point_id"],
+                               "prompt": entry["prompt"], "wrong": entry["answer"] if qtype == "talk" else None,
+                               "correction": key.get("correction"),
+                               "source": key.get("source", ""), "level": level, "repaired": False})
+        out: list[Outbound] = []
+        if "battle" in cur:
+            out += self._battle_round(p, cur, verdict, level, result)
+        else:
+            out += self._encounter_outcome(p, cur, enc, verdict, first_try, result)
+        if p.hp <= 0:
+            out += self._knock_out(p, result)
+        out.append(self._state_msg(p))
+        self._saves.append((p.user, p.save()))
+        return result, out
+
+    def _prompt_text(self, cur: dict) -> str:
+        q = cur.get("question") or (cur.get("public") or {}).get("question") or {}
+        if q.get("prompt"):
+            return q["prompt"]
+        if q.get("sentences"):
+            return " ".join(s["text"] for s in q["sentences"])
+        return ""
+
+    def _encounter_outcome(self, p, cur, enc, verdict, first_try, result) -> list[Outbound]:
+        out: list[Outbound] = []
+        if enc.kind == "scholar":
+            if verdict == "ok":
+                for m in p.mistakes:
+                    if m["id"] == cur.get("mistake"):
+                        m["repaired"] = True
+                p.hp = min(p.hp_max, p.hp + SCHOLAR_HEAL)
+                result["reward"] = {"heal": SCHOLAR_HEAL}
+                self._count(p, "repairs_ok")
+            out += self._release(p)
+            return out
+        if verdict != "ok":
+            out += self._release(p)
+            return out
+        p.done.add(enc.encounter_id)
+        result["completed"] = True
+        if enc.kind == "villager":
+            p.items["hint"] = min(ITEM_MAX, p.items["hint"] + 1)
+            result["reward"] = {"item": "hint"}
+            if first_try:
+                self._count(p, "points_first_ok")
+        elif enc.kind == "monster" and first_try:
+            self._count(p, "flag_hits")
+        elif enc.kind == "cliff" and first_try:
+            self._count(p, "chain_ok")
+        elif enc.kind == "flower":
+            p.hp = min(p.hp_max, p.hp + FLOWER_HEAL)
+            result["reward"] = {"heal": FLOWER_HEAL}
+        elif enc.kind == "chest":
+            item = CHEST_REWARDS[p.chest_count % len(CHEST_REWARDS)]
+            p.chest_count += 1
+            p.items[item] = min(ITEM_MAX, p.items[item] + 1)
+            result["reward"] = {"item": item}
+        out += self._release(p)
+        out.append(Outbound(to_user(p.user), server_message("EXP_ENCOUNTER_UPDATE", {
+            "encounter_id": enc.encounter_id, "completed": True})))
+        return out
+
+    def _battle_round(self, p, cur, verdict, level, result) -> list[Outbound]:
+        b = cur["battle"]
+        if level == 3:
+            p.counts.setdefault("boss_bet3", [])
+            p.counts["boss_bet3"].append(verdict == "ok")
+        if verdict == "ok":
+            b["hp"] = max(0, b["hp"] - (2 if level == 3 else 1))
+        b["round"] += 1
+        result["battle"] = {"hp": b["hp"], "hp_max": b["hp_max"], "round": b["round"] + 1, "max_rounds": BOSS_MAX_ROUNDS}
+        if b["hp"] <= 0:
+            enc_id = cur["encounter_id"]
+            p.bosses.add(enc_id)
+            result["completed"] = True
+            result["battle"]["won"] = True
+            out = self._release(p)
+            out.append(Outbound(to_user(p.user), server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": enc_id, "completed": True})))
+            if enc_id == "summit-boss":
+                out += self._clear(p)
+            else:
+                zone = self.world.encounters[enc_id].zone
+                result["gate_opened"] = self.world.zones[zone].gate
+            return out
+        if b["round"] >= BOSS_MAX_ROUNDS or p.hp <= 0:
+            result["battle"]["retreat"] = True
+            return self._release(p)
+        self._next_boss_question(p, cur)
+        result["next_question"] = cur["question"]
+        return []
+
+    def _knock_out(self, p: Player, result: dict) -> list[Outbound]:
+        """體力歸零：回到這一區的入口，體力回滿；拿到的東西都保留。"""
+        out = self._release(p)
+        zone = min(self.world.zone_of_z(p.z), len(self.world.zones) - 1)
+        p.x, p.z = self.world.zones[zone].entrance
+        p.hp = p.hp_max
+        result["knocked_out"] = {"x": p.x, "z": p.z}
+        return out + [self._broadcast_pos(p)]
+
+    def _clear(self, p: Player) -> list[Outbound]:
+        p.cleared = True
+        exp = self.exploration(p)
+        cal = [v["calibration"] for v in p.visit] or [0]
+        stars = 1 + int(exp["done"] >= 0.7 * exp["total"]) + int(sum(cal) / len(cal) >= 1.5)
+        self._count(p, "expedition_three_star", int(stars == 3))
+        p.counts["stars"] = stars
+        payload = {"stars": stars, "exploration": exp, "lights": p.lights, "level": p.level,
+                   "log": p.log[-200:], "mistakes": [m for m in p.mistakes if not m.get("repaired")]}
+        return [Outbound(to_user(p.user), server_message("EXP_CLEAR", payload))]
+
+    # ------------------------------------------------------------------ 學習紀錄（Hub 寫入資料庫）
+
+    def _visit_report(self, p: Player) -> dict:
+        by_concept: dict[str, list] = {}
+        for v in p.visit:
+            if v["qtype"] != "talk" or not v.get("concept_id"):
+                continue
+            by_concept.setdefault(v["concept_id"], []).append({
+                "point_id": v["point_id"], "bet": v["level"], "success": v["verdict"] == "ok",
+                "wrong_text": v["answer"], "correction": v["correction"]})
+        # 非重點題（拆、因果、快問、應用）押 2–3 答錯：也進錯題本（對應到最接近的重點）
+        for v in p.visit:
+            if v["qtype"] != "talk" and v["verdict"] == "wrong" and v["level"] >= 2 and v.get("concept_id"):
+                by_concept.setdefault(v["concept_id"], []).append({
+                    "point_id": v["point_id"], "bet": v["level"], "success": False,
+                    "wrong_text": v["prompt"][:120], "correction": v["correction"]})
+        concepts = [{"concept_id": cid, "chapter_id": self.chapter_of.get(cid, ""), "points": pts}
+                    for cid, pts in by_concept.items()]
+        counts = {k: v for k, v in p.counts.items() if isinstance(v, int) and k != "stars"}
+        return {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": p.visit_lights,
+                "concepts": concepts, "calibration": [v["calibration"] for v in p.visit],
+                "flags": list(p.counts.get("boss_bet3", [])), "counts": counts,
+                "expedition": {"pack_id": self.pack.pack_id, "cleared": p.cleared, "answers": len(p.visit),
+                               "exploration": self.exploration(p)}}
+
+    def learning_report(self) -> dict[str, dict]:
+        return {}
+
+    def replay_data(self) -> dict:
+        return {"mode": self.mode}

@@ -1,6 +1,6 @@
 # 規格：島嶼探險（RPG 爬塔）
 
-> 規格編號：SPEC-EXP · 版本：0.1（2026-12-02）· 狀態：**草稿，待確認**
+> 規格編號：SPEC-EXP · 版本：0.2（2026-12-02，E2 實作後依實作更新協定）· 狀態：**已確認**
 > 取代規則 v8 的「築橋對戰」與「速橋」（game-rules §5.1–§5.2）。抓冒牌句、每日一橋、真假大考驗不變。
 > 已確認的決定（2026-12-02）：
 > 1. 打倒所有區域關主與最終關主就算通關；支線、寶箱是選做，計入探索度與星等。
@@ -167,31 +167,32 @@
 
 ## 11. 協定
 
-新增的 Client → Server 訊息（只有在探險場次中才能送）：
+新增的 Client → Server 訊息（只有在探險場次中才能送；步驟一律是 `EXPLORE`）：
 
 | 類型 | 用途 | payload | 回覆 |
 | --- | --- | --- | --- |
-| `EXP_MOVE` | 自己的位置與方向 | `x`、`z`、`heading` | 不回覆（同港口的 `BOAT_MOVE`，Server 節流與限制範圍，並擋住還沒解鎖的區域） |
-| `EXP_INTERACT` | 開始遭遇 | `encounter_id` | `{encounter}`：類型、對白、題目（不含答案） |
-| `EXP_ANSWER` | 作答 | `encounter_id`、`level`（1–3）、`answer`（依題型：文字／句子 id＋原因／排序／選項）、`use_item`（可省略） | `{result}`：判定、燈火、體力、獎勵、正確說法 |
-| `EXP_SELF_MARK` | 沒有 AI 時的自評 | `encounter_id`、`verdict` | `{result}` |
-| `EXP_LEAVE_ENCOUNTER` | 離開遭遇（未作答） | `encounter_id` | — |
-| `EXP_PEER_INVITE`／`EXP_PEER_ACCEPT` | 互問邀請／接受 | `user` | — |
-| `EXP_PEER_QUESTION` | 互問：出題 | `card`、`text` | — |
-| `EXP_PEER_GRADE` | 互問：評分 | `verdict` | — |
-| `EXP_USE_ITEM` | 在遭遇外使用道具（蜂蜜、地圖碎片） | `item` | `{state}` |
+| `EXP_MOVE` | 自己的位置與方向 | `x`、`z`、`heading` | **不回覆**（同港口的 `BOAT_MOVE`）；Server 每人每 0.05 秒最多處理一次、限制在島的範圍內，並擋在還沒打開的關卡前；遭遇進行中不能移動 |
+| `EXP_INTERACT` | 開始遭遇 | `encounter_id` | `{encounter}`：遭遇資訊、`line`（對白）、`question`（不含答案）；關主另有 `battle`（血量、回合）。錯誤：`TOO_FAR`（距離 > 3.5）、`LOCKED`（區域或關主未解鎖）、`BUSY`（別人正在用，或自己在別的遭遇中）、`ALREADY_SUBMITTED`（已完成） |
+| `EXP_ANSWER` | 作答 | `encounter_id`、`level`（1–3）、`answer`（talk＝文字 1–160 字；fog＝`{sentence_id, choice}`；chain＝卡片 id 的順序；quiz／scenario＝選項索引）、`use_charm`（選填） | 封閉式題型：`{result}`。talk：有 AI 時 `{pending: "ai"}`，結果之後以 `EXP_RESULT` 推送；沒有 AI 時 `{check: 答案卡}`，等 `EXP_SELF_MARK` |
+| `EXP_SELF_MARK` | 沒有 AI（或 AI 失敗）時的自評 | `encounter_id`、`verdict`（`ok`／`partial`／`wrong`） | `{result}` |
+| `EXP_LEAVE_ENCOUNTER` | 離開遭遇（未作答；關主戰視同撤退） | — | — |
+| `EXP_USE_ITEM` | 使用道具 | `item`（`hint`：遭遇中才能用，每題一次；`honey`；`map`） | `hint` → `{hint}`；`map` → `{revealed: [遭遇 id]}` |
+
+`result` 的內容：`encounter_id`、`verdict`、`detail`（封閉式題型的正解，例如錯句 id、正確順序）、`lights`、`hp_loss`、`charm_used`、`correction`、`source`、`reward`（`{item}` 或 `{heal}`）、`completed`；另外視情況有 `level_up`、`knocked_out`（回到的位置）、`battle`（`hp`、`hp_max`、`round`、`max_rounds`、`won`／`retreat`）、`next_question`（關主戰的下一題）、`gate_opened`。
 
 新增的 Server → Client 訊息：
 
 | 類型 | 對象 | 內容 |
 | --- | --- | --- |
-| `EXP_WORLD` | 本人（登島時） | 島的配置：區域、遭遇點（位置、類型、狀態）、關卡、自己的存檔狀態 |
-| `EXP_PLAYERS` | 島上所有人 | 其他玩家的位置（同 `BOAT_UPDATE`／`BOAT_LEFT` 的格式） |
-| `EXP_STATE` | 本人 | 體力、燈火、等級、道具、區域、探索度 |
-| `EXP_ENCOUNTER_UPDATE` | 島上所有人 | 某個遭遇被完成或被占用（例如怪物被驅散、某人正在跟村民說話） |
-| `EXP_BOSS` | 本人 | 關主戰每一回合的血量與題目 |
-| `EXP_PEER` | 互問的兩人 | 邀請、題目、答案、評分 |
-| `EXP_CLEAR` | 本人 | 通關、航海日誌的資料 |
+| `EXP_WORLD` | 本人（登島、重連時） | 島的配置：`bounds`、`zones`、`summit`、`encounters`（位置、類型、區域）、`me`（自己的位置）、`players`（其他人）、`busy`（正被占用的遭遇）、`first_visit` |
+| `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（已打開的區域數）、`exploration`（`done`／`total`）、`done`、`bosses`、`boss_ready`、`mistakes_open`、`cleared` |
+| `EXP_PLAYERS` | 島上其他人 | 某人的位置（`user`、`x`、`z`、`heading`；剛登島時多 `joined: true`） |
+| `EXP_PLAYER_LEFT` | 島上其他人 | 某人離開或離線（`user`） |
+| `EXP_ENCOUNTER_UPDATE` | 島上所有人／本人 | 遭遇被占用或釋放（`busy_by`，所有人）；本人完成了某個遭遇（`completed: true`） |
+| `EXP_RESULT` | 本人 | AI 判定的結果（同 `result`），或 AI 失敗時的 `check`（答案卡，請自評） |
+| `EXP_CLEAR` | 本人 | 通關：`stars`、`exploration`、`lights`、`level`、`log`（航海日誌）、`mistakes`（還沒修正的錯題） |
+
+互問（`EXP_PEER_*`）在 E4 實作時再加入協定。
 
 - 大廳的場次清單（`LIST_ROOMS`）會多一種 `mode: "expedition"`，看板顯示主題與人數。
 - 建立：`CREATE_ROOM {mode: "expedition", pack_id, team_size: 1–4}`，建立後立即開始（不需要「開始」按鈕）。
@@ -286,7 +287,7 @@
 | 階段 | 內容 | 完成條件 |
 | --- | --- | --- |
 | E1 規格 | 本文件、game-rules v9、協定、主題包格式、資料表 | 確認 |
-| E2 Server | 島的產生、`ExpeditionGame` 狀態機（移動、遭遇、判定、信心計分、道具、關主戰、通關）、存檔、學習紀錄與獎章、範例主題包補欄位；移除 bridge／solo | 測試：每種遭遇、關主戰、體力歸零、存檔接續、透過 WebSocket 從登島玩到通關 |
-| E3 Client | 大廳的探險港與外圍探險島、探險島 3D 場景、角色移動、遭遇場景與對話框、答題卡片、HUD、小地圖、過場動畫 | 瀏覽器預覽與 PySide Client 都能從登島玩到通關 |
+| E2 Server | 島的產生、`ExpeditionGame` 狀態機（移動、遭遇、判定、信心計分、道具、關主戰、通關）、存檔、學習紀錄與獎章、範例主題包補欄位 | 測試：每種遭遇、關主戰、體力歸零、存檔接續、透過 WebSocket 建立、加入、移動同步、遭遇與存檔 |
+| E3 Client | 大廳的探險港與外圍探險島、探險島 3D 場景、角色移動、遭遇場景與對話框、答題卡片、HUD、小地圖、過場動畫；**移除 bridge／solo**（Client 換成探險後一起移除，每次合併後遊戲都能玩） | 瀏覽器預覽與 PySide Client 都能從登島玩到通關 |
 | E4 多人 | 位置同步、遭遇占用、互問、隊友名單 | 兩個 Client 同島探索並完成一次互問 |
 | E5 收尾 | 航海日誌、獎章對應、README、試玩調整數值 | 全部測試通過；完整試玩一座島 |

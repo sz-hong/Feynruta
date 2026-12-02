@@ -11,6 +11,7 @@ from shared.protocol import CreateRoomPayload, ErrorCode, JoinRoomPayload, Proto
 from ..packs.schema import Pack
 from .base import ALL, Audience, Outbound
 from .daily import DailyGame
+from .expedition import ExpeditionGame
 from .fib import FibGame
 from .hunt import HuntGame
 from .machine import GameMachine
@@ -38,6 +39,8 @@ class Room:
     def capacity(self) -> int:
         if self.mode in ("hunt", "daily"):
             return 1
+        if self.mode == "expedition":               # 探險：1–4 人，不分隊（specs/expedition.md §2）
+            return self.team_size
         return self.team_size * 2
 
     def members(self) -> list[str]:
@@ -143,9 +146,21 @@ class Lobby:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "this mode takes 1-3 concepts")
         if payload.mode == "bridge" and payload.team_size > 2:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "bridge teams have at most 2 players")
+        if payload.mode == "fib" and payload.team_size > 3:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "fib rooms have at most 6 players")
         code = self.code_factory()
         while code in self.rooms:
             code = self.code_factory()
+        if payload.mode == "expedition":
+            # 建立後立即開始；玩家由 Hub 讀取存檔後用 game.add_player 加入
+            room = Room(code, user, payload.pack_id, [c.concept_id for c in pack.concepts], payload.team_size,
+                        mode="expedition")
+            room.teams["A"].append(user)
+            self.rooms[code] = room
+            self.user_room[user] = code
+            room.game = self.machine_factory(room) if self.machine_factory else default_machine(pack, room)
+            room.status = "PLAYING"
+            return room, []
         single = payload.mode in SINGLE_MODES
         room = Room(code, user, payload.pack_id, list(payload.concept_ids), 1 if single else payload.team_size,
                     ai_fill=payload.mode == "solo" or (payload.ai_fill and payload.mode == "bridge"), mode=payload.mode,
@@ -167,6 +182,13 @@ class Lobby:
             raise ProtocolError(ErrorCode.ROOM_NOT_FOUND)
         if user in self.user_room:
             raise ProtocolError(ErrorCode.ALREADY_IN_ROOM)
+        if room.mode == "expedition":
+            # 探險可以隨時加入（不分隊）
+            if room.full:
+                raise ProtocolError(ErrorCode.TEAM_FULL)
+            room.teams["A"].append(user)
+            self.user_room[user] = room.code
+            return room, []
         if room.mode not in ("bridge", "fib"):
             raise ProtocolError(ErrorCode.TEAM_FULL, "single-player room")
         if room.status != "LOBBY":
@@ -238,6 +260,8 @@ def default_machine(pack: Pack, room: Room, judge: str = "manual", stages=None, 
         return DailyGame(pack, room.creator, items or [], judge=judge, **kw)
     if room.mode == "fib":
         return FibGame(pack, room.concept_ids, room.teams, room.creator, **kw)
+    if room.mode == "expedition":
+        return ExpeditionGame(pack, room.creator, judge=judge, grace_sec=kw.get("grace_sec", 60))
     return GameMachine(pack, room.concept_ids, room.teams, room.creator, judge=judge,
                        apprentices=room.apprentices, mode="solo" if room.mode == "solo" else "bridge",
                        stages=stages, primers=primers, **kw)

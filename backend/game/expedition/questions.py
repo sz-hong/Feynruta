@@ -1,0 +1,183 @@
+"""探險的題目產生與判定（specs/expedition.md §4、§8、§12）。
+
+每道題分成兩半：
+- public：送給 Client 的題目（不含答案）。
+- key：留在 Server 的答案與更正。
+題目全部來自主題包，AI 不產生題目或台詞（避免幻覺）。
+"""
+from __future__ import annotations
+
+import random
+from typing import Optional
+
+from ...packs.schema import Concept, Pack
+
+VERDICTS = ("ok", "partial", "wrong")
+BOSS_TYPES = ("talk", "fog", "quiz", "chain", "scenario")
+
+LINES = {
+    "villager": "旅人，可以幫我一個忙嗎？我孫子一直問我「{name}」，我卻講不清楚……你能用自己的話解釋給我聽嗎？",
+    "monster": "嘿嘿嘿……想過去？先聽我說完這段「真理」，你挑得出毛病，我就讓路！",
+    "cliff": "峽谷上散落著刻了字的橋板。照正確的因果順序排好，橋就會搭起來。",
+    "flower": "一朵會發光的奇花輕輕搖晃，花瓣上浮現一行字……",
+    "chest": "古老的機關刻著一道謎題。答對了，石箱就會打開。",
+    "scholar": "我是島上的老學者。之前答錯的題目，再講一次給我聽吧。講對了，我替你恢復體力。",
+    "boss": "{boss}擋住了去路：「想通過這裡？先回答我的問題！」",
+}
+
+
+# ---------------------------------------------------------------------- 來源資料
+
+def auto_quiz(c: Concept) -> list[dict]:
+    """主題包的 quiz，再加上由重點（對）與迷思（錯）自動產生的是非題。"""
+    out = [q.model_dump() for q in c.quiz]
+    for p in c.points:
+        out.append({"quiz_id": f"auto-{p.point_id}", "prompt": p.content + "。", "choices": ["對", "錯"], "answer": 0,
+                    "explain": p.content, "source": p.source})
+    for m in c.misconceptions:
+        out.append({"quiz_id": f"auto-{m.id}", "prompt": m.wrong + "。", "choices": ["對", "錯"], "answer": 1,
+                    "explain": f"{m.correct}。{m.why}", "source": m.source})
+    return out
+
+
+def chain_steps(c: Concept) -> list[str]:
+    """斷崖的步驟：優先用 causal_steps；否則把 chain 的配對串成最長路徑（至少 3 步）。"""
+    if c.causal_steps:
+        return list(c.causal_steps[0])
+    nxt: dict[str, list[str]] = {}
+    for a, b in c.chain:
+        nxt.setdefault(a, []).append(b)
+
+    def longest(node: str, seen: tuple) -> list[str]:
+        best = [node]
+        for b in nxt.get(node, []):
+            if b not in seen:
+                cand = [node] + longest(b, seen + (b,))
+                if len(cand) > len(best):
+                    best = cand
+        return best
+
+    path: list[str] = []
+    for a in nxt:
+        cand = longest(a, (a,))
+        if len(cand) > len(path):
+            path = cand
+    if len(path) < 3:
+        return []
+    return [c.point(pid).content for pid in path]
+
+
+def _closest_point(c: Concept, text: str) -> str:
+    """把非重點題（是非、應用、迷霧）對應到最接近的重點，錯題本需要 point_id。"""
+    best, score = c.points[0].point_id, -1
+    chars = set(text)
+    for p in c.points:
+        s = len(chars & set(p.content + p.name))
+        if s > score:
+            best, score = p.point_id, s
+    return best
+
+
+# ---------------------------------------------------------------------- 出題
+
+def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: int,
+                  rng: random.Random, extra: Optional[dict] = None) -> tuple[dict, dict]:
+    """回傳 (public, key)。attempt 用來在重試時換一題。"""
+    c = pack.concept(concept_id)
+    extra = extra or {}
+    if qtype == "talk":
+        pid = ref.get("point_id") or c.points[attempt % len(c.points)].point_id
+        p = c.point(pid)
+        public = {"type": "talk", "concept_id": c.concept_id, "point_id": pid, "point_name": p.name,
+                  "prompt": f"用 1–2 句、自己的話解釋「{p.name}」。"}
+        if extra.get("original"):
+            public["original"] = extra["original"]
+            public["prompt"] = f"重講一次：「{p.name}」。"
+        key = {"open": True, "concept_id": c.concept_id, "point_id": pid,
+               "answer_card": {"name": p.name, "content": p.content, "source": p.source}, "hint": p.hint,
+               "correction": p.content, "source": p.source}
+        return public, key
+    if qtype == "fog":
+        ids = ref.get("fog_ids") or [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1]
+        fog = next(f for f in c.fog if f.fog_id == ids[attempt % len(ids)])
+        err = next(s for s in fog.sentences if s.is_error)
+        m = next((m for m in c.misconceptions if m.id == err.misconception), None)
+        correction = f"{m.correct}。{m.why}" if m else (fog.reason_choices[fog.correct_choice] if fog.reason_choices else "")
+        public = {"type": "fog", "concept_id": c.concept_id,
+                  "sentences": [{"sentence_id": s.id, "text": s.text} for s in fog.sentences],
+                  "reason_choices": list(fog.reason_choices)}
+        key = {"error_id": err.id, "correct_choice": fog.correct_choice, "has_reasons": bool(fog.reason_choices),
+               "concept_id": c.concept_id, "point_id": _closest_point(c, correction), "correction": correction,
+               "wrong_text": err.text, "source": m.source if m else ""}
+        return public, key
+    if qtype == "chain":
+        steps = chain_steps(c)
+        ids = [f"c{i}" for i in range(len(steps))]
+        cards = [{"card_id": i, "text": t} for i, t in zip(ids, steps)]
+        shuffled = cards[:]
+        while len(shuffled) > 1 and [x["card_id"] for x in shuffled] == ids:
+            rng.shuffle(shuffled)
+        public = {"type": "chain", "concept_id": c.concept_id, "cards": shuffled,
+                  "prompt": "把橋板照正確的因果順序排好（從原因到結果）。"}
+        key = {"order": ids, "concept_id": c.concept_id, "point_id": _closest_point(c, "".join(steps)),
+               "correction": " → ".join(steps), "source": c.points[0].source}
+        return public, key
+    if qtype in ("quiz", "scenario"):
+        if qtype == "quiz":
+            pool = auto_quiz(c)
+            ids = ref.get("quiz_ids") or [q["quiz_id"] for q in pool]
+            by_id = {q["quiz_id"]: q for q in pool}
+            item = by_id[ids[attempt % len(ids)]]
+        else:
+            pool = [s.model_dump() for s in c.scenarios] or auto_quiz(c)
+            ids = ref.get("scenario_ids") or [q.get("scenario_id") or q.get("quiz_id") for q in pool]
+            by_id = {(q.get("scenario_id") or q.get("quiz_id")): q for q in pool}
+            item = by_id[ids[attempt % len(ids)]]
+        public = {"type": qtype, "concept_id": c.concept_id, "prompt": item["prompt"], "choices": list(item["choices"])}
+        key = {"answer": item["answer"], "concept_id": c.concept_id,
+               "point_id": _closest_point(c, item["prompt"] + item.get("explain", "")),
+               "correction": item.get("explain") or item["choices"][item["answer"]], "source": item.get("source", ""),
+               "wrong_text": item["prompt"]}
+        return public, key
+    raise ValueError(f"unknown question type: {qtype}")
+
+
+def boss_question(pack: Pack, concept_ids: list[str], round_no: int, last_type: Optional[str],
+                  rng: random.Random) -> tuple[str, dict, dict]:
+    """關主戰：題型輪流（不連續兩題同類型），概念從 concept_ids 輪流。"""
+    cid = concept_ids[round_no % len(concept_ids)]
+    c = pack.concept(cid)
+    types = [t for t in BOSS_TYPES if t != last_type]
+    if not chain_steps(c):
+        types = [t for t in types if t != "chain"]
+    if not c.scenarios:
+        types = [t for t in types if t != "scenario"]
+    qtype = types[(round_no + rng.randrange(len(types))) % len(types)]
+    ref: dict = {}
+    if qtype == "talk":
+        ref = {"point_id": c.points[(round_no + rng.randrange(len(c.points))) % len(c.points)].point_id}
+    public, key = make_question(pack, qtype, cid, ref, round_no + rng.randrange(7), rng)
+    return qtype, public, key
+
+
+# ---------------------------------------------------------------------- 判定（封閉式題型）
+
+def grade(qtype: str, key: dict, answer) -> tuple[str, dict]:
+    """封閉式題型由 Server 直接判定，回傳 (verdict, detail)。talk 由 AI 或自評判定，不在這裡。"""
+    if qtype == "fog":
+        if not isinstance(answer, dict):
+            return "wrong", {}
+        hit = answer.get("sentence_id") == key["error_id"]
+        reason_ok = (not key["has_reasons"]) or answer.get("choice") == key["correct_choice"]
+        verdict = "ok" if hit and reason_ok else "partial" if hit else "wrong"
+        return verdict, {"error_id": key["error_id"], "correct_choice": key["correct_choice"]}
+    if qtype == "chain":
+        order = list(answer) if isinstance(answer, list) else []
+        right = [i < len(order) and order[i] == cid for i, cid in enumerate(key["order"])]
+        n = sum(right)
+        verdict = "ok" if n == len(key["order"]) else "partial" if n * 2 >= len(key["order"]) else "wrong"
+        return verdict, {"order": key["order"], "correct_positions": right}
+    if qtype in ("quiz", "scenario"):
+        verdict = "ok" if answer == key["answer"] else "wrong"
+        return verdict, {"answer": key["answer"]}
+    raise ValueError(qtype)

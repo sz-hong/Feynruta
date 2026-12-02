@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 MAX_FRAME_BYTES = 64 * 1024
 MAX_STONE_CHARS = 80
@@ -38,6 +38,9 @@ class ErrorCode(str, Enum):
     SESSION_PAUSED = "SESSION_PAUSED"
     AI_UNAVAILABLE = "AI_UNAVAILABLE"
     TOO_CLOSE = "TOO_CLOSE"
+    TOO_FAR = "TOO_FAR"          # 探險：離遭遇點太遠
+    LOCKED = "LOCKED"            # 探險：區域或關主還沒解鎖
+    BUSY = "BUSY"                # 探險：遭遇正被其他玩家使用，或自己正在別的遭遇中
 
 
 class ProtocolError(Exception):
@@ -61,6 +64,7 @@ class Step(str, Enum):
     DAILY = "DAILY"
     FIB_WRITE = "FIB_WRITE"
     FIB_VOTE = "FIB_VOTE"
+    EXPLORE = "EXPLORE"          # 島嶼探險（specs/expedition.md）
 
 
 class Verdict(str, Enum):
@@ -96,10 +100,10 @@ class EmptyPayload(_Strict):
 
 
 class CreateRoomPayload(_Strict):
-    mode: Literal["bridge", "solo", "hunt", "daily", "fib"] = "bridge"
+    mode: Literal["bridge", "solo", "hunt", "daily", "fib", "expedition"] = "bridge"
     pack_id: str
     concept_ids: list[str] = Field(default_factory=list, max_length=3)
-    team_size: int = Field(default=1, ge=1, le=3)       # bridge 1–2（由大廳檢查）；fib 1–3
+    team_size: int = Field(default=1, ge=1, le=4)       # bridge 1–2、fib 1–3（由大廳檢查）；expedition 1–4
     ai_fill: bool = False
     difficulty: Literal["easy", "normal", "hard"] = "normal"
 
@@ -223,6 +227,46 @@ class BoatMovePayload(_Strict):
     heading: float = Field(ge=-1000, le=1000)
 
 
+class ExpMovePayload(_Strict):
+    x: float = Field(ge=-1000, le=1000)
+    z: float = Field(ge=-1000, le=1000)
+    heading: float = Field(ge=-1000, le=1000)
+
+
+class ExpInteractPayload(_Strict):
+    encounter_id: str = Field(min_length=1, max_length=40)
+
+
+class ExpFogAnswer(_Strict):
+    sentence_id: Optional[str] = None
+    choice: Optional[int] = None
+
+
+class ExpAnswerPayload(_Strict):
+    """答案依題型：talk＝文字；fog＝{sentence_id, choice}；chain＝卡片 id 的順序；quiz／scenario＝選項索引。"""
+    encounter_id: str = Field(min_length=1, max_length=40)
+    level: int = Field(ge=1, le=3)
+    answer: ExpFogAnswer | list[str] | int | str
+    use_charm: bool = False
+
+    @model_validator(mode="after")
+    def _check(self):
+        if isinstance(self.answer, str) and not (1 <= len(self.answer.strip()) <= 160):
+            raise ValueError("answer text must be 1-160 characters")
+        if isinstance(self.answer, list) and len(self.answer) > 8:
+            raise ValueError("too many cards")
+        return self
+
+
+class ExpSelfMarkPayload(_Strict):
+    encounter_id: str = Field(min_length=1, max_length=40)
+    verdict: Literal["ok", "partial", "wrong"]
+
+
+class ExpUseItemPayload(_Strict):
+    item: Literal["hint", "map", "honey"]
+
+
 class RecallMarkPayload(_Strict):
     item_id: str
     verdict: Literal["ok", "partial", "wrong"]
@@ -251,6 +295,12 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "RECALL_MARK": RecallMarkPayload,
     "FIB_WRITE": FibWritePayload,
     "FIB_VOTE": FibVotePayload,
+    "EXP_MOVE": ExpMovePayload,
+    "EXP_INTERACT": ExpInteractPayload,
+    "EXP_ANSWER": ExpAnswerPayload,
+    "EXP_SELF_MARK": ExpSelfMarkPayload,
+    "EXP_LEAVE_ENCOUNTER": EmptyPayload,
+    "EXP_USE_ITEM": ExpUseItemPayload,
     "HARBOR_ENTER": EmptyPayload,
     "HARBOR_LEAVE": EmptyPayload,
     "BOAT_MOVE": BoatMovePayload,
@@ -265,6 +315,7 @@ SERVER_TYPES = {
     "MARK_REQUEST", "REVEAL", "REPAIR_TODO", "SCORE_REPORT",
     "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
+    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }

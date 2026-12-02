@@ -1,0 +1,135 @@
+"""島嶼探險透過 WebSocket（specs/expedition.md §2、§10、§11）：建立、加入、移動同步、遭遇、存檔接續、學習紀錄。"""
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.config import Settings
+from backend.tests.test_api_ws import Player, send
+
+main = pytest.importorskip("backend.main")
+
+
+@pytest.fixture
+def client(tmp_path, packs_dir):
+    app = main.create_app(Settings(db_path=str(tmp_path / "exp.db"), packs_dir=str(packs_dir)))
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture
+def players(client):
+    made = []
+
+    def make(name):
+        p = Player(client, name)
+        made.append(p)
+        return p
+
+    yield make
+    for p in made:
+        p.close()
+
+
+def create(p, size=2):
+    return p.w.request("CREATE_ROOM", {"mode": "expedition", "pack_id": "test-pack", "team_size": size})["code"]
+
+
+def world(p):
+    return p.w.wait(lambda m: m["type"] == "EXP_WORLD")["payload"]
+
+
+def walk_to(p, enc):
+    send(p.w.ws, "EXP_MOVE", {"x": enc["x"], "z": enc["z"] + 1, "heading": 0})
+
+
+def find(w, eid):
+    return next(e for e in w["encounters"] if e["encounter_id"] == eid)
+
+
+def test_create_expedition_starts_immediately_and_lists_room(players):
+    alice = players("alice")
+    code = create(alice)
+    w = world(alice)
+    assert w["pack_id"] == "test-pack" and len(w["zones"]) == 3 and w["first_visit"] is True
+    state = alice.w.wait(lambda m: m["type"] == "EXP_STATE")["payload"]
+    assert state["hp"] == 10 and state["frontier"] == 0
+    bob = players("bob")
+    rooms = bob.w.request("LIST_ROOMS", {})["rooms"]
+    assert {"code": code, "mode": "expedition", "members": 1, "capacity": 2, "status": "PLAYING"}.items() <= next(
+        r for r in rooms if r["code"] == code).items()
+
+
+def test_join_anytime_and_see_each_other_move(players):
+    alice, bob = players("alice"), players("bob")
+    code = create(alice)
+    world(alice)
+    res = bob.w.request("JOIN_ROOM", {"code": code, "team": "A"})
+    assert res["room"]["mode"] == "expedition"
+    w = world(bob)
+    assert [p["user"] for p in w["players"]] == ["alice"]
+    joined = alice.w.wait(lambda m: m["type"] == "EXP_PLAYERS" and m["payload"]["user"] == "bob")["payload"]
+    assert joined["joined"] is True
+    send(bob.w.ws, "EXP_MOVE", {"x": 3, "z": 20, "heading": 1})
+    moved = alice.w.wait(lambda m: m["type"] == "EXP_PLAYERS" and m["payload"].get("x") == 3)["payload"]
+    assert moved["user"] == "bob" and moved["z"] == 20
+
+
+def test_full_island_rejects_join(players):
+    alice, bob = players("alice"), players("bob")
+    code = create(alice, size=1)
+    assert bob.w.raw_request("JOIN_ROOM", {"code": code, "team": "A"})["payload"]["code"] == "TEAM_FULL"
+
+
+def test_play_an_encounter_and_resume_from_save(client, players):
+    alice = players("alice")
+    create(alice)
+    w = world(alice)
+    flower = find(w, "z0-flower-0")
+    walk_to(alice, flower)
+    enc = alice.w.request("EXP_INTERACT", {"encounter_id": "z0-flower-0"})["encounter"]
+    q = enc["question"]
+    assert q["type"] == "quiz" and "answer" not in q
+    # 是非題：試兩個選項，答對才完成
+    res = alice.w.request("EXP_ANSWER", {"encounter_id": "z0-flower-0", "level": 1, "answer": 0})["result"]
+    if res["verdict"] != "ok":
+        walk_to(alice, flower)
+        alice.w.request("EXP_INTERACT", {"encounter_id": "z0-flower-0"})
+        res = alice.w.request("EXP_ANSWER", {"encounter_id": "z0-flower-0", "level": 1, "answer": 1})["result"]
+    assert "completed" in res
+    alice.w.request("LEAVE_ROOM", {})
+    update = alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")["payload"]
+    assert "new_badges" in update
+    # 再開一次同一個主題包：從存檔接續
+    alice.w.mark_all_used()
+    create(alice)
+    w2 = world(alice)
+    state = alice.w.wait(lambda m: m["type"] == "EXP_STATE")["payload"]
+    assert res["verdict"] == "ok" and "z0-flower-0" in state["done"]
+    assert w2["first_visit"] is False
+
+
+def test_too_far_and_locked_errors(players):
+    alice = players("alice")
+    create(alice)
+    world(alice)
+    assert alice.w.raw_request("EXP_INTERACT", {"encounter_id": "z0-villager-0"})["payload"]["code"] == "TOO_FAR"
+    assert alice.w.raw_request("EXP_INTERACT", {"encounter_id": "summit-boss"})["payload"]["code"] == "LOCKED"
+
+
+def test_moves_are_not_answered(players):
+    alice = players("alice")
+    create(alice)
+    world(alice)
+    send(alice.w.ws, "EXP_MOVE", {"x": 1, "z": 20, "heading": 0}, req_id=77)
+    alice.w.request("LIST_ROOMS", {})
+    assert not [m for m in alice.w.all if m.get("req_id") == 77]
+
+
+def test_leaving_last_player_closes_the_island(players):
+    alice, bob = players("alice"), players("bob")
+    code = create(alice)
+    world(alice)
+    alice.w.request("LEAVE_ROOM", {})
+    rooms = bob.w.request("LIST_ROOMS", {})["rooms"]
+    assert code not in [r["code"] for r in rooms]

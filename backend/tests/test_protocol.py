@@ -32,6 +32,7 @@ def test_error_codes_cover_protocol_table():
         "NOT_YOUR_TURN", "ALREADY_SUBMITTED", "TOO_MANY_STONES", "STONE_TOO_LONG",
         "HINT_LIMIT", "APPEAL_LIMIT", "SESSION_PAUSED", "AI_UNAVAILABLE",
         "TOO_CLOSE",   # spec: interfaces §7.1（真假大考驗）
+        "TOO_FAR", "LOCKED", "BUSY",   # spec: expedition §11（島嶼探險）
     }
     assert {c.value for c in ErrorCode} == expected
 
@@ -39,7 +40,8 @@ def test_error_codes_cover_protocol_table():
 def test_steps_v8():
     assert {s.value for s in Step} == {"BET", "EXPLAIN", "CHALLENGE", "AI_PENDING", "MARK", "REPAIR",
                                        "SUMMARY", "HUNT", "DAILY",
-                                       "FIB_WRITE", "FIB_VOTE"}   # spec: interfaces §7.1
+                                       "FIB_WRITE", "FIB_VOTE",   # spec: interfaces §7.1
+                                       "EXPLORE"}                 # spec: expedition §11
 
 
 def test_cards_v8():
@@ -145,7 +147,7 @@ INVALID = [
     # REPAIR：v8 沒有 flag_responses
     {"type": "REPAIR", "payload": {"items": [], "flag_responses": []}},
     # CREATE_ROOM
-    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "team_size": 4}},   # spec: §7.1 上限 3
+    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "team_size": 5}},   # 上限 4（探險；fib 3 由大廳檢查）
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "team_size": 0}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a", "b", "c", "d"], "mode": "hunt"}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "group"}},
