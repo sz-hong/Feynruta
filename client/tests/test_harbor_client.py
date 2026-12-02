@@ -88,3 +88,10 @@ def test_sea_bounds_match_server():
     js = (WEB / "js" / "harbor.js").read_text(encoding="utf-8")
     m = re.search(r"SEA = \{ x0: (-?\d+), x1: (-?\d+), z0: (-?\d+), z1: (-?\d+) \}", js)
     assert m and tuple(float(v) for v in m.groups()) == (h.X_MIN, h.X_MAX, h.Z_MIN, h.Z_MAX)
+
+
+def test_lobby_camera_follows_own_boat():
+    world = (WEB / "js" / "world.js").read_text(encoding="utf-8")
+    harbor = (WEB / "js" / "harbor.js").read_text(encoding="utf-8")
+    assert "follow(fn)" in world
+    assert "APP.world.follow(() =>" in harbor and "APP.world.follow(null)" in harbor

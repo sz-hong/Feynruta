@@ -151,11 +151,14 @@
       window.addEventListener("blur", onBlur);
       if (!unframe) unframe = APP.world.onFrame(frame);
       help = APP.ui.mount(APP.ui.el("div.chip.harbor-help", { html: "⛵ <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 開船・靠近島按 <kbd>Enter</kbd> 登島" }));
+      const at = new THREE.Vector3();
+      APP.world.follow(() => (me ? at.set(me.x, 0, me.z) : null));   // 相機以較低的角度跟著自己的船
       APP.api.harborEnter();
     },
     stop() {
       if (!active) return;
       active = false;
+      APP.world.follow(null);
       APP.api.harborLeave();
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);

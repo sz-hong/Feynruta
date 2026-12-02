@@ -113,13 +113,13 @@
   // ---------------------------------------------------------------- 相機：以「目標點 + 球座標」描述，畫面切換時平滑移動
   const PRESETS = {
     login:    { target: [-11.5, 4.2, -1.0], r: 14, az: 0.62, pol: 1.62 },
-    lobby:    { target: [4, 0, -15], r: 100, az: 0.0, pol: 0.36 },
+    lobby:    { target: [0, 0, 14], r: 36, az: 0.0, pol: 0.86 },   // 較低的角度俯視自己的船（follow 會把目標移到船上）
     room:     { target: [0, 1.8, 0], r: 25, az: 0.0, pol: 1.12 },
     game:     { target: [0, 2.4, 0], r: 31, az: 0.0, pol: 1.08 },
     learning: { target: [13.1, 2.6, -2.0], r: 11.5, az: 2.25, pol: 1.3 },
   };
   const rig = { target: new THREE.Vector3(...PRESETS.login.target), r: PRESETS.login.r, az: PRESETS.login.az, pol: PRESETS.login.pol };
-  let tween = null, orbitEnabled = false, idleSway = true;
+  let tween = null, orbitEnabled = false, idleSway = true, follow = null, lastNow = 0;
   const user = { az: 0, pol: 0, r: 1, lastInput: -1e9 };
 
   function flyTo(name, ms = 1800, opts = {}) {
@@ -225,6 +225,11 @@
   function loop(now) {
     requestAnimationFrame(loop);
     const t = (now - t0) / 1000;
+    const dt = Math.min(0.1, lastNow ? (now - lastNow) / 1000 : 0.016);
+    lastNow = now;
+    const followAt = follow ? follow() : null;          // 跟隨目標（大廳裡自己的船）
+    if (tween && followAt) tween.to.target.set(followAt.x, followAt.y, followAt.z);
+    else if (followAt) rig.target.lerp(followAt, 1 - Math.exp(-dt * 4));
     if (tween) {
       const k = Math.min(1, (now - tween.start) / tween.ms), e = ease(k);
       rig.target.lerpVectors(tween.from.target, tween.to.target, e);
@@ -268,6 +273,8 @@
     flyTo, pickable, unpickable, onFrame,
     setMist(on) { mistTarget = on ? 0.55 : 0; },
     setViewShift(px) { viewShift = px; },
+    /** 相機跟隨：fn() 回傳 THREE.Vector3（或 null 表示暫時不跟），傳 null 取消。 */
+    follow(fn) { follow = fn || null; },
     setBridgeVisible(v) { guides.visible = v; banners.visible = v; },
     hasWebGL: !!renderer,
   };
