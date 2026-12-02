@@ -229,6 +229,20 @@ class BaseGame:
             out += self._apply_deferred()
         return out
 
+    def on_leave(self, user: str) -> list[Outbound]:
+        """玩家主動離開（LEAVE_ROOM）：不暫停場次，直接把人移出；剩下的人看到 PEER_DISCONNECTED。
+        沒有真人留下時場次以 ABANDONED 結束。回傳的訊息由 Hub 送給其他人，不送給離開的人。"""
+        if self.finished or user not in self.active or user not in self.humans:
+            return []
+        was_paused = self.paused
+        self.disconnected.add(user)
+        out = self.on_grace_expired(user)
+        if not was_paused:   # 本來就沒有暫停，不需要「恢復」
+            out = [o for o in out if o.message["type"] != "SESSION_RESUMED"]
+        if self.finished:
+            return out
+        return [Outbound(ALL, server_message("PEER_DISCONNECTED", {"user": user}))] + out
+
     def on_grace_expired(self, user: str) -> list[Outbound]:
         if user not in self.disconnected:
             return []

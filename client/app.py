@@ -177,6 +177,7 @@ class MainWindow(QMainWindow):
         user = self.state.user
         self.state.reset()
         self.state.user = user
+        self.state.left_room = True
         self.set_screen("lobby")
         self._refresh_rooms()
 
