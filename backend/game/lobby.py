@@ -11,6 +11,7 @@ from shared.protocol import CreateRoomPayload, ErrorCode, JoinRoomPayload, Proto
 from ..packs.schema import Pack
 from .base import ALL, Audience, Outbound
 from .daily import DailyGame
+from .fib import FibGame
 from .hunt import HuntGame
 from .machine import GameMachine
 
@@ -44,12 +45,16 @@ class Room:
 
     @property
     def missing(self) -> int:
+        if self.mode == "fib":                      # 真假大考驗：2 人以上即可開始（interfaces §7.3）
+            return max(0, 2 - len(self.members()))
         return self.capacity - len(self.members())
 
     @property
     def ai_fill_slots(self) -> int:
         """AI 學徒可補的空位數（interfaces §4.7）：兩隊都要至少有 1 位真人。"""
         humans = {t: [u for u in m if u not in self.apprentices] for t, m in self.teams.items()}
+        if self.mode == "fib":
+            return 0
         if self.ai_fill and all(humans[t] for t in ("A", "B")):
             return self.missing
         return 0
@@ -57,6 +62,10 @@ class Room:
     @property
     def can_start(self) -> bool:
         return self.status == "LOBBY" and (self.missing == 0 or self.ai_fill_slots == self.missing)
+
+    @property
+    def full(self) -> bool:
+        return len(self.members()) >= self.capacity
 
 
 APPRENTICE_PREFIX = "AI學徒"
@@ -130,14 +139,16 @@ class Lobby:
         n = len(payload.concept_ids)
         if payload.mode in ("bridge", "solo") and n != 1:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "this mode takes exactly one concept")
-        if payload.mode == "hunt" and not 1 <= n <= 3:
-            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "hunt takes 1-3 concepts")
+        if payload.mode in ("hunt", "fib") and not 1 <= n <= 3:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "this mode takes 1-3 concepts")
+        if payload.mode == "bridge" and payload.team_size > 2:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "bridge teams have at most 2 players")
         code = self.code_factory()
         while code in self.rooms:
             code = self.code_factory()
         single = payload.mode in SINGLE_MODES
         room = Room(code, user, payload.pack_id, list(payload.concept_ids), 1 if single else payload.team_size,
-                    ai_fill=payload.mode == "solo" or payload.ai_fill, mode=payload.mode,
+                    ai_fill=payload.mode == "solo" or (payload.ai_fill and payload.mode == "bridge"), mode=payload.mode,
                     difficulty=payload.difficulty)
         room.teams["A"].append(user)
         self.rooms[code] = room
@@ -156,11 +167,11 @@ class Lobby:
             raise ProtocolError(ErrorCode.ROOM_NOT_FOUND)
         if user in self.user_room:
             raise ProtocolError(ErrorCode.ALREADY_IN_ROOM)
-        if room.mode != "bridge":
+        if room.mode not in ("bridge", "fib"):
             raise ProtocolError(ErrorCode.TEAM_FULL, "single-player room")
         if room.status != "LOBBY":
             raise ProtocolError(ErrorCode.SETTINGS_LOCKED, "game already started")
-        if len(room.teams[payload.team]) >= room.team_size:
+        if len(room.teams[payload.team]) >= room.team_size or (room.mode == "fib" and room.full):
             raise ProtocolError(ErrorCode.TEAM_FULL)
         room.teams[payload.team].append(user)
         self.user_room[user] = room.code
@@ -225,6 +236,8 @@ def default_machine(pack: Pack, room: Room, judge: str = "manual", stages=None, 
         return HuntGame(pack, room.concept_ids, room.creator, room.difficulty, **kw)
     if room.mode == "daily":
         return DailyGame(pack, room.creator, items or [], judge=judge, **kw)
+    if room.mode == "fib":
+        return FibGame(pack, room.concept_ids, room.teams, room.creator, **kw)
     return GameMachine(pack, room.concept_ids, room.teams, room.creator, judge=judge,
                        apprentices=room.apprentices, mode="solo" if room.mode == "solo" else "bridge",
                        stages=stages, primers=primers, **kw)

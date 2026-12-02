@@ -37,6 +37,7 @@ class ErrorCode(str, Enum):
     APPEAL_LIMIT = "APPEAL_LIMIT"
     SESSION_PAUSED = "SESSION_PAUSED"
     AI_UNAVAILABLE = "AI_UNAVAILABLE"
+    TOO_CLOSE = "TOO_CLOSE"
 
 
 class ProtocolError(Exception):
@@ -58,6 +59,8 @@ class Step(str, Enum):
     SUMMARY = "SUMMARY"
     HUNT = "HUNT"
     DAILY = "DAILY"
+    FIB_WRITE = "FIB_WRITE"
+    FIB_VOTE = "FIB_VOTE"
 
 
 class Verdict(str, Enum):
@@ -93,10 +96,10 @@ class EmptyPayload(_Strict):
 
 
 class CreateRoomPayload(_Strict):
-    mode: Literal["bridge", "solo", "hunt", "daily"] = "bridge"
+    mode: Literal["bridge", "solo", "hunt", "daily", "fib"] = "bridge"
     pack_id: str
     concept_ids: list[str] = Field(default_factory=list, max_length=3)
-    team_size: int = Field(default=1, ge=1, le=2)
+    team_size: int = Field(default=1, ge=1, le=3)       # bridge 1–2（由大廳檢查）；fib 1–3
     ai_fill: bool = False
     difficulty: Literal["easy", "normal", "hard"] = "normal"
 
@@ -203,6 +206,16 @@ class RecallPayload(_Strict):
     text: str = Field(min_length=1, max_length=160)
 
 
+class FibWritePayload(_Strict):
+    round: int = Field(ge=1)
+    text: str = Field(min_length=4, max_length=80)
+
+
+class FibVotePayload(_Strict):
+    round: int = Field(ge=1)
+    option_id: str
+
+
 class RecallMarkPayload(_Strict):
     item_id: str
     verdict: Literal["ok", "partial", "wrong"]
@@ -229,6 +242,8 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "HUNT": HuntPayload,
     "RECALL": RecallPayload,
     "RECALL_MARK": RecallMarkPayload,
+    "FIB_WRITE": FibWritePayload,
+    "FIB_VOTE": FibVotePayload,
 }
 
 LOBBY_TYPES = {"LIST_ROOMS", "CREATE_ROOM", "JOIN_ROOM", "LEAVE_ROOM", "START_GAME"}
@@ -238,6 +253,7 @@ SERVER_TYPES = {
     "STONES_REVEALED", "QUESTION_POSTED", "ANSWER_POSTED", "CHAT", "AI_STATUS", "LEARNING_UPDATE",
     "MARK_REQUEST", "REVEAL", "REPAIR_TODO", "SCORE_REPORT",
     "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
+    "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }

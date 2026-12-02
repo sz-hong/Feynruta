@@ -173,7 +173,7 @@
   APP.screens.learning = {
     enter() {
       const { el, button } = ui;
-      tab = "history"; replay = null;
+      tab = APP.learningTabNext || "history"; APP.learningTabNext = null; replay = null;
       APP.world.flyTo("learning", 2200);
       APP.world.setBridgeVisible(false);
       ui.mount(el("div.topbar", [
