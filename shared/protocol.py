@@ -156,6 +156,38 @@ class ExpUseItemPayload(_Strict):
     item: Literal["hint", "map", "honey"]
 
 
+# 互問（expedition §7）：兩位玩家各出一題、各答一題、各評一次
+class ExpPeerInvitePayload(_Strict):
+    user: str = Field(min_length=1, max_length=40)
+
+
+class ExpPeerReplyPayload(_Strict):
+    peer_id: str = Field(min_length=1, max_length=40)
+    accept: bool
+
+
+class ExpPeerAskPayload(_Strict):
+    peer_id: str = Field(min_length=1, max_length=40)
+    point_id: str = Field(min_length=1, max_length=40)
+    card: Literal["explain", "why", "example"]
+    text: str = Field(min_length=8, max_length=120)
+
+
+class ExpPeerAnswerPayload(_Strict):
+    peer_id: str = Field(min_length=1, max_length=40)
+    level: int = Field(ge=1, le=3)
+    text: str = Field(min_length=1, max_length=160)
+
+
+class ExpPeerGradePayload(_Strict):
+    peer_id: str = Field(min_length=1, max_length=40)
+    verdict: Literal["ok", "partial", "wrong"]
+
+
+class ExpPeerIdPayload(_Strict):
+    peer_id: str = Field(min_length=1, max_length=40)
+
+
 class RecallMarkPayload(_Strict):
     item_id: str
     verdict: Literal["ok", "partial", "wrong"]
@@ -180,6 +212,12 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_SELF_MARK": ExpSelfMarkPayload,
     "EXP_LEAVE_ENCOUNTER": EmptyPayload,
     "EXP_USE_ITEM": ExpUseItemPayload,
+    "EXP_PEER_INVITE": ExpPeerInvitePayload,
+    "EXP_PEER_REPLY": ExpPeerReplyPayload,
+    "EXP_PEER_ASK": ExpPeerAskPayload,
+    "EXP_PEER_ANSWER": ExpPeerAnswerPayload,
+    "EXP_PEER_GRADE": ExpPeerGradePayload,
+    "EXP_PEER_CANCEL": ExpPeerIdPayload,
     "HARBOR_ENTER": EmptyPayload,
     "HARBOR_LEAVE": EmptyPayload,
     "BOAT_MOVE": BoatMovePayload,
@@ -192,7 +230,7 @@ SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "STEP", "AI_STATUS", "LEARNING_UPDATE", "SCORE_REPORT",
     "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
-    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR",
+    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }

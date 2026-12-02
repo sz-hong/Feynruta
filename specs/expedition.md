@@ -1,6 +1,6 @@
 # 規格：島嶼探險（RPG 爬塔）
 
-> 規格編號：SPEC-EXP · 版本：0.3（2026-12-02，E3 完成：Client 與移除 bridge／solo）· 狀態：**已確認**
+> 規格編號：SPEC-EXP · 版本：0.4（2026-12-02，E4：互問）· 狀態：**已確認**
 > 取代規則 v8 的「築橋對戰」與「速橋」（game-rules §5.1–§5.2）。抓冒牌句、每日一橋、真假大考驗不變。
 > 已確認的決定（2026-12-02）：
 > 1. 打倒所有區域關主與最終關主就算通關；支線、寶箱是選做，計入探索度與星等。
@@ -133,8 +133,10 @@
   2. 交換題目，各自押信心並作答。
   3. 出題的人看著答案卡（主題包的重點）評分：✔ 正確／◐ 部分／✖ 錯誤。評分會套用到答題者的燈火與體力（§5）。
   4. 出題者另得 +1 燈火；選了「為什麼」卡並且對方答對，再 +1。
-- 同一對玩家每一區只能互問一次，避免刷分。
-- 一個人不能同時在兩個遭遇或互問裡。對方離線時，互問取消，不扣任何人的體力。
+- 同一對玩家每一區只能互問一次，避免刷分（記在存檔裡，下次登島仍然有效）。題目用邀請者所在區域的概念（山頂用最後一區）。
+- 一個人不能同時在兩個遭遇或互問裡；互問進行中不能移動。任何一方都可以結束互問；對方離線或離開島時互問取消。取消時還沒評分的部分不計分，不扣任何人的體力；已經評分的部分保留。
+- 互問的回答和遭遇一樣寫進航海日誌與學習紀錄：信心 2–3 卻被評為答錯的，進錯題本（可以找老學者重講）。
+- 邀請的距離是 4（比遭遇稍遠，兩個人都可能在走動）。
 
 ## 8. 判定
 
@@ -192,7 +194,18 @@
 | `EXP_RESULT` | 本人 | AI 判定的結果（同 `result`），或 AI 失敗時的 `check`（答案卡，請自評） |
 | `EXP_CLEAR` | 本人 | 通關：`stars`、`exploration`、`lights`、`level`、`log`（航海日誌）、`mistakes`（還沒修正的錯題） |
 
-互問（`EXP_PEER_*`）在 E4 實作時再加入協定。
+互問（§7）的訊息：
+
+| 類型 | 用途 | payload | 回覆／錯誤 |
+| --- | --- | --- | --- |
+| `EXP_PEER_INVITE` | 邀請附近的玩家 | `user` | `{peer_id}`。`TOO_FAR`（距離 > 4）、`BUSY`（任一方在遭遇或互問中）、`ALREADY_SUBMITTED`（這一對這一區互問過）、`INVALID_MESSAGE`（自己或不在島上的人） |
+| `EXP_PEER_REPLY` | 被邀請的人接受或拒絕 | `peer_id`、`accept` | — |
+| `EXP_PEER_ASK` | 出題 | `peer_id`、`point_id`（這一區概念的重點）、`card`（`explain`／`why`／`example`）、`text`（8–120 字） | — |
+| `EXP_PEER_ANSWER` | 回答對方的題目 | `peer_id`、`level`（1–3）、`text`（1–160 字） | — |
+| `EXP_PEER_GRADE` | 看著答案卡評分對方的回答 | `peer_id`、`verdict`（`ok`／`partial`／`wrong`） | — |
+| `EXP_PEER_CANCEL` | 結束（取消）互問 | `peer_id` | — |
+
+Server 每次狀態改變就送 `EXP_PEER` 給兩人，內容是「這個人看到的整個互問」：`peer_id`、`partner`、`role`（`inviter`／`invitee`）、`status`（`invited`／`active`／`done`／`cancelled`／`declined`）、`zone`、`by`（誰取消或拒絕）、`concept`（`concept_id`、`title`、`points:[{point_id, name}]`）、`asked`、`question`（對方的題目：`card`、`text`、`point_name`）、`answered`、`to_grade`（對方的回答：`text`、`level`、`question`、`card`、`answer_card`）、`graded`、`result`（自己的回答被評分的結果：`verdict`、`lights`、`hp_loss`、`correction`、`source`、`graded_by`，可能有 `level_up`、`knocked_out`）、`bonus`（出題得到的燈火）。燈火與體力的變化另外以 `EXP_STATE` 送出。
 
 - 大廳的場次清單（`LIST_ROOMS`）會多一種 `mode: "expedition"`，看板顯示主題與人數。
 - 建立：`CREATE_ROOM {mode: "expedition", pack_id, team_size: 1–4}`，建立後立即開始（不需要「開始」按鈕）。

@@ -182,6 +182,48 @@ def test_two_players_on_one_expedition_island(qapp, server):
         w.ws.close()
 
 
+def test_two_players_ask_each_other(qapp, server):
+    """互問（expedition §7）：兩個 Client 同島，邀請 → 接受 → 各出一題 → 各答一題 → 互相評分。"""
+    until, send = _helpers(qapp)
+    wins = _login(until, server, ("erin", "finn"))
+    a, b = wins["erin"], wins["finn"]
+    a.start_expedition({"pack_id": PACK, "team_size": 2})
+    until(lambda: a.screen == "explore" and "EXP_STATE" in a.exp)
+    b._refresh_rooms()
+    until(lambda: any(r.get("mode") == "expedition" for r in getattr(b, "rooms", [])))
+    b._join_room(next(r["code"] for r in b.rooms if r["mode"] == "expedition"), "A")
+    until(lambda: b.screen == "explore" and "EXP_STATE" in b.exp)
+    me = a.exp["EXP_WORLD"]["me"]
+    time.sleep(0.06)
+    b.exp_move(me["x"] + 1.0, me["z"], 0.0)                  # 走到對方旁邊
+    until(lambda: any(p.get("user") == "finn" and "joined" not in p for p in _exp_events(a, "EXP_PLAYERS")))
+
+    def view(w, cond):
+        until(lambda: any(cond(v) for v in _exp_events(w, "EXP_PEER")))
+        return [v for v in _exp_events(w, "EXP_PEER") if cond(v)][-1]
+
+    send(a, "EXP_PEER_INVITE", {"user": "finn"})
+    inv = view(b, lambda v: v["status"] == "invited")
+    pid, point = inv["peer_id"], inv["concept"]["points"][0]["point_id"]
+    send(b, "EXP_PEER_REPLY", {"peer_id": pid, "accept": True})
+    for w in (a, b):
+        view(w, lambda v: v["status"] == "active")
+        send(w, "EXP_PEER_ASK", {"peer_id": pid, "point_id": point, "card": "why", "text": "為什麼地軸傾斜會造成季節？"})
+    for w in (a, b):
+        view(w, lambda v: v["question"] is not None)
+        send(w, "EXP_PEER_ANSWER", {"peer_id": pid, "level": 3, "text": "因為太陽直射的位置會改變"})
+    for w, verdict in ((a, "ok"), (b, "wrong")):
+        view(w, lambda v: v["to_grade"] is not None)
+        send(w, "EXP_PEER_GRADE", {"peer_id": pid, "verdict": verdict})
+    da = view(a, lambda v: v["status"] == "done")
+    db = view(b, lambda v: v["status"] == "done")
+    assert da["result"]["verdict"] == "wrong" and da["result"]["hp_loss"] == 3 and da["bonus"] == 2
+    assert db["result"]["verdict"] == "ok" and db["result"]["lights"] == 3 and db["bonus"] == 1
+    until(lambda: a.exp["EXP_STATE"]["hp"] == 7 and b.exp["EXP_STATE"]["lights"] == 4)
+    for w in (a, b):
+        w.ws.close()
+
+
 def test_expedition_talk_judged_by_ai(qapp, ai_server):
     """有 AI：村民的「講」送出後等待判定，結果以 EXP_RESULT 回來（不需要自評）。"""
     until, send = _helpers(qapp)
