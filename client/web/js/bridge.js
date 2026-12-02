@@ -34,6 +34,10 @@
     loadLearning: () => call("loadLearning"),
     replay: id => call("replay", id),
     rules: () => call("rules"),
+    // 港口裡的船（protocol §4.4）
+    harborEnter: () => call("harborEnter"),
+    harborLeave: () => call("harborLeave"),
+    boatMove: (x, z, heading) => call("boatMove", x, z, heading),
   };
 
   APP.connect = function (onEvent) {

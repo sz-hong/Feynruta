@@ -216,6 +216,13 @@ class FibVotePayload(_Strict):
     option_id: str
 
 
+class BoatMovePayload(_Strict):
+    """港口（大廳）裡自己船的位置與船頭方向（弧度）；Server 會把座標限制在海面範圍內。"""
+    x: float = Field(ge=-1000, le=1000)
+    z: float = Field(ge=-1000, le=1000)
+    heading: float = Field(ge=-1000, le=1000)
+
+
 class RecallMarkPayload(_Strict):
     item_id: str
     verdict: Literal["ok", "partial", "wrong"]
@@ -244,16 +251,20 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "RECALL_MARK": RecallMarkPayload,
     "FIB_WRITE": FibWritePayload,
     "FIB_VOTE": FibVotePayload,
+    "HARBOR_ENTER": EmptyPayload,
+    "HARBOR_LEAVE": EmptyPayload,
+    "BOAT_MOVE": BoatMovePayload,
 }
 
 LOBBY_TYPES = {"LIST_ROOMS", "CREATE_ROOM", "JOIN_ROOM", "LEAVE_ROOM", "START_GAME"}
+HARBOR_TYPES = {"HARBOR_ENTER", "HARBOR_LEAVE", "BOAT_MOVE"}   # 港口（大廳）裡的船，不需要在場次中
 
 SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "ASSIGNMENT", "STEP",
     "STONES_REVEALED", "QUESTION_POSTED", "ANSWER_POSTED", "CHAT", "AI_STATUS", "LEARNING_UPDATE",
     "MARK_REQUEST", "REVEAL", "REPAIR_TODO", "SCORE_REPORT",
     "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
-    "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT",
+    "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }

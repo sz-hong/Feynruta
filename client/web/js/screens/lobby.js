@@ -1,7 +1,7 @@
 /* 大廳：從空中俯瞰群島（client-ui §1）。每個模式與功能是一座島：
  *   築橋島（築橋對戰）、假面島（真假大考驗）、速橋灣（速橋）、迷霧島（抓冒牌句）、
  *   每日燈塔（每日一橋）、獎章島（獎章）、圖書塔（學習歷程，在右側主島）。
- * 等人中的多人場次是中央海面上發光的小島。島上的看板顯示即時資訊（到期題數、獎章數、場次數）。 */
+ * 等人中的多人場次是主群島外圍一圈發光的小島。島上的看板顯示即時資訊（到期題數、獎章數、場次數）。 */
 (function () {
   "use strict";
   const APP = window.APP;
@@ -16,17 +16,20 @@
   const MODE_ICON = { bridge: "🌉", fib: "🎭", solo: "🧭", hunt: "🕵️", daily: "📅" };
   let archipelago = null, signs = new Map();
 
-  /** 多人場次的小島：排在中央海面（模式島之間）。 */
+  /** 多人場次的小島：排在主群島外圍的一圈（橢圓），從北邊開始左右交替；南邊是港口出生點，不放。 */
+  const RING = { cx: 0, cz: -12, rx: 44, rz: 37 };
+  // 避開西北的假面島、東北的迷霧島（約 ±42°、±138°）與南邊的港口
+  const RING_ANGLES = [-90, -60, -120, -14, -166, 9, 171, 32, 148, -75, -105, -26, -154].map(d => d * Math.PI / 180);
   function islePosition(i) {
-    const perRow = 4, row = Math.floor(i / perRow), col = i % perRow;
-    const x = (col - (perRow - 1) / 2) * 10 + (row % 2) * 5, z = -21 - row * 8;
-    return new THREE.Vector3(x, 0, z);
+    const a = RING_ANGLES[i % RING_ANGLES.length], lap = Math.floor(i / RING_ANGLES.length);
+    const k = 1 + lap * 0.12;           // 超過一圈就往外再排一圈
+    return new THREE.Vector3(RING.cx + Math.cos(a) * RING.rx * k, 0, RING.cz + Math.sin(a) * RING.rz * k);
   }
 
   function roomLabel(r) {
     const open = r.status === "LOBBY" && r.members < r.capacity;
     const status = r.status === "LOBBY" ? (open ? `還缺 ${r.capacity - r.members} 人` : "已滿") : `進行中・${STEP_NAMES[r.current_step] || r.current_step || ""}`;
-    return `${MODE_ICON[r.mode] || ""} <b>${ui.esc(r.code)}</b>　👥 ${r.members}/${r.capacity}<br>${status}` + (open ? "　<span style='color:#ffd77a'>加入 ▸</span>" : "");
+    return `${MODE_ICON[r.mode] || ""} <b>${ui.esc(r.code)}</b> 👥${r.members}/${r.capacity}・${open ? "<span style='color:#ffd77a'>加入 ▸</span>" : status}`;
   }
 
   function buildIsles(rooms) {
@@ -43,6 +46,7 @@
       const seed = hashCode(r.code) % 1000 + 3;
       const isle = F.createIsland({ radius: 1.9, height: 0.7, hill: 0.45, seed, palms: 1, bushes: 2, rocks: 2, decor: 2 });
       isle.position.copy(islePosition(i));
+      isle.scale.setScalar(1.35);
       const post = F.createLanternPost({ height: 1.3 });
       post.position.set(0.3, isle.userData.heightAt(0.3, 0.4), 0.4);
       isle.add(post);
@@ -51,7 +55,7 @@
       isle.add(glow);
       group.add(isle);
       const entry = { isle, glow, room: r };
-      entry.label = ui.label3d(post, roomLabel(r), { offset: 2.2, onclick: () => joinDialog(entry.room) });
+      entry.label = ui.label3d(post, roomLabel(r), { offset: 1.2, onclick: () => joinDialog(entry.room) });
       APP.world.pickable(isle, () => joinDialog(entry.room), on => { glow.material.opacity = on ? 0.7 : 0.35; });
       isles.set(r.code, entry);
     });
@@ -322,6 +326,15 @@
     if (daily && daily.isle) daily.isle.userData.landmark.userData.due = ((APP.store.learning || {}).profile || {}).due_reviews > 0;
   }
 
+  /** 船不能穿過的島（模式島與等人中的場次小島）；有 act 的島靠近後可以按 Enter 登島。 */
+  function obstacles() {
+    const list = ISLANDS.filter(it => it.isle).map(it => ({ x: it.pos[0], z: it.pos[1], r: 3.9, name: it.name, act: it.act }));
+    isles.forEach(e => list.push({ x: e.isle.position.x, z: e.isle.position.z, r: 3.0, name: `場次 ${e.room.code}`, act: () => joinDialog(e.room) }));
+    list.push({ x: 11.5, z: 0, r: 5.6, name: "📚 圖書塔", act: () => openLearning("history") });
+    list.push({ x: -11.5, z: 0, r: 5.6, name: "🗼 拱心燈塔", act: () => APP.showRules() });
+    return list;
+  }
+
   function spot(object, html, offset, action) {
     spots.push(ui.label3d(object, html, { offset, onclick: action }));
     APP.world.pickable(object, action);
@@ -347,7 +360,7 @@
     // 小型航海日誌：島上點不到時的備用入口與代號加入
     ui.mount(el("div.board.fade-in", { style: { left: "16px", top: "64px", width: "min(250px, 80vw)" } }, [
       el("h2", { style: { fontSize: "20px" } }, "航海日誌"),
-      el("div.muted", { style: { marginBottom: "8px", lineHeight: 1.6 } }, "點海上的島選擇玩法。中央發光的小島是等人中的場次。"),
+      el("div.muted", { style: { marginBottom: "8px", lineHeight: 1.6 } }, "開船（WASD／方向鍵）到島邊按 Enter，或直接點島選擇玩法。外圍一圈發光的小島是等人中的場次；海上的其他船是在線的玩家。"),
       ...ISLANDS.map(it => el("div", { style: { marginBottom: "6px" } }, [button(it.name, it.act, "small wide")])),
       el("div", { style: { marginBottom: "6px" } }, [button("📚 圖書塔（學習歷程）", () => openLearning("history"), "small wide")]),
       el("label", { style: { marginTop: "10px" } }, "以代號加入"),
@@ -362,7 +375,7 @@
     spot(APP.world.library, "📚 <b>圖書塔</b><br>學習歷程・歷史與重播・複習", 5.4, () => openLearning("history"));
     spot(APP.world.lighthouse, "🗼 <b>拱心燈塔</b><br>規則卡", 5.2, () => APP.showRules());
     paintSigns();
-    if (!(APP.store.rooms || []).length) ui.mount(el("div.status", "中央海面還沒有等人中的場次。到築橋島或假面島建立一個吧！"));
+    if (!(APP.store.rooms || []).length) ui.mount(el("div.status", "外圍海面還沒有等人中的場次。到築橋島或假面島建立一個吧！"));
   }
 
   APP.screens.lobby = {
@@ -375,8 +388,10 @@
       APP.api.listRooms();
       APP.api.loadLearning();          // 看板上的到期題數與獎章數
       timer = setInterval(() => APP.api.listRooms(), 5000);
+      APP.harbor.start({ obstacles });   // 每個在大廳的玩家一艘船，可以開船到島邊登島
     },
     exit() {
+      APP.harbor.stop();
       clearInterval(timer);
       clearIsles();
       spots.forEach(s => s.remove());
@@ -395,6 +410,8 @@
       if ((APP.store.rooms || []).length && empty) empty.remove();
     },
     onLearning() { paintSigns(); },
+    onHarbor(ev) { APP.harbor.onHarbor(ev); },
+    onBoat(ev) { APP.harbor.onBoat(ev); },
     update() {},
   };
 })();
