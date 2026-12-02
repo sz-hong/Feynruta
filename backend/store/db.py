@@ -102,6 +102,14 @@ CREATE TABLE IF NOT EXISTS lesson_book (
     d1_done INTEGER NOT NULL DEFAULT 0,
     resolved_at TEXT
 );
+CREATE TABLE IF NOT EXISTS expedition_saves (
+    username TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (username, pack_id)
+);
+
 CREATE TABLE IF NOT EXISTS user_badges (
     username TEXT NOT NULL,
     badge_code TEXT NOT NULL,
@@ -380,3 +388,33 @@ class Database:
             "SELECT reason_code, SUM(amount) AS total FROM xp_ledger WHERE username=? GROUP BY reason_code",
             (username,)).fetchall())
         return {r["reason_code"]: r["total"] for r in rows}
+
+    # ------------------------------------------------------------------ 島嶼探險存檔（specs/expedition.md §10）
+
+    async def get_expedition_save(self, username: str, pack_id: str) -> dict | None:
+        row = await self._run(lambda c: c.execute(
+            "SELECT state FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id)).fetchone())
+        return json.loads(row["state"]) if row else None
+
+    async def save_expedition(self, username: str, pack_id: str, state: dict) -> None:
+        text = json.dumps(state, ensure_ascii=False)
+        now = datetime.now(timezone.utc).isoformat()
+
+        def run(c):
+            c.execute("INSERT INTO expedition_saves (username, pack_id, state, updated_at) VALUES (?, ?, ?, ?) "
+                      "ON CONFLICT(username, pack_id) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at",
+                      (username, pack_id, text, now))
+            c.commit()
+        await self._run(run)
+
+    async def delete_expedition_save(self, username: str, pack_id: str) -> None:
+        def run(c):
+            c.execute("DELETE FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id))
+            c.commit()
+        await self._run(run)
+
+    async def add_session_member(self, session_id: int, username: str, team: str = "A") -> None:
+        """探險可以中途加入：把新成員記到場次裡（歷史與重播用）。"""
+        await self._run(lambda c: c.execute(
+            "INSERT OR IGNORE INTO session_members (session_id, username, team) VALUES (?, ?, ?)",
+            (session_id, username, team)))

@@ -216,7 +216,7 @@ def test_create_room_payload_fib_and_team_size():
     assert m.payload.mode == "fib" and m.payload.team_size == 3
     with pytest.raises(ProtocolError):
         parse_client_message({"type": "CREATE_ROOM", "payload": {"mode": "fib", "pack_id": "test-pack",
-                                                                  "concept_ids": ["c1"], "team_size": 4}})
+                                                                  "concept_ids": ["c1"], "team_size": 5}})
 
 
 @pytest.mark.parametrize("mtype", ["FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT"])

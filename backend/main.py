@@ -32,6 +32,7 @@ from .ai.client import AIBackend, AIRunner, AIUnavailable
 from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
 from .config import Settings, get_settings
+from .game.expedition import ExpeditionGame
 from .game.harbor import Harbor
 from .game.lobby import APPRENTICE_PREFIX, Lobby, Room, default_machine
 from .game.machine import AIRequest, GameMachine, Outbound
@@ -139,6 +140,8 @@ class Hub:
         game = room.game
         if game is None:
             return
+        if isinstance(game, ExpeditionGame):
+            await self._expedition_persist(room, game)
         for req in game.take_ai_requests():
             if self.ai is None:
                 await self.dispatch(room, game.on_ai_failed(req.request_id))
@@ -165,6 +168,24 @@ class Hub:
             await self.db.end_session(room.session_id, reason)
             if game.score_public is not None:
                 await self._record_learning(room, game)
+
+    async def _expedition_persist(self, room: Room, game: ExpeditionGame) -> None:
+        """探險：存檔與每一趟的學習紀錄（specs/expedition.md §10、§13）。"""
+        for user, state in game.take_saves():
+            await self.db.save_expedition(user, room.pack_id, state)
+        for user, report in game.take_reports():
+            if room.session_id is not None:
+                if report["xp"]:
+                    await self.db.add_xp(user, room.session_id, report["xp"], "expedition")
+                update = await learning.record_report(self.db, self.packs[room.pack_id], user, report,
+                                                      room.session_id, self.clock())
+                await self.send_to(user, server_message("LEARNING_UPDATE", update))
+
+    async def _expedition_join(self, room: Room, user: str) -> None:
+        save = await self.db.get_expedition_save(user, room.pack_id)
+        if room.session_id is not None:
+            await self.db.add_session_member(room.session_id, user)
+        await self.dispatch(room, room.game.add_player(user, save))
 
     async def _record_learning(self, room: Room, game: GameMachine) -> None:
         updates = await learning.record_session(self.db, self.packs[room.pack_id], game, room.session_id, self.clock())
@@ -197,6 +218,9 @@ class Hub:
         if room.game and user in room.game.disconnected:
             out = room.game.on_grace_expired(user)
             await self.dispatch(room, out)
+            if isinstance(room.game, ExpeditionGame):
+                self.lobby.leave_room(user)      # 探險不等人：寬限期滿就離開島（進度已存檔）
+                return
             if room.game.finished and not room.game.active:
                 self.lobby.close_room(room)
 
@@ -287,6 +311,9 @@ class Hub:
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
             data, out = room.game.handle(user, msg.type, msg.payload)
+            if msg.type == "EXP_MOVE":          # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
+                await self.dispatch(room, out, exclude=user)
+                return
             await conn.send(result(msg.req_id, data))
             if room.session_id is not None:
                 await self.db.log_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
@@ -332,12 +359,16 @@ class Hub:
                                               "difficulty": room.difficulty}, [(user, "A")])
             await conn.send(result(msg.req_id, {"code": room.code}))
             await self.dispatch(room, out)
+            if room.mode == "expedition":
+                await self._expedition_join(room, user)
         elif msg.type == "JOIN_ROOM":
             room, out = self.lobby.join_room(user, msg.payload)
             await self._harbor_out(self.harbor.leave(user))
             await conn.send(result(msg.req_id, {"room": {"code": room.code, "teams": room.teams,
-                                                        "capacity": room.capacity}}))
+                                                        "capacity": room.capacity, "mode": room.mode}}))
             await self.dispatch(room, out)
+            if room.mode == "expedition":
+                await self._expedition_join(room, user)
         elif msg.type == "LEAVE_ROOM":
             await self.leave(user)
             await conn.send(result(msg.req_id, {}))

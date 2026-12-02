@@ -59,66 +59,71 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
     await db.save_replay(session_id, game.replay_data())
     updates: dict[str, dict] = {}
     for user, report in reports.items():
-        xp_awarded: list[dict] = []
-        lesson_added = 0
-        stage_changes: list[dict] = []
-        await db.save_session_result(session_id, user, report["mode"], report, report["stars"], report["xp"], now)
-        if report["mode"] == "daily":
-            xp_awarded += await _record_daily(db, pack, user, report, now)
-        chapters = []
-        for c in report["concepts"]:
-            cid = c["concept_id"]
-            assigned = len(c["points"])
-            first_ok = sum(1 for p in c["points"] if p["success"])
-            all_ok = assigned > 0 and first_ok == assigned
-            ok_by_point = {p["point_id"]: p["success"] for p in c["points"]}
-            await db.add_concept_result(user, session_id, pack.pack_id, c["chapter_id"], cid, assigned, first_ok, now)
-            if c["chapter_id"] not in chapters:
-                chapters.append(c["chapter_id"])
-            # 間隔複習：到期的概念全對 → +4
-            mastery = await db.get_mastery(user, pack.pack_id, cid)
-            if mastery is not None and mastery[1] <= now and all_ok:
-                xp_awarded.append({"reason": "review", "amount": REVIEW_XP})
-            level, due = next_mastery(mastery[0] if mastery else None, all_ok, now)
-            await db.set_mastery(user, pack.pack_id, cid, level, due)
-            # 錯題再挑戰（只看本人這次負責的重點）
-            for entry in await db.open_lessons(user, pack.pack_id, cid):
-                if entry["point_id"] not in ok_by_point:
-                    continue
-                result = challenge(entry, ok_by_point[entry["point_id"]], now)
-                fields = {k: v for k, v in result.items() if k not in ("xp", "flipped")}
-                if fields:
-                    await db.update_lesson(entry["id"], fields)
-                if result["xp"]:
-                    xp_awarded.append({"reason": "review", "amount": result["xp"]})   # 複習光點一律記為 review
-        # 新錯題
-        for cand in lesson_candidates(report):
-            await db.add_lesson(user, pack.pack_id, cand["concept_id"], cand["point_id"], cand["quote"],
-                                cand["correction"], cand["bet_level"], now,
-                                now + timedelta(days=1), now + timedelta(days=7))
-            lesson_added += 1
-        for amount in xp_awarded:
-            await db.add_xp(user, session_id, amount["amount"], amount["reason"])
-        # 階段（新手／熟練）
-        for chapter in chapters:
-            stage, _ = await db.get_stage(user, pack.pack_id, chapter)
-            stage = "expert" if stage == "expert" else "novice"
-            recent = await db.recent_concept_results(user, pack.pack_id, chapter, 3)
-            new = next_stage(stage, recent)
-            if new != stage:
-                stage_changes.append({"pack_id": pack.pack_id, "chapter_id": chapter, "from": stage, "to": new})
-            await db.set_stage(user, pack.pack_id, chapter, new, False)
-        # 獎章
-        stats = await user_stats(db, user)
-        earned = await db.badges(user)
-        new_badges = []
-        for code, tier in badge_rules.evaluate(stats).items():
-            if _rank(tier) > _rank(earned.get(code)):
-                await db.set_badge(user, code, tier, now)
-                new_badges.append({"code": code, "name": badge_rules.BADGES[code]["name"], "tier": tier})
-        updates[user] = {"xp_awarded": xp_awarded, "new_badges": new_badges,
-                         "lesson_added": lesson_added, "stage_changes": stage_changes}
+        updates[user] = await record_report(db, pack, user, report, session_id, now)
     return updates
+
+
+async def record_report(db, pack, user: str, report: dict, session_id: int, now: datetime) -> dict:
+    """寫入一個人的一份學習報告（一場遊戲，或探險的一趟），回傳 LEARNING_UPDATE 的內容。"""
+    xp_awarded: list[dict] = []
+    lesson_added = 0
+    stage_changes: list[dict] = []
+    await db.save_session_result(session_id, user, report["mode"], report, report["stars"], report["xp"], now)
+    if report["mode"] == "daily":
+        xp_awarded += await _record_daily(db, pack, user, report, now)
+    chapters = []
+    for c in report["concepts"]:
+        cid = c["concept_id"]
+        assigned = len(c["points"])
+        first_ok = sum(1 for p in c["points"] if p["success"])
+        all_ok = assigned > 0 and first_ok == assigned
+        ok_by_point = {p["point_id"]: p["success"] for p in c["points"]}
+        await db.add_concept_result(user, session_id, pack.pack_id, c["chapter_id"], cid, assigned, first_ok, now)
+        if c["chapter_id"] not in chapters:
+            chapters.append(c["chapter_id"])
+        # 間隔複習：到期的概念全對 → +4
+        mastery = await db.get_mastery(user, pack.pack_id, cid)
+        if mastery is not None and mastery[1] <= now and all_ok:
+            xp_awarded.append({"reason": "review", "amount": REVIEW_XP})
+        level, due = next_mastery(mastery[0] if mastery else None, all_ok, now)
+        await db.set_mastery(user, pack.pack_id, cid, level, due)
+        # 錯題再挑戰（只看本人這次負責的重點）
+        for entry in await db.open_lessons(user, pack.pack_id, cid):
+            if entry["point_id"] not in ok_by_point:
+                continue
+            result = challenge(entry, ok_by_point[entry["point_id"]], now)
+            fields = {k: v for k, v in result.items() if k not in ("xp", "flipped")}
+            if fields:
+                await db.update_lesson(entry["id"], fields)
+            if result["xp"]:
+                xp_awarded.append({"reason": "review", "amount": result["xp"]})   # 複習光點一律記為 review
+    # 新錯題
+    for cand in lesson_candidates(report):
+        await db.add_lesson(user, pack.pack_id, cand["concept_id"], cand["point_id"], cand["quote"],
+                            cand["correction"], cand["bet_level"], now,
+                            now + timedelta(days=1), now + timedelta(days=7))
+        lesson_added += 1
+    for amount in xp_awarded:
+        await db.add_xp(user, session_id, amount["amount"], amount["reason"])
+    # 階段（新手／熟練）
+    for chapter in chapters:
+        stage, _ = await db.get_stage(user, pack.pack_id, chapter)
+        stage = "expert" if stage == "expert" else "novice"
+        recent = await db.recent_concept_results(user, pack.pack_id, chapter, 3)
+        new = next_stage(stage, recent)
+        if new != stage:
+            stage_changes.append({"pack_id": pack.pack_id, "chapter_id": chapter, "from": stage, "to": new})
+        await db.set_stage(user, pack.pack_id, chapter, new, False)
+    # 獎章
+    stats = await user_stats(db, user)
+    earned = await db.badges(user)
+    new_badges = []
+    for code, tier in badge_rules.evaluate(stats).items():
+        if _rank(tier) > _rank(earned.get(code)):
+            await db.set_badge(user, code, tier, now)
+            new_badges.append({"code": code, "name": badge_rules.BADGES[code]["name"], "tier": tier})
+    return {"xp_awarded": xp_awarded, "new_badges": new_badges,
+            "lesson_added": lesson_added, "stage_changes": stage_changes}
 
 
 async def _record_daily(db, pack, user: str, report: dict, now: datetime) -> list[dict]:
@@ -154,7 +159,7 @@ async def user_stats(db, user: str) -> dict:
     for r in await db.reports(user):
         stats["calibration"] += r.get("calibration", [])
         stats["flags"] += r.get("flags", [])
-        stats["three_star_sessions"] += int(r.get("stars") == 3 and r.get("mode") in ("bridge", "solo"))
+        stats["three_star_sessions"] += int(r.get("stars") == 3 and r.get("mode") in ("bridge", "solo", "expedition"))
         if r.get("mode") == "daily" and r.get("ended_at"):
             daily_days.add(str(r["ended_at"])[:10])
         for k, v in r.get("counts", {}).items():

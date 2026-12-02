@@ -61,6 +61,38 @@ class FogSegment(_Model):
         return self
 
 
+class QuizItem(_Model):
+    """奇花：是非題或選擇題（specs/expedition.md §12）。"""
+    quiz_id: str
+    prompt: str
+    choices: list[str] = Field(min_length=2, max_length=4)
+    answer: int
+    explain: str = ""
+    source: str = ""
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not 0 <= self.answer < len(self.choices):
+            raise ValueError(f"quiz {self.quiz_id}: answer out of range")
+        return self
+
+
+class Scenario(_Model):
+    """遺跡寶箱：新情境的應用題（specs/expedition.md §12）。"""
+    scenario_id: str
+    prompt: str
+    choices: list[str] = Field(min_length=2, max_length=4)
+    answer: int
+    explain: str = ""
+    source: str = ""
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not 0 <= self.answer < len(self.choices):
+            raise ValueError(f"scenario {self.scenario_id}: answer out of range")
+        return self
+
+
 class InterleaveItem(_Model):
     item_id: str
     prompt: str
@@ -77,6 +109,10 @@ class Concept(_Model):
     misconceptions: list[Misconception] = Field(default_factory=list)
     fog: list[FogSegment] = Field(min_length=1)
     interleave: list[InterleaveItem] = Field(min_length=2)
+    # 島嶼探險（選填；沒有時由程式自動產生，specs/expedition.md §12）
+    causal_steps: list[list[str]] = Field(default_factory=list)      # 斷崖：每組是正確順序的 3–5 句
+    quiz: list[QuizItem] = Field(default_factory=list)
+    scenarios: list[Scenario] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self):
@@ -86,6 +122,9 @@ class Concept(_Model):
         for a, b in self.chain:
             if a not in ids or b not in ids:
                 raise ValueError(f"concept {self.concept_id}: chain refers to unknown point")
+        for steps in self.causal_steps:
+            if not 3 <= len(steps) <= 5 or len(set(steps)) != len(steps):
+                raise ValueError(f"concept {self.concept_id}: causal_steps need 3-5 distinct steps")
         return self
 
     def point(self, point_id: str) -> Point:

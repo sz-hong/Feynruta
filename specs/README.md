@@ -13,6 +13,7 @@
 | [data-model.md](data-model.md) | SPEC-DATA | 記憶體狀態、SQLite 資料表、主題包格式 | 已核可 |
 | [client-ui.md](client-ui.md) | SPEC-UI | PySide6 畫面、合法性檢查、連線狀態 | 已核可 |
 | [ai.md](ai.md) | SPEC-AI | AI 模組（M2） | 已核可 |
+| [expedition.md](expedition.md) | SPEC-EXP | 島嶼探險（RPG 爬塔），取代築橋對戰與速橋 | 草稿 |
 | [tasks.md](tasks.md) | SPEC-TASKS | 實作任務與完成條件 | 進行中 |
 | [report-outline.md](report-outline.md) | SPEC-REPORT | 書面報告對照 | — |
 
