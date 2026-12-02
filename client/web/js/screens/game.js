@@ -324,33 +324,67 @@
     ])])]);
   }
 
-  // ----- 3D：講的時候，每完成一張卡，就有一塊預覽石頭鋪上我們的橋
-  let preview = null, pendingHint = null;
-  function showPreview(count, total, keystone) {
+  // ----- 3D：講的時候，每完成一張卡，就有一塊石頭從空中落到我們的橋上
+  let preview = null, pendingHint = null, previewKeys = new Set();
+  const DROP_MS = 1400;
+  /** list：[{key, chain}]（卡片順序）；dropKeys 裡的石頭會播放落下動畫。 */
+  function showPreview(list, dropKeys) {
     if (preview && preview.parent) preview.parent.remove(preview);
     preview = null;
-    if (!isBridge() || !count) return;
-    const W = APP.world, team = myTeam();
+    list = list || [];
+    if (!isBridge() || !list.length) { previewKeys = new Set(list.map(x => x.key)); return; }
+    const W = APP.world, team = myTeam(), now = performance.now();
     preview = new THREE.Group();
-    const plain = Array.from({ length: count - (keystone ? 1 : 0) }, () => ({ chain: false })), mid = Math.floor(plain.length / 2);
-    const items = keystone ? [...plain.slice(0, mid), { chain: true }, ...plain.slice(mid)] : plain;
-    const slots = archSlots(items);
+    const items = W.orderStones(list), slots = archSlots(items);
     preview.add(W.bridgeFill(items, W.ARCH.z[team]));
-    for (let i = 0; i < items.length; i++) {
+    items.forEach((it, i) => {
       const { t, k } = slots[i];
-      const s = F.createStone({ neutral: true, chain: items[i].chain });
+      const s = F.createStone({ neutral: true, chain: it.chain });
       s.scale.setScalar(k);
       s.position.copy(W.archPoint(t, W.ARCH.z[team]));
       s.rotation.z = W.archAngle(t);
+      s.userData.target = s.position.clone();
       s.userData.setGlow(0.35);
+      if (dropKeys && dropKeys.has(it.key)) {
+        s.userData.drop = { born: now + 280, burst: true, color: 0xffd27a };
+        s.position.y += 7;
+        s.visible = false;
+      }
       preview.add(s);
-    }
+    });
+    previewKeys = new Set(list.map(x => x.key));
     W.scene.add(preview);
   }
-  function previewTarget(index, total) {
-    const W = APP.world;
-    const n = Math.max(total, index + 1);
-    return APP.cards.screenOf(W.archPoint(archSlots(n)[Math.min(index, n - 1)].t, W.ARCH.z[myTeam()]));
+
+  /** 卡片先讓開，讓玩家看到橋上的動畫；ms 後卡片回來。 */
+  function stageDrop(ms) {
+    const panel = refs.panel;
+    if (!panel) return;
+    panel.classList.remove("fade-in");          // 淡入動畫的 fill-mode 會鎖住 opacity／transform
+    void panel.offsetWidth;
+    panel.classList.add("away");
+    setTimeout(() => panel.classList.remove("away"), ms);
+  }
+
+  /** 每一幀：讓有 drop 的石頭從空中落下（彈跳），落地時冒出光點。 */
+  function animateDrop(s, now) {
+    const d = s.userData.drop;
+    if (!d || now < d.born) return;
+    s.visible = true;
+    const k = Math.min(1, (now - d.born) / 800);
+    const n = 7.5625, dd = 2.75; let x = k, e;
+    if (x < 1 / dd) e = n * x * x; else if (x < 2 / dd) e = n * (x -= 1.5 / dd) * x + 0.75; else if (x < 2.5 / dd) e = n * (x -= 2.25 / dd) * x + 0.9375; else e = n * (x -= 2.625 / dd) * x + 0.984375;
+    s.position.y = s.userData.target.y + 7 * (1 - e);
+    if (k >= 1) {
+      s.userData.drop = null;
+      s.position.copy(s.userData.target);
+      if (d.burst) {
+        const b = F.createBurst(d.color || F.VERDICT_COLORS[s.userData.verdict] || 0xffd27a);
+        b.position.copy(s.position);
+        APP.world.scene.add(b);
+      }
+      if (d.after) d.after(s);
+    }
   }
 
   // ----- 押：每個重點一張押注卡，點箱子就翻到下一張
@@ -425,7 +459,7 @@
     const extraOf = k => (v.extra[k] || "").trim();
     const filledCount = () => slots.filter(s => lineOf(s.key)).length + (v.chain.trim() ? 1 : 0);
     if (done) {
-      showPreview(0);
+      showPreview([]);
       deckShell("講：把概念講成一座橋", null, doneCard("🪨", "石頭已經運往橋上", "等隊友也講完，就會看到兩座橋。<br>接下來要互相挑戰。",
         el("div.tray", stoneTray(slots.length, slots.length + 1))));
       return;
@@ -499,14 +533,20 @@
         if (!stonesOut.length) { ui.toast("至少要寫一塊石頭。", "error"); return false; }
         return send("SUBMIT_STONES", { concept_id: cid, stones: stonesOut, chain: v.chain.trim(), input: { pasted_stones: pasted } }, "🪨 講解已送出，石頭正在運往橋上……");
       } },
-      onAdvance: (c, i, cardEl) => {
-        if (!c.filled()) return;
-        const idx = c.key === "chain" ? total - 1 : slots.findIndex(s => s.key === c.key);
-        APP.cards.flyToken(cardEl, previewTarget(idx, total), c.key === "chain" ? "🔑" : "🪨");
-        setTimeout(paintPreview, 650);
+      onAdvance: c => {
+        if (!c.filled() || previewKeys.has(c.key)) { paintPreview(); return 0; }
+        stageDrop(DROP_MS);                       // 卡片讓開，看石頭落到橋上
+        paintPreview(new Set([c.key]));
+        status(c.key === "chain" ? "🔑 拱心石嵌上橋了！" : "🪨 一塊石頭放上橋了！");
+        return DROP_MS - 200;
       },
     });
-    function paintPreview() { showPreview(filledCount(), total, !!v.chain.trim()); }
+    function previewList() {
+      const list = slots.filter(s => lineOf(s.key)).map(s => ({ key: s.key, chain: false }));
+      if (v.chain.trim()) list.push({ key: "chain", chain: true });
+      return list;
+    }
+    function paintPreview(dropKeys) { showPreview(previewList(), dropKeys); }
     paintPreview();
     deckShell("講：把概念講成一座橋", "一張卡一塊石頭。寫完的石頭會鋪上你們的橋。", node);
   }
@@ -727,12 +767,22 @@
     renderChat();
   }
 
+  /** 待修項目對應到我們橋上的哪一塊石頭（依揭曉時的重點，因果鏈句找拱心石）。 */
+  function repairStone(item) {
+    const vm = verdictMap(), team = myTeam();
+    const mine = displayList(team).filter(s => !(vm[s.stone_id] && vm[s.stone_id].verdict === "ok"));
+    const hit = item.chain ? mine.find(s => s.chain) : mine.find(s => vm[s.stone_id] && vm[s.stone_id].point_id === item.point_id);
+    const pick = hit || mine.find(s => s.author === me()) || null;
+    return pick ? stones.get(pick.stone_id) : null;
+  }
+
   // ----- 修：每塊裂開的石頭一張卡；正面是原句，翻面後重新講對
   function repairPanel() {
     const { el, button } = ui;
     const st = S(), todo = st.repair_todo || { items: [] };
-    const d = draft("repair", { items: {}, flipped: {}, deck: {}, sent: false });
+    const d = draft("repair", { items: {}, flipped: {}, deck: {}, sent: false, dropped: {} });
     const v = d.get();
+    v.dropped = v.dropped || {};
     const key = it => (it.chain ? "chain" : it.point_id);
     const itemOf = it => (v.items[key(it)] = v.items[key(it)] || { text: "", why: "" });
     if (v.sent || (st.submitted_steps || []).includes("REPAIR")) {
@@ -789,7 +839,19 @@
         if (ok) { v.sent = true; d.set(v); repairPanel(); }
         return ok;
       } },
-      onAdvance: (c, i, cardEl) => { if (c.filled()) APP.cards.flyToken(cardEl, previewTarget(i, todo.items.length), "✨"); },
+      onAdvance: (c, i) => {
+        if (!c.filled() || v.dropped[c.key]) return 0;
+        const obj = repairStone(todo.items[i]);
+        if (!obj) return 0;
+        v.dropped[c.key] = true; d.set(v);
+        stageDrop(DROP_MS);
+        obj.userData.target = obj.userData.target || obj.position.clone();
+        obj.position.y += 7;
+        obj.userData.drop = { born: performance.now() + 280, burst: true, color: 0xffd27a,
+          after: s => { s.userData.setGlow(1.2); s.userData.pulse = performance.now(); } };
+        status("✨ 修好的石頭重新嵌回橋上！");
+        return DROP_MS - 200;
+      },
     });
     deckShell("修：把裂開的石頭補好", "不看資料，重講錯的和漏的；講錯的要說為什麼錯。", node);
   }
@@ -846,7 +908,7 @@
     if (!isBridge()) { soloSummary(); return; }
     if (refs.panel) refs.panel.remove();
     APP.world.setViewShift(0);
-    showPreview(0);
+    showPreview([]);
     if (refs.corrections) { refs.corrections.remove(); refs.corrections = null; }
     const pct = sc.max ? Math.round((sc.brightness / sc.max) * 100) : 0;
     const sums = new Map();   // 同一種來源合併，原因碼翻成白話
@@ -1183,6 +1245,11 @@
   APP.screens.game = {
     /** 除錯與測試用：點選某顆石頭（等同在 3D 場景中點它）。 */
     debugPick(stoneId) { const o = stones.get(stoneId); if (o) onStoneClick(o); return !!o; },
+    /** 除錯與測試用：講解預覽石頭離落點的高度（落下動畫中 > 0）、卡片面板是否讓開。 */
+    debugDrop() {
+      return { heights: preview ? preview.children.filter(c => c.userData.target).map(c => +(c.position.y - c.userData.target.y).toFixed(2)) : [],
+               away: !!(refs.panel && refs.panel.classList.contains("away")) };
+    },
     enter() {
       refs = {}; selected = { opp: null, flag: null, pick: "question", question: null }; celebration = null;
       concept = S().concept_id || concept; lastResult = null;
@@ -1191,32 +1258,20 @@
       fullRender(false);
       this._unframe = APP.world.onFrame((t, now) => {
         stones.forEach(s => {
-          const d = s.userData.drop;
-          if (d) {
-            if (now < d.born) return;
-            s.visible = true;
-            const k = Math.min(1, (now - d.born) / 800);
-            const n = 7.5625, dd = 2.75; let x = k, e;
-            if (x < 1 / dd) e = n * x * x; else if (x < 2 / dd) e = n * (x -= 1.5 / dd) * x + 0.75; else if (x < 2.5 / dd) e = n * (x -= 2.25 / dd) * x + 0.9375; else e = n * (x -= 2.625 / dd) * x + 0.984375;
-            s.position.y = s.userData.target.y + 7 * (1 - e);
-            if (k >= 1) {
-              s.userData.drop = null;
-              s.position.copy(s.userData.target);
-              if (d.burst) { const b = F.createBurst(F.VERDICT_COLORS[s.userData.verdict] || 0xffd27a); b.position.copy(s.position); APP.world.scene.add(b); }
-            }
-          }
+          animateDrop(s, now);
           if (s.userData.pulse && s.userData.verdict !== "neutral") {
             const p = Math.max(0, 1 - (now - s.userData.pulse) / 700);
             s.userData.setGlow(0.7 + p * 0.9);
           }
         });
+        if (preview) preview.children.forEach(s => animateDrop(s, now));
       });
     },
     exit() {
       clearInterval(tick);
       revealTimers.forEach(clearTimeout);
       if (this._unframe) this._unframe();
-      showPreview(0);
+      showPreview([]);
       [avatars, stoneGroup, markers, celebration, betCrates].forEach(o => o && o.parent && o.parent.remove(o));
       stones.forEach(o => APP.world.unpickable(o));
       stones.clear();
@@ -1247,7 +1302,7 @@
       if (changed.has("questions")) buildMarkers();
       if (changed.has("reveal") && st.reveal) playReveal();
       if (changed.has("step") || changed.has("actors")) {
-        if (changed.has("step")) { selected.opp = null; if (st.step !== "CHALLENGE") selected.flag = null; if (st.step !== "EXPLAIN") showPreview(0); }
+        if (changed.has("step")) { selected.opp = null; if (st.step !== "CHALLENGE") selected.flag = null; if (st.step !== "EXPLAIN") showPreview([]); }
         paintActors(); renderTop(); refreshStoneGlow(); placeMyFlag();
         status(lastStatusBase());
         APP.world.setMist(st.step === "AI_PENDING");

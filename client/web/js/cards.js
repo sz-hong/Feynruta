@@ -6,7 +6,7 @@
  *               summary: () => "攤開檢查時顯示的文字", tone: "crack" | "gold" | undefined }],
  *     review: { title, sub } | null,   // 最後攤開全部卡片檢查；null 表示沒有檢查桌（例如結算）
  *     submit: { text, done, doneText, onclick: async () => bool },
- *     onAdvance(card, index, el),       // 完成一張卡時（給 3D 動畫用，例如石頭飛上橋）
+ *     onAdvance(card, index, el),       // 完成一張卡時（給 3D 動畫用）；回傳毫秒數會等動畫播完再出下一張
  *     onMove(),                         // 換卡後（給外部更新狀態用）
  *     finish: { text, onclick: async () => bool },   // 沒有檢查桌時，最後一張按下去就送出
  *   });
@@ -84,9 +84,9 @@
         if (!ok && btn) btn.disabled = false;
         return;
       }
-      if (opts.onAdvance) opts.onAdvance(c, state.i, cardEl);
+      const wait = opts.onAdvance ? (opts.onAdvance(c, state.i, cardEl) || 0) : 0;   // 可回傳毫秒數：先播 3D 動畫再出下一張
       cardEl.classList.add("out");
-      setTimeout(() => go(state.i + 1, 1), 220);
+      setTimeout(() => go(state.i + 1, 1), Math.max(220, wait));
     }
 
     function dots() {

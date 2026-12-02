@@ -79,3 +79,12 @@ def test_bridge_stones_are_packed_between_islands():
     assert "index / (total - 1)" not in GAME and "i / (list.length - 1)" not in learning
     # 兩端補一般石材，橋從岸邊接到中央（遊戲、預覽、重播）
     assert "function bridgeFill" in world and GAME.count("bridgeFill(") >= 2 and "W.bridgeFill(" in learning
+
+
+def test_each_answer_drops_a_stone():
+    """每完成一張講解卡（或修好一塊石頭），卡片先讓開，看石頭落到橋上，再出下一張。"""
+    assert "Math.max(220, wait)" in CARDS
+    explain, repair = _function(GAME, "explainPanel"), _function(GAME, "repairPanel")
+    assert "stageDrop(" in explain and "paintPreview(new Set([c.key]))" in explain
+    assert "stageDrop(" in repair and "repairStone(" in repair
+    assert "function animateDrop" in GAME and ".deckpanel.away" in INDEX
