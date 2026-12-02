@@ -10,7 +10,7 @@
   const STEPS = [["BET", "押"], ["EXPLAIN", "講"], ["CHALLENGE", "挑戰"], ["MARK", "揭曉"], ["REPAIR", "修復"], ["SUMMARY", "結算"]];
   const CARDS = [["explain", "說明"], ["why", "為什麼"], ["example", "舉例"]];
   const DEEP = new Set(["why"]);
-  const MODE_NAMES = { bridge: "🌉 築橋對戰", solo: "🧭 速橋", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋" };
+  const MODE_NAMES = { bridge: "🌉 築橋對戰", solo: "🧭 速橋", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗" };
   const DIFF_NAMES = { easy: "簡單", normal: "普通", hard: "困難" };
   const SQUARES = { ok: "🟩", partial: "🟨", wrong: "🟥" };
   const VERDICT_NAMES = { ok: "✔ 正確", partial: "◐ 不完整", wrong: "✖ 錯誤", irrelevant: "無關", pending: "暫定" };
@@ -241,6 +241,9 @@
     else if (mode() === "hunt") {
       const r = st.hunt_round || {}, total = r.total || Object.keys(st.hunt_results || {}).length;
       steps = el("div.chip", st.step === "SUMMARY" ? "結算" : `第 ${r.round || 1} / ${total || "?"} 輪・${DIFF_NAMES[r.difficulty] || ""}`);
+    } else if (mode() === "fib") {
+      const r = st.fib_round || {};
+      steps = el("div.chip", st.step === "SUMMARY" ? "結算" : `第 ${r.round || 1} / ${r.total || "?"} 輪・${st.step === "FIB_VOTE" ? "投票" : "寫說法"}`);
     } else {
       const n = (st.daily_items || []).length, done = Object.keys(st.daily_results || {}).length;
       steps = el("div.chip", st.step === "SUMMARY" ? "結算" : `已完成 ${done} / ${n} 題`);
@@ -275,6 +278,7 @@
       CHALLENGE: "挑戰：點對方的石頭提一個問題；覺得哪句錯就插紅旗（可以不插）。也要回答對方的問題。",
       MARK: "對照答案卡，標記你寫的每一句。", REPAIR: "修復：不看資料，重講錯的和漏的。",
       HUNT: "抓冒牌句：找出錯的那句，說出為什麼錯。", DAILY: "每日一橋：不看資料，每題用 1–2 句講清楚。",
+      FIB_WRITE: "真假大考驗：寫一個聽起來很對、其實錯的說法。", FIB_VOTE: "真假大考驗：在所有說法中找出真的那一個。",
       SUMMARY: "結算。",
     }[st.step] || "";
   }
@@ -532,7 +536,15 @@
     if (refs.panel) refs.panel.remove();
     APP.world.setViewShift(0);
     const lines = learningLines();
-    const body = mode() === "hunt" ? [
+    const fibRounds = Object.values(st.fib_results || {}).sort((a, b) => a.round - b.round);
+    const body = mode() === "fib" ? [
+      el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "真假大考驗結束！"),
+      el("div.row.between", [el("b", "選中真的"), el("span", `${sc.truth_hits ?? 0} / ${sc.rounds ?? 0} 輪`)]),
+      el("div.row.between", [el("b", "騙到"), el("span", `${sc.fooled ?? 0} 人次`)]),
+      el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]),
+      el("label", "每一輪的正確說法"),
+      ...fibRounds.map(res => el("div.item.static", { html: `${res.my_vote === res.truth_option_id ? "🎯" : "・"} ${ui.esc(res.correction.name)}：${ui.esc(res.correction.content)}` })),
+    ] : mode() === "hunt" ? [
       el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "冒牌句抓完了！"),
       el("div.row.between", [el("b", "命中"), el("span", `${sc.hits ?? 0}（共 ${sc.rounds ?? 0} 輪）`)]),
       el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]),
@@ -681,6 +693,46 @@
     panelShell("📅 每日一橋", `不看資料，每題用 1–2 句講清楚。　${grid}`, rows.length ? rows : [el("p", "今天沒有題目。")]);
   }
 
+  // ----- 真假大考驗
+  function fibResultBox(res) {
+    const { el } = ui;
+    if (!res) return null;
+    const rows = (res.options || []).map(o => `${o.is_truth ? "✅" : "🎭"} ${ui.esc(o.text)}　<b>${o.votes} 票</b>${o.option_id === res.my_vote ? "　← 你的選擇" : ""}`);
+    return el("div.item.static", { style: { marginBottom: "10px" }, html: `<b>第 ${res.round} 輪結果　+${res.points}</b>` +
+      (res.my_vote === res.truth_option_id ? "　🎯 你選中了真的！" : "") + (res.fooled ? `　🎭 你騙到 ${res.fooled} 人` : "") +
+      "<br>" + rows.join("<br>") + `<br>✏️ 正確說法：${ui.esc(res.correction.content)}<br><span class="muted">${ui.esc(res.correction.source || "")}</span>` });
+  }
+
+  function fibWritePanel() {
+    const { el, button } = ui;
+    const st = S(), r = st.fib_round || {}, sent = !!drafts["fibsent|" + r.round];
+    const prev = (st.fib_results || {})[String((r.round || 1) - 1)];
+    const d = draft("fib" + r.round, "");
+    const area = el("textarea", { rows: 3, maxLength: 80, value: d.get(), disabled: sent, placeholder: "寫一個聽起來很對、其實錯的說法（4–80 字）",
+      oninput: () => d.set(area.value) });
+    const go = button(sent ? "已送出 ✔ 等待其他人" : "🎭 送出我的說法", async () => {
+      if (await send("FIB_WRITE", { round: r.round, text: area.value.trim() }, "已送出，等待其他人……")) { drafts["fibsent|" + r.round] = true; fibWritePanel(); }
+    }, "wide");
+    go.disabled = sent;
+    panelShell(`🎭 第 ${r.round || 1} / ${r.total || 1} 輪：寫說法`, "你的說法會和真正的答案混在一起讓大家投票；每騙到一人 +1。太接近正確答案的說法會被擋下。",
+      [fibResultBox(prev), el("div.item.static", { html: `<b>${ui.esc(r.prompt || "")}</b>` }), el("div", { style: { height: "8px" } }), area,
+       el("div", { style: { height: "8px" } }), go]);
+  }
+
+  function fibVotePanel() {
+    const { el, button } = ui;
+    const st = S(), r = st.fib_round || {}, opts = (st.fib_options || {}).options || [], voted = drafts["fibvote|" + r.round];
+    const list = el("div.list", opts.map(o => el("div.item" + (voted === o.option_id ? ".sel" : ""), {
+      style: o.mine ? { opacity: 0.55 } : {},
+      onclick: async () => {
+        if (o.mine || voted) return;
+        if (await send("FIB_VOTE", { round: r.round, option_id: o.option_id }, "已投票，等待其他人……")) { drafts["fibvote|" + r.round] = o.option_id; fibVotePanel(); }
+      },
+    }, (o.mine ? "✍ 你寫的：" : "") + o.text)));
+    panelShell(`🎭 第 ${r.round || 1} / ${r.total || 1} 輪：哪一個是真的？`, `<b>${ui.esc(r.prompt || "")}</b><br>點一個你認為正確的說法（不能投自己寫的）。選中真的 +2。`,
+      [list, voted ? el("p.sub", "已投票，等待其他人……") : null]);
+  }
+
   // ---------------------------------------------------------------- 分派
   function renderPanel() {
     const st = S();
@@ -688,6 +740,8 @@
     if (st.step === "SUMMARY") { summaryPanel(); return; }
     if (st.step === "HUNT") { huntPanel(); return; }
     if (st.step === "DAILY") { dailyPanel(); return; }
+    if (st.step === "FIB_WRITE") { fibWritePanel(); return; }
+    if (st.step === "FIB_VOTE") { fibVotePanel(); return; }
     if (!isActor() || st.step === "AI_PENDING") { waitingPanel(); return; }
     ({ BET: betPanel, EXPLAIN: explainPanel, CHALLENGE: challengePanel, MARK: markPanel, REPAIR: repairPanel }[st.step] || waitingPanel)();
   }
@@ -786,7 +840,8 @@
         APP.world.setMist(st.step === "AI_PENDING");
       }
       const panelKeys = ["step", "actors", "answer_card", "repair_todo", "score", "assignment", "local", "learning_update", "concept_id", "ai_status",
-                         "challenged", "hunt_round", "hunt_results", "daily_items", "daily_results", "recall_checks"];
+                         "challenged", "hunt_round", "hunt_results", "daily_items", "daily_results", "recall_checks",
+                         "fib_round", "fib_options", "fib_results"];
       if (panelKeys.some(k => changed.has(k)) || (changed.has("questions") && st.step === "CHALLENGE")) { renderPanel(); if (!isBridge()) renderTop(); }
       else if (changed.has("chat") && ["CHALLENGE", "MARK"].includes(st.step)) renderChat();
       if (changed.has("ai_status")) status(lastStatusBase());

@@ -14,6 +14,8 @@ STEP_ACTIONS: dict[str, set[str]] = {
     "REPAIR": {"REPAIR"},
     "HUNT": {"HUNT"},
     "DAILY": {"RECALL", "RECALL_MARK"},
+    "FIB_WRITE": {"FIB_WRITE"},
+    "FIB_VOTE": {"FIB_VOTE"},
     "SUMMARY": set(),
     "AI_PENDING": set(),
 }

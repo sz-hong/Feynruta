@@ -1,0 +1,227 @@
+"""interfaces §7.4：真假大考驗的 Client（validate、GameState、規則卡、網頁腳本）；game-rules v8 §1。"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from client.rules.validate import ValidationContext, validate
+from client.state.game_state import GameState
+from client.tests.test_validate import ALL_ACTIONS, valid_payload
+from shared.protocol import server_message
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+
+FIB_STEPS = {"FIB_WRITE": "FIB_WRITE", "FIB_VOTE": "FIB_VOTE"}
+FIB_VALID = {
+    "FIB_WRITE": {"round": 1, "text": "月亮其實會自己發光"},
+    "FIB_VOTE": {"round": 1, "option_id": "o2"},
+}
+
+
+def fctx(step, **kw):
+    base = dict(me="a1", my_team="A", step=step, actors=["a1", "a2", "b1"])
+    base.update(kw)
+    return ValidationContext(**base)
+
+
+def msg(t, p=None):
+    return server_message(t, p or {})
+
+
+# ======================================================================
+# validate
+# ======================================================================
+
+@pytest.mark.parametrize("step", list(FIB_STEPS))
+def test_fib_action_allowed_in_its_step(step):
+    action = FIB_STEPS[step]
+    assert validate(action, dict(FIB_VALID[action]), fctx(step)) is None
+
+
+def test_fib_actions_wrong_step_cross():
+    assert validate("FIB_VOTE", dict(FIB_VALID["FIB_VOTE"]), fctx("FIB_WRITE")) == "WRONG_STEP"
+    assert validate("FIB_WRITE", dict(FIB_VALID["FIB_WRITE"]), fctx("FIB_VOTE")) == "WRONG_STEP"
+
+
+@pytest.mark.parametrize("step", ["BET", "EXPLAIN", "CHALLENGE", "MARK", "REPAIR", "HUNT", "DAILY", "SUMMARY",
+                                  "AI_PENDING"])
+@pytest.mark.parametrize("action", ["FIB_WRITE", "FIB_VOTE"])
+def test_fib_actions_wrong_in_other_steps(step, action):
+    assert validate(action, dict(FIB_VALID[action]), fctx(step)) == "WRONG_STEP"
+
+
+@pytest.mark.parametrize("step", list(FIB_STEPS))
+@pytest.mark.parametrize("action", ALL_ACTIONS)
+def test_other_actions_wrong_in_fib_steps(step, action):
+    assert validate(action, valid_payload(action), fctx(step)) == "WRONG_STEP"
+
+
+@pytest.mark.parametrize("step", list(FIB_STEPS))
+def test_fib_paused(step):
+    action = FIB_STEPS[step]
+    assert validate(action, dict(FIB_VALID[action]), fctx(step, paused=True)) == "SESSION_PAUSED"
+    assert validate(action, dict(FIB_VALID[action]), fctx(step, connected=False)) == "SESSION_PAUSED"
+
+
+# ======================================================================
+# GameState
+# ======================================================================
+
+@pytest.fixture
+def st():
+    s = GameState()
+    s.user = "alice"
+    return s
+
+
+TEAMS = {"A": ["alice", "carol"], "B": ["bob"]}
+ROUND1 = {"round": 1, "total": 3, "concept_id": "c1", "point_id": "p2", "prompt": "關於「地軸」，哪一個說法是對的？"}
+OPTIONS1 = {"round": 1, "options": [{"option_id": "o1", "text": "甲說法", "mine": False},
+                                    {"option_id": "o2", "text": "乙說法", "mine": True},
+                                    {"option_id": "o3", "text": "真的說法", "mine": False}]}
+RESULT1 = {"round": 1, "truth_option_id": "o3",
+           "options": [{"option_id": "o1", "text": "甲說法", "is_truth": False, "votes": 0},
+                       {"option_id": "o2", "text": "乙說法", "is_truth": False, "votes": 1},
+                       {"option_id": "o3", "text": "真的說法", "is_truth": True, "votes": 2}],
+           "correction": {"name": "地軸", "content": "真的說法", "source": "課本 p.1"},
+           "my_vote": "o3", "fooled": 1, "points": 3}
+
+
+def _opts(v):
+    # spec: §7.4 只寫「fib_options（FIB_OPTIONS）」；接受存整個 payload 或只存 options 串列
+    return v["options"] if isinstance(v, dict) else v
+
+
+def fib_started(st):
+    st.apply(msg("GAME_START", {"mode": "fib", "concepts": [{"concept_id": "c1", "title": "一", "point_count": 3}],
+                                "teams": TEAMS}))
+    st.apply(msg("STEP", {"step": "FIB_WRITE", "concept_id": "c1", "actors": ["alice", "bob", "carol"]}))
+    return st
+
+
+def test_initial_fib_fields(st):
+    assert st.fib_round is None
+    assert not st.fib_options
+    assert st.fib_results == {}
+
+
+def test_mode_fib(st):
+    fib_started(st)
+    assert st.mode == "fib"
+
+
+def test_fib_round_options_results(st):
+    fib_started(st)
+    changed = st.apply(msg("FIB_ROUND", ROUND1))
+    assert "fib_round" in changed
+    assert st.fib_round == ROUND1
+    st.apply(msg("STEP", {"step": "FIB_VOTE", "concept_id": "c1", "actors": ["alice", "bob", "carol"]}))
+    changed = st.apply(msg("FIB_OPTIONS", OPTIONS1))
+    assert "fib_options" in changed
+    assert [o["option_id"] for o in _opts(st.fib_options)] == ["o1", "o2", "o3"]
+    assert [o["mine"] for o in _opts(st.fib_options)] == [False, True, False]
+    changed = st.apply(msg("FIB_RESULT", RESULT1))
+    assert "fib_results" in changed
+    assert st.fib_results == {1: RESULT1}
+    r2 = dict(ROUND1, round=2, point_id="p1")
+    st.apply(msg("FIB_ROUND", r2))
+    assert st.fib_round["round"] == 2
+    res2 = dict(RESULT1, round=2, points=0, my_vote="o1", fooled=0)
+    st.apply(msg("FIB_RESULT", res2))
+    assert st.fib_results == {1: RESULT1, 2: res2}         # 保留前面各輪的結果
+
+
+def test_validation_context_in_fib_steps(st):
+    fib_started(st)
+    st.apply(msg("FIB_ROUND", ROUND1))
+    ctx = st.to_validation_context()
+    assert validate("FIB_WRITE", {"round": 1, "text": "月亮其實會自己發光"}, ctx) is None
+    assert validate("FIB_VOTE", {"round": 1, "option_id": "o1"}, ctx) == "WRONG_STEP"
+    st.apply(msg("STEP", {"step": "FIB_VOTE", "concept_id": "c1", "actors": ["alice", "bob", "carol"]}))
+    st.apply(msg("FIB_OPTIONS", OPTIONS1))
+    ctx = st.to_validation_context()
+    assert validate("FIB_VOTE", {"round": 1, "option_id": "o1"}, ctx) is None
+
+
+def test_to_dict_has_fib_fields(st):
+    fib_started(st)
+    st.apply(msg("FIB_ROUND", ROUND1))
+    st.apply(msg("FIB_OPTIONS", OPTIONS1))
+    st.apply(msg("FIB_RESULT", RESULT1))
+    d = st.to_dict()
+    json.dumps(d, ensure_ascii=False)
+    for key in ("fib_round", "fib_options", "fib_results"):
+        assert key in d, key
+    assert d["mode"] == "fib"
+    assert d["fib_round"]["round"] == 1
+    assert [o["option_id"] for o in _opts(d["fib_options"])] == ["o1", "o2", "o3"]
+    assert d["fib_results"] == {"1": RESULT1}            # 鍵轉成字串
+    assert all(isinstance(k, str) for k in d["fib_results"])
+
+
+def test_to_dict_fib_fields_initial(st):
+    d = st.to_dict()
+    json.dumps(d, ensure_ascii=False)
+    assert d["fib_round"] is None
+    assert d["fib_results"] == {}
+    assert "fib_options" in d
+
+
+# ======================================================================
+# 規則卡（GameBridge.rules()）
+# ======================================================================
+
+@pytest.fixture
+def win(qtbot):
+    pytest.importorskip("PySide6")
+    from client.app import MainWindow
+
+    w = MainWindow(load_page=False)
+    qtbot.addWidget(w)
+    return w
+
+
+def test_rules_has_fib_card(win):
+    text = win.bridge.rules()
+    assert isinstance(text, str)
+    assert "真假大考驗" in text
+    for want in ("築橋", "抓冒牌句", "每日一橋"):
+        assert want in text, want
+    # game-rules v8 §1 真假大考驗的關鍵句
+    assert "選中真的" in text and "+2" in text
+    assert "騙到" in text
+    assert "出處" in text
+
+
+# ======================================================================
+# 網頁腳本（只讀文字）
+# ======================================================================
+
+def _read(rel):
+    p = WEB / rel
+    assert p.exists(), rel
+    return p.read_text(encoding="utf-8")
+
+
+def test_game_js_handles_fib():
+    src = _read("js/screens/game.js")
+    for want in ("FIB_WRITE", "FIB_VOTE", "fib"):
+        assert want in src, want
+    assert "fib_round" in src or "FIB_ROUND" in src
+    assert "fib_options" in src or "FIB_OPTIONS" in src
+    assert "fib_results" in src or "FIB_RESULT" in src
+
+
+def test_lobby_js_has_fib_entry():
+    src = _read("js/screens/lobby.js")
+    assert "fib" in src
+    assert "真假大考驗" in src
+
+
+def test_mock_supports_fib():
+    # spec: §7.4「?mock&mode=fib 可預覽」
+    src = _read("js/mock.js")
+    assert "fib" in src
+    assert "fib_round" in src or "FIB_ROUND" in src

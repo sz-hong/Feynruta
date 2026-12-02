@@ -57,7 +57,7 @@
 
 ## 4. 步驟與可動作者
 
-每場有一個 `mode`：`bridge`（築橋對戰）、`solo`（速橋）、`hunt`（抓冒牌句）、`daily`（每日一橋）。每場只玩 1 個概念（`hunt` 可選 1–3 個概念作為題源）。
+每場有一個 `mode`：`bridge`（築橋對戰）、`solo`（速橋）、`hunt`（抓冒牌句）、`daily`（每日一橋）、`fib`（真假大考驗）。每場只玩 1 個概念（`hunt`、`fib` 可選 1–3 個概念作為題源）。
 
 **築橋類（`bridge`、`solo`）**：
 
@@ -73,6 +73,8 @@
 
 **抓冒牌句（`hunt`）**：`HUNT`（玩家送 `HUNT`，每輪一次，所有輪結束 → `SUMMARY`）。
 
+**真假大考驗（`fib`）**：`FIB_WRITE`（每位真人送 `FIB_WRITE` → 全員送出）→ `FIB_VOTE`（每位真人送 `FIB_VOTE` → 全員投完，送 `FIB_RESULT`）→ 下一輪 `FIB_WRITE`；最後一輪後 `SUMMARY`。
+
 **每日一橋（`daily`）**：`DAILY`（玩家送 `RECALL`；對照模式時另送 `RECALL_MARK`；全部題目有結果 → `SUMMARY`）。
 
 推進：完成條件達成時自動推進；建立者可送 `ADVANCE` 強制推進。任何步驟都可送 `APPEAL`（揭曉後的築橋類）。
@@ -83,8 +85,8 @@
 | --- | --- | --- | --- |
 | `AUTH` | 認證（含重連） | `token` | `{user}`；若在場次中另推送 `SESSION_SYNC` |
 | `LIST_ROOMS` | 場次清單 | — | `{rooms:[{code, pack_title, mode, members, capacity, status, current_step}]}` |
-| `CREATE_ROOM` | 建立場次 | `mode`（`bridge` 預設／`solo`／`hunt`／`daily`）、`pack_id`、`concept_ids`（`bridge`／`solo` 恰 1 個；`hunt` 1–3 個；`daily` 可省略）、`team_size`（1–2，`bridge`）、`ai_fill`（`bridge`）、`difficulty`（`easy`／`normal`／`hard`，`hunt`） | `{code}`；`solo`／`hunt`／`daily` 建立後立即開始 |
-| `JOIN_ROOM` | 加入並選隊（只限 `bridge`） | `code`、`team`（`A`／`B`） | `{room}` |
+| `CREATE_ROOM` | 建立場次 | `mode`（`bridge` 預設／`solo`／`hunt`／`daily`／`fib`）、`pack_id`、`concept_ids`（`bridge`／`solo` 恰 1 個；`hunt`／`fib` 1–3 個；`daily` 可省略）、`team_size`（`bridge` 1–2；`fib` 1–3，容量為 2 倍）、`ai_fill`（`bridge`）、`difficulty`（`easy`／`normal`／`hard`，`hunt`） | `{code}`；`solo`／`hunt`／`daily` 建立後立即開始 |
+| `JOIN_ROOM` | 加入並選隊（`bridge`、`fib`） | `code`、`team`（`A`／`B`） | `{room}` |
 | `LEAVE_ROOM` | 離開場次 | — | — |
 | `START_GAME` | 建立者開始 | — | — |
 | `ADVANCE` | 建立者強制推進 | — | — |
@@ -101,6 +103,8 @@
 | `HUNT` | 抓冒牌句作答 | `round`、`sentence_ids:[...]`（0–2 句）、`reason:{choice|null, text|null}`（或 null） | 該輪結果（同 `HUNT_RESULT`） |
 | `RECALL` | 每日一橋作答 | `item_id`、`text`（1–160 字） | — |
 | `RECALL_MARK` | 每日一橋自評（對照模式） | `item_id`、`verdict`（`ok`／`partial`／`wrong`） | — |
+| `FIB_WRITE` | 真假大考驗：寫假說法 | `round`、`text`（4–80 字） | — |
+| `FIB_VOTE` | 真假大考驗：投票 | `round`、`option_id` | — |
 
 ## 6. Server → Client 訊息
 
@@ -126,6 +130,9 @@
 | `DAILY_ITEMS` | 本人 | 每日一橋題目 | `items:[{item_id, kind:"lesson"|"concept"|"practice", concept_id, point_id, prompt}]` |
 | `RECALL_CHECK` | 本人 | 對照模式：請自評 | `item_id`、`answer:{name, content, source}` |
 | `RECALL_RESULT` | 本人 | 該題結果 | `item_id`、`verdict`、`correction`、`points` |
+| `FIB_ROUND` | 全場 | 真假大考驗的一輪題目 | `round`、`total`、`concept_id`、`point_id`、`prompt` |
+| `FIB_OPTIONS` | 每人一則 | 投票選項 | `round`、`options:[{option_id, text, mine}]`（`mine` 為本人寫的說法） |
+| `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes}]`、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
 | `LEARNING_UPDATE` | 本人 | 場次寫入後的學習更新 | `xp_awarded`、`new_badges`、`lesson_added`、`stage_changes` |
 | `SESSION_PAUSED` | 全場 | 有人離線 | `user`、`grace_sec` |
 | `SESSION_RESUMED` | 全場 | 恢復 | — |
@@ -157,6 +164,7 @@
 | `APPEAL_LIMIT` | 申訴次數用完 |
 | `SESSION_PAUSED` | 場次暫停中 |
 | `AI_UNAVAILABLE` | AI 暫時無法使用（已切換備案） |
+| `TOO_CLOSE` | 真假大考驗的假說法太接近正確答案 |
 
 ## 8. 循序圖
 
