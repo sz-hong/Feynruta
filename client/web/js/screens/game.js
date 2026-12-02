@@ -273,10 +273,10 @@
     if (st.step === "AI_PENDING") return aiText();
     if (!isActor() && st.step !== "SUMMARY") return "⏳ 等待其他人完成這一步…";
     return {
-      BET: "押：你有多確定能講對？押得準最划算。",
-      EXPLAIN: "講：不看資料，一行一句把橋蓋起來。",
+      BET: "押：一張卡一個重點，點箱子表示你有多確定。押得準最划算。",
+      EXPLAIN: "講：不看資料，一張卡寫一塊石頭，最後嵌上拱心石。",
       CHALLENGE: "挑戰：點對方的石頭提一個問題；覺得哪句錯就插紅旗（可以不插）。也要回答對方的問題。",
-      MARK: "對照答案卡，標記你寫的每一句。", REPAIR: "修復：不看資料，重講錯的和漏的。",
+      MARK: "對照答案卡，標記你寫的每一句。", REPAIR: "修：一張卡一塊裂開的石頭，翻面重講。",
       HUNT: "抓冒牌句：找出錯的那句，說出為什麼錯。", DAILY: "每日一橋：不看資料，每題用 1–2 句講清楚。",
       FIB_WRITE: "真假大考驗：寫一個聽起來很對、其實錯的說法。", FIB_VOTE: "真假大考驗：在所有說法中找出真的那一個。",
       SUMMARY: "結算。",
@@ -301,92 +301,209 @@
     ]);
   }
 
-  // ----- 押／再押
+  // ---------------------------------------------------------------- 卡片面板（押、講、修、結算）
+  /** 卡片面板的外框：不是卷軸，而是一疊卡片。 */
+  function deckShell(title, sub, node) {
+    const { el } = ui;
+    if (refs.panel) refs.panel.remove();
+    refs.panel = ui.mount(el("div.deckpanel.fade-in", [
+      el("div.decktitle", title), sub ? el("div.decksub", { html: sub }) : null, node,
+    ]));
+    APP.world.setViewShift(Math.min(420, window.innerWidth * 0.44) / 2 + 9);
+    return refs.panel;
+  }
+
+  /** 送出後的那張卡：告訴玩家接下來在等什麼。 */
+  function doneCard(icon, title, text, extra) {
+    const { el } = ui;
+    return el("div.deck", [el("div.stack", [el("div.cardx.gold.in", [
+      el("div.cardhead", [el("span.cardicon", icon), el("div", [el("div.kicker", "已送出"), el("div.cardtitle", title)])]),
+      el("div.cardhint", { html: text }), extra || null,
+    ])])]);
+  }
+
+  // ----- 3D：講的時候，每完成一張卡，就有一塊預覽石頭鋪上我們的橋
+  let preview = null, pendingHint = null;
+  function showPreview(count, total, keystone) {
+    if (preview && preview.parent) preview.parent.remove(preview);
+    preview = null;
+    if (!isBridge() || !count) return;
+    const W = APP.world, team = myTeam();
+    preview = new THREE.Group();
+    const n = Math.max(total, count);
+    for (let i = 0; i < count; i++) {
+      const t = (i + 1) / (n + 1);
+      const chain = keystone && i === count - 1;
+      const s = F.createStone({ neutral: true, chain });
+      s.scale.setScalar(chain ? 0.8 : 0.7);
+      s.position.copy(W.archPoint(t, W.ARCH.z[team]));
+      s.rotation.z = W.archAngle(t);
+      s.userData.setGlow(0.35);
+      preview.add(s);
+    }
+    W.scene.add(preview);
+  }
+  function previewTarget(index, total) {
+    const W = APP.world;
+    return APP.cards.screenOf(W.archPoint((index + 1) / (Math.max(total, index + 1) + 1), W.ARCH.z[myTeam()]));
+  }
+
+  // ----- 押：每個重點一張押注卡，點箱子就翻到下一張
+  const BET_LEVELS = [
+    { n: 1, name: "不太確定", pay: "對 +1・錯 0" },
+    { n: 2, name: "大概懂", pay: "對 +2・錯 −1" },
+    { n: 3, name: "非常確定", pay: "對 +3・錯 −3" },
+  ];
   function betPanel() {
-    const { el, button } = ui;
+    const { el } = ui;
     const st = S(), meta = st.meta || {}, cid = st.concept_id;
     const done = (st.submitted_steps || []).includes(st.step);
     const pts = (st.assignment || {})[cid] || [];
     const single = meta.bet_mode === "single";
-    const rows = single ? [{ point_id: "*", name: "這個概念" }] : pts;
-    const d = draft("bet", {});
-    const levels = d.get();
-    const LV = ["1 箱：不太確定", "2 箱：大概懂", "3 箱：非常確定"];
-    const body = [];
-    if (meta.primer && st.step === "BET") body.push(el("div.item.static", { style: { marginBottom: "10px" }, html: `<b>預習短文</b>（只出現這一次）<br>${ui.esc(meta.primer)}` }));
-    if (single) {
-      const sampled = meta.sampled;
-      body.push(el("p.sub", (sampled ? "系統會抽查：" + sampled.map(pointName).join("、") : "系統會抽查 2 條重點，揭曉時才告訴你是哪 2 條。") + "　只押一次。"));
+    const rows = single ? [{ point_id: "*", name: null }] : pts;
+    const d = draft("bet", { levels: {}, deck: {} });
+    const v = d.get();
+    if (done) {
+      const lv = Object.values(v.levels);
+      deckShell("押：你有多確定？", null, doneCard("📦", "押注已送出", "等其他人押完，就要開始講了。<br>押得準比押得高划算：講得出來的才押高。",
+        lv.length ? el("div.tray", lv.map(n => el("span", "📦".repeat(n)))) : null));
+      return;
     }
-    rows.forEach(p => {
-      if (!(p.point_id in levels)) levels[p.point_id] = 2;
-      const crates = el("div.crates", [1, 2, 3].map(n => el("div.crate" + (levels[p.point_id] === n ? ".sel" : ""), {
-        title: LV[n - 1], onclick: () => { levels[p.point_id] = n; d.set(levels); betPanel(); if (rows.length === 1 || p.point_id === rows[0].point_id) showBetCrates(n); },
-      }, Array.from({ length: n }, () => el("b")))));
-      body.push(el("div.item.static", { style: { display: "flex", alignItems: "center", gap: "10px", marginBottom: "6px" } },
-        [el("div.grow", [el("b", single ? "押注" : (p.name || "（自由講解）")), el("div.muted", LV[levels[p.point_id] - 1])]), crates]));
+    const crates = n => el("div.crates", [el("div.crate", Array.from({ length: n }, () => el("b")))]);
+    const cards = [];
+    if (meta.primer && st.step === "BET") cards.push({
+      key: "primer", icon: "📜", kicker: "先讀一下", title: "預習短文", hint: "只出現這一次，讀完再押。",
+      body: () => [el("div", { style: { lineHeight: 1.7, fontSize: "15px" } }, meta.primer)], filled: () => true, summary: () => "已讀",
     });
-    d.set(levels);
-    const go = button(done ? "已送出 ✔" : "送出押注", async () => {
-      const bets = rows.map(p => ({ point_id: p.point_id, level: levels[p.point_id] }));
-      if (await send("BET", { concept_id: cid, bets }, "📦 押注已送出。")) showBetCrates(Math.round(bets.reduce((a, b) => a + b.level, 0) / bets.length));
-    }, "wide");
-    go.disabled = done;
-    body.push(el("div", { style: { height: "8px" } }), go);
-    panelShell("押：你有多確定？", "押 1 箱：對 +1、錯 0；押 2 箱：對 +2、錯 −1；押 3 箱：對 +3、錯 −3。<br>押注直接算進你的分數，押得準比押得高划算。", body);
+    rows.forEach((p, i) => cards.push({
+      key: p.point_id, icon: "📦", kicker: single ? "只押一次" : `押注 ${i + 1} / ${rows.length}`,
+      title: single ? "你有多確定能把<b>這個概念</b>講對？" : `你有多確定能講對<br><b>「${ui.esc(p.name || "（自由講解）")}」</b>？`,
+      hint: single ? (meta.sampled ? "系統會抽查：" + meta.sampled.map(pointName).map(ui.esc).join("、") : "系統會抽查 2 條重點，揭曉時才告訴你是哪 2 條。") : "押注直接算進你的分數。",
+      body: () => [el("div.choices", BET_LEVELS.map(L => el("div.choice" + (v.levels[p.point_id] === L.n ? ".sel" : ""), {
+        onclick: () => {
+          v.levels[p.point_id] = L.n; d.set(v); showBetCrates(L.n);
+          node.refresh();
+          setTimeout(() => node.go(v.deck.i + 1, 1), 280);
+        },
+      }, [crates(L.n), el("div.ctext", [el("b", `${L.n} 箱・${L.name}`), el("small", L.pay)])])))],
+      ready: () => (v.levels[p.point_id] ? true : "先選一個箱數。"),
+      filled: () => !!v.levels[p.point_id],
+      summary: () => (v.levels[p.point_id] ? `${"📦".repeat(v.levels[p.point_id])} ${BET_LEVELS[v.levels[p.point_id] - 1].name}` : ""),
+      nextText: () => (v.levels[p.point_id] ? "下一張 ▶" : "選一個箱數"),
+    }));
+    const node = APP.deck({
+      state: v.deck, cards,
+      review: { title: "確認押注", sub: "點任一張卡可以改。" },
+      submit: { text: "📦 押下去", onclick: async () => {
+        const bets = rows.map(p => ({ point_id: p.point_id, level: v.levels[p.point_id] }));
+        const ok = await send("BET", { concept_id: cid, bets }, "📦 押注已送出。");
+        if (ok) showBetCrates(Math.round(bets.reduce((a, b) => a + b.level, 0) / bets.length));
+        return ok;
+      } },
+    });
+    deckShell("押：你有多確定？", "押 1 箱對 +1；押 3 箱對 +3、錯 −3。押得準最划算。", node);
   }
 
-  // ----- 講
+  // ----- 講：每個重點一張卡（1–2 句），最後一張拱心石（因果鏈句），攤開檢查後一次鋪上橋
+  const EXPLAIN_STARTERS = ["簡單說，", "也就是說，", "舉例來說，", "因為", "所以", "常見的誤會是", "跟……不同的是"];
+  const FREE_PROMPTS = ["先講它是什麼", "再講它為什麼會這樣", "舉一個生活中的例子", "最容易搞錯的地方", "它跟什麼有關", "還有什麼要補充"];
   function explainPanel() {
     const { el, button } = ui;
     const st = S(), cid = st.concept_id, pts = (st.assignment || {})[cid] || [];
     const done = (st.submitted_steps || []).includes("EXPLAIN");
-    const d = draft("explain", { text: "", chain: "", pasted: [], hintPoint: pts[0] ? pts[0].point_id : null });
+    const expert = pts.length > 0 && pts.every(p => p.name == null);
+    const slots = pts.length ? pts.map((p, i) => ({ key: p.point_id, point_id: expert ? null : p.point_id, name: expert ? null : p.name, prompt: expert ? FREE_PROMPTS[i % FREE_PROMPTS.length] : null }))
+      : [{ key: "free0", prompt: FREE_PROMPTS[0] }, { key: "free1", prompt: FREE_PROMPTS[1] }];
+    const d = draft("explain", { lines: {}, extra: {}, chain: "", pasted: {}, hints: {}, deck: {} });
     const v = d.get();
-    const expert = pts.length && pts.every(p => p.name == null);
-    const sub = expert ? `熟練：自由講解這個概念（共 ${pts.length} 條重點，揭曉時抽查 2 條）` : "你負責的重點：" + pts.map(p => `<b>${ui.esc(p.name)}</b>`).join("、");
-    const area = el("textarea", { rows: 7, placeholder: "每一行是一塊石頭（一句話，最多 80 字）\n例如：地球的自轉軸是傾斜的。", value: v.text, disabled: done });
-    const counter = el("div.muted", { style: { textAlign: "right", marginTop: "2px" } });
-    const paint = () => {
-      const lines = area.value.split("\n").map(s => s.trim()).filter(Boolean);
-      const long = lines.filter(s => s.length > 80).length;
-      counter.textContent = `${lines.length} 塊石頭` + (long ? `　⚠ 有 ${long} 句超過 80 字` : "");
+    const lineOf = k => (v.lines[k] || "").trim();
+    const extraOf = k => (v.extra[k] || "").trim();
+    const filledCount = () => slots.filter(s => lineOf(s.key)).length + (v.chain.trim() ? 1 : 0);
+    if (done) {
+      showPreview(0);
+      deckShell("講：把概念講成一座橋", null, doneCard("🪨", "石頭已經運往橋上", "等隊友也講完，就會看到兩座橋。<br>接下來要互相挑戰。",
+        el("div.tray", stoneTray(slots.length, slots.length + 1))));
+      return;
+    }
+    const field = (kind, key, placeholder) => {
+      const store = kind === "line" ? v.lines : v.extra;
+      const input = el("input", { value: store[key] || "", placeholder, maxLength: 120 });
+      input.addEventListener("input", () => { store[key] = input.value; d.set(v); });
+      input.addEventListener("paste", () => { v.pasted[kind + ":" + key] = true; d.set(v); });
+      return input;
     };
-    area.addEventListener("input", () => { v.text = area.value; d.set(v); paint(); });
-    area.addEventListener("paste", () => {
-      const before = area.value.slice(0, area.selectionStart).split("\n").length - 1;
-      setTimeout(() => {
-        const after = area.value.slice(0, area.selectionStart).split("\n").length - 1;
-        for (let i = before; i <= after; i++) if (!v.pasted.includes(i)) v.pasted.push(i);
-        d.set(v);
-      }, 0);
+    function stoneTray(have, total) {
+      return [el("span", "橋："), ...Array.from({ length: total }, (_, i) =>
+        el("span.pebble" + (i === total - 1 ? ".key" : "") + (i < have ? "" : ".empty"))), el("span", ` ${have} / ${total}`)];
+    }
+    const total = slots.length + 1;
+    const cards = slots.map((s, i) => ({
+      key: s.key, icon: "🪨", kicker: `石頭 ${i + 1} / ${slots.length}`,
+      title: s.name ? `用自己的話講<br><b>「${ui.esc(s.name)}」</b>` : `${expert ? "自由講解" : "講解"}：<b>${ui.esc(s.prompt)}</b>`,
+      hint: "不看資料。一句話，像講給朋友聽。" + (expert ? `（熟練：共 ${pts.length} 條重點，揭曉時抽查 2 條）` : ""),
+      body: () => {
+        const main = field("line", s.key, "例如：地球的自轉軸是傾斜的。");
+        const nodes = [main, APP.cards.meter(main, 80), APP.cards.starters(EXPLAIN_STARTERS, main)];
+        if (v.extra[s.key] !== undefined) {
+          const ex = field("extra", s.key, "再補一句（例如舉個例子），可以留空");
+          nodes.push(el("label", "再補一句"), ex, APP.cards.meter(ex, 80));
+        } else nodes.push(el("span.addline", { onclick: () => { v.extra[s.key] = ""; d.set(v); node.refresh(); } }, "＋ 再補一句（舉例或說明原因）"));
+        if (s.point_id) {
+          const used = v.hints[s.point_id];
+          const hb = button(used ? "🗼 已點燈" : `🗼 燈塔提示（剩 ${st.hints_left}）`, () => { pendingHint = s.point_id; send("USE_HINT", { concept_id: cid, point_id: s.point_id }); }, "small");
+          hb.disabled = !!used || st.hints_left <= 0;
+          nodes.push(el("div.row", { style: { marginTop: "4px" } }, [hb, el("span.muted", "不扣分，但這個重點最多拿 2 分")]));
+          if (used) nodes.push(el("div.item.static", "🗼 " + used));
+        }
+        nodes.push(el("div.tray", { style: { marginTop: "6px" } }, stoneTray(filledCount(), total)));
+        return nodes;
+      },
+      ready: () => (lineOf(s.key).length > 80 || extraOf(s.key).length > 80 ? "一句最多 80 字，太長就拆成兩句。" : true),
+      filled: () => !!lineOf(s.key),
+      nextText: () => (lineOf(s.key) ? "放上橋 ▶" : "跳過這張 ▶"),
+      summary: () => [lineOf(s.key), extraOf(s.key)].filter(Boolean).map(ui.esc).join("<br>"),
+    }));
+    const names = pts.filter(p => p.name).map(p => p.name);
+    cards.push({
+      key: "chain", icon: "🔑", tone: "gold", kicker: "拱心石", title: "用<b>因為……所以……</b>把重點串起來",
+      hint: "拱心石是橋中間最重要的那塊：說明重點之間的因果。點下面的詞可以直接放進句子。",
+      body: () => {
+        const input = el("input", { value: v.chain, placeholder: "因為……，所以……", maxLength: 160 });
+        input.addEventListener("input", () => { v.chain = input.value; d.set(v); });
+        return [input, APP.cards.meter(input, 120, 8),
+          APP.cards.starters(["因為", "，所以", "，因此", "，於是", "，結果"], input),
+          names.length ? el("label", "重點詞") : null,
+          names.length ? el("div.starters", names.map(n => el("span.starter.name", { onmousedown: e => e.preventDefault(), onclick: () => APP.cards.insertAtCursor(n, input) }, n))) : null,
+          el("div.tray", { style: { marginTop: "6px" } }, stoneTray(filledCount(), total))];
+      },
+      ready: () => (v.chain.trim() ? true : "拱心石不能空白：用「因為……所以……」寫一句。"),
+      filled: () => !!v.chain.trim(),
+      nextText: () => "嵌上拱心石 ▶",
+      summary: () => ui.esc(v.chain.trim()),
     });
-    paint();
-    const chain = el("input", { placeholder: "因為……所以……（把重點連起來）", value: v.chain, disabled: done, oninput: () => { v.chain = chain.value; d.set(v); } });
-    const insert = word => { chain.value += word; v.chain = chain.value; d.set(v); chain.focus(); };
-    const hintSel = el("select", pts.map(p => el("option", { value: p.point_id, selected: p.point_id === v.hintPoint }, p.name || p.point_id)));
-    if (v.hintPoint) hintSel.value = v.hintPoint;
-    hintSel.onchange = () => { v.hintPoint = hintSel.value; d.set(v); };
-    const hintBtn = button(`🗼 點燈塔（剩 ${st.hints_left} 次）`, () => send("USE_HINT", { concept_id: cid, point_id: hintSel.value }), "small");
-    hintBtn.disabled = done || st.hints_left <= 0;
-    const go = button(done ? "已送出 ✔ 等待隊友" : "🪨 送出講解", async () => {
-      const lines = area.value.split("\n").map(s => s.trim());
-      const stonesOut = [], pasted = [];
-      let index = 0;
-      lines.forEach((ln, i) => { if (!ln) return; stonesOut.push({ kind: "text", text: ln }); if (v.pasted.includes(i)) pasted.push(index); index++; });
-      await send("SUBMIT_STONES", { concept_id: cid, stones: stonesOut, chain: chain.value.trim(), input: { pasted_stones: pasted } }, "🪨 講解已送出，石頭正在運往橋上……");
-    }, "wide");
-    go.disabled = done;
-    panelShell("講：把概念講成一座橋", sub + "<br>不看資料。講的時候看不到隊友寫什麼。", [
-      el("label", "石頭（一行一句）"), area, counter,
-      el("label", "因果鏈句（拱心石）"), chain,
-      el("div.row", { style: { marginTop: "6px" } }, [button("因為", () => insert("因為"), "small ghost"), button("所以", () => insert("，所以"), "small ghost")]),
-      pts.length && !expert ? el("div.item.static", { style: { marginTop: "12px" } }, [
-        el("div", { style: { fontWeight: 700, marginBottom: "6px" } }, "燈塔提示（不扣分，那個重點最多拿 2 分）"),
-        el("div.row", [hintSel, hintBtn]), refs.hint = el("div.sub", { style: { marginTop: "6px" } }, v.hintText || ""),
-      ]) : null,
-      el("div", { style: { height: "12px" } }), go,
-    ]);
+    const node = APP.deck({
+      state: v.deck, cards,
+      review: { title: "攤開你的橋", sub: "點任一張可以回去改。送出後就不能再改。" },
+      submit: { text: "🪨 把石頭鋪上橋", onclick: async () => {
+        const stonesOut = [], pasted = [];
+        slots.forEach(s => [["line", lineOf(s.key)], ["extra", extraOf(s.key)]].forEach(([kind, text]) => {
+          if (!text) return;
+          if (v.pasted[kind + ":" + s.key]) pasted.push(stonesOut.length);
+          stonesOut.push({ kind: "text", text });
+        }));
+        if (!stonesOut.length) { ui.toast("至少要寫一塊石頭。", "error"); return false; }
+        return send("SUBMIT_STONES", { concept_id: cid, stones: stonesOut, chain: v.chain.trim(), input: { pasted_stones: pasted } }, "🪨 講解已送出，石頭正在運往橋上……");
+      } },
+      onAdvance: (c, i, cardEl) => {
+        if (!c.filled()) return;
+        const idx = c.key === "chain" ? total - 1 : slots.findIndex(s => s.key === c.key);
+        APP.cards.flyToken(cardEl, previewTarget(idx, total), c.key === "chain" ? "🔑" : "🪨");
+        setTimeout(paintPreview, 650);
+      },
+    });
+    function paintPreview() { showPreview(filledCount(), total, !!v.chain.trim()); }
+    paintPreview();
+    deckShell("講：把概念講成一座橋", "一張卡一塊石頭。寫完的石頭會鋪上你們的橋。", node);
   }
 
   // ----- 挑戰（問一題＋可選紅旗；回答對方的問題）
@@ -494,29 +611,71 @@
     renderChat();
   }
 
-  // ----- 修復
+  // ----- 修：每塊裂開的石頭一張卡；正面是原句，翻面後重新講對
   function repairPanel() {
     const { el, button } = ui;
     const st = S(), todo = st.repair_todo || { items: [] };
-    const d = draft("repair", { items: {} });
+    const d = draft("repair", { items: {}, flipped: {}, deck: {}, sent: false });
     const v = d.get();
     const key = it => (it.chain ? "chain" : it.point_id);
-    const rows = todo.items.map(it => {
-      const r = v.items[key(it)] = v.items[key(it)] || { text: "", why: "" };
-      const t = el("input", { placeholder: "重新講對", value: r.text, oninput: () => { r.text = t.value; d.set(v); } });
-      const w = it.needs_why ? el("input", { placeholder: "為什麼原本的說法是錯的", value: r.why, style: { marginTop: "6px" }, oninput: () => { r.why = w.value; d.set(v); } }) : null;
-      return el("div.item.static", { style: { marginBottom: "8px" } }, [
-        el("div", { html: `<b>${it.chain ? "因果鏈句" : ui.esc(pointName(it.point_id))}</b>${it.needs_why ? ' <span class="tag v-wrong">要說為什麼錯</span>' : ""}` }),
-        it.original ? el("div.muted", "原本：" + it.original) : null, t, w]);
+    const itemOf = it => (v.items[key(it)] = v.items[key(it)] || { text: "", why: "" });
+    if (v.sent || (st.submitted_steps || []).includes("REPAIR")) {
+      deckShell("修：把裂開的石頭補好", null, doneCard("🔧", "修好的石頭送出去了", "等大家修完就會結算，修好的石頭會重新亮起來。"));
+      return;
+    }
+    if (!todo.items.length) {
+      deckShell("修：把裂開的石頭補好", null, doneCard("✨", "沒有裂開的石頭", "這一輪你講的都對，等其他人修完。"));
+      return;
+    }
+    const cards = todo.items.map((it, i) => {
+      const r = itemOf(it), k = key(it);
+      return {
+        key: k, icon: it.chain ? "🔑" : "🧱", tone: "crack", kicker: `裂開的石頭 ${i + 1} / ${todo.items.length}`,
+        title: it.chain ? "因果鏈句（拱心石）" : `<b>${ui.esc(pointName(it.point_id))}</b>`,
+        hint: it.original ? "這塊石頭裂開了。先想想哪裡不對，再翻面重講。" : "這個重點漏講了，翻面把它補上。",
+        body: () => {
+          const flipped = !!v.flipped[k];
+          const text = el("input", { value: r.text, placeholder: "不看資料，重新講對", maxLength: 120 });
+          text.addEventListener("input", () => { r.text = text.value; d.set(v); });
+          const why = it.needs_why ? el("input", { value: r.why, placeholder: "原本的說法錯在哪裡", maxLength: 120 }) : null;
+          if (why) why.addEventListener("input", () => { r.why = why.value; d.set(v); });
+          const front = el("div.flipface.front", [
+            el("div.kicker", it.original ? "原本的說法" : "漏掉的重點"),
+            el("div.cracked", it.original || "（這個重點沒有講到）"),
+            it.needs_why ? el("div", { style: { marginTop: "6px" } }, [el("span.tag.v-wrong", "要說為什麼錯")]) : null,
+            el("div", { style: { height: "8px" } }),
+            button("↻ 翻面修好", () => { v.flipped[k] = true; d.set(v); flipBox.classList.add("on"); setTimeout(() => text.focus(), 450); }, "small"),
+          ]);
+          const back = el("div.flipface.back", [
+            el("label", "重新講對"), text, APP.cards.meter(text, 80),
+            APP.cards.starters(["其實", "正確來說，", "也就是說，", "舉例來說，"], text),
+            why ? el("label", "原本為什麼錯") : null, why,
+            why ? APP.cards.starters(["原本的說法錯在", "它把……和……搞混了", "其實不是……而是……"], why) : null,
+            el("span.addline", { onclick: () => { v.flipped[k] = false; d.set(v); flipBox.classList.remove("on"); } }, "↺ 翻回去看原句"),
+          ]);
+          const flipBox = el("div.flip" + (flipped ? ".on" : ""), [el("div.flipinner", [front, back])]);
+          return [flipBox];
+        },
+        ready: () => (r.text.trim().length > 80 ? "一句最多 80 字。" : it.needs_why && r.text.trim() && !r.why.trim() ? "講錯的要說為什麼錯。" : true),
+        filled: () => !!r.text.trim(),
+        nextText: () => (r.text.trim() ? "修好了 ▶" : v.flipped[k] ? "先跳過 ▶" : "先跳過 ▶"),
+        summary: () => (r.text.trim() ? "✏️ " + ui.esc(r.text.trim()) + (r.why.trim() ? `<br><span class="muted">錯在：${ui.esc(r.why.trim())}</span>` : "") : ""),
+      };
     });
-    d.set(v);
-    const go = button("🔧 送出修復", () => send("REPAIR", {
-      items: todo.items.filter(it => v.items[key(it)].text.trim()).map(it => ({ point_id: it.point_id, chain: it.chain, text: v.items[key(it)].text.trim(),
-        why_wrong: it.needs_why ? v.items[key(it)].why.trim() : null })),
-    }, "修復已送出。"), "wide");
-    panelShell("修復：把裂開的石頭補好", "不看資料，重講錯的和漏的；講錯的要說為什麼錯。", [
-      ...rows, el("div", { style: { height: "8px" } }), go,
-    ]);
+    const node = APP.deck({
+      state: v.deck, cards,
+      review: { title: "檢查修好的石頭", sub: "空白的卡不會送出。點任一張可以回去改。" },
+      submit: { text: "🔧 送出修復", onclick: async () => {
+        const ok = await send("REPAIR", {
+          items: todo.items.filter(it => itemOf(it).text.trim()).map(it => ({ point_id: it.point_id, chain: it.chain, text: itemOf(it).text.trim(),
+            why_wrong: it.needs_why ? itemOf(it).why.trim() : null })),
+        }, "修復已送出。");
+        if (ok) { v.sent = true; d.set(v); repairPanel(); }
+        return ok;
+      } },
+      onAdvance: (c, i, cardEl) => { if (c.filled()) APP.cards.flyToken(cardEl, previewTarget(i, todo.items.length), "✨"); },
+    });
+    deckShell("修：把裂開的石頭補好", "不看資料，重講錯的和漏的；講錯的要說為什麼錯。", node);
   }
 
   // ----- 結算
@@ -568,6 +727,7 @@
     if (!isBridge()) { soloSummary(); return; }
     if (refs.panel) refs.panel.remove();
     APP.world.setViewShift(0);
+    showPreview(0);
     if (refs.corrections) { refs.corrections.remove(); refs.corrections = null; }
     const pct = sc.max ? Math.round((sc.brightness / sc.max) * 100) : 0;
     const sums = new Map();   // 同一種來源合併，原因碼翻成白話
@@ -575,19 +735,48 @@
     const items = [...sums].map(([reason, amount]) => el("div.row.between", [el("span", (APP.REASON_NAMES || {})[reason] || reason),
       el("b", (amount > 0 ? "+" : "") + amount)]));
     const luLines = learningLines();
-    refs.panel = ui.mount(el("div.scroll.fade-in", { style: { left: "50%", top: "50%", transform: "translate(-50%, -50%)", width: "min(520px, 92vw)", maxHeight: "82vh", overflowY: "auto" } }, [
-      el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "群島點亮了！"),
-      el("div", { style: { textAlign: "center", fontSize: "38px", color: "#d49a1c", textShadow: "0 2px 0 #6b4510", letterSpacing: "6px" } },
-        "★".repeat(sc.stars || 0) + "☆".repeat(Math.max(0, 3 - (sc.stars || 0)))),
-      el("div.row.between", { style: { marginTop: "6px" } }, [el("b", "全場亮度"), el("span", `${Math.round(sc.brightness || 0)} / ${sc.max || 0}`)]),
-      el("div.bar", [refs.brightBar = el("i", { style: { width: "0%" } })]),
-      el("label", "我的分數（只有你看得到）"),
-      el("div.item.static", [el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]), ...items]),
-      luLines.length ? el("label", "學習紀錄") : null,
-      luLines.length ? el("div.item.static", { html: luLines.map(ui.esc).join("<br>") }) : null,
-      el("div", { style: { height: "10px" } }), button("⚓ 回到港口", () => APP.api.leaveRoom(), "wide"),
-    ]));
-    setTimeout(() => { if (refs.brightBar) refs.brightBar.style.width = pct + "%"; }, 100);
+    // 「回」：把這一場講錯的句子做成翻牌卡，正面是原句、背面是正確說法
+    const learned = [];
+    if (lastResult && lastResult.reveal) lastResult.reveal.verdicts.filter(v => v.correction && v.team === lastResult.team)
+      .forEach(v => learned.push({ front: lastResult.text[v.stone_id] || "", back: v.correction, verdict: v.verdict }));
+    (st.answer_card ? st.answer_card.points || [] : []).forEach(p => { if (learned.length < 6 && p.content) learned.push({ front: p.name, back: p.content, verdict: "ok" }); });
+    const d = draft("summary", { deck: {}, flipped: {} });
+    const v = d.get();
+    const home = button("⚓ 回到港口", () => APP.api.leaveRoom(), "wide");
+    const cards = [{
+      key: "stars", icon: "🌟", tone: "gold", kicker: "這一場", title: "群島點亮了！",
+      body: () => {
+        const n = sc.stars || 0;
+        const bar = el("i", { style: { width: "0%" } });
+        setTimeout(() => { bar.style.width = pct + "%"; }, 150);
+        return [el("div.bigstars", [0, 1, 2].map(i => el("span", { style: { animationDelay: (300 + i * 350) + "ms" } }, i < n ? "★" : "☆"))),
+          el("div.row.between", [el("b", "全場亮度"), el("span", `${Math.round(sc.brightness || 0)} / ${sc.max || 0}`)]), el("div.bar", [bar])];
+      },
+    }, {
+      key: "xp", icon: "🪙", kicker: "只有你看得到", title: `我的分數：<b>${sc.xp ?? 0}</b>`,
+      hint: "押得準、講得對、問得好、修得好都會加分。",
+      body: () => [el("div.item.static", items.length ? items : [el("span.muted", "這一場沒有分數明細。")])],
+    }];
+    if (learned.length) cards.push({
+      key: "learned", icon: "🃏", kicker: "回顧", title: "今天學到的",
+      hint: "點卡片翻面：正面是題目或你原本的說法，背面是正確說法。",
+      body: () => [el("div.fan", learned.map((c, i) => {
+        const box = el("div.flip" + (v.flipped[i] ? ".on" : ""), { style: { cursor: "pointer" }, onclick: () => { v.flipped[i] = !v.flipped[i]; d.set(v); box.classList.toggle("on"); } }, [
+          el("div.flipinner", [
+            el("div.flipface.front", [el("div.kicker", c.verdict === "ok" ? "重點" : "原本說"), el("div", c.front)]),
+            el("div.flipface.back", [el("div.kicker", "正確說法"), el("div", c.back)]),
+          ])]);
+        return box;
+      }))],
+    });
+    cards.push({
+      key: "record", icon: "📖", kicker: "學習紀錄", title: luLines.length ? "記下來了" : "下次見",
+      hint: luLines.length ? "錯的地方會進錯題本，之後在每日一橋複習。" : "這一場的紀錄已經存好。",
+      body: () => [luLines.length ? el("div.item.static", { html: luLines.map(ui.esc).join("<br>") }) : null, el("div", { style: { height: "6px" } }), home],
+    });
+    const node = APP.deck({ state: v.deck, cards, review: null });
+    refs.panel = ui.mount(el("div.deckpanel.fade-in", { style: { left: "50%", right: "auto", top: "50%", transform: "translate(-50%, -50%)", width: "min(520px, 92vw)" } }, [
+      el("div.decktitle", { style: { justifyContent: "center" } }, "🏝 結算"), node]));
     if (!celebration) celebrate(sc.stars || 0);
   }
 
@@ -804,6 +993,7 @@
       clearInterval(tick);
       revealTimers.forEach(clearTimeout);
       if (this._unframe) this._unframe();
+      showPreview(0);
       [avatars, stoneGroup, markers, celebration, betCrates].forEach(o => o && o.parent && o.parent.remove(o));
       stones.forEach(o => APP.world.unpickable(o));
       stones.clear();
@@ -834,7 +1024,7 @@
       if (changed.has("questions")) buildMarkers();
       if (changed.has("reveal") && st.reveal) playReveal();
       if (changed.has("step") || changed.has("actors")) {
-        if (changed.has("step")) { selected.opp = null; if (st.step !== "CHALLENGE") selected.flag = null; }
+        if (changed.has("step")) { selected.opp = null; if (st.step !== "CHALLENGE") selected.flag = null; if (st.step !== "EXPLAIN") showPreview(0); }
         paintActors(); renderTop(); refreshStoneGlow(); placeMyFlag();
         status(lastStatusBase());
         APP.world.setMist(st.step === "AI_PENDING");
@@ -850,8 +1040,12 @@
     onReply(ev) {
       if (ev.action === "USE_HINT" && ev.ok) {
         const hint = (ev.payload || {}).hint || "";
-        const d = draft("explain", {}); const v = d.get(); v.hintText = "🗼 " + hint; d.set(v);
-        if (refs.hint) refs.hint.textContent = v.hintText;
+        const d = draft("explain", { lines: {}, extra: {}, chain: "", pasted: {}, hints: {}, deck: {} }); const v = d.get();
+        v.hints = v.hints || {};
+        if (pendingHint) v.hints[pendingHint] = hint;
+        d.set(v);
+        pendingHint = null;
+        if (S().step === "EXPLAIN") explainPanel();
         ui.modal("燈塔的提示", ui.el("p", hint));
       }
     },
