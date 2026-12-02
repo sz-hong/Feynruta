@@ -66,14 +66,17 @@
   }
 
   function stoneList(team) { return ((S().bridges || {})[team] || []); }
+
+  const archSlots = items => APP.world.archSlots(items);
+  const displayList = team => APP.world.orderStones(stoneList(team));
   function verdictMap() { const m = {}; ((S().reveal || {}).verdicts || []).forEach(v => { m[v.stone_id] = v; }); return m; }
 
-  function placeStone(stoneInfo, team, index, total, verdict, opts = {}) {
+  function placeStone(stoneInfo, team, slot, verdict, opts = {}) {
     const W = APP.world;
-    const t = total <= 1 ? 0.5 : index / (total - 1);
+    const t = slot.t;
     const target = W.archPoint(t, W.ARCH.z[team]);
     const obj = verdict ? F.createStone({ verdict: verdict.verdict, chain: stoneInfo.chain }) : F.createStone({ neutral: true, chain: stoneInfo.chain });
-    obj.scale.setScalar(Math.min(1.45, Math.max(0.55, W.ARCH_LEN / (Math.max(total, 1) * 1.25) * 0.5)));
+    obj.scale.setScalar(slot.k);
     obj.position.copy(target);
     obj.rotation.z = W.archAngle(t);
     obj.userData.stone = stoneInfo;
@@ -113,8 +116,8 @@
     APP.world.scene.add(stoneGroup);
     const vm = verdictMap(), hasReveal = !!S().reveal;
     for (const team of ["A", "B"]) {
-      const list = stoneList(team);
-      list.forEach((s, i) => placeStone(s, team, i, list.length, hasReveal && revealedFor === concept ? vm[s.stone_id] : null,
+      const list = displayList(team), slots = archSlots(list);
+      list.forEach((s, i) => placeStone(s, team, slots[i], hasReveal && revealedFor === concept ? vm[s.stone_id] : null,
         { drop: animateNew, delay: animateNew ? i * 120 + (team === "B" ? 60 : 0) : 0 }));
     }
     buildMarkers();
@@ -135,10 +138,10 @@
     order.forEach((id, i) => revealTimers.push(setTimeout(() => {
       const old = stones.get(id);
       if (!old) return;
-      const team = old.userData.team, list = stoneList(team), idx = list.findIndex(s => s.stone_id === id);
+      const team = old.userData.team, list = displayList(team), idx = list.findIndex(s => s.stone_id === id);
       APP.world.unpickable(old);
       stoneGroup.remove(old);
-      placeStone(old.userData.stone, team, idx, list.length, vm[id], { drop: true });
+      placeStone(old.userData.stone, team, archSlots(list)[idx], vm[id], { drop: true });
       const v = vm[id];
       const extra = v.correction ? `<br>更正：${ui.esc(v.correction)}` : v.note ? `<br>${ui.esc(v.note)}` : "";
       status(`${team === myTeam() ? "我們" : "對方"} <span class="tag v-${v.verdict}">${VERDICT_NAMES[v.verdict] || v.verdict}</span> 「${ui.esc(old.userData.stone.text)}」${extra}`);
@@ -328,12 +331,13 @@
     if (!isBridge() || !count) return;
     const W = APP.world, team = myTeam();
     preview = new THREE.Group();
-    const n = Math.max(total, count);
-    for (let i = 0; i < count; i++) {
-      const t = (i + 1) / (n + 1);
-      const chain = keystone && i === count - 1;
-      const s = F.createStone({ neutral: true, chain });
-      s.scale.setScalar(chain ? 0.8 : 0.7);
+    const plain = Array.from({ length: count - (keystone ? 1 : 0) }, () => ({ chain: false })), mid = Math.floor(plain.length / 2);
+    const items = keystone ? [...plain.slice(0, mid), { chain: true }, ...plain.slice(mid)] : plain;
+    const slots = archSlots(items);
+    for (let i = 0; i < items.length; i++) {
+      const { t, k } = slots[i];
+      const s = F.createStone({ neutral: true, chain: items[i].chain });
+      s.scale.setScalar(k);
       s.position.copy(W.archPoint(t, W.ARCH.z[team]));
       s.rotation.z = W.archAngle(t);
       s.userData.setGlow(0.35);
@@ -343,7 +347,8 @@
   }
   function previewTarget(index, total) {
     const W = APP.world;
-    return APP.cards.screenOf(W.archPoint((index + 1) / (Math.max(total, index + 1) + 1), W.ARCH.z[myTeam()]));
+    const n = Math.max(total, index + 1);
+    return APP.cards.screenOf(W.archPoint(archSlots(n)[Math.min(index, n - 1)].t, W.ARCH.z[myTeam()]));
   }
 
   // ----- 押：每個重點一張押注卡，點箱子就翻到下一張

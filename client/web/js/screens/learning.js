@@ -116,13 +116,13 @@
     const vm = {}; (c.verdicts || []).forEach(v => { vm[v.stone_id] = v; });
     const lines = [];
     for (const team of ["A", "B"]) {
-      const list = (c.bridges || {})[team] || [];
+      const list = W.orderStones((c.bridges || {})[team] || []), slots = W.archSlots(list);
       list.forEach((s, i) => {
         const v = vm[s.stone_id] || { verdict: "pending" };
-        const t = list.length <= 1 ? 0.5 : i / (list.length - 1);
+        const { t, k } = slots[i];
         replayTimers.push(setTimeout(() => {
           const obj = F.createStone({ verdict: v.verdict, chain: s.chain, glow: 0.7 });
-          obj.scale.setScalar(Math.min(1.45, Math.max(0.55, W.ARCH_LEN / (Math.max(list.length, 1) * 1.25) * 0.5)));
+          obj.scale.setScalar(k);
           obj.position.copy(W.archPoint(t, W.ARCH.z[team]));
           obj.rotation.z = W.archAngle(t);
           replayGroup.add(obj);

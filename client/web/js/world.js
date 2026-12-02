@@ -267,8 +267,35 @@
   setTimeout(hideLoading, 400);   // 背景分頁不會跑 requestAnimationFrame，也要把載入畫面拿掉
   requestAnimationFrame(loop);
 
+  // ---------------------------------------------------------------- 石頭在拱上的位置（遊戲與重播共用）
+  // 從橋中央往兩側緊密排列，只用兩座島之間的海面（不壓到島）；放不下時一起縮小。
+  const ARCH_IN = [0.13, 0.87];
+  const STONE_W = { text: 1.2, chain: 1.4 }, STONE_GAP = 1.03, STONE_K = 1.1;
+  const arcS = [0], ARC_N = 240;
+  for (let i = 1; i <= ARC_N; i++) arcS.push(arcS[i - 1] + archPoint((i - 1) / ARC_N, 0).distanceTo(archPoint(i / ARC_N, 0)));
+  const lengthAt = t => { const x = Math.max(0, Math.min(1, t)) * ARC_N, i = Math.min(ARC_N - 1, Math.floor(x)); return arcS[i] + (arcS[i + 1] - arcS[i]) * (x - i); };
+  function tAtLength(len) {
+    let lo = 0, hi = ARC_N;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (arcS[mid] <= len) lo = mid; else hi = mid; }
+    return (lo + (len - arcS[lo]) / Math.max(1e-6, arcS[lo + 1] - arcS[lo])) / ARC_N;
+  }
+  /** 拱心石（因果鏈句）移到中間。 */
+  function orderStones(list) {
+    const rest = list.filter(s => !s.chain), keys = list.filter(s => s.chain), mid = Math.floor(rest.length / 2);
+    return [...rest.slice(0, mid), ...keys, ...rest.slice(mid)];
+  }
+  /** items：石頭陣列（看 chain）或數量；回傳每塊的 {t, k}（拱上位置與縮放）。 */
+  function archSlots(items) {
+    const list = typeof items === "number" ? Array.from({ length: items }, () => ({})) : items;
+    const widths = list.map(s => (s.chain ? STONE_W.chain : STONE_W.text) * STONE_GAP);
+    const a = lengthAt(ARCH_IN[0]), b = lengthAt(ARCH_IN[1]), sum = widths.reduce((x, y) => x + y, 0);
+    const k = sum * STONE_K > b - a ? (b - a) / sum : STONE_K;
+    let at = (a + b) / 2 - sum * k / 2;
+    return widths.map(wd => { const t = tAtLength(at + wd * k / 2); at += wd * k; return { t, k }; });
+  }
+
   APP.world = {
-    renderer, scene, camera, env, ARCH, ARCH_LEN, archPoint, archAngle, ground,
+    renderer, scene, camera, env, ARCH, ARCH_LEN, archPoint, archAngle, archSlots, orderStones, ground,
     islandL, islandR, lighthouse, library, dock, boat, bridgeheads, banners, guides,
     flyTo, pickable, unpickable, onFrame,
     setMist(on) { mistTarget = on ? 0.55 : 0; },

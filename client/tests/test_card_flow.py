@@ -68,3 +68,12 @@ def test_js_syntax(path):
 
 def test_deck_supports_finish_without_review():
     assert "finish" in CARDS and "noNext" in CARDS
+
+
+def test_bridge_stones_are_packed_between_islands():
+    """石頭從橋中央緊密排列、不壓到島（world.archSlots），遊戲與重播共用同一套排法。"""
+    world = (WEB / "js" / "world.js").read_text(encoding="utf-8")
+    learning = (WEB / "js" / "screens" / "learning.js").read_text(encoding="utf-8")
+    assert "function archSlots" in world and "function orderStones" in world and "ARCH_IN = [0.13, 0.87]" in world
+    assert "APP.world.archSlots" in GAME and "W.archSlots(" in learning
+    assert "index / (total - 1)" not in GAME and "i / (list.length - 1)" not in learning
