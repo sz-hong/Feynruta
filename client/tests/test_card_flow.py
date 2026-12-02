@@ -1,4 +1,4 @@
-"""client-ui §2.1：卡片引導器（押、講、修、結算一張一張的卡片）。
+"""client-ui §2.1：卡片引導器（押、講、問、拆、修、結算與三種單人／派對模式都是一張一張的卡片）。
 
 卡片只在 Client 收集答案、最後一次送出，所以協定不變；這裡檢查網頁有載入卡片引導器、
 各步驟改用卡片，而且送出的仍是原本的協定動作。實際操作在瀏覽器預覽（?mock）中走過。
@@ -34,12 +34,16 @@ def test_cards_api():
         assert helper in CARDS
 
 
-@pytest.mark.parametrize("panel", ["betPanel", "explainPanel", "repairPanel", "summaryPanel"])
+@pytest.mark.parametrize("panel", ["betPanel", "explainPanel", "repairPanel", "summaryPanel", "challengePanel", "markPanel",
+                                   "huntPanel", "dailyPanel", "fibWritePanel", "fibVotePanel"])
 def test_steps_use_cards(panel):
     assert "APP.deck(" in _function(GAME, panel)
 
 
-@pytest.mark.parametrize("panel,action", [("betPanel", '"BET"'), ("explainPanel", '"SUBMIT_STONES"'), ("repairPanel", '"REPAIR"')])
+@pytest.mark.parametrize("panel,action", [("betPanel", '"BET"'), ("explainPanel", '"SUBMIT_STONES"'), ("repairPanel", '"REPAIR"'),
+                                          ("challengePanel", '"CHALLENGE"'), ("challengePanel", '"ANSWER"'), ("markPanel", '"SELF_MARK"'),
+                                          ("markPanel", '"DISPUTE"'), ("huntPanel", '"HUNT"'), ("dailyPanel", '"RECALL"'),
+                                          ("dailyPanel", '"RECALL_MARK"'), ("fibWritePanel", '"FIB_WRITE"'), ("fibVotePanel", '"FIB_VOTE"')])
 def test_cards_still_send_protocol_actions(panel, action):
     body = _function(GAME, panel)
     assert f"send({action}" in body
@@ -60,3 +64,7 @@ def test_card_styles_present():
 def test_js_syntax(path):
     code = "new Function(require('fs').readFileSync(process.argv[1], 'utf8'))"
     subprocess.run(["node", "-e", code, str(path)], check=True)
+
+
+def test_deck_supports_finish_without_review():
+    assert "finish" in CARDS and "noNext" in CARDS
