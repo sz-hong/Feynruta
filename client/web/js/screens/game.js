@@ -259,10 +259,10 @@
   function panelShell(title, sub, body) {
     const { el } = ui;
     if (refs.panel) refs.panel.remove();
-    refs.panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(400px, 42vw)", maxHeight: "calc(100vh - 160px)", display: "flex", flexDirection: "column" } }, [
+    refs.panel = ui.mount(el("div.scroll.fade-in.centerpanel", { style: { width: "min(480px, 92vw)", maxHeight: "calc(100vh - 160px)", display: "flex", flexDirection: "column" } }, [
       el("h3", title), sub ? el("div.sub", { html: sub }) : null, el("div.body", body),
     ]));
-    APP.world.setViewShift(Math.min(400, window.innerWidth * 0.42) / 2 + 9);
+    APP.world.setViewShift(0);
     return refs.panel;
   }
 
@@ -307,7 +307,7 @@
     refs.panel = ui.mount(el("div.deckpanel.fade-in", [
       el("div.decktitle", title), sub ? el("div.decksub", { html: sub }) : null, node,
     ]));
-    APP.world.setViewShift(Math.min(420, window.innerWidth * 0.44) / 2 + 9);
+    APP.world.setViewShift(0);
     return refs.panel;
   }
 
@@ -887,8 +887,7 @@
       body: () => [luLines.length ? el("div.item.static", { html: luLines.map(ui.esc).join("<br>") }) : null, el("div", { style: { height: "6px" } }), home],
     });
     const node = APP.deck({ state: v.deck, cards, review: null });
-    refs.panel = ui.mount(el("div.deckpanel.fade-in", { style: { left: "50%", right: "auto", top: "50%", transform: "translate(-50%, -50%)", width: "min(520px, 92vw)" } }, [
-      el("div.decktitle", { style: { justifyContent: "center" } }, "🏝 結算"), node]));
+    refs.panel = ui.mount(el("div.deckpanel.fade-in", [el("div.decktitle", "🏝 結算"), node]));
     if (!celebration) celebrate(sc.stars || 0);
   }
 
