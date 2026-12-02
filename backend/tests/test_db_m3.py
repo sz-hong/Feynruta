@@ -1,4 +1,4 @@
-"""interfaces §5.5：Database 的 M3 方法（async）。
+"""interfaces §5.5：Database 的 M3 方法（async）；§6 沒有改資料庫介面，只把模式改為 bridge／solo／hunt／daily、階段改為 novice／expert。
 
 §5.5 只列出方法名稱（「名稱即用途」），參數依資料表欄位順序傳入（不含自動編號的 id）。
 時間以 tz-aware 的 UTC datetime 傳入；讀回時接受 datetime 或 ISO 8601 字串。
@@ -36,7 +36,7 @@ async def db(tmp_path):
 
 
 async def _session(db, members=(("alice", "A"), ("bob", "B")), code="R1"):
-    return await db.create_session(code, "test-pack", {"mode": "group"}, list(members))
+    return await db.create_session(code, "test-pack", {"mode": "bridge"}, list(members))
 
 
 async def test_m3_tables_exist(tmp_path, db):
@@ -63,8 +63,9 @@ async def test_session_members(db):
 
 async def test_stage_default_and_set(db):
     assert tuple(await db.get_stage("alice", "test-pack", "ch1")) == ("novice", False)
-    await db.set_stage("alice", "test-pack", "ch1", "transition", False)
-    assert tuple(await db.get_stage("alice", "test-pack", "ch1")) == ("transition", False)
+    await db.set_stage("alice", "test-pack", "ch1", "expert", False)
+    assert tuple(await db.get_stage("alice", "test-pack", "ch1")) == ("expert", False)
+    # spec: §5.5 的 chapter_stage 仍有 probe_passed 欄位（§6 未移除）；v8 不再使用，但介面保留
     await db.set_stage("alice", "test-pack", "ch1", "expert", True)
     assert tuple(await db.get_stage("alice", "test-pack", "ch1")) == ("expert", True)
     # 其他章節、其他人不受影響
@@ -197,8 +198,8 @@ async def test_xp_by_reason(db):
 
 # ---------------- session results / history / reports ----------------
 
-def _report(stars, xp, mode="group"):
-    return {"mode": mode, "probe": False, "stars": stars, "xp": xp, "concepts": [], "calibration": [1, 2],
+def _report(stars, xp, mode="bridge"):
+    return {"mode": mode, "stars": stars, "xp": xp, "concepts": [], "calibration": [1, 2],
             "flags": [], "counts": {}}
 
 
@@ -206,10 +207,10 @@ async def test_session_results_history_and_reports(db):
     s1 = await _session(db, code="R1")
     s2 = await _session(db, members=(("alice", "A"), ("AI學徒B", "B")), code="R2")
     s3 = await _session(db, code="R3")
-    await db.save_session_result(s1, "alice", "group", _report(1, 5), 1, 5, T0)
+    await db.save_session_result(s1, "alice", "bridge", _report(1, 5), 1, 5, T0)
     await db.save_session_result(s2, "alice", "solo", _report(3, 9, "solo"), 3, 9, T0 + timedelta(days=1))
-    await db.save_session_result(s3, "alice", "group", _report(2, 7), 2, 7, T0 + timedelta(days=2))
-    await db.save_session_result(s1, "bob", "group", _report(1, 4), 1, 4, T0)
+    await db.save_session_result(s3, "alice", "bridge", _report(2, 7), 2, 7, T0 + timedelta(days=2))
+    await db.save_session_result(s1, "bob", "bridge", _report(1, 4), 1, 4, T0)
     hist = await db.history("alice")
     # spec（§5.6 service.history）：新到舊
     assert [h["session_id"] for h in hist] == [s3, s2, s1]
@@ -242,3 +243,20 @@ async def test_replay_roundtrip(db):
     await db.save_replay(sid, data)
     assert await db.replay(sid) == data
     assert await db.replay(sid + 100) is None
+
+
+async def test_hunt_and_daily_results_and_replays(db):
+    s1 = await _session(db, members=(("alice", "A"),), code="H1")
+    s2 = await _session(db, members=(("alice", "A"),), code="D1")
+    hunt = {"mode": "hunt", "stars": 0, "xp": 6, "concepts": [], "calibration": [], "flags": [],
+            "counts": {"fog_hits": 3}, "hunt": {"difficulty": "normal", "rounds": 2, "hits": 3}}
+    daily = {"mode": "daily", "stars": 0, "xp": 3, "concepts": [], "calibration": [], "flags": [],
+             "counts": {"recall_ok": 1},
+             "daily": {"items": [], "grid": ["🟩", "🟨"]}}
+    await db.save_session_result(s1, "alice", "hunt", hunt, 0, 6, T0)
+    await db.save_session_result(s2, "alice", "daily", daily, 0, 3, T0 + timedelta(hours=1))
+    hist = await db.history("alice")
+    assert [(h["session_id"], h["mode"]) for h in hist] == [(s2, "daily"), (s1, "hunt")]
+    await db.save_replay(s1, {"rounds": [{"round": 1, "concept_id": "c1", "sentences": [], "picked": [],
+                                          "points": 1}]})
+    assert (await db.replay(s1))["rounds"][0]["points"] == 1

@@ -181,7 +181,7 @@ async def test_runner_unknown_kind():
 async def test_runner_with_fake_backend():
     fake = FakeAI(fail_times=2)
     log, on_retry = retry_log()
-    out = await AIRunner(fake).run("judge_question", {"question_id": "q1", "card": "must", "text": "這是什麼意思呢",
+    out = await AIRunner(fake).run("judge_question", {"question_id": "q1", "card": "explain", "text": "這是什麼意思呢",
                                                       "target_text": "地軸傾斜"}, on_retry=on_retry)
     assert out["targeted"] is True
     assert log == [2, 3]
@@ -191,7 +191,7 @@ async def test_runner_with_fake_backend():
 async def test_runner_with_fake_backend_all_fail():
     fake = FakeAI(fail_times=3)
     with pytest.raises(AIUnavailable):
-        await AIRunner(fake).run("judge_question", {"question_id": "q1", "card": "must", "text": "x" * 8,
+        await AIRunner(fake).run("judge_question", {"question_id": "q1", "card": "explain", "text": "x" * 8,
                                                     "target_text": "y"})
     assert len(fake.calls) == 3
 
@@ -200,7 +200,7 @@ async def test_runner_with_fake_backend_all_fail():
 
 async def test_fake_records_calls():
     fake = FakeAI(responses={"judge_question": {"targeted": False, "deep": False}})
-    data = {"question_id": "q1", "card": "must", "text": "請問這是什麼", "target_text": "t"}
+    data = {"question_id": "q1", "card": "explain", "text": "請問這是什麼", "target_text": "t"}
     out = await fake.call("judge_question", data, 10)
     assert out == {"targeted": False, "deep": False}
     assert fake.calls == [("judge_question", data)]
@@ -211,17 +211,17 @@ async def test_fake_callable_response():
 
     def resp(data):
         seen.append(data)
-        return {"targeted": data["card"] == "must", "deep": False}
+        return {"targeted": data["card"] == "explain", "deep": False}
 
     fake = FakeAI(responses={"judge_question": resp})
-    out = await fake.call("judge_question", {"question_id": "q", "card": "must", "text": "t" * 8, "target_text": "x"}, 5)
+    out = await fake.call("judge_question", {"question_id": "q", "card": "explain", "text": "t" * 8, "target_text": "x"}, 5)
     assert out == {"targeted": True, "deep": False}
-    assert seen and seen[0]["card"] == "must"
+    assert seen and seen[0]["card"] == "explain"
 
 
 async def test_fake_fail_times_retryable():
     fake = FakeAI(fail_times=2)
-    data = {"question_id": "q", "card": "must", "text": "t" * 8, "target_text": "x"}
+    data = {"question_id": "q", "card": "explain", "text": "t" * 8, "target_text": "x"}
     for _ in range(2):
         with pytest.raises(RetryableAIError):
             await fake.call("judge_question", data, 5)
@@ -232,7 +232,7 @@ async def test_fake_fail_times_retryable():
 
 async def test_fake_fatal():
     fake = FakeAI(fail_times=1, fatal=True)
-    data = {"question_id": "q", "card": "must", "text": "t" * 8, "target_text": "x"}
+    data = {"question_id": "q", "card": "explain", "text": "t" * 8, "target_text": "x"}
     with pytest.raises(FatalAIError):
         await fake.call("judge_question", data, 5)
     out = await fake.call("judge_question", data, 5)
@@ -242,7 +242,7 @@ async def test_fake_fatal():
 async def test_fake_delay():
     fake = FakeAI(delay=0.2)
     t0 = time.monotonic()
-    await fake.call("judge_question", {"question_id": "q", "card": "must", "text": "t" * 8, "target_text": "x"}, 5)
+    await fake.call("judge_question", {"question_id": "q", "card": "explain", "text": "t" * 8, "target_text": "x"}, 5)
     assert time.monotonic() - t0 >= 0.18
 
 

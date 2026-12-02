@@ -1,4 +1,4 @@
-"""interfaces §5.7：GameState.learning_update、validate() 的 single_bet、學習歷程畫面、大廳入口。"""
+"""interfaces §5.7、§6.9：GameState.learning_update、validate() 的 single_bet（熟練）、學習歷程畫面、大廳入口（v8）。"""
 from __future__ import annotations
 
 import os
@@ -15,7 +15,7 @@ from shared.protocol import server_message  # noqa: E402
 UPDATE = {"xp_awarded": [{"reason": "review", "amount": 4}],
           "new_badges": [{"code": "flipper", "name": "錯題翻轉", "tier": "bronze"}],
           "lesson_added": 1,
-          "stage_changes": [{"pack_id": "test-pack", "chapter_id": "ch1", "from": "novice", "to": "transition"}]}
+          "stage_changes": [{"pack_id": "test-pack", "chapter_id": "ch1", "from": "novice", "to": "expert"}]}
 
 
 def raw(t, p=None):
@@ -46,8 +46,8 @@ def test_learning_update_applied():
 def test_single_bet_context_from_assignment():
     st = GameState()
     st.user = "alice"
-    st.apply(raw("GAME_START", {"concepts": [{"concept_id": "c1", "title": "一", "point_count": 3}],
-                                "teams": {"A": ["alice"], "B": ["AI學徒B"]}, "order": ["c1"]}))
+    st.apply(raw("GAME_START", {"mode": "solo", "concepts": [{"concept_id": "c1", "title": "一", "point_count": 3}],
+                                "teams": {"A": ["alice"], "B": ["AI學徒B"]}}))
     st.apply(raw("ASSIGNMENT", {"concept_id": "c1", "stage": "expert", "bet_mode": "single", "sampled": None,
                                 "primer": None,
                                 "points": [{"point_id": "p1", "name": None}, {"point_id": "p2", "name": None},
@@ -55,7 +55,7 @@ def test_single_bet_context_from_assignment():
     st.apply(raw("STEP", {"step": "BET", "concept_id": "c1", "actors": ["alice"]}))
     ctx = st.to_validation_context()
     assert ctx.single_bet is True
-    ok = {"concept_id": "c1", "stage": "pre", "bets": [{"point_id": "*", "level": 2}]}
+    ok = {"concept_id": "c1", "bets": [{"point_id": "*", "level": 2}]}
     assert validate("BET", ok, ctx) is None
 
 
@@ -75,13 +75,14 @@ def test_per_point_context_from_assignment():
 def ctx(single_bet, step="BET", **kw):
     base = dict(me="a1", my_team="A", step=step, actors=["a1"], assigned_points=["p1", "p2", "p3"],
                 point_count=3, submitted_steps=set(), hints_left=2, hinted_points=set(), stone_teams={},
-                asked_own=False, must_asked_on_opponent=False, flags_moved=False, single_bet=single_bet)
+                challenged=False, single_bet=single_bet)
     base.update(kw)
     return ValidationContext(**base)
 
 
-def bet(bets, stage="pre"):
-    return {"concept_id": "c1", "stage": stage, "bets": bets}
+def bet(bets):
+    # v8：BET 不再有 stage（沒有再押）
+    return {"concept_id": "c1", "bets": bets}
 
 
 def test_single_bet_default_false():
@@ -92,7 +93,8 @@ def test_single_bet_default_false():
 @pytest.mark.parametrize("level", [1, 2, 3])
 def test_single_bet_star_ok(level):
     assert validate("BET", bet([{"point_id": "*", "level": level}]), ctx(True)) is None
-    assert validate("BET", bet([{"point_id": "*", "level": level}], "post"), ctx(True, step="REBET")) is None
+    # v8：沒有 REBET 步驟
+    assert validate("BET", bet([{"point_id": "*", "level": level}]), ctx(True, step="REBET")) == "WRONG_STEP"
 
 
 @pytest.mark.parametrize("bets", [
@@ -138,3 +140,34 @@ def test_lobby_has_solo_and_learning_entries():
     code = (WEB / "js" / "screens" / "lobby.js").read_text(encoding="utf-8")
     assert "速橋" in code and "學習歷程" in code
     assert "APP.api.solo(" in code and 'showScreen("learning")' in code
+
+
+def test_lobby_has_hunt_and_daily_entries():
+    # interfaces §6.9：大廳加入「抓冒牌句」「每日一橋」的入口（經 GameBridge.solo(json) 以 mode 建立）
+    code = (WEB / "js" / "screens" / "lobby.js").read_text(encoding="utf-8")
+    assert "抓冒牌句" in code and "每日一橋" in code
+    assert '"hunt"' in code and '"daily"' in code
+
+
+def _all_js():
+    # spec: §6.9 沒有規定各模式面板放在哪個檔案；檢查 client/web/js 下所有腳本
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted((WEB / "js").rglob("*.js")))
+
+
+def test_game_screen_handles_v8_modes():
+    code = _all_js()
+    for want in ('"hunt"', '"daily"', '"HUNT"', '"RECALL"', '"RECALL_MARK"', '"CHALLENGE"'):
+        assert want in code, want
+
+
+def test_learning_screen_shows_mode_names():
+    code = _all_js()
+    for want in ("築橋對戰", "速橋", "抓冒牌句", "每日一橋"):
+        assert want in code, want
+
+
+def test_stage_change_to_expert_is_shown_as_v8_stage():
+    st = GameState()
+    st.user = "alice"
+    st.apply(raw("LEARNING_UPDATE", UPDATE))
+    assert st.to_dict()["learning_update"]["stage_changes"][0]["to"] == "expert"

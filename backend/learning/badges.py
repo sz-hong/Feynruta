@@ -1,4 +1,4 @@
-"""12 枚獎章（game-rules §8；interfaces §5.4）。"""
+"""12 枚獎章（規則 v8 §8；interfaces §5.4、§6.8）。"""
 from __future__ import annotations
 
 from typing import Optional
@@ -11,12 +11,12 @@ BADGES: dict[str, dict] = {
     "causal": {"name": "因果大師", "key": "chain_ok", "tiers": [5, 20, 50], "kind": "count"},
     "digger": {"name": "深掘者", "key": "deep_questions", "tiers": [10, 40, 100], "kind": "count"},
     "hawkeye": {"name": "鷹眼", "key": "flag_hits", "tiers": [5, 20, 50], "kind": "count"},
-    "fog_hunter": {"name": "迷霧獵人", "key": "fog_hits_with_why", "tiers": [5, 20, 50], "kind": "count"},
+    "fog_hunter": {"name": "迷霧獵人", "key": "fog_hits", "tiers": [5, 20, 50], "kind": "count"},
     "flag_accuracy": {"name": "插旗準確", "key": "flags", "tiers": [0.6, 0.7, 0.8], "kind": "recent_rate"},
     "rebuilder": {"name": "重建者", "key": "repairs_ok", "tiers": [3, 10, 25], "kind": "count"},
     "guardian": {"name": "長橋守護者", "key": "long_intervals", "tiers": [3, 10, 25], "kind": "count"},
     "flipper": {"name": "錯題翻轉", "key": "flips", "tiers": [1, 5, 15], "kind": "count"},
-    "author": {"name": "出題人", "key": "approved_items", "tiers": [1, 5, 15], "kind": "count"},
+    "daily": {"name": "每日一橋", "key": "daily_days", "tiers": [3, 10, 30], "kind": "count"},
     "all_lit": {"name": "全島通明", "key": "three_star_sessions", "tiers": None, "kind": "single"},
 }
 CALIBRATION_TARGET = 1.5

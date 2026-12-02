@@ -20,10 +20,10 @@ def lesson_candidates(report: dict) -> list[dict]:
     out = []
     for c in report.get("concepts", []):
         for p in c.get("points", []):
-            if (p.get("bet_pre") or 0) >= 2 and not p.get("success"):
+            if (p.get("bet") or 0) >= 2 and not p.get("success"):
                 out.append({"concept_id": c["concept_id"], "point_id": p["point_id"],
                             "quote": p.get("wrong_text"), "correction": p.get("correction"),
-                            "bet_level": p["bet_pre"]})
+                            "bet_level": p["bet"]})
     return out
 
 

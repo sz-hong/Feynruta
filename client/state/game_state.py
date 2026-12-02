@@ -1,14 +1,15 @@
-"""Client 端的狀態（純 Python，specs/interfaces.md §3.2）。Server 訊息是唯一的狀態來源。"""
+"""Client 端的狀態（純 Python，specs/interfaces.md §3.2、§6.9）。Server 訊息是唯一的狀態來源。"""
 from __future__ import annotations
 
 from typing import Any, Optional
 
 from client.rules.validate import ValidationContext
 
-_CONCEPT_SCOPED = ("bridges", "questions", "fog", "answer_card", "reveal")
+_CONCEPT_SCOPED = ("bridges", "questions", "answer_card", "reveal")
 _SYNC_FIELDS = (
-    "step", "concept_id", "actors", "concepts", "teams", "assignment", "bridges", "questions", "fog",
-    "chat", "answer_card", "reveal", "interleave_item", "repair_todo", "score", "paused",
+    "mode", "step", "concept_id", "actors", "concepts", "teams", "assignment", "assignment_meta", "bridges",
+    "questions", "chat", "answer_card", "reveal", "repair_todo", "score", "paused", "challenged",
+    "hunt_round", "hunt_results", "daily_items", "daily_results",
 )
 
 
@@ -28,12 +29,16 @@ class GameState:
         self.actors: list[str] = []
         self.bridges: Optional[dict] = None
         self.questions: dict[str, dict] = {}
-        self.fog: Optional[dict] = None
+        self.mode: Optional[str] = None
         self.chat: list[dict] = []
         self.answer_card: Optional[dict] = None
         self.reveal: Optional[dict] = None
-        self.interleave_item: Optional[dict] = None
         self.repair_todo: Optional[dict] = None
+        self.hunt_round: Optional[dict] = None
+        self.hunt_results: dict[int, dict] = {}
+        self.daily_items: Optional[list[dict]] = None
+        self.daily_results: dict[str, dict] = {}
+        self.recall_checks: dict[str, dict] = {}
         self.score: Optional[dict] = None
         self.paused = False
         self.pause: Optional[dict] = None              # SESSION_PAUSED 的 payload（誰離線、寬限秒數）
@@ -46,9 +51,7 @@ class GameState:
         self.submitted_steps: set[str] = set()
         self.hints_left = 2
         self.hinted_points: set[str] = set()
-        self.asked_own = False
-        self.must_asked = False
-        self.flags_moved = False
+        self.challenged = False
 
     # ------------------------------------------------------------------ apply
 
@@ -72,11 +75,12 @@ class GameState:
         return {"lobby"}
 
     def _on_game_start(self, p):
+        self.mode = p.get("mode")
         self.concepts = p.get("concepts", [])
         self.teams = p.get("teams", {})
         self.ended = None
         self.score = None
-        return {"concepts", "teams"}
+        return {"mode", "concepts", "teams"}
 
     def _on_assignment(self, p):
         self.assignment[p.get("concept_id")] = p.get("points", [])
@@ -96,9 +100,9 @@ class GameState:
     def _set_concept(self, cid) -> set[str]:
         if cid != self.concept_id and cid is not None:
             changed = set(_CONCEPT_SCOPED)
-            self.bridges, self.questions, self.fog, self.answer_card, self.reveal = None, {}, None, None, None
+            self.bridges, self.questions, self.answer_card, self.reveal = None, {}, None, None
             self.submitted_steps = set()
-            self.asked_own = self.must_asked = self.flags_moved = False
+            self.challenged = False
             self.concept_id = cid
             return changed | {"concept_id"}
         if cid is None and self.concept_id is not None:
@@ -134,9 +138,6 @@ class GameState:
         q["answer"] = p.get("text")
         return {"questions"}
 
-    def _on_fog(self, p):
-        self.fog = p
-        return {"fog"}
 
     def _on_chat(self, p):
         self.chat.append(p)
@@ -150,9 +151,26 @@ class GameState:
         self.reveal = p
         return {"reveal"}
 
-    def _on_interleave_item(self, p):
-        self.interleave_item = p
-        return {"interleave_item"}
+    def _on_hunt_round(self, p):
+        self.hunt_round = p
+        return {"hunt_round"}
+
+    def _on_hunt_result(self, p):
+        self.hunt_results[p.get("round")] = p
+        return {"hunt_results"}
+
+    def _on_daily_items(self, p):
+        self.daily_items = p.get("items", [])
+        return {"daily_items"}
+
+    def _on_recall_check(self, p):
+        self.recall_checks[p.get("item_id")] = p.get("answer")
+        return {"recall_checks"}
+
+    def _on_recall_result(self, p):
+        self.daily_results[p.get("item_id")] = p
+        self.recall_checks.pop(p.get("item_id"), None)
+        return {"daily_results", "recall_checks"}
 
     def _on_repair_todo(self, p):
         self.repair_todo = p
@@ -189,6 +207,10 @@ class GameState:
                     value = {}
                 if key == "chat" and value is None:
                     value = []
+                if key in ("hunt_results", "daily_results", "assignment_meta") and value is None:
+                    value = {}
+                if key == "hunt_results":
+                    value = {int(k): v for k, v in value.items()}
                 setattr(self, key, value)
                 changed.add(key)
         return changed
@@ -211,8 +233,8 @@ class GameState:
             assignment=self.assignment, assignment_meta=self.assignment_meta,
             my_team=self.my_team, meta=self.meta, hints_left=self.hints_left,
             hinted_points=sorted(p for p in self.hinted_points if p is not None),
-            submitted_steps=sorted(self.submitted_steps),
-            asked_own=self.asked_own, must_asked=self.must_asked, flags_moved=self.flags_moved,
+            submitted_steps=sorted(self.submitted_steps), challenged=self.challenged,
+            hunt_results={str(k): v for k, v in self.hunt_results.items()}, recall_checks=self.recall_checks,
         )
         return d
 
@@ -225,13 +247,8 @@ class GameState:
         elif action == "USE_HINT":
             self.hints_left -= 1
             self.hinted_points.add(payload.get("point_id"))
-        elif action == "ASK":
-            if payload.get("card") == "must":
-                self.must_asked = True
-            else:
-                self.asked_own = True
-        elif action == "PLACE_FLAGS" and payload.get("final"):
-            self.flags_moved = True
+        elif action == "CHALLENGE":
+            self.challenged = True
 
     def to_validation_context(self) -> ValidationContext:
         points = self.assignment.get(self.concept_id, []) if self.concept_id else []
@@ -253,8 +270,6 @@ class GameState:
             hints_left=self.hints_left,
             hinted_points=set(self.hinted_points),
             stone_teams=stone_teams,
-            asked_own=self.asked_own,
-            must_asked_on_opponent=self.must_asked,
-            flags_moved=self.flags_moved,
+            challenged=self.challenged,
             single_bet=self.meta.get("bet_mode") == "single",
         )

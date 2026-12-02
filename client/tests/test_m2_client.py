@@ -40,7 +40,7 @@ def test_ai_status_initially_none():
 def test_ai_status_set_and_cleared():
     st = GameState()
     st.user = "alice"
-    st.apply(msg("STEP", {"step": "DISCUSS", "concept_id": "c1", "actors": ["alice"]}))
+    st.apply(msg("STEP", {"step": "CHALLENGE", "concept_id": "c1", "actors": ["alice"]}))
     st.apply(msg("STEP", {"step": "AI_PENDING", "concept_id": "c1", "actors": []}))
     p = {"request_id": "ai3", "kind": "verify_bridge", "attempt": 1, "state": "working"}
     changed = st.apply(msg("AI_STATUS", p))
@@ -61,11 +61,11 @@ def test_ai_status_set_and_cleared():
 def test_ai_status_fallback_then_next_step():
     st = GameState()
     st.user = "alice"
-    st.apply(msg("STEP", {"step": "QA", "concept_id": "c1", "actors": ["alice"]}))
+    st.apply(msg("STEP", {"step": "CHALLENGE", "concept_id": "c1", "actors": ["alice"]}))
     p = {"request_id": "ai2", "kind": "verify_bridge", "attempt": 3, "state": "fallback"}
     st.apply(msg("AI_STATUS", p))
     assert st.ai_status == p
-    st.apply(msg("STEP", {"step": "REBET", "concept_id": "c1", "actors": ["alice"]}))
+    st.apply(msg("STEP", {"step": "REPAIR", "concept_id": "c1", "actors": ["alice"]}))
     assert st.ai_status is None
 
 

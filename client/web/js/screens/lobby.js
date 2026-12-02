@@ -1,4 +1,5 @@
-/* 大廳：從空中俯瞰群島。每個場次是一座小島；碼頭＝建立場次、小船＝速橋、圖書塔＝學習歷程。 */
+/* 大廳：從空中俯瞰群島。每個場次是一座小島；碼頭＝築橋對戰、小船＝速橋、圖書塔＝學習歷程；
+ * 航海日誌另有「抓冒牌句」與「每日一橋」兩個單人模式（規則 v8 §0）。 */
 (function () {
   "use strict";
   const APP = window.APP;
@@ -8,8 +9,8 @@
   let isles = new Map(), group = null, spots = [], timer = null;
 
   function hashCode(s) { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; }
-  const STEP_NAMES = { BET: "押", EXPLAIN: "講", QA: "問答", REBET: "再押", FLAG: "插旗", DISCUSS: "討論", MARK: "揭曉",
-                       INTERLEAVE: "先做別的", REPAIR: "修復", SUMMARY: "結算", AI_PENDING: "判定中" };
+  const STEP_NAMES = { BET: "押", EXPLAIN: "講", CHALLENGE: "挑戰", MARK: "揭曉", REPAIR: "修復", SUMMARY: "結算",
+                       AI_PENDING: "判定中", HUNT: "抓冒牌句", DAILY: "每日一橋" };
 
   function islePosition(i) {
     const perRow = 4, row = Math.floor(i / perRow), col = i % perRow;
@@ -91,11 +92,11 @@
   function createDialog() {
     if (!(APP.store.packs || []).length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
     const { el } = ui;
-    const pick = conceptPicker(true);
+    const pick = conceptPicker(false);
     const size = el("select", [el("option", { value: 1 }, "1 對 1"), el("option", { value: 2 }, "2 對 2")]);
     const ai = el("input", { type: "checkbox", style: { width: "auto", marginRight: "8px" } });
-    ui.modal("揚帆建立場次", el("div", [
-      el("p.sub", "選主題與要練習的概念（1–3 個）。建立者會在 A 隊。"),
+    ui.modal("🌉 建立築橋對戰", el("div", [
+      el("p.sub", "選主題與要練習的 1 個概念。押 → 講 → 挑戰 → 揭曉 → 修復，約 12 分鐘。建立者會在 A 隊。"),
       el("label", "主題包"), pick.packSel,
       el("label", "概念"), pick.box,
       el("label", "每隊人數"), size,
@@ -104,8 +105,8 @@
       { text: "取消", cls: "ghost" },
       { text: "建立", onclick: () => {
         const ids = pick.selected();
-        if (ids.length < 1 || ids.length > 3) { ui.toast("請選 1 到 3 個概念。", "error"); return false; }
-        APP.api.createRoom({ pack_id: pick.packSel.value, concept_ids: ids, team_size: Number(size.value), ai_fill: ai.checked });
+        if (ids.length !== 1) { ui.toast("請選 1 個概念。", "error"); return false; }
+        APP.api.createRoom({ mode: "bridge", pack_id: pick.packSel.value, concept_ids: ids, team_size: Number(size.value), ai_fill: ai.checked });
       } },
     ]);
   }
@@ -120,20 +121,54 @@
       const r = pick.box.querySelector(`input[value="${preset.concept_id}"]`);
       if (r) r.checked = true;
     }
-    const probe = el("input", { type: "checkbox", style: { width: "auto", marginRight: "8px" } });
-    ui.modal("速橋：和 AI 學徒對練（約 11 分鐘）", el("div", [
-      el("p.sub", "學徒會問你 2 題，也會講一段有錯的迷霧講法讓你抓錯。"),
+    ui.modal("🧭 速橋：和 AI 學徒對練（約 8 分鐘）", el("div", [
+      el("p.sub", "和築橋對戰一樣的 5 步。學徒會問你 1 題；學徒的橋裡藏了 1 句錯，挑戰時把它找出來。"),
       el("label", "主題包"), pick.packSel,
       el("label", "概念"), pick.box,
-      el("label", { style: { display: "flex", alignItems: "center", fontWeight: 400 } }, [probe, "無提示探測（過渡 → 熟練的升級挑戰）"]),
     ]), [
       { text: "取消", cls: "ghost" },
       { text: "出航", onclick: () => {
         const ids = pick.selected();
         if (ids.length !== 1) { ui.toast("請選 1 個概念。", "error"); return false; }
-        APP.api.solo({ pack_id: pick.packSel.value, concept_ids: ids, team_size: 1, mode: "solo", probe: probe.checked });
+        APP.api.solo({ pack_id: pick.packSel.value, concept_ids: ids, team_size: 1, mode: "solo" });
         ui.toast("出航中……");
       } },
+    ]);
+  };
+
+  APP.huntDialog = function () {
+    if (!(APP.store.packs || []).length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
+    const { el } = ui;
+    const pick = conceptPicker(true);
+    const diff = el("select", [el("option", { value: "easy" }, "簡單：錯句已標出，選原因"),
+                               el("option", { value: "normal", selected: true }, "普通：找出 1 句錯句"),
+                               el("option", { value: "hard" }, "困難：可能有 0–2 句錯")]);
+    ui.modal("🕵️ 抓冒牌句（約 4 分鐘）", el("div", [
+      el("p.sub", "每一輪是一段講解，裡面混了冒牌的錯句。找出來並說出為什麼錯；每輪立即揭曉。"),
+      el("label", "主題包"), pick.packSel,
+      el("label", "題目來源（1–3 個概念）"), pick.box,
+      el("label", "難度"), diff,
+    ]), [
+      { text: "取消", cls: "ghost" },
+      { text: "開始", onclick: () => {
+        const ids = pick.selected();
+        if (ids.length < 1 || ids.length > 3) { ui.toast("請選 1 到 3 個概念。", "error"); return false; }
+        APP.api.solo({ mode: "hunt", pack_id: pick.packSel.value, concept_ids: ids, difficulty: diff.value });
+      } },
+    ]);
+  };
+
+  APP.dailyDialog = function () {
+    const packs = APP.store.packs || [];
+    if (!packs.length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
+    const { el } = ui;
+    const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, p.title)));
+    ui.modal("📅 每日一橋（約 3 分鐘）", el("div", [
+      el("p.sub", "今天到期的錯題與概念，每題不看資料寫 1–2 句。結果是一排 🟩🟨🟥，可以分享、不洩漏答案。"),
+      el("label", "主題包"), packSel,
+    ]), [
+      { text: "取消", cls: "ghost" },
+      { text: "開始", onclick: () => APP.api.solo({ mode: "daily", pack_id: packSel.value, concept_ids: [] }) },
     ]);
   };
 
@@ -162,9 +197,13 @@
     };
     ui.mount(el("div.board.fade-in", { style: { left: "16px", top: "64px", width: "min(280px, 80vw)" } }, [
       el("h2", "航海日誌"),
-      button("⚓ 建立場次", createDialog, "wide"),
+      button("🌉 建立築橋對戰", createDialog, "wide"),
       el("div", { style: { height: "10px" } }),
-      button("⛵ 速橋（單人）", () => APP.soloDialog(), "wide"),
+      button("🧭 速橋（單人）", () => APP.soloDialog(), "wide"),
+      el("div", { style: { height: "10px" } }),
+      button("🕵️ 抓冒牌句", () => APP.huntDialog(), "wide"),
+      el("div", { style: { height: "10px" } }),
+      button("📅 每日一橋", () => APP.dailyDialog(), "wide"),
       el("div", { style: { height: "10px" } }),
       button("📚 學習歷程", () => APP.api.showScreen("learning"), "wide"),
       el("label", { style: { marginTop: "16px" } }, "以代號加入"),
@@ -172,7 +211,7 @@
       el("div.row", { style: { marginTop: "8px" } }, [button("A 隊", () => join("A"), "small blue grow"), button("B 隊", () => join("B"), "small orange grow")]),
       el("div.muted", { style: { marginTop: "12px", lineHeight: 1.6 } }, "點海上發光的小島加入場次。金色＝等人中，藍色＝進行中。"),
     ]));
-    spot(APP.world.dock, "⚓ <b>碼頭</b><br>建立場次", 1.6, createDialog);
+    spot(APP.world.dock, "⚓ <b>碼頭</b><br>建立築橋對戰", 1.6, createDialog);
     spot(APP.world.boat, "⛵ <b>速橋</b><br>和 AI 學徒對練", 2.6, () => APP.soloDialog());
     spot(APP.world.library, "📚 <b>圖書塔</b><br>學習歷程", 5.4, () => APP.api.showScreen("learning"));
     if (!(APP.store.rooms || []).length) ui.mount(el("div.status", "海上還沒有場次，到碼頭建立一個吧！"));

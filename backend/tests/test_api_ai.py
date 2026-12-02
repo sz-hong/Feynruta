@@ -1,4 +1,4 @@
-"""interfaces §4.1、§4.8：Hub 以 AIRunner 執行 AI 請求（以 FakeAI 注入，不連網）。"""
+"""interfaces §4.1、§4.8、§6.3、§6.6、§6.7：Hub 以 AIRunner 執行 AI 請求（以 FakeAI 注入，不連網）。"""
 from __future__ import annotations
 
 import pytest
@@ -6,46 +6,11 @@ from fastapi.testclient import TestClient
 
 from backend.ai.fake import FakeAI
 from backend.config import Settings, get_settings
-from backend.tests.test_api_ws import auth, recv, send, token_for
+from backend.tests.test_api_ws import Player, play_bridge_ws
 
 main = pytest.importorskip("backend.main")
 
-
-class WS:
-    """記錄所有收到的訊息；wait() 取出第一則尚未取用且符合條件的訊息。"""
-
-    def __init__(self, ws, name):
-        self.ws = ws
-        self.name = name
-        self.all: list[dict] = []
-        self.used: set[int] = set()
-        self.req = 100
-
-    def wait(self, pred, limit=300):
-        i = 0
-        while True:
-            while i < len(self.all):
-                if i not in self.used and pred(self.all[i]):
-                    self.used.add(i)
-                    return self.all[i]
-                i += 1
-            if len(self.all) >= limit:
-                pytest.fail(f"{self.name}: not found; saw {[m.get('type') for m in self.all]}")
-            self.all.append(recv(self.ws))
-
-    def request(self, mtype, payload=None):
-        self.req += 1
-        rid = self.req
-        send(self.ws, mtype, payload, req_id=rid)
-        m = self.wait(lambda m: m.get("req_id") == rid)
-        assert m["type"] == "RESULT", (mtype, m)
-        return m["payload"]
-
-    def step(self, name):
-        return self.wait(lambda m: m["type"] == "STEP" and m["payload"]["step"] == name)
-
-    def types(self):
-        return [m["type"] for m in self.all]
+CONTENT = {f"p{i}": f"概念一的第 {i} 條重點內容" for i in range(1, 4)}
 
 
 class Router:
@@ -76,76 +41,34 @@ def make_client(tmp_path, packs_dir):
         c.__exit__(None, None, None)
 
 
-def play_to_discuss_end(client):
-    """1v1 走到 DISCUSS 結束（兩人都送出 final 插旗）。回傳 (alice, bob, contexts)。"""
-    ta, tb = token_for(client, "alice"), token_for(client, "bob")
-    cma = client.websocket_connect("/ws")
-    cmb = client.websocket_connect("/ws")
-    wa_raw, wb_raw = cma.__enter__(), cmb.__enter__()
-    auth(wa_raw, ta)
-    auth(wb_raw, tb)
-    a, b = WS(wa_raw, "alice"), WS(wb_raw, "bob")
-    code = a.request("CREATE_ROOM", {"pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1})["code"]
-    b.request("JOIN_ROOM", {"code": code, "team": "B"})
-    a.request("START_GAME")
-    for w in (a, b):
-        w.wait(lambda m: m["type"] == "GAME_START")
-        w.step("BET")
-    pts = {}
-    cid = None
-    for w in (a, b):
-        asg = w.wait(lambda m: m["type"] == "ASSIGNMENT")["payload"]
-        cid = asg["concept_id"]
-        pts[w.name] = [p["point_id"] for p in asg["points"]]
-    for w in (a, b):
-        w.request("BET", {"concept_id": cid, "stage": "pre",
-                          "bets": [{"point_id": p, "level": 2} for p in pts[w.name]]})
-    for w in (a, b):
-        w.step("EXPLAIN")
-    for w in (a, b):
-        w.request("SUBMIT_STONES", {"concept_id": cid,
-                                    "stones": [{"kind": "text", "text": f"{w.name}說概念一的第 1 條重點內容"},
-                                               {"kind": "text", "text": f"{w.name}說概念一的第 2 條重點內容"}],
-                                    "chain": "因為重點一所以重點二"})
-    bridges = {}
-    for w in (a, b):
-        bridges[w.name] = w.wait(lambda m: m["type"] == "STONES_REVEALED")["payload"]["bridges"]
-        w.step("QA")
-    asked = {}
-    for w, opp in ((a, "B"), (b, "A")):
-        target = next(s for s in bridges[w.name][opp] if not s["chain"])["stone_id"]
-        q1 = w.request("ASK", {"concept_id": cid, "target_stone_id": target, "card": "must",
-                               "text": "請問這一句的意思是什麼呢？"})["question_id"]
-        q2 = w.request("ASK", {"concept_id": cid, "target_stone_id": target, "card": "cause",
-                               "text": "為什麼會這樣呢？請說明原因"})["question_id"]
-        asked[w.name] = [q1, q2]
-    for answerer, asker in ((b, "alice"), (a, "bob")):
-        for qid in asked[asker]:
-            answerer.request("ANSWER", {"question_id": qid, "text": "因為入射角度不同"})
-    for w in (a, b):
-        w.step("REBET")
-    for w in (a, b):
-        w.request("BET", {"concept_id": cid, "stage": "post",
-                          "bets": [{"point_id": p, "level": 2} for p in pts[w.name]]})
-    for w in (a, b):
-        w.step("FLAG")
-    for w in (a, b):
-        fog = w.wait(lambda m: m["type"] == "FOG")["payload"]
-        w.request("PLACE_FLAGS", {"concept_id": cid, "final": False, "opponent_stone_id": None,
-                                  "fog_sentence_id": fog.get("marked_sentence_id"), "fog_reason": {"choice": 0}})
-    for w in (a, b):
-        w.step("DISCUSS")
-    for w in (a, b):
-        w.request("PLACE_FLAGS", {"concept_id": cid, "final": True, "opponent_stone_id": None})
-    return a, b, (cma, cmb)
+@pytest.fixture
+def players():
+    made = []
+
+    def make(client, name):
+        p = Player(client, name)
+        made.append(p)
+        return p
+
+    yield make
+    for p in made:
+        p.close()
 
 
-def close(ctxs):
-    for c in ctxs:
-        try:
-            c.__exit__(None, None, None)
-        except Exception:  # noqa: BLE001
-            pass
+def start_1v1(client, players):
+    a, b = players(client, "alice"), players(client, "bob")
+    code = a.w.request("CREATE_ROOM", {"pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1})["code"]
+    b.w.request("JOIN_ROOM", {"code": code, "team": "B"})
+    a.w.request("START_GAME")
+    return a, b
+
+
+def content_text(name, pid):
+    return CONTENT[pid]
+
+
+def steps_seen(p):
+    return [m["payload"]["step"] for m in p.w.all if m["type"] == "STEP"]
 
 
 # ======================================================================
@@ -172,65 +95,102 @@ def test_get_settings_ai_env(monkeypatch):
 
 
 # ======================================================================
-# end to end over WebSocket
+# bridge end to end over WebSocket
 # ======================================================================
 
-def test_ai_mode_reaches_reveal_without_mark(make_client):
+def test_ai_mode_reveals_without_mark(make_client, players):
     fake = FakeAI()
     client = make_client(ai="fake", ai_backend=fake)
-    a, b, ctxs = play_to_discuss_end(client)
-    try:
-        for w in (a, b):
-            w.wait(lambda m: m["type"] == "REVEAL")
-            w.step("INTERLEAVE")
-            assert "MARK_REQUEST" not in w.types()
-            assert not any(m["type"] == "STEP" and m["payload"]["step"] == "MARK" for m in w.all)
-        kinds = {k for k, _ in fake.calls}
-        assert "verify_bridge" in kinds
-        assert "generate_fog" in kinds
-        assert "judge_question" in kinds
-        # 不傳作者給 AI（石頭文字由測試寫入、含名字，所以只檢查沒有 author 欄位）
-        for _, data in fake.calls:
-            for s in data.get("stones", []):
-                assert "author" not in s
-    finally:
-        close(ctxs)
+    a, b = start_1v1(client, players)
+    info = play_bridge_ws([(a, "A"), (b, "B")], manual=False, point_text=content_text)
+    for p in (a, b):
+        assert "MARK_REQUEST" not in p.w.types()
+        assert "MARK" not in steps_seen(p)
+        assert info[p.name]["score"]["xp"] > 0
+    kinds = {k for k, _ in fake.calls}
+    assert {"verify_bridge", "judge_question"} <= kinds
+    assert "generate_fog" not in kinds
+    for _, data in fake.calls:
+        for s in data.get("stones", []):
+            assert "author" not in s
 
 
-def test_ai_failure_falls_back_to_mark(make_client):
+def test_ai_failure_falls_back_to_mark(make_client, players):
     backend = Router(FakeAI(), verify_bridge=FakeAI(fail_times=3))
     client = make_client(ai="fake", ai_backend=backend)
-    a, b, ctxs = play_to_discuss_end(client)
-    try:
-        for w in (a, b):
-            w.wait(lambda m: m["type"] == "MARK_REQUEST")
-            w.step("MARK")
-            st = [m["payload"] for m in w.all if m["type"] == "AI_STATUS" and m["payload"]["kind"] == "verify_bridge"]
-            assert any(p["state"] == "fallback" for p in st)
-            assert {p["attempt"] for p in st if p["state"] == "retrying"} == {2, 3}
-            assert "REVEAL" not in w.types()
-    finally:
-        close(ctxs)
+    a, b = start_1v1(client, players)
+    play_bridge_ws([(a, "A"), (b, "B")], manual=True, point_text=content_text)
+    for p in (a, b):
+        assert "MARK_REQUEST" in p.w.types()
+        st = [m["payload"] for m in p.w.all if m["type"] == "AI_STATUS" and m["payload"]["kind"] == "verify_bridge"]
+        assert any(x["state"] == "fallback" for x in st)
+        assert {x["attempt"] for x in st if x["state"] == "retrying"} == {2, 3}
 
 
-def test_fake_setting_without_injection(make_client):
+def test_fake_setting_without_injection(make_client, players):
     client = make_client(ai="fake")
-    a, b, ctxs = play_to_discuss_end(client)
-    try:
-        for w in (a, b):
-            w.wait(lambda m: m["type"] == "REVEAL")
-            assert "MARK_REQUEST" not in w.types()
-    finally:
-        close(ctxs)
+    a, b = start_1v1(client, players)
+    play_bridge_ws([(a, "A"), (b, "B")], manual=False, point_text=content_text)
+    for p in (a, b):
+        assert "MARK_REQUEST" not in p.w.types()
 
 
-def test_ai_off_uses_manual_mark(make_client):
+def test_ai_off_uses_manual_mark(make_client, players):
     client = make_client(ai="off")
-    a, b, ctxs = play_to_discuss_end(client)
-    try:
-        for w in (a, b):
-            w.wait(lambda m: m["type"] == "MARK_REQUEST")
-            w.step("MARK")
-            assert "AI_STATUS" not in w.types()
-    finally:
-        close(ctxs)
+    a, b = start_1v1(client, players)
+    play_bridge_ws([(a, "A"), (b, "B")], manual=True)
+    for p in (a, b):
+        assert "MARK" in steps_seen(p)
+        assert "AI_STATUS" not in p.w.types()
+
+
+def test_solo_ai_mode(make_client, players):
+    fake = FakeAI()
+    client = make_client(ai="fake", ai_backend=fake)
+    alice = players(client, "alice")
+    alice.w.request("CREATE_ROOM", {"mode": "solo", "pack_id": "test-pack", "concept_ids": ["c1"]})
+    info = play_bridge_ws([(alice, "A")], manual=False, point_text=content_text)
+    assert "MARK" not in steps_seen(alice)
+    vb = [d for k, d in fake.calls if k == "verify_bridge"]
+    assert vb
+    # spec §6.3-5：verify_bridge 只含真人的石頭（學徒的錯句不送 AI）
+    wrong = "錯誤一"
+    assert all(s["text"] != wrong for s in vb[-1]["stones"])
+    assert {s["stone_id"] for s in vb[-1]["stones"]} == info["alice"]["mine"]
+
+
+# ======================================================================
+# daily over WebSocket with AI
+# ======================================================================
+
+def test_daily_ai_gives_recall_result_directly(make_client, players):
+    fake = FakeAI()
+    client = make_client(ai="fake", ai_backend=fake)
+    alice = players(client, "alice")
+    alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
+    items = alice.w.wait(lambda m: m["type"] == "DAILY_ITEMS")["payload"]["items"]
+    assert items
+    for it in items:
+        alice.w.request("RECALL", {"item_id": it["item_id"], "text": "我記得是這樣的"})
+        r = alice.w.wait(lambda m: m["type"] == "RECALL_RESULT" and m["payload"]["item_id"] == it["item_id"])
+        assert r["payload"]["verdict"] == "ok" and r["payload"]["points"] == 2
+    assert "RECALL_CHECK" not in alice.w.types()
+    alice.w.step("SUMMARY")
+    sc = alice.w.wait(lambda m: m["type"] == "SCORE_REPORT" and "grid" in m["payload"])["payload"]
+    assert sc["xp"] == 2 * len(items)
+    assert [k for k, _ in fake.calls].count("verify_repair") == len(items)
+
+
+def test_daily_ai_failure_falls_back_to_recall_check(make_client, players):
+    backend = Router(FakeAI(), verify_repair=FakeAI(fatal=True, fail_times=99))
+    client = make_client(ai="fake", ai_backend=backend)
+    alice = players(client, "alice")
+    alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
+    items = alice.w.wait(lambda m: m["type"] == "DAILY_ITEMS")["payload"]["items"]
+    first = items[0]["item_id"]
+    alice.w.request("RECALL", {"item_id": first, "text": "我記得是這樣的"})
+    chk = alice.w.wait(lambda m: m["type"] == "RECALL_CHECK" and m["payload"]["item_id"] == first)
+    assert {"name", "content", "source"} <= set(chk["payload"]["answer"])
+    alice.w.request("RECALL_MARK", {"item_id": first, "verdict": "partial"})
+    r = alice.w.wait(lambda m: m["type"] == "RECALL_RESULT" and m["payload"]["item_id"] == first)
+    assert r["payload"]["verdict"] == "partial" and r["payload"]["points"] == 1

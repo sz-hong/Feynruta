@@ -1,4 +1,4 @@
-"""大廳與配對（specs/interfaces.md §2.8；課程 Server 2、7）。"""
+"""大廳與配對（specs/interfaces.md §2.8、§6.7；課程 Server 2、7）。"""
 from __future__ import annotations
 
 import random
@@ -9,7 +9,12 @@ from typing import Callable, Optional
 from shared.protocol import CreateRoomPayload, ErrorCode, JoinRoomPayload, ProtocolError, server_message
 
 from ..packs.schema import Pack
-from .machine import ALL, Audience, GameMachine, Outbound
+from .base import ALL, Audience, Outbound
+from .daily import DailyGame
+from .hunt import HuntGame
+from .machine import GameMachine
+
+SINGLE_MODES = {"solo", "hunt", "daily"}
 
 
 @dataclass
@@ -25,11 +30,13 @@ class Room:
     session_id: Optional[int] = None
     ai_fill: bool = False
     apprentices: list[str] = field(default_factory=list)
-    mode: str = "group"
-    probe: bool = False
+    mode: str = "bridge"
+    difficulty: str = "normal"
 
     @property
     def capacity(self) -> int:
+        if self.mode in ("hunt", "daily"):
+            return 1
         return self.team_size * 2
 
     def members(self) -> list[str]:
@@ -79,6 +86,7 @@ class Lobby:
         for r in self.rooms.values():
             out.append({
                 "code": r.code,
+                "mode": r.mode,
                 "pack_title": self.packs[r.pack_id].title,
                 "members": len(r.members()),
                 "capacity": r.capacity,
@@ -99,6 +107,7 @@ class Lobby:
     def _status(self, room: Room) -> Outbound:
         return Outbound(ALL, server_message("LOBBY_STATUS", {
             "code": room.code,
+            "mode": room.mode,
             "creator": room.creator,
             "teams": {t: list(m) for t, m in room.teams.items()},
             "capacity": room.capacity,
@@ -118,24 +127,27 @@ class Lobby:
         known = {c.concept_id for c in pack.concepts}
         if any(cid not in known for cid in payload.concept_ids) or len(set(payload.concept_ids)) != len(payload.concept_ids):
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown or duplicate concept")
-        if payload.mode == "solo" and len(payload.concept_ids) != 1:
-            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "solo mode takes exactly one concept")
-        if payload.probe and payload.mode != "solo":
-            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "probe is only for solo mode")
+        n = len(payload.concept_ids)
+        if payload.mode in ("bridge", "solo") and n != 1:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "this mode takes exactly one concept")
+        if payload.mode == "hunt" and not 1 <= n <= 3:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "hunt takes 1-3 concepts")
         code = self.code_factory()
         while code in self.rooms:
             code = self.code_factory()
-        solo = payload.mode == "solo"
-        room = Room(code, user, payload.pack_id, list(payload.concept_ids), 1 if solo else payload.team_size,
-                    ai_fill=solo or payload.ai_fill, mode=payload.mode, probe=payload.probe)
+        single = payload.mode in SINGLE_MODES
+        room = Room(code, user, payload.pack_id, list(payload.concept_ids), 1 if single else payload.team_size,
+                    ai_fill=payload.mode == "solo" or payload.ai_fill, mode=payload.mode,
+                    difficulty=payload.difficulty)
         room.teams["A"].append(user)
         self.rooms[code] = room
         self.user_room[user] = code
-        if solo:
-            # 速橋：學徒當對手，建立後立即開始（interfaces §5.2）
-            room.teams["B"].append(f"{APPRENTICE_PREFIX}B")
-            room.apprentices.append(f"{APPRENTICE_PREFIX}B")
-            return room, self.start_game(user)
+        if single:
+            if payload.mode == "solo":
+                # 速橋：學徒當對手（interfaces §6.3）
+                room.teams["B"].append(f"{APPRENTICE_PREFIX}B")
+                room.apprentices.append(f"{APPRENTICE_PREFIX}B")
+            return room, self.start_game(user)     # 單人模式建立後立即開始
         return room, [self._status(room)]
 
     def join_room(self, user: str, payload: JoinRoomPayload) -> tuple[Room, list[Outbound]]:
@@ -144,6 +156,8 @@ class Lobby:
             raise ProtocolError(ErrorCode.ROOM_NOT_FOUND)
         if user in self.user_room:
             raise ProtocolError(ErrorCode.ALREADY_IN_ROOM)
+        if room.mode != "bridge":
+            raise ProtocolError(ErrorCode.TEAM_FULL, "single-player room")
         if room.status != "LOBBY":
             raise ProtocolError(ErrorCode.SETTINGS_LOCKED, "game already started")
         if len(room.teams[payload.team]) >= room.team_size:
@@ -187,9 +201,9 @@ class Lobby:
             raise ProtocolError(ErrorCode.NOT_CREATOR)
         if room.status != "LOBBY":
             raise ProtocolError(ErrorCode.WRONG_STEP, "already started")
-        if not room.can_start and room.mode != "solo":
+        if not room.can_start and room.mode not in SINGLE_MODES:
             raise ProtocolError(ErrorCode.NOT_READY)
-        for team in ("A", "B"):
+        for team in ("A", "B") if room.mode == "bridge" else ():
             n = 0
             while len(room.teams[team]) < room.team_size:
                 n += 1
@@ -199,7 +213,18 @@ class Lobby:
         if self.machine_factory:
             room.game = self.machine_factory(room)
         else:
-            room.game = GameMachine(self.packs[room.pack_id], room.concept_ids, room.teams, room.creator,
-                                    apprentices=room.apprentices, mode=room.mode, probe=room.probe)
+            room.game = default_machine(self.packs[room.pack_id], room)
         room.status = "PLAYING"
         return [self._status(room)] + room.game.start()
+
+
+def default_machine(pack: Pack, room: Room, judge: str = "manual", stages=None, primers=(),
+                    items=None, **kw):
+    """依場次模式建立狀態機（interfaces §6.7）。"""
+    if room.mode == "hunt":
+        return HuntGame(pack, room.concept_ids, room.creator, room.difficulty, **kw)
+    if room.mode == "daily":
+        return DailyGame(pack, room.creator, items or [], judge=judge, **kw)
+    return GameMachine(pack, room.concept_ids, room.teams, room.creator, judge=judge,
+                       apprentices=room.apprentices, mode="solo" if room.mode == "solo" else "bridge",
+                       stages=stages, primers=primers, **kw)

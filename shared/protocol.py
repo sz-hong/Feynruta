@@ -31,7 +31,6 @@ class ErrorCode(str, Enum):
     WRONG_STEP = "WRONG_STEP"
     NOT_YOUR_TURN = "NOT_YOUR_TURN"
     ALREADY_SUBMITTED = "ALREADY_SUBMITTED"
-    ALREADY_MOVED = "ALREADY_MOVED"
     TOO_MANY_STONES = "TOO_MANY_STONES"
     STONE_TOO_LONG = "STONE_TOO_LONG"
     HINT_LIMIT = "HINT_LIMIT"
@@ -52,15 +51,13 @@ class ProtocolError(Exception):
 class Step(str, Enum):
     BET = "BET"
     EXPLAIN = "EXPLAIN"
-    QA = "QA"
-    REBET = "REBET"
-    FLAG = "FLAG"
-    DISCUSS = "DISCUSS"
+    CHALLENGE = "CHALLENGE"
+    AI_PENDING = "AI_PENDING"
     MARK = "MARK"
-    INTERLEAVE = "INTERLEAVE"
     REPAIR = "REPAIR"
     SUMMARY = "SUMMARY"
-    AI_PENDING = "AI_PENDING"
+    HUNT = "HUNT"
+    DAILY = "DAILY"
 
 
 class Verdict(str, Enum):
@@ -72,18 +69,12 @@ class Verdict(str, Enum):
 
 
 class Card(str, Enum):
-    MUST = "must"
-    EXAMPLE = "example"
-    REPHRASE = "rephrase"
-    DEFINE = "define"
-    CAUSE = "cause"
-    CONSEQUENCE = "consequence"
-    COMPARE = "compare"
-    COUNTER = "counter"
-    LINK = "link"
+    EXPLAIN = "explain"   # 說明
+    WHY = "why"           # 為什麼（深層）
+    EXAMPLE = "example"   # 舉例
 
 
-DEEP_CARDS = {Card.CAUSE, Card.CONSEQUENCE, Card.COMPARE, Card.COUNTER, Card.LINK}
+DEEP_CARDS = {Card.WHY}
 
 
 class _Strict(BaseModel):
@@ -102,13 +93,12 @@ class EmptyPayload(_Strict):
 
 
 class CreateRoomPayload(_Strict):
+    mode: Literal["bridge", "solo", "hunt", "daily"] = "bridge"
     pack_id: str
-    concept_ids: list[str] = Field(min_length=1, max_length=3)
-    team_size: int = Field(ge=1, le=2)
+    concept_ids: list[str] = Field(default_factory=list, max_length=3)
+    team_size: int = Field(default=1, ge=1, le=2)
     ai_fill: bool = False
-    feedback: Literal["immediate", "delayed"] = "immediate"
-    mode: Literal["group", "solo"] = "group"
-    probe: bool = False
+    difficulty: Literal["easy", "normal", "hard"] = "normal"
 
 
 class JoinRoomPayload(_Strict):
@@ -123,8 +113,7 @@ class PointBet(_Strict):
 
 class BetPayload(_Strict):
     concept_id: str
-    stage: Literal["pre", "post"]
-    bets: list[PointBet]
+    bets: list[PointBet] = Field(min_length=1)
 
 
 class StoneIn(_Strict):
@@ -148,33 +137,19 @@ class SubmitStonesPayload(_Strict):
 class UseHintPayload(_Strict):
     concept_id: str
     point_id: str
-    predicted_keyword: str = Field(min_length=1)
 
 
-class AskPayload(_Strict):
+class ChallengePayload(_Strict):
     concept_id: str
     target_stone_id: str
-    line: Optional[int] = None
     card: Card
     text: str = Field(min_length=MIN_QUESTION_CHARS)
+    flag_stone_id: Optional[str] = None
 
 
 class AnswerPayload(_Strict):
     question_id: str
     text: str = Field(min_length=1)
-
-
-class FogReason(_Strict):
-    choice: Optional[int] = None
-    text: Optional[str] = None
-
-
-class PlaceFlagsPayload(_Strict):
-    concept_id: str
-    final: bool = False
-    opponent_stone_id: Optional[str] = None
-    fog_sentence_id: Optional[str] = None
-    fog_reason: Optional[FogReason] = None
 
 
 class ChatPayload(_Strict):
@@ -201,11 +176,6 @@ class AppealPayload(_Strict):
     reason: str = Field(min_length=1)
 
 
-class InterleaveAnswerPayload(_Strict):
-    item_id: str
-    text: str = Field(min_length=1)
-
-
 class RepairItem(_Strict):
     point_id: Optional[str] = None
     chain: bool = False
@@ -213,19 +183,29 @@ class RepairItem(_Strict):
     why_wrong: Optional[str] = None
 
 
-class FlagResponse(_Strict):
-    flag_id: str
-    agree: bool
-    reason: Optional[str] = None
-
-
 class RepairPayload(_Strict):
     items: list[RepairItem] = Field(default_factory=list)
-    flag_responses: list[FlagResponse] = Field(default_factory=list)
 
 
-class ComparePayload(_Strict):
-    text: str = Field(min_length=1)
+class HuntReason(_Strict):
+    choice: Optional[int] = None
+    text: Optional[str] = None
+
+
+class HuntPayload(_Strict):
+    round: int = Field(ge=1)
+    sentence_ids: list[str] = Field(default_factory=list, max_length=2)
+    reason: Optional[HuntReason] = None
+
+
+class RecallPayload(_Strict):
+    item_id: str
+    text: str = Field(min_length=1, max_length=160)
+
+
+class RecallMarkPayload(_Strict):
+    item_id: str
+    verdict: Literal["ok", "partial", "wrong"]
 
 
 CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
@@ -239,25 +219,26 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "BET": BetPayload,
     "SUBMIT_STONES": SubmitStonesPayload,
     "USE_HINT": UseHintPayload,
-    "ASK": AskPayload,
+    "CHALLENGE": ChallengePayload,
     "ANSWER": AnswerPayload,
-    "PLACE_FLAGS": PlaceFlagsPayload,
     "CHAT": ChatPayload,
     "SELF_MARK": SelfMarkPayload,
     "DISPUTE": DisputePayload,
     "APPEAL": AppealPayload,
-    "INTERLEAVE_ANSWER": InterleaveAnswerPayload,
     "REPAIR": RepairPayload,
-    "COMPARE": ComparePayload,
+    "HUNT": HuntPayload,
+    "RECALL": RecallPayload,
+    "RECALL_MARK": RecallMarkPayload,
 }
 
 LOBBY_TYPES = {"LIST_ROOMS", "CREATE_ROOM", "JOIN_ROOM", "LEAVE_ROOM", "START_GAME"}
 
 SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "ASSIGNMENT", "STEP",
-    "STONES_REVEALED", "QUESTION_POSTED", "ANSWER_POSTED", "FOG", "FLAGS_LOCKED",
-    "CHAT", "AI_STATUS", "LEARNING_UPDATE", "MARK_REQUEST", "REVEAL", "INTERLEAVE_ITEM", "REPAIR_TODO",
-    "SCORE_REPORT", "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
+    "STONES_REVEALED", "QUESTION_POSTED", "ANSWER_POSTED", "CHAT", "AI_STATUS", "LEARNING_UPDATE",
+    "MARK_REQUEST", "REVEAL", "REPAIR_TODO", "SCORE_REPORT",
+    "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
+    "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }
 

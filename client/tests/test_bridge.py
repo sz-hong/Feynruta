@@ -74,7 +74,7 @@ def test_send_returns_validation_error_text(win):
     text = win.bridge.send("BET", json.dumps({"bets": []}))
     assert text and "BET" not in text            # 白話說明，不是錯誤碼
     win.state.connected = True
-    win.state.apply(msg("STEP", {"concept_id": "c1", "step": "QA", "actors": ["someone"]}))
+    win.state.apply(msg("STEP", {"concept_id": "c1", "step": "CHALLENGE", "actors": ["someone"]}))
     assert win.bridge.send("BET", "{}")         # 步驟不對
 
 
@@ -85,7 +85,7 @@ def test_send_valid_action_goes_to_websocket(win, monkeypatch):
     win.state.connected = True
     win.state.apply(msg("GAME_START", {"concepts": [{"concept_id": "c1", "title": "x", "point_count": 4}],
                                        "teams": {"A": ["alice"], "B": ["bob"]}}))
-    win.state.apply(msg("STEP", {"concept_id": "c1", "step": "DISCUSS", "actors": ["alice", "bob"]}))
+    win.state.apply(msg("STEP", {"concept_id": "c1", "step": "CHALLENGE", "actors": ["alice", "bob"]}))
     assert win.bridge.send("CHAT", json.dumps({"text": "你好"})) == ""
     assert sent == [("CHAT", {"text": "你好"})]
 
@@ -130,7 +130,7 @@ def test_show_screen_and_rules(win):
     assert win.screen == "learning"
     win.bridge.showScreen("game")               # 只能由 Server 狀態切到遊戲
     assert win.screen == "learning"
-    assert "規則" in win.bridge.rules()
+    assert "築橋" in win.bridge.rules()          # v8：規則卡（game-rules §1）
 
 
 def test_connection_status_is_pushed(win):

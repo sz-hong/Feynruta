@@ -1,16 +1,18 @@
-/* 遊戲畫面：兩座島、兩座拱橋。右側卷軸是本步驟的操作，石頭在 3D 場景中點選。
- * 所有送出都經 APP.api.send → Python 合法性檢查 → Server（client-ui §2、§3）。 */
+/* 遊戲畫面（規則 v8）：築橋類（築橋對戰、速橋）是兩座島、兩座拱橋，5 步：押、講、挑戰、揭曉、修復；
+ * 抓冒牌句與每日一橋是單人的卷軸畫面。右側卷軸是本步驟的操作，石頭在 3D 場景中點選。
+ * 所有送出都經 APP.api.send → Python 合法性檢查 → Server（interfaces §6.9）。 */
 (function () {
   "use strict";
   const APP = window.APP;
   const ui = APP.ui, F = window.FEYN;
   APP.screens = APP.screens || {};
 
-  const STEPS = [["BET", "押"], ["EXPLAIN", "講"], ["QA", "問答"], ["REBET", "再押"], ["FLAG", "插旗"], ["DISCUSS", "討論"],
-                 ["MARK", "揭曉"], ["INTERLEAVE", "先做別的"], ["REPAIR", "修復"], ["SUMMARY", "結算"]];
-  const CARDS = [["must", "必問"], ["example", "舉例"], ["rephrase", "換句話說"], ["define", "定義"], ["cause", "因果"],
-                 ["consequence", "後果"], ["compare", "比較"], ["counter", "反例"], ["link", "連結"]];
-  const DEEP = new Set(["cause", "consequence", "compare", "counter", "link"]);
+  const STEPS = [["BET", "押"], ["EXPLAIN", "講"], ["CHALLENGE", "挑戰"], ["MARK", "揭曉"], ["REPAIR", "修復"], ["SUMMARY", "結算"]];
+  const CARDS = [["explain", "說明"], ["why", "為什麼"], ["example", "舉例"]];
+  const DEEP = new Set(["why"]);
+  const MODE_NAMES = { bridge: "🌉 築橋對戰", solo: "🧭 速橋", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋" };
+  const DIFF_NAMES = { easy: "簡單", normal: "普通", hard: "困難" };
+  const SQUARES = { ok: "🟩", partial: "🟨", wrong: "🟥" };
   const VERDICT_NAMES = { ok: "✔ 正確", partial: "◐ 不完整", wrong: "✖ 錯誤", irrelevant: "無關", pending: "暫定" };
   const STAGE_NAMES = { novice: "新手", transition: "過渡", expert: "熟練" };
   const TIERS = { bronze: "銅", silver: "銀", gold: "金", single: "達成" };
@@ -18,8 +20,8 @@
 
   // ---------------------------------------------------------------- 狀態（本畫面）
   let root = null, avatars = null, stones = new Map(), stoneGroup = null, markers = null, myFlag = null, betCrates = null;
-  let refs = {}, drafts = {}, selected = { opp: null, question: null, fogSentence: null }, revealedFor = null, revealTimers = [];
-  let discussStart = 0, tick = null, celebration = null, lastStatus = "";
+  let refs = {}, drafts = {}, selected = { opp: null, flag: null, pick: "question", question: null }, revealedFor = null, revealTimers = [];
+  let tick = null, celebration = null, lastStatus = "";
   // Server 在「先做別的、修復、結算」時 concept_id 為 null，所以畫面自己記住目前的概念與最近一次揭曉
   let concept = null, lastResult = null;
   const S = () => APP.store.state;
@@ -36,6 +38,8 @@
   };
   const titleOf = cid => { const c = (S().concepts || []).find(c => c.concept_id === cid); return c ? c.title : ""; };
   const conceptTitle = () => titleOf(concept);
+  const mode = () => S().mode || "bridge";
+  const isBridge = () => ["bridge", "solo"].includes(mode());
 
   function status(text) {
     lastStatus = text;
@@ -161,14 +165,14 @@
 
   function refreshStoneGlow() {
     const st = S(), step = st.step;
-    const selectable = isActor() && ["QA", "FLAG", "DISCUSS", "MARK"].includes(step);
+    const selectable = isActor() && ["CHALLENGE", "MARK"].includes(step);
     stones.forEach((obj, id) => {
       if (obj.userData.verdict && obj.userData.verdict !== "neutral") return;
       const opp = obj.userData.team === oppTeam();
       let k = 0;
       if (selectable && opp) k = 0.25;
       if (obj.userData.hover) k = 0.7;
-      if (selected.opp === id) k = 1;
+      if (selected.opp === id || selected.flag === id) k = 1;
       obj.userData.setGlow(k);
     });
   }
@@ -177,8 +181,8 @@
     if (myFlag && myFlag.parent) myFlag.parent.remove(myFlag);
     myFlag = null;
     const st = S();
-    if (!["FLAG", "DISCUSS"].includes(st.step) || !selected.opp || revealedFor === concept) return;
-    const obj = stones.get(selected.opp);
+    if (st.step !== "CHALLENGE" || !selected.flag || revealedFor === concept) return;
+    const obj = stones.get(selected.flag);
     if (!obj) return;
     myFlag = F.createFlag({ height: 1.4 });
     myFlag.position.y = obj.userData.size.h / 2 + 0.05;
@@ -218,9 +222,10 @@
   function onStoneClick(obj) {
     const st = S(), id = obj.userData.stone.stone_id, opp = obj.userData.team === oppTeam();
     if (!isActor()) return;
-    if (["QA", "FLAG", "DISCUSS", "MARK"].includes(st.step)) {
+    if (["CHALLENGE", "MARK"].includes(st.step)) {
       if (!opp) { ui.toast("請點對方橋上的石頭。"); return; }
-      selected.opp = selected.opp === id ? null : id;
+      if (st.step === "CHALLENGE" && selected.pick === "flag") selected.flag = selected.flag === id ? null : id;
+      else selected.opp = selected.opp === id ? null : id;
       refreshStoneGlow();
       placeMyFlag();
       renderPanel();
@@ -231,10 +236,18 @@
   function renderTop() {
     const { el, button } = ui;
     const st = S(), idx = STEPS.findIndex(([k]) => k === st.step || (st.step === "AI_PENDING" && k === "MARK"));
-    const steps = el("div.steps", STEPS.map(([k, name], i) => el("div.buoy" + (i === idx ? ".now" : i < idx ? ".done" : ""), [el("i"), name])));
+    let steps;
+    if (isBridge()) steps = el("div.steps", STEPS.map(([k, name], i) => el("div.buoy" + (i === idx ? ".now" : i < idx ? ".done" : ""), [el("i"), name])));
+    else if (mode() === "hunt") {
+      const r = st.hunt_round || {}, total = r.total || Object.keys(st.hunt_results || {}).length;
+      steps = el("div.chip", st.step === "SUMMARY" ? "結算" : `第 ${r.round || 1} / ${total || "?"} 輪・${DIFF_NAMES[r.difficulty] || ""}`);
+    } else {
+      const n = (st.daily_items || []).length, done = Object.keys(st.daily_results || {}).length;
+      steps = el("div.chip", st.step === "SUMMARY" ? "結算" : `已完成 ${done} / ${n} 題`);
+    }
     if (refs.top) refs.top.remove();
     refs.top = ui.mount(el("div.topbar", [
-      el("div.chip", { html: `🏝 <b style="color:#ffd77a">${ui.esc(conceptTitle())}</b>` }),
+      el("div.chip", { html: `${MODE_NAMES[mode()] || ""}　<b style="color:#ffd77a">${ui.esc(isBridge() ? conceptTitle() : "")}</b>` }),
       steps, el("div.grow"), APP.lantern(),
       button("規則", APP.showRules, "small ghost"),
       button("離開", () => ui.modal("離開場次？", "<p>離開後就不能回到這一場。</p>",
@@ -257,11 +270,12 @@
     if (st.step === "AI_PENDING") return aiText();
     if (!isActor() && st.step !== "SUMMARY") return "⏳ 等待其他人完成這一步…";
     return {
-      BET: "押：你有多確定能講對？押得準最划算。", REBET: "再押：被問過後，還一樣確定嗎？",
-      EXPLAIN: "講：不看資料，一行一句把橋蓋起來。", QA: "問答：點對方的石頭提問，也回答對方的問題。",
-      FLAG: "插旗：點對方你覺得錯的那句插紅旗；也可以不插。", DISCUSS: "討論 1 分鐘，紅旗可以移動一次。",
-      MARK: "對照答案卡，標記你寫的每一句。", INTERLEAVE: "先做別的：回答一題複習題。", REPAIR: "修復：不看資料，重講錯的和漏的。",
-      SUMMARY: "結算：看看群島亮了多少。",
+      BET: "押：你有多確定能講對？押得準最划算。",
+      EXPLAIN: "講：不看資料，一行一句把橋蓋起來。",
+      CHALLENGE: "挑戰：點對方的石頭提一個問題；覺得哪句錯就插紅旗（可以不插）。也要回答對方的問題。",
+      MARK: "對照答案卡，標記你寫的每一句。", REPAIR: "修復：不看資料，重講錯的和漏的。",
+      HUNT: "抓冒牌句：找出錯的那句，說出為什麼錯。", DAILY: "每日一橋：不看資料，每題用 1–2 句講清楚。",
+      SUMMARY: "結算。",
     }[st.step] || "";
   }
   function aiText() {
@@ -286,12 +300,12 @@
   // ----- 押／再押
   function betPanel() {
     const { el, button } = ui;
-    const st = S(), meta = st.meta || {}, cid = st.concept_id, stage = st.step === "BET" ? "pre" : "post";
+    const st = S(), meta = st.meta || {}, cid = st.concept_id;
     const done = (st.submitted_steps || []).includes(st.step);
     const pts = (st.assignment || {})[cid] || [];
     const single = meta.bet_mode === "single";
-    const rows = single ? [{ point_id: "*", name: "這個概念" }] : pts.filter(p => stage === "pre" || !(st.hinted_points || []).includes(p.point_id));
-    const d = draft("bet" + stage, {});
+    const rows = single ? [{ point_id: "*", name: "這個概念" }] : pts;
+    const d = draft("bet", {});
     const levels = d.get();
     const LV = ["1 箱：不太確定", "2 箱：大概懂", "3 箱：非常確定"];
     const body = [];
@@ -300,7 +314,6 @@
       const sampled = meta.sampled;
       body.push(el("p.sub", (sampled ? "系統會抽查：" + sampled.map(pointName).join("、") : "系統會抽查 2 條重點，揭曉時才告訴你是哪 2 條。") + "　只押一次。"));
     }
-    if (stage === "post" && (st.hinted_points || []).length) body.push(el("p.sub", "用過燈塔的重點不再押注（最多拿 2 分）。"));
     rows.forEach(p => {
       if (!(p.point_id in levels)) levels[p.point_id] = 2;
       const crates = el("div.crates", [1, 2, 3].map(n => el("div.crate" + (levels[p.point_id] === n ? ".sel" : ""), {
@@ -312,11 +325,11 @@
     d.set(levels);
     const go = button(done ? "已送出 ✔" : "送出押注", async () => {
       const bets = rows.map(p => ({ point_id: p.point_id, level: levels[p.point_id] }));
-      if (await send("BET", { concept_id: cid, stage, bets }, "📦 押注已送出。")) showBetCrates(Math.round(bets.reduce((a, b) => a + b.level, 0) / bets.length));
+      if (await send("BET", { concept_id: cid, bets }, "📦 押注已送出。")) showBetCrates(Math.round(bets.reduce((a, b) => a + b.level, 0) / bets.length));
     }, "wide");
     go.disabled = done;
     body.push(el("div", { style: { height: "8px" } }), go);
-    panelShell(stage === "pre" ? "押：你有多確定？" : "再押：還一樣確定嗎？", "押 1 箱：對 +1、錯 0；押 2 箱：對 +2、錯 −1；押 3 箱：對 +3、錯 −3。<br>押得準比押得高划算，只有你看得到。", body);
+    panelShell("押：你有多確定？", "押 1 箱：對 +1、錯 0；押 2 箱：對 +2、錯 −1；押 3 箱：對 +3、錯 −3。<br>押注直接算進你的分數，押得準比押得高划算。", body);
   }
 
   // ----- 講
@@ -324,7 +337,7 @@
     const { el, button } = ui;
     const st = S(), cid = st.concept_id, pts = (st.assignment || {})[cid] || [];
     const done = (st.submitted_steps || []).includes("EXPLAIN");
-    const d = draft("explain", { text: "", chain: "", pasted: [], kw: "", hintPoint: pts[0] ? pts[0].point_id : null });
+    const d = draft("explain", { text: "", chain: "", pasted: [], hintPoint: pts[0] ? pts[0].point_id : null });
     const v = d.get();
     const expert = pts.length && pts.every(p => p.name == null);
     const sub = expert ? `熟練：自由講解這個概念（共 ${pts.length} 條重點，揭曉時抽查 2 條）` : "你負責的重點：" + pts.map(p => `<b>${ui.esc(p.name)}</b>`).join("、");
@@ -350,8 +363,7 @@
     const hintSel = el("select", pts.map(p => el("option", { value: p.point_id, selected: p.point_id === v.hintPoint }, p.name || p.point_id)));
     if (v.hintPoint) hintSel.value = v.hintPoint;
     hintSel.onchange = () => { v.hintPoint = hintSel.value; d.set(v); };
-    const kw = el("input", { placeholder: "先猜一個關鍵詞", value: v.kw, oninput: () => { v.kw = kw.value; d.set(v); } });
-    const hintBtn = button(`🗼 點燈塔（剩 ${st.hints_left} 次）`, () => send("USE_HINT", { concept_id: cid, point_id: hintSel.value, predicted_keyword: kw.value.trim() }), "small");
+    const hintBtn = button(`🗼 點燈塔（剩 ${st.hints_left} 次）`, () => send("USE_HINT", { concept_id: cid, point_id: hintSel.value }), "small");
     hintBtn.disabled = done || st.hints_left <= 0;
     const go = button(done ? "已送出 ✔ 等待隊友" : "🪨 送出講解", async () => {
       const lines = area.value.split("\n").map(s => s.trim());
@@ -367,96 +379,67 @@
       el("div.row", { style: { marginTop: "6px" } }, [button("因為", () => insert("因為"), "small ghost"), button("所以", () => insert("，所以"), "small ghost")]),
       pts.length && !expert ? el("div.item.static", { style: { marginTop: "12px" } }, [
         el("div", { style: { fontWeight: 700, marginBottom: "6px" } }, "燈塔提示（不扣分，那個重點最多拿 2 分）"),
-        el("div.row", [hintSel, kw]), el("div", { style: { height: "6px" } }), hintBtn, refs.hint = el("div.sub", { style: { marginTop: "6px" } }, v.hintText || ""),
+        el("div.row", [hintSel, hintBtn]), refs.hint = el("div.sub", { style: { marginTop: "6px" } }, v.hintText || ""),
       ]) : null,
       el("div", { style: { height: "12px" } }), go,
     ]);
   }
 
-  // ----- 問答
-  function qaPanel() {
+  // ----- 挑戰（問一題＋可選紅旗；回答對方的問題）
+  function challengePanel() {
     const { el, button } = ui;
-    const st = S(), cid = st.concept_id;
-    const d = draft("qa", { card: st.must_asked ? "cause" : "must", text: "", answer: {} });
+    const st = S(), cid = st.concept_id, done = !!st.challenged;
+    const d = draft("challenge", { card: "why", text: "", answer: {} });
     const v = d.get();
     const target = selected.opp && stones.get(selected.opp);
-    const cards = el("div.cards", CARDS.map(([k, name]) => el("div.qcard" + (k === "must" ? ".must" : "") + (DEEP.has(k) ? ".deep" : "") + (v.card === k ? ".sel" : ""),
-      { onclick: () => { v.card = k; d.set(v); qaPanel(); } }, name + (DEEP.has(k) ? "★" : "") + (k === "must" && st.must_asked ? " ✔" : ""))));
-    const q = el("input", { placeholder: "問題（至少 8 個字）", value: v.text, oninput: () => { v.text = q.value; d.set(v); } });
-    const ask = button("📜 提問", async () => {
-      if (!selected.opp) { ui.toast("先在 3D 場景點選對方的一顆石頭。", "error"); return; }
-      if (await send("ASK", { concept_id: cid, target_stone_id: selected.opp, card: v.card, text: q.value.trim() }, "問題已送出。")) {
-        v.text = ""; v.card = "cause"; d.set(v); selected.opp = null; refreshStoneGlow();
-      }
+    const flag = selected.flag && stones.get(selected.flag);
+    const pickBtn = (kind, label) => button(label, () => { selected.pick = kind; challengePanel(); }, "small" + (selected.pick === kind ? "" : " ghost"));
+    const cards = el("div.cards", CARDS.map(([k, name]) => el("div.qcard" + (DEEP.has(k) ? ".deep" : "") + (v.card === k ? ".sel" : ""),
+      { onclick: () => { v.card = k; d.set(v); challengePanel(); } }, name + (DEEP.has(k) ? "★" : ""))));
+    const q = el("input", { placeholder: "問題（至少 8 個字）", value: v.text, disabled: done, oninput: () => { v.text = q.value; d.set(v); } });
+    const go = button(done ? "已送出挑戰 ✔" : "⚔ 送出挑戰", async () => {
+      if (!selected.opp) { ui.toast("先在 3D 場景點選要提問的那句（對方的石頭）。", "error"); return; }
+      if (await send("CHALLENGE", { concept_id: cid, target_stone_id: selected.opp, card: v.card, text: q.value.trim(), flag_stone_id: selected.flag || null },
+        selected.flag ? "挑戰已送出，紅旗已插下（揭曉前對方看不到）。" : "挑戰已送出。")) { v.text = ""; d.set(v); }
     }, "wide");
+    go.disabled = done;
     const mine = new Set(stoneList(myTeam()).map(s => s.stone_id));
     const incoming = Object.values(st.questions || {}).filter(x => mine.has(x.target_stone_id));
     const outgoing = Object.values(st.questions || {}).filter(x => !mine.has(x.target_stone_id));
     const stoneText = id => { const o = stones.get(id); return o ? o.userData.stone.text : id; };
-    const inList = el("div.list", incoming.length ? incoming.map(x => {
-      const box = el("div.item" + (selected.question === x.question_id ? ".sel" : ""), { onclick: () => { selected.question = x.question_id; qaPanel(); } }, [
-        el("div", { html: `🍾 <b>${ui.esc(CARDS.find(c => c[0] === x.card)?.[1] || x.card)}</b>　${ui.esc(x.text)}` }),
+    const cardName = k => (CARDS.find(c => c[0] === k) || [k, k])[1];
+    const inList = el("div.list", incoming.length ? incoming.map(x => el("div.item" + (selected.question === x.question_id ? ".sel" : ""),
+      { onclick: () => { selected.question = x.question_id; challengePanel(); } }, [
+        el("div", { html: `🍾 <b>${ui.esc(cardName(x.card))}</b>　${ui.esc(x.text)}` }),
         el("div.muted", "問的是：「" + stoneText(x.target_stone_id) + "」"),
         x.answer ? el("div", { html: `<b>回答</b>：${ui.esc(x.answer)}` }) : null,
-      ]);
-      return box;
-    }) : [el("div.muted", "對方還沒有提問。")]);
+      ])) : [el("div.muted", "對方還沒有提問。")]);
     const selQ = incoming.find(x => x.question_id === selected.question && !x.answer);
     const ans = el("input", { placeholder: selQ ? "回答選取的問題" : "先點一個還沒回答的問題", value: (selQ && v.answer[selQ.question_id]) || "", disabled: !selQ,
       oninput: () => { if (selQ) { v.answer[selQ.question_id] = ans.value; d.set(v); } } });
     const answer = button("回答", async () => {
-      if (await send("ANSWER", { question_id: selQ.question_id, text: ans.value.trim() }, "已回答。")) { selected.question = null; }
+      if (await send("ANSWER", { question_id: selQ.question_id, text: ans.value.trim() }, "已回答。")) selected.question = null;
     }, "small");
     answer.disabled = !selQ;
-    panelShell("問答：追問與回答", `必問 1 題 ${st.must_asked ? "✔" : "◯"}　自選 1 題 ${st.asked_own ? "✔" : "◯"}　★ 是深層問題`, [
-      el("label", "1. 在場景中點選對方的石頭"),
-      el("div.item.static", target ? `🎯「${target.userData.stone.text}」` : "（還沒選）"),
+    panelShell("挑戰：問一題，插一面旗", `${done ? "✔ 你的挑戰已送出" : "◯ 送出一次挑戰"}　・回答對方的問題　・★ 是深層問題<br>紅旗插在對的句子上扣分，不插不扣；揭曉前對方看不到。`, done ? [
+      el("label", `對方問我們的問題（${incoming.filter(x => x.answer).length}/${incoming.length} 已回答）`), inList,
+      el("div.row", { style: { marginTop: "6px" } }, [ans, answer]),
+      outgoing.length ? el("label", "我們問的問題") : null,
+      outgoing.length ? el("div.list", outgoing.map(x => el("div.item.static", { html: `${ui.esc(x.text)}${x.answer ? `<br><b>回答</b>：${ui.esc(x.answer)}` : "<br><span class='muted'>等待回答…</span>"}` }))) : null,
+    ] : [
+      el("label", "1. 在場景中點對方的石頭"),
+      el("div.row", [pickBtn("question", "🎯 選提問的句子"), pickBtn("flag", "🚩 選插旗的句子")]),
+      el("div.item.static", { style: { marginTop: "6px" } }, [
+        el("div", target ? `🎯 提問：「${target.userData.stone.text}」` : "🎯 提問：（還沒選）"),
+        el("div", flag ? `🚩 紅旗：「${flag.userData.stone.text}」` : "🚩 紅旗：不插"),
+        flag ? button("取消紅旗", () => { selected.flag = null; refreshStoneGlow(); placeMyFlag(); challengePanel(); }, "small ghost") : null,
+      ]),
       el("label", "2. 選問題卡"), cards,
-      el("label", "3. 寫下問題"), q, el("div", { style: { height: "6px" } }), ask,
+      el("label", "3. 寫下問題"), q, el("div", { style: { height: "6px" } }), go,
       el("label", { style: { marginTop: "16px" } }, `對方問我們的問題（${incoming.filter(x => x.answer).length}/${incoming.length} 已回答）`), inList,
       el("div.row", { style: { marginTop: "6px" } }, [ans, answer]),
-      outgoing.length ? el("label", "我們問過的問題") : null,
-      outgoing.length ? el("div.list", outgoing.map(x => el("div.item.static", { html: `${ui.esc(x.text)}${x.answer ? `<br><b>回答</b>：${ui.esc(x.answer)}` : "<br><span class='muted'>等待回答…</span>"}` }))) : null,
     ]);
-  }
-
-  // ----- 插旗／討論
-  function flagPanel() {
-    const { el, button } = ui;
-    const st = S(), cid = st.concept_id, final = st.step === "DISCUSS", fog = st.fog || {};
-    const doneFlag = !final && (st.submitted_steps || []).includes("FLAG");
-    const doneFinal = final && st.flags_moved;
-    const d = draft("flag", { none: false, choice: null, text: "" });
-    const v = d.get();
-    const target = selected.opp && stones.get(selected.opp);
-    const marked = fog.marked_sentence_id;
-    const fogList = el("div.list", (fog.sentences || []).map(s => el("div.item" + (s.sentence_id === marked ? ".static" : "") + (selected.fogSentence === s.sentence_id ? ".sel" : ""), {
-      style: s.sentence_id === marked ? { borderColor: "#c0392b", color: "#8e2318", fontWeight: 700 } : {},
-      onclick: () => { if (marked) return; selected.fogSentence = selected.fogSentence === s.sentence_id ? null : s.sentence_id; flagPanel(); },
-    }, (s.sentence_id === marked ? "🚩 " : "") + s.text)));
-    const help = marked ? "標紅的那句是錯的，選出原因。" : fog.stage === "expert" ? "可能有 0–2 句錯。點選你認為錯的一句，沒把握就不要選。" : "有一句錯。點選那一句，再選原因或自己寫為什麼錯。";
-    const reasons = (fog.reason_choices || []).map((text, i) => el("label.item", { style: { display: "flex", gap: "8px", alignItems: "center", fontWeight: 400, margin: "0 0 6px" } }, [
-      el("input", { type: "radio", name: "reason", checked: v.choice === i, style: { width: "auto" }, onchange: () => { v.choice = i; d.set(v); } }), text]));
-    const why = fog.stage === "transition" ? el("input", { placeholder: "或自己寫為什麼錯", value: v.text, oninput: () => { v.text = why.value; d.set(v); } }) : null;
-    const none = el("input", { type: "checkbox", checked: v.none, style: { width: "auto", marginRight: "8px" },
-      onchange: () => { v.none = none.checked; d.set(v); if (v.none) { selected.opp = null; refreshStoneGlow(); placeMyFlag(); } flagPanel(); } });
-    const go = button(final ? (doneFinal ? "已確認 ✔" : "🚩 移動並確認紅旗") : (doneFlag ? "已暗插 ✔" : "🚩 暗插紅旗"), () => {
-      const reason = v.choice != null || v.text ? { choice: v.choice, text: v.text || null } : null;
-      const payload = { concept_id: cid, final, opponent_stone_id: v.none ? null : selected.opp, fog_reason: reason };
-      if (!marked && selected.fogSentence) payload.fog_sentence_id = selected.fogSentence;
-      send("PLACE_FLAGS", payload, final ? "紅旗已確認。" : "紅旗已暗插，等待其他人……");
-    }, "wide");
-    go.disabled = doneFlag || doneFinal;
-    const body = [
-      el("label", "對方的橋：在場景中點你覺得錯的那一句"),
-      el("div.item.static", v.none ? "（不插對方的橋）" : target ? `🚩「${target.userData.stone.text}」` : "（還沒選）"),
-      el("label", { style: { display: "flex", alignItems: "center", fontWeight: 400 } }, [none, "不插對方的橋（不插不扣分）"]),
-      el("label", "迷霧講法"), el("div.sub", help), fogList,
-      reasons.length ? el("label", "為什麼錯") : null, ...reasons, why,
-      el("div", { style: { height: "10px" } }), go,
-    ];
-    panelShell(final ? "討論：還要移動紅旗嗎？" : "插旗：找出錯的那句", final ? "可以移動一次，按下確認後就不能再改。" : "旗插在正確或無關的句子上會扣分，不插不扣。", body);
-    if (final) renderChat(); else if (refs.chat) { refs.chat.remove(); refs.chat = null; }
+    renderChat();
   }
 
   function renderChat() {
@@ -467,9 +450,8 @@
       const sendChat = async () => { const text = input.value.trim(); if (!text) return; if (await send("CHAT", { text })) input.value = ""; };
       input.addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });
       refs.chatLog = el("div.chat");
-      refs.timer = el("div", { style: { fontWeight: 700, color: "#5a3410" } });
       refs.chat = ui.mount(el("div.scroll.fade-in", { style: { left: "18px", bottom: "80px", width: "min(340px, 36vw)" } }, [
-        el("div.row.between", [el("h3", { style: { margin: 0 } }, "💬 討論"), refs.timer]), refs.chatLog, el("div.row", [input, button("送出", sendChat, "small")]),
+        el("div.row.between", [el("h3", { style: { margin: 0 } }, "💬 聊天")]), refs.chatLog, el("div.row", [input, button("送出", sendChat, "small")]),
       ]));
     }
     refs.chatLog.innerHTML = "";
@@ -505,27 +487,14 @@
       el("div", { style: { height: "10px" } }),
       button("送出自評", () => send("SELF_MARK", { concept_id: cid, marks: mine.map(s => ({ stone_id: s.stone_id, ...v[s.stone_id] })) }, "自評已送出。"), "wide"),
     ]);
-  }
-
-  // ----- 先做別的
-  function interleavePanel() {
-    const { el, button } = ui;
-    const st = S(), item = st.interleave_item || {};
-    const done = (st.submitted_steps || []).includes("INTERLEAVE") || drafts["done|INTERLEAVE|" + item.item_id];
-    const d = draft("interleave", "");
-    const area = el("textarea", { rows: 5, value: d.get(), oninput: () => d.set(area.value), disabled: done });
-    const go = button(done ? "已送出 ✔" : "送出", async () => {
-      if (await send("INTERLEAVE_ANSWER", { item_id: item.item_id, text: area.value.trim() }, "已送出。")) { drafts["done|INTERLEAVE|" + item.item_id] = true; interleavePanel(); }
-    }, "wide");
-    go.disabled = done;
-    panelShell("支線任務：先做別的", "隔一下再回來修復，記得更牢。", [el("div.item.static", { html: `<b>${ui.esc(item.prompt || "")}</b>` }), el("div", { style: { height: "8px" } }), area, el("div", { style: { height: "8px" } }), go]);
+    renderChat();
   }
 
   // ----- 修復
   function repairPanel() {
     const { el, button } = ui;
-    const st = S(), todo = st.repair_todo || { items: [], flags_on_me: [] };
-    const d = draft("repair", { items: {}, flags: {} });
+    const st = S(), todo = st.repair_todo || { items: [] };
+    const d = draft("repair", { items: {} });
     const v = d.get();
     const key = it => (it.chain ? "chain" : it.point_id);
     const rows = todo.items.map(it => {
@@ -536,27 +505,55 @@
         el("div", { html: `<b>${it.chain ? "因果鏈句" : ui.esc(pointName(it.point_id))}</b>${it.needs_why ? ' <span class="tag v-wrong">要說為什麼錯</span>' : ""}` }),
         it.original ? el("div.muted", "原本：" + it.original) : null, t, w]);
     });
-    const flags = (todo.flags_on_me || []).map(f => {
-      const s = stones.get(f.stone_id);
-      const cb = el("input", { type: "checkbox", checked: !!v.flags[f.flag_id], style: { width: "auto", marginRight: "8px" }, onchange: () => { v.flags[f.flag_id] = cb.checked; d.set(v); } });
-      return el("label.item", { style: { display: "flex", alignItems: "center", fontWeight: 400, margin: "0 0 6px" } }, [cb, `同意對方在「${s ? s.userData.stone.text : f.stone_id}」插的紅旗`]);
-    });
     d.set(v);
     const go = button("🔧 送出修復", () => send("REPAIR", {
       items: todo.items.filter(it => v.items[key(it)].text.trim()).map(it => ({ point_id: it.point_id, chain: it.chain, text: v.items[key(it)].text.trim(),
         why_wrong: it.needs_why ? v.items[key(it)].why.trim() : null })),
-      flag_responses: (todo.flags_on_me || []).map(f => ({ flag_id: f.flag_id, agree: !!v.flags[f.flag_id] })),
     }, "修復已送出。"), "wide");
     panelShell("修復：把裂開的石頭補好", "不看資料，重講錯的和漏的；講錯的要說為什麼錯。", [
-      todo.items.length ? null : el("p", "沒有需要修復的地方，直接送出即可。"), ...rows,
-      flags.length ? el("label", "被插的紅旗") : null, ...flags, el("div", { style: { height: "8px" } }), go,
+      ...rows, el("div", { style: { height: "8px" } }), go,
     ]);
   }
 
   // ----- 結算
+  function learningLines() {
+    const lu = S().learning_update, luLines = [];
+    if (!lu) return luLines;
+    (lu.new_badges || []).forEach(b => luLines.push(`🏅 新獎章：${b.name}（${TIERS[b.tier] || b.tier}）`));
+    (lu.xp_awarded || []).forEach(a => luLines.push(`複習加給 +${a.amount}`));
+    if (lu.lesson_added) luLines.push(`錯題本新增 ${lu.lesson_added} 筆，第 1 天與第 7 天會出現在每日一橋。`);
+    (lu.stage_changes || []).forEach(c => luLines.push(`章節 ${c.chapter_id}：${STAGE_NAMES[c.from] || c.from} → ${STAGE_NAMES[c.to] || c.to}`));
+    return luLines;
+  }
+
+  function soloSummary() {
+    const { el, button } = ui;
+    const st = S(), sc = st.score || {};
+    if (refs.panel) refs.panel.remove();
+    APP.world.setViewShift(0);
+    const lines = learningLines();
+    const body = mode() === "hunt" ? [
+      el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "冒牌句抓完了！"),
+      el("div.row.between", [el("b", "命中"), el("span", `${sc.hits ?? 0}（共 ${sc.rounds ?? 0} 輪）`)]),
+      el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]),
+    ] : [
+      el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "今天的橋完成了！"),
+      refs.grid = el("div", { style: { textAlign: "center", fontSize: "34px", letterSpacing: "4px" } }, sc.grid || ""),
+      el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]),
+      button("📋 複製成績（不洩漏答案）", () => { try { navigator.clipboard.writeText(`拱心群島 每日一橋 ${sc.grid || ""}`); ui.toast("已複製。"); } catch (e) { ui.toast("無法複製。", "error"); } }, "small ghost"),
+    ];
+    refs.panel = ui.mount(el("div.scroll.fade-in", { style: { left: "50%", top: "50%", transform: "translate(-50%, -50%)", width: "min(480px, 92vw)", maxHeight: "82vh", overflowY: "auto" } }, [
+      ...body,
+      lines.length ? el("label", "學習紀錄") : null,
+      lines.length ? el("div.item.static", { html: lines.map(ui.esc).join("<br>") }) : null,
+      el("div", { style: { height: "10px" } }), button("⚓ 回到港口", () => APP.api.leaveRoom(), "wide"),
+    ]));
+  }
+
   function summaryPanel() {
     const { el, button } = ui;
-    const st = S(), sc = st.score || {}, lu = st.learning_update;
+    const st = S(), sc = st.score || {};
+    if (!isBridge()) { soloSummary(); return; }
     if (refs.panel) refs.panel.remove();
     APP.world.setViewShift(0);
     if (refs.corrections) { refs.corrections.remove(); refs.corrections = null; }
@@ -565,30 +562,18 @@
     (sc.xp_items || []).forEach(i => sums.set(i.reason, (sums.get(i.reason) || 0) + i.amount));
     const items = [...sums].map(([reason, amount]) => el("div.row.between", [el("span", (APP.REASON_NAMES || {})[reason] || reason),
       el("b", (amount > 0 ? "+" : "") + amount)]));
-    const luLines = [];
-    if (lu) {
-      (lu.new_badges || []).forEach(b => luLines.push(`🏅 新獎章：${b.name}（${TIERS[b.tier] || b.tier}）`));
-      (lu.xp_awarded || []).forEach(a => luLines.push(`複習光點 +${a.amount}`));
-      if (lu.lesson_added) luLines.push(`錯題本新增 ${lu.lesson_added} 筆，明天與第 7 天會提醒你再挑戰。`);
-      (lu.stage_changes || []).forEach(c => luLines.push(`章節 ${c.chapter_id}：${STAGE_NAMES[c.from] || c.from} → ${STAGE_NAMES[c.to] || c.to}`));
-    }
-    const compare = el("textarea", { rows: 2, placeholder: "（選填）兩座橋哪裡講得不一樣？" });
+    const luLines = learningLines();
     refs.panel = ui.mount(el("div.scroll.fade-in", { style: { left: "50%", top: "50%", transform: "translate(-50%, -50%)", width: "min(520px, 92vw)", maxHeight: "82vh", overflowY: "auto" } }, [
       el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "群島點亮了！"),
       el("div", { style: { textAlign: "center", fontSize: "38px", color: "#d49a1c", textShadow: "0 2px 0 #6b4510", letterSpacing: "6px" } },
         "★".repeat(sc.stars || 0) + "☆".repeat(Math.max(0, 3 - (sc.stars || 0)))),
       el("div.row.between", { style: { marginTop: "6px" } }, [el("b", "全場亮度"), el("span", `${Math.round(sc.brightness || 0)} / ${sc.max || 0}`)]),
       el("div.bar", [refs.brightBar = el("i", { style: { width: "0%" } })]),
-      el("label", "我的光點（只有你看得到）"),
-      el("div.item.static", [el("div.row.between", [el("b", "光點"), el("b", String(sc.xp ?? 0))]), ...items,
-        el("div.row.between", { style: { marginTop: "6px", borderTop: "1px dashed #b48e55", paddingTop: "6px" } }, [el("span", "校準得分"), el("b", String(sc.calibration ?? 0))])]),
+      el("label", "我的分數（只有你看得到）"),
+      el("div.item.static", [el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]), ...items]),
       luLines.length ? el("label", "學習紀錄") : null,
       luLines.length ? el("div.item.static", { html: luLines.map(ui.esc).join("<br>") }) : null,
-      el("label", "比較任務"), compare,
-      el("div.row.between", { style: { marginTop: "10px" } }, [
-        button("送出比較", () => send("COMPARE", { text: compare.value.trim() }, "已送出。"), "small ghost"),
-        button("⚓ 回到港口", () => APP.api.leaveRoom()),
-      ]),
+      el("div", { style: { height: "10px" } }), button("⚓ 回到港口", () => APP.api.leaveRoom(), "wide"),
     ]));
     setTimeout(() => { if (refs.brightBar) refs.brightBar.style.width = pct + "%"; }, 100);
     if (!celebration) celebrate(sc.stars || 0);
@@ -623,7 +608,6 @@
       lines.push(el("div.item.static", { html: `<span class="tag v-${v.verdict}">${VERDICT_NAMES[v.verdict]}</span> ${v.team === src.team ? "我們" : "對方"}：「${ui.esc(src.text[v.stone_id] || v.stone_id)}」`
         + (v.correction ? `<br>✏️ 更正：${ui.esc(v.correction)}` : "") + (v.note ? `<br><span class="muted">${ui.esc(v.note)}</span>` : "") }));
     });
-    ((src.reveal.fog || {}).sentences || []).filter(s => s.is_error).forEach(s => lines.push(el("div.item.static", { html: `🌫 迷霧講法的錯句：${ui.esc(s.correction || "")}` })));
     if (!lines.length) return;
     src.shown = true;
     const close = button("收起", () => { refs.corrections.remove(); refs.corrections = null; }, "small ghost");
@@ -633,14 +617,79 @@
       el("div.sub", (previous ? "上一個概念的揭曉結果。" : "") + "錯誤說法 → 正確說法。之後修復時不會再顯示。"), el("div.list", lines)]));
   }
 
+  // ----- 抓冒牌句
+  function huntPanel() {
+    const { el, button } = ui;
+    const st = S(), r = st.hunt_round || {}, res = (st.hunt_results || {})[String(r.round)] || (st.hunt_results || {})[r.round];
+    const d = draft("hunt" + r.round, { picked: [], choice: null, text: "" });
+    const v = d.get();
+    const marked = r.marked_sentence_id, errors = new Set(res ? res.error_sentence_ids : []);
+    const toggle = sid => {
+      if (res || marked) return;
+      if (v.picked.includes(sid)) v.picked = v.picked.filter(x => x !== sid);
+      else if (r.difficulty === "normal") v.picked = [sid];
+      else if (v.picked.length < 2) v.picked.push(sid);
+      d.set(v); huntPanel();
+    };
+    const list = el("div.list", (r.sentences || []).map(s => {
+      const isPicked = v.picked.includes(s.sentence_id) || s.sentence_id === marked;
+      let style = {};
+      if (res) style = errors.has(s.sentence_id) ? { borderColor: "#c0392b", color: "#8e2318", fontWeight: 700 } : { opacity: 0.8 };
+      else if (s.sentence_id === marked) style = { borderColor: "#c0392b", color: "#8e2318", fontWeight: 700 };
+      return el("div.item" + (isPicked && !res ? ".sel" : ""), { style, onclick: () => toggle(s.sentence_id) },
+        (res && errors.has(s.sentence_id) ? "🎭 " : isPicked ? "🚩 " : "") + s.text);
+    }));
+    const help = { easy: "標紅的那句是冒牌句，選出它為什麼錯。", normal: "有 1 句是冒牌的：點出那一句，再選原因或自己寫。點錯會扣分，不確定可以不選。",
+                   hard: "可能有 0–2 句冒牌句。點出你確定錯的句子（最多 2 句）；點錯扣分，沒有錯句時不點反而加分。" }[r.difficulty] || "";
+    const reasons = (r.reason_choices || []).map((text, i) => el("label.item", { style: { display: "flex", gap: "8px", alignItems: "center", fontWeight: 400, margin: "0 0 6px" } }, [
+      el("input", { type: "radio", name: "hreason", checked: v.choice === i, disabled: !!res, style: { width: "auto" }, onchange: () => { v.choice = i; d.set(v); } }), text]));
+    const why = r.difficulty === "normal" ? el("input", { placeholder: "或自己寫為什麼錯", value: v.text, disabled: !!res, oninput: () => { v.text = why.value; d.set(v); } }) : null;
+    const go = button("🔍 送出這一輪", () => send("HUNT", { round: r.round, sentence_ids: marked ? [] : v.picked,
+      reason: v.choice != null || v.text.trim() ? { choice: v.choice, text: v.text.trim() || null } : null }), "wide");
+    go.disabled = !!res;
+    const result = res ? el("div.item.static", { style: { marginTop: "8px" }, html: `<b>${res.points >= 0 ? "+" : ""}${res.points} 分</b>` +
+      (res.corrections || []).map(c => `<br>✏️ 正確說法：${ui.esc(c.correct || "")}`).join("") +
+      (res.correct_choice != null && (r.reason_choices || [])[res.correct_choice] ? `<br>原因：${ui.esc(r.reason_choices[res.correct_choice])}` : "") +
+      (!res.error_sentence_ids.length ? "<br>這一段沒有冒牌句！" : "") }) : null;
+    panelShell(`抓冒牌句：第 ${r.round || 1} / ${r.total || 1} 輪`, help, [list, reasons.length ? el("label", "為什麼錯") : null, ...reasons, why,
+      el("div", { style: { height: "8px" } }), go, result]);
+  }
+
+  // ----- 每日一橋
+  function dailyPanel() {
+    const { el, button } = ui;
+    const st = S(), items = st.daily_items || [], results = st.daily_results || {}, checks = st.recall_checks || {};
+    const d = draft("daily", {});
+    const v = d.get();
+    const KIND = { lesson: "錯題再挑戰", concept: "到期複習", practice: "練習" };
+    const rows = items.map(it => {
+      const res = results[it.item_id], check = checks[it.item_id];
+      const area = el("textarea", { rows: 2, value: v[it.item_id] || "", disabled: !!res || !!check || drafts["sent|" + it.item_id],
+        oninput: () => { v[it.item_id] = area.value; d.set(v); } });
+      const sendBtn = button("送出", async () => {
+        if (await send("RECALL", { item_id: it.item_id, text: area.value.trim() }, "已送出。")) { drafts["sent|" + it.item_id] = true; dailyPanel(); }
+      }, "small");
+      sendBtn.disabled = !!res || !!check || drafts["sent|" + it.item_id];
+      const parts = [el("div", { html: `<span class="tag" style="background:#8a5a2b;color:#fff">${KIND[it.kind] || it.kind}</span> <b>${ui.esc(it.prompt)}</b>` }), area];
+      if (res) parts.push(el("div", { html: `${SQUARES[res.verdict] || ""} ${VERDICT_NAMES[res.verdict] || res.verdict}　+${res.points}` + (res.correction ? `<br>✏️ ${ui.esc(res.correction)}` : "") }));
+      else if (check) parts.push(el("div.item.static", { html: `<b>答案卡</b>：${ui.esc(check.content)}<br><span class="muted">${ui.esc(check.source || "")}</span>` }),
+        el("div.row.wrap", ["ok", "partial", "wrong"].map(k => button(VERDICT_NAMES[k], () => send("RECALL_MARK", { item_id: it.item_id, verdict: k }), "small ghost"))));
+      else parts.push(el("div.row", [el("div.grow"), sendBtn]));
+      return el("div.item.static", { style: { marginBottom: "8px" } }, parts);
+    });
+    const grid = items.map(it => SQUARES[(results[it.item_id] || {}).verdict] || "⬜").join("");
+    panelShell("📅 每日一橋", `不看資料，每題用 1–2 句講清楚。　${grid}`, rows.length ? rows : [el("p", "今天沒有題目。")]);
+  }
+
   // ---------------------------------------------------------------- 分派
   function renderPanel() {
     const st = S();
-    if (st.step !== "DISCUSS" && refs.chat) { refs.chat.remove(); refs.chat = null; }
+    if (!["CHALLENGE", "MARK"].includes(st.step) && refs.chat) { refs.chat.remove(); refs.chat = null; }
     if (st.step === "SUMMARY") { summaryPanel(); return; }
+    if (st.step === "HUNT") { huntPanel(); return; }
+    if (st.step === "DAILY") { dailyPanel(); return; }
     if (!isActor() || st.step === "AI_PENDING") { waitingPanel(); return; }
-    ({ BET: betPanel, REBET: betPanel, EXPLAIN: explainPanel, QA: qaPanel, FLAG: flagPanel, DISCUSS: flagPanel, MARK: markPanel,
-       INTERLEAVE: interleavePanel, REPAIR: repairPanel }[st.step] || waitingPanel)();
+    ({ BET: betPanel, EXPLAIN: explainPanel, CHALLENGE: challengePanel, MARK: markPanel, REPAIR: repairPanel }[st.step] || waitingPanel)();
   }
 
   function renderVeil() {
@@ -669,18 +718,11 @@
     /** 除錯與測試用：點選某顆石頭（等同在 3D 場景中點它）。 */
     debugPick(stoneId) { const o = stones.get(stoneId); if (o) onStoneClick(o); return !!o; },
     enter() {
-      refs = {}; selected = { opp: null, question: null, fogSentence: null }; celebration = null;
+      refs = {}; selected = { opp: null, flag: null, pick: "question", question: null }; celebration = null;
       concept = S().concept_id || concept; lastResult = null;
       APP.world.flyTo("game", 2200, { orbit: true });
-      APP.world.setBridgeVisible(true);
+      APP.world.setBridgeVisible(isBridge());
       fullRender(false);
-      if (S().step === "DISCUSS") discussStart = performance.now();
-      tick = setInterval(() => {
-        if (S().step === "DISCUSS" && refs.timer) {
-          const left = Math.max(0, 60 - Math.floor((performance.now() - discussStart) / 1000));
-          refs.timer.textContent = `⏳ ${left} 秒`;
-        }
-      }, 500);
       this._unframe = APP.world.onFrame((t, now) => {
         stones.forEach(s => {
           const d = s.userData.drop;
@@ -725,27 +767,28 @@
         const prev = concept;
         concept = st.concept_id;
         revealTimers.forEach(clearTimeout); revealTimers = [];
-        revealedFor = null; selected = { opp: null, question: null, fogSentence: null };
+        revealedFor = null; selected = { opp: null, flag: null, pick: "question", question: null };
         if (celebration && celebration.parent) celebration.parent.remove(celebration);
         celebration = null; showBetCrates(0);
         if (refs.corrections) { refs.corrections.remove(); refs.corrections = null; }
         if (prev && lastResult && lastResult.concept === prev) showCorrections();   // 上一個概念剛揭曉就換概念：保留結果
         renderTop();
       }
+      if (changed.has("mode")) { APP.world.setBridgeVisible(isBridge()); renderTop(); }
       if (changed.has("teams")) buildAvatars();
       if (changed.has("bridges") || switched) rebuildStones(changed.has("bridges"));
       if (changed.has("questions")) buildMarkers();
       if (changed.has("reveal") && st.reveal) playReveal();
       if (changed.has("step") || changed.has("actors")) {
-        if (st.step === "DISCUSS" && changed.has("step")) discussStart = performance.now();
-        if (changed.has("step")) selected.opp = ["DISCUSS"].includes(st.step) ? selected.opp : null;
+        if (changed.has("step")) { selected.opp = null; if (st.step !== "CHALLENGE") selected.flag = null; }
         paintActors(); renderTop(); refreshStoneGlow(); placeMyFlag();
         status(lastStatusBase());
         APP.world.setMist(st.step === "AI_PENDING");
       }
-      const panelKeys = ["step", "actors", "fog", "answer_card", "interleave_item", "repair_todo", "score", "assignment", "local", "learning_update", "concept_id", "ai_status"];
-      if (panelKeys.some(k => changed.has(k)) || (changed.has("questions") && st.step === "QA")) renderPanel();
-      else if (changed.has("chat") && st.step === "DISCUSS") renderChat();
+      const panelKeys = ["step", "actors", "answer_card", "repair_todo", "score", "assignment", "local", "learning_update", "concept_id", "ai_status",
+                         "challenged", "hunt_round", "hunt_results", "daily_items", "daily_results", "recall_checks"];
+      if (panelKeys.some(k => changed.has(k)) || (changed.has("questions") && st.step === "CHALLENGE")) { renderPanel(); if (!isBridge()) renderTop(); }
+      else if (changed.has("chat") && ["CHALLENGE", "MARK"].includes(st.step)) renderChat();
       if (changed.has("ai_status")) status(lastStatusBase());
       if (changed.has("paused") || changed.has("pause") || changed.has("conn")) renderVeil();
     },

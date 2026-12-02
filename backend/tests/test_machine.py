@@ -1,22 +1,26 @@
-"""interfaces §2.7：GameMachine（M1：全員新手、對照模式）。
+"""interfaces §6.2–§6.4（規則 v8）：築橋類 GameMachine（bridge 模式、對照模式判定）。
 
-只透過公開介面（start/handle/on_*/recipients/snapshot_for/final_xp 與 step/concept_id/paused/finished）測試。
+步驟：BET → EXPLAIN → CHALLENGE → MARK（揭曉）→ REPAIR（有待修時）→ SUMMARY。
+只透過公開介面（start/handle/on_*/recipients/snapshot_for/final_xp/learning_report 與屬性）測試。
+本檔的 Bridge 驅動器也供 test_machine_ai／test_apprentice／test_appeal／test_machine_m3 使用。
 """
 from __future__ import annotations
 
 import json
 import random
+from collections import Counter
 
 import pytest
 
 from backend.game.machine import Audience, GameMachine, Outbound
-from backend.game.scoring import brightness_max
-from shared.protocol import ErrorCode, ProtocolError, Step, parse_client_message
+from shared.protocol import ErrorCode, ProtocolError, Step, parse_client_message, server_message
 
 TEAMS_2V2 = {"A": ["a1", "a2"], "B": ["b1", "b2"]}
 TEAMS_1V1 = {"A": ["a1"], "B": ["b1"]}
-PRIVATE_SCORE_KEYS = {"xp", "xp_items", "calibration", "needs_help_count"}
+PRIVATE_SCORE_KEYS = {"xp", "xp_items"}
 Q_TEXT = "請問這一句的意思是什麼呢？"
+ANSWER_TEXT = "答案是這樣的"
+WHY_TEXT = "原本錯是因為弄反了"
 
 
 def contains_value(obj, value) -> bool:
@@ -47,22 +51,34 @@ def other(team: str) -> str:
     return "B" if team == "A" else "A"
 
 
-class Game:
-    """以公開介面驅動一場遊戲，並依 recipients() 分送到每人收件匣。"""
+def sval(x):
+    return x.value if hasattr(x, "value") else x
 
-    def __init__(self, pack, teams, concept_ids=None, creator="a1", seed=0):
+
+class Bridge:
+    """以公開介面驅動一場築橋類遊戲（單一概念），並依 recipients() 分送到每位真人的收件匣。
+
+    verdict_fn(user, point_id) → 自評結果；因果鏈句的 point_id 為 None。
+    """
+
+    def __init__(self, pack, teams, concept="c1", creator=None, seed=0, apprentices=(), **kw):
         self.pack = pack
         self.teams = teams
-        self.concept_ids = concept_ids or ["c1"]
-        self.m = GameMachine(pack, list(self.concept_ids), teams, creator, rng=random.Random(seed))
-        self.users = [u for t in ("A", "B") for u in teams[t]]
+        self.apprentices = set(apprentices)
+        if apprentices:
+            kw["apprentices"] = list(apprentices)
+        self.members = [u for t in ("A", "B") for u in teams[t]]
+        self.users = [u for u in self.members if u not in self.apprentices]   # 真人
+        creator = creator or self.users[0]
+        self.m = GameMachine(pack, [concept], teams, creator, rng=random.Random(seed), **kw)
+        self.concept_id = concept
         self.team_of = {u: t for t, us in teams.items() for u in us}
-        self.inbox = {u: [] for u in self.users}
+        self.inbox: dict[str, list[dict]] = {u: [] for u in self.users}
         self.log: list[tuple[Outbound, set[str]]] = []
         self.active = set(self.users)
-        self.stone_point: dict[str, dict[str, str | None]] = {}  # user -> text -> point_id
+        self.stone_point: dict[str, dict[str, str | None]] = {}   # user -> text -> point_id
 
-    # ---- plumbing ----
+    # ---------------- plumbing ----------------
     def deliver(self, outs):
         assert isinstance(outs, list)
         for ob in outs:
@@ -71,7 +87,7 @@ class Game:
             rec = set(self.m.recipients(ob))
             self.log.append((ob, rec))
             for u in rec:
-                self.inbox[u].append(ob.message)
+                self.inbox.setdefault(u, []).append(ob.message)
         return outs
 
     def start(self):
@@ -90,47 +106,82 @@ class Game:
         assert ei.value.code == code, f"expected {code}, got {ei.value.code}"
         assert len(self.log) == n
 
-    def err_any(self, codes, user, mtype, payload=None):
-        with pytest.raises(ProtocolError) as ei:
-            self.act(user, mtype, payload)
-        assert ei.value.code in codes
-
     @property
     def step(self) -> Step:
-        return Step(self.m.step)
+        return Step(sval(self.m.step))
 
     @property
     def cid(self):
-        return self.m.concept_id
+        return self.concept_id
 
     def msgs(self, user, mtype):
-        return [m for m in self.inbox[user] if m["type"] == mtype]
+        return [m for m in self.inbox.get(user, []) if m["type"] == mtype]
 
     def sent(self, mtype):
         return [(ob, rec) for ob, rec in self.log if ob.message["type"] == mtype]
 
-    def step_history(self):
+    def step_values(self):
         seq = []
         for ob, _ in self.sent("STEP"):
-            s = ob.message["payload"]["step"]
-            s = s.value if hasattr(s, "value") else s
-            if s == "REVEAL":
-                continue
-            key = (s, ob.message["payload"].get("concept_id"))
-            if not seq or seq[-1] != key:
-                seq.append(key)
+            s = sval(ob.message["payload"]["step"])
+            if not seq or seq[-1] != s:
+                seq.append(s)
         return seq
 
     def concept(self, cid=None):
         cid = cid or self.cid
         return next(c for c in self.pack.concepts if c.concept_id == cid)
 
-    def assigned(self, user, cid=None):
-        cid = cid or self.cid
-        for msg in reversed(self.msgs(user, "ASSIGNMENT")):
-            if msg["payload"].get("concept_id") == cid:
-                return [p["point_id"] for p in msg["payload"]["points"]]
-        raise AssertionError(f"no ASSIGNMENT for {user} / {cid}")
+    def point(self, pid, cid=None):
+        return next(p for p in self.concept(cid).points if p.point_id == pid)
+
+    # ---------------- assignment / bet ----------------
+    def asg(self, user):
+        msgs = self.msgs(user, "ASSIGNMENT")
+        assert msgs, f"no ASSIGNMENT for {user}"
+        return msgs[-1]["payload"]
+
+    def assigned(self, user):
+        return [p["point_id"] for p in self.asg(user)["points"]]
+
+    def bet_payload(self, user, level=3):
+        if self.asg(user).get("bet_mode") == "single":
+            return {"concept_id": self.cid, "bets": [{"point_id": "*", "level": level}]}
+        lv = level if isinstance(level, dict) else {p: level for p in self.assigned(user)}
+        return {"concept_id": self.cid, "bets": [{"point_id": p, "level": lv[p]} for p in self.assigned(user)]}
+
+    def do_bet(self, level=3):
+        assert self.step == Step.BET
+        for u in self.users:
+            if u in self.active and self.step == Step.BET:
+                lv = level(u) if callable(level) else level
+                self.act(u, "BET", self.bet_payload(u, lv))
+
+    # ---------------- explain ----------------
+    def stone_text(self, user, pid):
+        return f"{user}講{pid}的句子"
+
+    def stones_payload(self, user, pasted=None):
+        pts = self.assigned(user)
+        texts = [(self.stone_text(user, p), p) for p in pts]
+        while len(texts) < 2:
+            texts.append((f"{user}補充句{len(texts)}", pts[0] if pts else None))
+        chain = f"因為{user}的甲所以乙"
+        mapping = {t: p for t, p in texts}
+        mapping[chain] = None
+        self.stone_point[user] = mapping
+        payload = {"concept_id": self.cid, "stones": [{"kind": "text", "text": t} for t, _ in texts],
+                   "chain": chain}
+        if pasted is not None:
+            payload["input"] = {"pasted_stones": list(pasted), "reference_declared": None}
+        return payload
+
+    def do_explain(self, pasted=None):
+        """pasted: {user: [index...]}"""
+        assert self.step == Step.EXPLAIN
+        for u in self.users:
+            if u in self.active and self.step == Step.EXPLAIN:
+                self.act(u, "SUBMIT_STONES", self.stones_payload(u, (pasted or {}).get(u)))
 
     def view(self, user):
         msgs = self.msgs(user, "STONES_REVEALED")
@@ -140,130 +191,121 @@ class Game:
     def own_stones(self, user):
         return [s for s in self.view(user)[self.team_of[user]] if s.get("author") == user]
 
-    def fog_for(self, user):
-        for msg in reversed(self.msgs(user, "FOG")):
-            if msg["payload"].get("concept_id") in (None, self.cid):
-                return msg["payload"]
-        raise AssertionError(f"no FOG for {user}")
+    def own_point_stone(self, user, pid):
+        return next(s for s in self.own_stones(user) if self.stone_point[user].get(s["text"]) == pid
+                    and not s["chain"])
 
-    # ---- per-step drivers ----
-    def _each(self, step, fn):
+    def opp_stones(self, user, non_chain=True):
+        return [s for s in self.view(user)[other(self.team_of[user])] if not (non_chain and s["chain"])]
+
+    def stone_team(self, sid):
         for u in self.users:
-            if u not in self.active:
+            for T, stones in self.view(u).items():
+                if any(s["stone_id"] == sid for s in stones):
+                    return T
+        raise AssertionError(f"unknown stone {sid}")
+
+    # ---------------- challenge ----------------
+    def challenge_payload(self, user, target=None, card="explain", flag=None, text=Q_TEXT):
+        target = target or self.opp_stones(user)[0]["stone_id"]
+        return {"concept_id": self.cid, "target_stone_id": target, "card": card, "text": text,
+                "flag_stone_id": flag}
+
+    def questions(self):
+        return {ob.message["payload"]["question_id"]: ob.message["payload"] for ob, _ in self.sent("QUESTION_POSTED")}
+
+    def answered(self):
+        return {ob.message["payload"]["question_id"] for ob, _ in self.sent("ANSWER_POSTED")}
+
+    def answer_all(self):
+        for qid, q in self.questions().items():
+            if self.step != Step.CHALLENGE:
+                return
+            if qid in self.answered():
                 continue
-            if self.step != step:
-                break
-            fn(u)
+            T = self.stone_team(q["target_stone_id"])
+            answerer = next((u for u in self.teams[T] if u in self.active), None)
+            if answerer is not None:
+                self.act(answerer, "ANSWER", {"question_id": qid, "text": ANSWER_TEXT})
 
-    def bet_payload(self, user, stage, level=3):
-        return {"concept_id": self.cid, "stage": stage,
-                "bets": [{"point_id": p, "level": level} for p in self.assigned(user)]}
+    def do_challenge(self, card="explain", flag_fn=None, target_fn=None):
+        """每位在場真人挑戰一次，然後回答所有未回答的問題。回傳 {user: question_id}。"""
+        assert self.step == Step.CHALLENGE
+        qids = {}
+        for u in self.users:
+            if u not in self.active or self.step != Step.CHALLENGE:
+                continue
+            c = card(u) if callable(card) else card
+            target = target_fn(u) if target_fn else None
+            flag = flag_fn(u) if flag_fn else None
+            r, _ = self.act(u, "CHALLENGE", self.challenge_payload(u, target, c, flag))
+            qids[u] = r["question_id"]
+        self.answer_all()
+        return qids
 
-    def do_bet(self, stage="pre", level=3):
-        step = Step.BET if stage == "pre" else Step.REBET
-        assert self.step == step
-        self._each(step, lambda u: self.act(u, "BET", self.bet_payload(u, stage, level)))
-
-    def stones_payload(self, user):
-        pts = self.assigned(user)
-        texts = [(f"{user}{self.cid}{p}的講解句", p) for p in pts]
-        while len(texts) < 2:
-            texts.append((f"{user}{self.cid}補充句{len(texts)}", pts[0] if pts else None))
-        chain = f"因為{user}{self.cid}甲所以乙"
-        mapping = {t: p for t, p in texts}
-        mapping[chain] = None
-        self.stone_point[user] = mapping
-        return {"concept_id": self.cid, "stones": [{"kind": "text", "text": t} for t, _ in texts],
-                "chain": chain}
-
-    def do_explain(self):
-        assert self.step == Step.EXPLAIN
-        self._each(Step.EXPLAIN, lambda u: self.act(u, "SUBMIT_STONES", self.stones_payload(u)))
-
-    def do_qa(self):
-        assert self.step == Step.QA
-        qs = []
-        for T in ("A", "B"):
-            askers = [u for u in self.teams[other(T)] if u in self.active]
-            stones = self.view(askers[0])[T]
-            target = next((s for s in stones if not s.get("chain")), stones[0])["stone_id"]
-            r, _ = self.act(askers[0], "ASK", {"concept_id": self.cid, "target_stone_id": target,
-                                               "card": "must", "text": Q_TEXT})
-            qs.append((r["question_id"], T))
-            for o in askers:
-                r, _ = self.act(o, "ASK", {"concept_id": self.cid, "target_stone_id": target,
-                                           "card": "example", "text": Q_TEXT})
-                qs.append((r["question_id"], T))
-        for qid, T in qs:
-            answerer = next(u for u in self.teams[T] if u in self.active)
-            self.act(answerer, "ANSWER", {"question_id": qid, "text": "答案是這樣的"})
-        return qs
-
-    def flag_payload(self, user, final, opp=None):
-        fog = self.fog_for(user)
-        return {"concept_id": self.cid, "final": final, "opponent_stone_id": opp,
-                "fog_sentence_id": fog.get("marked_sentence_id"), "fog_reason": {"choice": 0}}
-
-    def do_flag(self, opp_fn=None):
-        assert self.step == Step.FLAG
-        self._each(Step.FLAG, lambda u: self.act(u, "PLACE_FLAGS",
-                                                 self.flag_payload(u, False, opp_fn(u) if opp_fn else None)))
-
-    def do_discuss(self, opp_fn=None):
-        assert self.step == Step.DISCUSS
-        self._each(Step.DISCUSS, lambda u: self.act(u, "PLACE_FLAGS",
-                                                    self.flag_payload(u, True, opp_fn(u) if opp_fn else None)))
-
+    # ---------------- mark / reveal ----------------
     def mark_payload(self, user, verdict_fn):
         marks = []
         for s in self.own_stones(user):
             pid = self.stone_point[user].get(s["text"])
-            marks.append({"stone_id": s["stone_id"], "point_id": pid, "verdict": verdict_fn(user, s)})
+            marks.append({"stone_id": s["stone_id"], "point_id": pid, "verdict": verdict_fn(user, pid)})
         return {"concept_id": self.cid, "marks": marks}
 
-    def do_mark(self, verdict_fn=lambda u, s: "ok"):
+    def do_mark(self, verdict_fn=lambda u, pid: "ok"):
         assert self.step == Step.MARK
-        self._each(Step.MARK, lambda u: self.act(u, "SELF_MARK", self.mark_payload(u, verdict_fn)))
+        for u in self.users:
+            if u in self.active and self.step == Step.MARK:
+                self.act(u, "SELF_MARK", self.mark_payload(u, verdict_fn))
 
-    def play_concept(self, verdict_fn=lambda u, s: "ok", opp_fn=None, level=3):
-        self.do_bet("pre", level)
-        self.do_explain()
-        self.do_qa()
-        self.do_bet("post", level)
-        self.do_flag(opp_fn)
-        self.do_discuss(opp_fn)
-        self.do_mark(verdict_fn)
+    def reveal_for(self, user):
+        msgs = self.msgs(user, "REVEAL")
+        assert msgs, f"no REVEAL for {user}"
+        return msgs[-1]["payload"]
 
-    def do_interleave(self):
-        assert self.step == Step.INTERLEAVE
-        def go(u):
-            item = self.msgs(u, "INTERLEAVE_ITEM")[-1]["payload"]
-            self.act(u, "INTERLEAVE_ANSWER", {"item_id": item["item_id"], "text": "我的作答"})
-        self._each(Step.INTERLEAVE, go)
+    def verdicts(self):
+        out = {}
+        for ob, _ in self.sent("REVEAL"):
+            for v in ob.message["payload"].get("verdicts", []):
+                out[v["stone_id"]] = v
+        return out
 
-    def repair_payload(self, user):
-        todo = self.msgs(user, "REPAIR_TODO")[-1]["payload"]
+    # ---------------- repair / summary ----------------
+    def todo(self, user):
+        msgs = self.msgs(user, "REPAIR_TODO")
+        return msgs[-1]["payload"]["items"] if msgs else []
+
+    def repair_payload(self, user, with_why=True):
         items = []
-        for it in todo.get("items", []):
-            item = {"point_id": it.get("point_id"), "chain": bool(it.get("chain", False)),
-                    "text": "修好的說法"}
-            if it.get("needs_why"):
-                item["why_wrong"] = "原本錯是因為弄反了"
-            items.append(item)
-        flags = [{"flag_id": f["flag_id"], "agree": True} for f in todo.get("flags_on_me", [])]
-        return {"items": items, "flag_responses": flags}
+        for it in self.todo(user):
+            items.append({"point_id": it.get("point_id"), "chain": bool(it.get("chain", False)),
+                          "text": "修好的說法",
+                          "why_wrong": WHY_TEXT if (with_why and it.get("needs_why")) else None})
+        return {"items": items}
 
-    def do_repair(self):
+    def repair_actors(self):
+        steps = [ob.message["payload"] for ob, _ in self.sent("STEP") if sval(ob.message["payload"]["step"]) == "REPAIR"]
+        return set(steps[-1]["actors"]) if steps else set()
+
+    def do_repair(self, with_why=True):
         assert self.step == Step.REPAIR
-        self._each(Step.REPAIR, lambda u: self.act(u, "REPAIR", self.repair_payload(u)))
+        for u in self.users:
+            if u in self.active and u in self.repair_actors() and self.step == Step.REPAIR:
+                self.act(u, "REPAIR", self.repair_payload(u, with_why))
 
-    def play_all(self, **kw):
+    def finish(self, with_why=True):
+        if self.step == Step.REPAIR:
+            self.do_repair(with_why)
+        assert self.step == Step.SUMMARY, self.step
+
+    def play(self, verdict_fn=lambda u, pid: "ok", level=3, card="explain", flag_fn=None, with_why=True,
+             pasted=None):
         self.start()
-        while self.step == Step.BET:
-            self.play_concept(**kw)
-        self.do_interleave()
-        self.do_repair()
-        assert self.step == Step.SUMMARY
+        self.do_bet(level)
+        self.do_explain(pasted)
+        self.do_challenge(card, flag_fn)
+        self.do_mark(verdict_fn)
+        self.finish(with_why)
+        return self
 
     def score_for(self, user):
         merged = {}
@@ -271,12 +313,32 @@ class Game:
             merged.update(m["payload"])
         return merged
 
+    def xp_items(self, user):
+        return self.score_for(user).get("xp_items", [])
 
-def expected_steps(concepts):
-    seq = []
-    for c in concepts:
-        seq += [(s, c) for s in ("BET", "EXPLAIN", "QA", "REBET", "FLAG", "DISCUSS", "MARK")]
-    return seq + [("INTERLEAVE", None), ("REPAIR", None), ("SUMMARY", None)]
+    def xp_by_reason(self, user):
+        c = Counter()
+        for it in self.xp_items(user):
+            c[it["reason"]] += it["amount"]
+        return c
+
+    def reason_items(self, user, reason):
+        return [it["amount"] for it in self.xp_items(user) if it["reason"] == reason]
+
+
+def to_challenge(g, **kw):
+    g.start()
+    g.do_bet(**kw)
+    g.do_explain()
+    assert g.step == Step.CHALLENGE
+    return g
+
+
+def to_mark(g, flag_fn=None, card="explain"):
+    to_challenge(g)
+    g.do_challenge(card, flag_fn)
+    assert g.step == Step.MARK
+    return g
 
 
 # ======================================================================
@@ -284,25 +346,30 @@ def expected_steps(concepts):
 # ======================================================================
 
 def test_start_messages(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
-    assert g.step == Step.BET and g.cid == "c1"
+    assert g.step == Step.BET and g.m.concept_id == "c1"
     assert not g.m.paused and not g.m.finished
+    assert g.m.mode == "bridge"
     gs = g.sent("GAME_START")
     assert gs and all(ob.audience.kind == "all" for ob, _ in gs)
+    p = gs[-1][0].message["payload"]
+    assert p["mode"] == "bridge"
+    assert [c["concept_id"] for c in p["concepts"]] == ["c1"]
+    assert p["concepts"][0]["point_count"] == 3
     for u in g.users:
         assert g.msgs(u, "GAME_START")
         assert g.msgs(u, "STEP")[-1]["payload"]["step"] == "BET"
     steps = g.sent("STEP")
     assert all(ob.audience.kind == "all" for ob, _ in steps)
-    p = steps[-1][0].message["payload"]
-    assert {"step", "concept_id", "actors"} <= set(p)
-    assert set(p["actors"]) == set(g.users)
+    sp = steps[-1][0].message["payload"]
+    assert {"step", "concept_id", "actors"} <= set(sp)
+    assert set(sp["actors"]) == set(g.users)
 
 
-@pytest.mark.parametrize("teams", [TEAMS_2V2, TEAMS_1V1])
+@pytest.mark.parametrize("teams", [TEAMS_2V2, TEAMS_1V1], ids=["2v2", "1v1"])
 def test_assignment_private_and_round_robin(pack, teams):
-    g = Game(pack, teams)
+    g = Bridge(pack, teams)
     g.start()
     for ob, rec in g.sent("ASSIGNMENT"):
         assert ob.audience.kind == "user"
@@ -314,77 +381,64 @@ def test_assignment_private_and_round_robin(pack, teams):
         assert set(flat) == all_pts and len(flat) == len(all_pts)
         sizes = [len(ps) for ps in per]
         assert max(sizes) - min(sizes) <= 1
-    for ob, _ in g.sent("ASSIGNMENT"):
-        for pt in ob.message["payload"]["points"]:
-            assert {"point_id", "name"} <= set(pt)
+
+
+def test_assignment_fields_novice(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    g.start()
+    a = g.asg("a1")
+    assert a["concept_id"] == "c1"
+    assert a["stage"] == "novice"
+    assert a["bet_mode"] == "per_point"
+    assert a["sampled"] is None
+    assert a["primer"] is None
+    names = {p.point_id: p.name for p in g.concept().points}
+    for p in a["points"]:
+        assert p["name"] == names[p["point_id"]]
 
 
 # ======================================================================
-# full games
+# full games & step flow
 # ======================================================================
 
 @pytest.mark.parametrize("teams", [TEAMS_2V2, TEAMS_1V1], ids=["2v2", "1v1"])
-def test_full_game_three_concepts(pack, teams):
-    g = Game(pack, teams, concept_ids=["c1", "c2", "c3"])
-    g.play_all()
+def test_full_game_all_ok_skips_repair(pack, teams):
+    g = Bridge(pack, teams).play()
     assert g.m.finished
-    hist = g.step_history()
-    visited = [c for s, c in hist if s == "BET"]
-    assert sorted(visited) == ["c1", "c2", "c3"]
-    assert [s for s, _ in hist] == [s for s, _ in expected_steps(visited)]
-    for s, c in hist:
-        if s in ("INTERLEAVE", "REPAIR", "SUMMARY"):
-            assert c is None
-    assert g.m.concept_id is None
-    # 每個概念都有 ASSIGNMENT（以 concept_id 區分）
-    for u in g.users:
-        for c in ("c1", "c2", "c3"):
-            assert g.assigned(u, c)
-    # 結算
+    assert g.step_values() == ["BET", "EXPLAIN", "CHALLENGE", "MARK", "SUMMARY"]
+    assert not g.sent("REPAIR_TODO")
     for u in g.users:
         sc = g.score_for(u)
-        assert {"brightness", "max", "stars"} <= set(sc)
-        assert sc["brightness"] <= sc["max"]
-        assert 0 <= sc["stars"] <= 3
-        assert "xp" in sc or "xp_items" in sc
-        assert "calibration" in sc
+        assert {"brightness", "max", "stars", "xp", "xp_items"} <= set(sc)
     xp = g.m.final_xp()
     assert set(xp) == set(g.users)
     assert all(isinstance(v, int) and v >= 0 for v in xp.values())
 
 
-def test_step_payload_fields_and_concept_switch(pack):
-    g = Game(pack, TEAMS_2V2, concept_ids=["c1", "c2"])
-    g.start()
-    first = g.cid
-    g.play_concept()
-    assert g.step == Step.BET
-    assert g.cid != first and g.cid in ("c1", "c2")
-    # REVEAL 已送出
-    assert g.sent("REVEAL")
-    last = g.sent("STEP")[-1][0].message["payload"]
-    assert last["concept_id"] == g.cid and last["step"] == "BET"
+def test_full_game_with_wrong_goes_through_repair(pack):
+    g = Bridge(pack, TEAMS_1V1).play(verdict_fn=lambda u, pid: "wrong" if (u, pid) == ("a1", "p1") else "ok")
+    assert g.step_values() == ["BET", "EXPLAIN", "CHALLENGE", "MARK", "REPAIR", "SUMMARY"]
+    assert g.m.finished
 
 
-def test_after_last_concept_interleave_items_private(pack):
-    g = Game(pack, TEAMS_2V2)
+def test_step_payload_concept_and_actors(pack):
+    g = Bridge(pack, TEAMS_2V2)
+    to_challenge(g)
+    for ob, _ in g.sent("STEP"):
+        p = ob.message["payload"]
+        assert p["concept_id"] == "c1"
+        if sval(p["step"]) in ("BET", "EXPLAIN", "CHALLENGE"):
+            assert set(p["actors"]) == set(g.users)
+
+
+def test_bet_then_explain_then_challenge(pack):
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
-    g.play_concept()
-    assert g.step == Step.INTERLEAVE and g.cid is None
-    items = g.sent("INTERLEAVE_ITEM")
-    assert items
-    for ob, rec in items:
-        assert ob.audience.kind == "user" and rec == {ob.audience.key}
-    for u in g.users:
-        assert g.msgs(u, "INTERLEAVE_ITEM")
-    g.do_interleave()
-    assert g.step == Step.REPAIR
-    for ob, rec in g.sent("REPAIR_TODO"):
-        assert ob.audience.kind == "user" and rec == {ob.audience.key}
-    for u in g.users:
-        assert g.msgs(u, "REPAIR_TODO")
-    g.do_repair()
-    assert g.step == Step.SUMMARY and g.m.finished
+    for u in g.users[:-1]:
+        g.act(u, "BET", g.bet_payload(u))
+        assert g.step == Step.BET
+    g.act(g.users[-1], "BET", g.bet_payload(g.users[-1]))
+    assert g.step == Step.EXPLAIN
 
 
 # ======================================================================
@@ -392,10 +446,9 @@ def test_after_last_concept_interleave_items_private(pack):
 # ======================================================================
 
 def test_stones_hidden_until_all_submit(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
-    g.do_bet("pre")
-    assert g.step == Step.EXPLAIN
+    g.do_bet()
     payload = g.stones_payload("a1")
     res, outs = g.act("a1", "SUBMIT_STONES", payload)
     assert isinstance(res.get("stone_ids"), list) and res["stone_ids"]
@@ -410,17 +463,14 @@ def test_stones_hidden_until_all_submit(pack):
         assert not g.sent("STONES_REVEALED")
         assert g.step == Step.EXPLAIN
     g.act("b2", "SUBMIT_STONES", g.stones_payload("b2"))
-    assert g.step == Step.QA
-    assert g.sent("STONES_REVEALED")
+    assert g.step == Step.CHALLENGE
     for u in g.users:
         assert g.msgs(u, "STONES_REVEALED")
 
 
 def test_opponent_copy_of_stones_has_no_author(pack):
-    g = Game(pack, TEAMS_2V2)
-    g.start()
-    g.do_bet("pre")
-    g.do_explain()
+    g = Bridge(pack, TEAMS_2V2)
+    to_challenge(g)
     for ob, rec in g.sent("STONES_REVEALED"):
         bridges = ob.message["payload"]["bridges"]
         assert set(bridges) == {"A", "B"}
@@ -432,221 +482,206 @@ def test_opponent_copy_of_stones_has_no_author(pack):
                     assert not s.get("author")
                     for author in g.teams[team]:
                         assert not contains_value(s, author)
-    # 每個人都能在本隊的橋上看到自己的石頭（含作者）以及因果鏈句
     for u in g.users:
         mine = g.own_stones(u)
-        assert len(mine) >= 3  # 2 句 + 因果鏈句
         assert sum(1 for s in mine if s["chain"]) == 1
-        opp = g.view(u)[other(g.team_of[u])]
-        assert len(opp) == sum(len(g.own_stones(x)) for x in g.teams[other(g.team_of[u])])
+        assert len(mine) >= 3
 
 
-def test_answer_posted_hides_answerer_from_opponents(pack):
-    g = Game(pack, TEAMS_2V2)
-    g.start()
-    g.do_bet("pre")
-    g.do_explain()
-    qs = g.do_qa()
-    assert g.step == Step.REBET
-    for ob, rec in g.sent("QUESTION_POSTED"):
-        assert rec == set(g.users)
-        assert {"question_id", "target_stone_id", "card", "text"} <= set(ob.message["payload"])
-    answered = g.sent("ANSWER_POSTED")
-    assert len({ob.message["payload"]["question_id"] for ob, _ in answered}) == len(qs)
-    for ob, rec in answered:
-        p = ob.message["payload"]
-        qteam = dict(qs)[p["question_id"]]
-        answerer = next(u for u in g.teams[qteam])
-        if any(g.team_of[u] != qteam for u in rec):
-            assert not contains_value(p, answerer)
+def test_question_posted_hides_flag_and_answer_hides_answerer(pack):
+    g = Bridge(pack, TEAMS_2V2)
+    to_challenge(g)
+    target = g.opp_stones("a1")[0]["stone_id"]
+    flag = g.opp_stones("a1")[1]["stone_id"]
+    r, outs = g.act("a1", "CHALLENGE", g.challenge_payload("a1", target, "why", flag))
+    assert r.get("question_id")
+    qp = [ob for ob in outs if ob.message["type"] == "QUESTION_POSTED"]
+    assert qp and all(ob.audience.kind == "all" for ob in qp)
+    p = qp[-1].message["payload"]
+    assert {"question_id", "target_stone_id", "card", "text", "from_team"} <= set(p)
+    assert p["target_stone_id"] == target and p["card"] == "why" and p["from_team"] == "A"
+    assert "flag_stone_id" not in p and not contains_value(p, flag)
     for u in g.users:
-        assert {m["payload"]["question_id"] for m in g.msgs(u, "ANSWER_POSTED")} == {q for q, _ in qs}
-
-
-def _to_flag(g):
-    g.start()
-    g.do_bet("pre")
-    g.do_explain()
-    g.do_qa()
-    g.do_bet("post")
-    assert g.step == Step.FLAG
-
-
-def test_fog_private_and_flags_locked(pack):
-    g = Game(pack, TEAMS_2V2)
-    _to_flag(g)
-    fogs = g.sent("FOG")
-    assert fogs
-    for ob, rec in fogs:
-        assert ob.audience.kind == "user" and rec == {ob.audience.key}
-    for u in g.users:
-        f = g.fog_for(u)
-        assert f["sentences"] and f.get("marked_sentence_id")
-        assert f.get("reason_choices")
-        # FOG 不得洩漏哪句是錯的答案以外的資訊：不含 is_error
-        assert not contains_key(f, {"is_error", "correct_choice"})
-    g.do_flag(lambda u: g.view(u)[other(g.team_of[u])][0]["stone_id"])
-    assert g.step == Step.DISCUSS
-    locked = g.sent("FLAGS_LOCKED")
-    assert locked
-    for ob, rec in locked:
-        assert rec == set(g.users)
-        assert not contains_key(ob.message["payload"], {"opponent_stone_id", "fog_sentence_id"})
-        # 不公布分布：不出現任何石頭 ID
-        for u in g.users:
-            for s in g.view(u)[other(g.team_of[u])]:
-                assert not contains_value(ob.message["payload"], s["stone_id"])
+        assert not contains_value(g.msgs(u, "QUESTION_POSTED"), flag)
+    _, outs = g.act("b2", "ANSWER", {"question_id": r["question_id"], "text": ANSWER_TEXT})
+    ap = [ob for ob in outs if ob.message["type"] == "ANSWER_POSTED"]
+    assert ap and all(g.m.recipients(ob) == set(g.users) for ob in ap)
+    assert ap[-1].message["payload"]["question_id"] == r["question_id"]
+    assert not contains_value(ap[-1].message["payload"], "b2")
 
 
 def test_hint_private_and_limits(pack):
-    g = Game(pack, TEAMS_1V1)
+    g = Bridge(pack, TEAMS_1V1)
     g.start()
     pts = g.assigned("a1")
     assert len(pts) == 3
-    # BET 步驟不能用燈塔
-    g.err(ErrorCode.WRONG_STEP, "a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[0], "predicted_keyword": "軸"})
-    g.do_bet("pre")
-    res, outs = g.act("a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[0], "predicted_keyword": "軸"})
+    g.err(ErrorCode.WRONG_STEP, "a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[0]})
+    g.do_bet()
+    res, outs = g.act("a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[0]})
     assert isinstance(res.get("hint"), str) and res["hint"]
     for ob in outs:
         assert ob.audience.kind == "user" and g.m.recipients(ob) == {"a1"}
     assert not any(res["hint"] in json.dumps(m, ensure_ascii=False) for m in g.inbox["b1"])
-    g.err(ErrorCode.HINT_LIMIT, "a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[0], "predicted_keyword": "軸"})
-    g.act("a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[1], "predicted_keyword": "軸"})
-    g.err(ErrorCode.HINT_LIMIT, "a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[2], "predicted_keyword": "軸"})
+    g.err(ErrorCode.HINT_LIMIT, "a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[0]})
+    g.act("a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[1]})
+    g.err(ErrorCode.HINT_LIMIT, "a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[2]})
+
+
+def test_hints_per_game_parameter(pack):
+    g = Bridge(pack, TEAMS_1V1, hints_per_game=1)
+    g.start()
+    g.do_bet()
+    pts = g.assigned("a1")
+    g.act("a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[0]})
+    g.err(ErrorCode.HINT_LIMIT, "a1", "USE_HINT", {"concept_id": g.cid, "point_id": pts[1]})
 
 
 def test_hint_only_on_own_points(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
-    g.do_bet("pre")
+    g.do_bet()
     theirs = g.assigned("a2")[0]
-    g.err_any({ErrorCode.INVALID_MESSAGE}, "a1", "USE_HINT",
-              {"concept_id": g.cid, "point_id": theirs, "predicted_keyword": "軸"})
+    g.err(ErrorCode.INVALID_MESSAGE, "a1", "USE_HINT", {"concept_id": g.cid, "point_id": theirs})
 
 
-def test_hint_allowed_in_qa(pack):
-    g = Game(pack, TEAMS_1V1)
-    g.start()
-    g.do_bet("pre")
-    g.do_explain()
-    assert g.step == Step.QA
-    res, _ = g.act("b1", "USE_HINT", {"concept_id": g.cid, "point_id": g.assigned("b1")[0], "predicted_keyword": "軸"})
-    assert res.get("hint")
+def test_hint_only_in_explain(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    to_challenge(g)
+    g.err(ErrorCode.WRONG_STEP, "b1", "USE_HINT", {"concept_id": g.cid, "point_id": g.assigned("b1")[0]})
 
 
 def test_score_report_private_fields(pack):
-    g = Game(pack, TEAMS_2V2)
-    g.play_all()
+    g = Bridge(pack, TEAMS_2V2).play()
     reports = g.sent("SCORE_REPORT")
     assert reports
     for ob, rec in reports:
         if contains_key(ob.message["payload"], PRIVATE_SCORE_KEYS):
             assert ob.audience.kind == "user" and rec == {ob.audience.key}
-    # 每人只收到自己的個人欄位（只有一份）
+    public = [ob for ob, _ in reports if ob.audience.kind == "all"]
+    assert public and {"brightness", "max", "stars"} <= set(public[-1].message["payload"])
     for u in g.users:
         personal = [m for m in g.msgs(u, "SCORE_REPORT") if contains_key(m["payload"], PRIVATE_SCORE_KEYS)]
         assert len(personal) == 1
+        for it in personal[0]["payload"]["xp_items"]:
+            assert {"reason", "amount"} <= set(it)
+    sp = g.m.score_public
+    for k in ("brightness", "max", "stars"):
+        assert sp[k] == public[-1].message["payload"][k]
 
 
 # ======================================================================
 # error codes
 # ======================================================================
 
-def test_wrong_step_and_concept(pack):
-    g = Game(pack, TEAMS_2V2, concept_ids=["c1", "c2"])
+def test_wrong_step_messages(pack):
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
     g.err(ErrorCode.WRONG_STEP, "a1", "SUBMIT_STONES", g.stones_payload("a1"))
     g.err(ErrorCode.WRONG_STEP, "a1", "CHAT", {"text": "嗨"})
-    g.err(ErrorCode.WRONG_STEP, "a1", "INTERLEAVE_ANSWER", {"item_id": "x", "text": "y"})
-    other_c = "c2" if g.cid == "c1" else "c1"
-    bad = g.bet_payload("a1", "pre")
-    bad["concept_id"] = other_c
+    g.err(ErrorCode.WRONG_STEP, "a1", "REPAIR", {"items": []})
+    g.err(ErrorCode.WRONG_STEP, "a1", "HUNT", {"round": 1, "sentence_ids": [], "reason": None})
+    g.err(ErrorCode.WRONG_STEP, "a1", "RECALL", {"item_id": "d1", "text": "x"})
+    bad = g.bet_payload("a1")
+    bad["concept_id"] = "c2"
     g.err(ErrorCode.WRONG_STEP, "a1", "BET", bad)
 
 
+def test_non_member_rejected(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    g.start()
+    with pytest.raises(ProtocolError) as ei:
+        g.act("zed", "BET", {"concept_id": "c1", "bets": [{"point_id": "p1", "level": 1}]})
+    assert ei.value.code == ErrorCode.NOT_YOUR_TURN
+
+
 def test_bet_rules(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
     pts = g.assigned("a1")
-    partial = {"concept_id": g.cid, "stage": "pre", "bets": [{"point_id": pts[0], "level": 2}]}
-    if len(pts) > 1:
-        g.err(ErrorCode.INVALID_MESSAGE, "a1", "BET", partial)
-    g.err(ErrorCode.INVALID_MESSAGE, "a1", "BET", {"concept_id": g.cid, "stage": "pre", "bets": []})
-    g.err_any({ErrorCode.WRONG_STEP}, "a1", "BET", g.bet_payload("a1", "post"))
-    g.act("a1", "BET", g.bet_payload("a1", "pre"))
-    g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "BET", g.bet_payload("a1", "pre"))
+    assert len(pts) == 2
+    g.err(ErrorCode.INVALID_MESSAGE, "a1", "BET", {"concept_id": g.cid, "bets": [{"point_id": pts[0], "level": 2}]})
+    extra = g.bet_payload("a1")
+    extra["bets"].append({"point_id": g.assigned("a2")[0], "level": 1})
+    g.err(ErrorCode.INVALID_MESSAGE, "a1", "BET", extra)
+    g.err(ErrorCode.INVALID_MESSAGE, "a1", "BET", {"concept_id": g.cid, "bets": [{"point_id": "*", "level": 2}]})
+    g.act("a1", "BET", g.bet_payload("a1"))
+    g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "BET", g.bet_payload("a1"))
     assert g.step == Step.BET
 
 
 def test_stone_limits(pack):
-    g = Game(pack, TEAMS_1V1)  # c1 有 3 個重點 → 上限 max(5, 4) = 5
+    g = Bridge(pack, TEAMS_1V1)  # c1 有 3 個重點 → 上限 max(5, 4) = 5
     g.start()
-    g.do_bet("pre")
+    g.do_bet()
+
     def p(stones, chain="因為甲所以乙"):
         return {"concept_id": g.cid, "stones": stones, "chain": chain}
-    t = lambda s: {"kind": "text", "text": s}
+
+    def t(s):
+        return {"kind": "text", "text": s}
+
     g.err(ErrorCode.TOO_MANY_STONES, "a1", "SUBMIT_STONES", p([t("一")]))
     g.err(ErrorCode.TOO_MANY_STONES, "a1", "SUBMIT_STONES", p([t(str(i)) for i in range(6)]))
     g.err(ErrorCode.STONE_TOO_LONG, "a1", "SUBMIT_STONES", p([t("一"), t("x" * 81)]))
-    g.err(ErrorCode.STONE_TOO_LONG, "a1", "SUBMIT_STONES",
-          p([t("一"), {"kind": "code", "text": "x" * 2001}]))
-    res, _ = g.act("a1", "SUBMIT_STONES",
-                   p([t(str(i)) for i in range(4)] + [t("y" * 80)]))
+    g.err(ErrorCode.STONE_TOO_LONG, "a1", "SUBMIT_STONES", p([t("一"), {"kind": "code", "text": "x" * 2001}]))
+    res, _ = g.act("a1", "SUBMIT_STONES", p([t(str(i)) for i in range(4)] + [t("y" * 80)]))
     assert len(res["stone_ids"]) >= 5
     g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "SUBMIT_STONES", p([t("一"), t("二")]))
-    # 程式碼區塊 2000 字元以內合法
     g.act("b1", "SUBMIT_STONES", p([t("一"), {"kind": "code", "text": "x" * 2000}]))
-    assert g.step == Step.QA
+    assert g.step == Step.CHALLENGE
 
 
-def test_ask_answer_rules(pack):
-    g = Game(pack, TEAMS_2V2)
+def test_challenge_rules(pack):
+    g = Bridge(pack, TEAMS_2V2)
+    to_challenge(g)
+    own = g.own_stones("a1")[0]["stone_id"]
+    opp = g.opp_stones("a1")[0]["stone_id"]
+    g.err(ErrorCode.NOT_YOUR_TURN, "a1", "CHALLENGE", g.challenge_payload("a1", own))
+    g.err(ErrorCode.NOT_YOUR_TURN, "a1", "CHALLENGE", g.challenge_payload("a1", "no-such-stone"))
+    g.err(ErrorCode.INVALID_MESSAGE, "a1", "CHALLENGE", g.challenge_payload("a1", opp, flag=own))
+    bad = g.challenge_payload("a1", opp)
+    bad["concept_id"] = "c2"
+    g.err(ErrorCode.WRONG_STEP, "a1", "CHALLENGE", bad)
+    r, _ = g.act("a1", "CHALLENGE", g.challenge_payload("a1", opp))
+    g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "CHALLENGE", g.challenge_payload("a1", opp))
+    # 只能回答針對自己隊的問題；隊上任一人都可以回答，每題一次
+    g.err(ErrorCode.NOT_YOUR_TURN, "a2", "ANSWER", {"question_id": r["question_id"], "text": "答"})
+    g.act("b2", "ANSWER", {"question_id": r["question_id"], "text": "答"})
+    g.err(ErrorCode.ALREADY_SUBMITTED, "b1", "ANSWER", {"question_id": r["question_id"], "text": "再答"})
+    assert g.step == Step.CHALLENGE
+
+
+def test_challenge_completion_needs_all_challenges_and_answers(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    to_challenge(g)
+    ra, _ = g.act("a1", "CHALLENGE", g.challenge_payload("a1"))
+    g.act("b1", "ANSWER", {"question_id": ra["question_id"], "text": ANSWER_TEXT})
+    assert g.step == Step.CHALLENGE           # b1 還沒挑戰
+    rb, _ = g.act("b1", "CHALLENGE", g.challenge_payload("b1"))
+    assert g.step == Step.CHALLENGE           # b1 的問題還沒被回答
+    g.act("a1", "ANSWER", {"question_id": rb["question_id"], "text": ANSWER_TEXT})
+    assert g.step == Step.MARK
+
+
+def test_chat_only_in_challenge_and_mark(pack):
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
-    g.do_bet("pre")
-    g.do_explain()
-    own = g.view("a1")["A"][0]["stone_id"]
-    opp = next(s for s in g.view("a1")["B"] if not s["chain"])["stone_id"]
-    ask = lambda u, sid, card: {"concept_id": g.cid, "target_stone_id": sid, "card": card, "text": Q_TEXT}
-    g.err(ErrorCode.NOT_YOUR_TURN, "a1", "ASK", ask("a1", own, "example"))
-    g.err(ErrorCode.NOT_YOUR_TURN, "a1", "ASK", ask("a1", "no-such-stone", "example"))
-    r, outs = g.act("a1", "ASK", ask("a1", opp, "must"))
-    qid_must = r["question_id"]
-    assert any(ob.message["type"] == "QUESTION_POSTED" and ob.audience.kind == "all" for ob in outs)
-    g.err(ErrorCode.ALREADY_SUBMITTED, "a2", "ASK", ask("a2", opp, "must"))
-    r, _ = g.act("a1", "ASK", ask("a1", opp, "cause"))
-    qid_own = r["question_id"]
-    g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "ASK", ask("a1", opp, "example"))
-    # 只能回答針對自己隊石頭的問題
-    g.err(ErrorCode.NOT_YOUR_TURN, "a2", "ANSWER", {"question_id": qid_must, "text": "答"})
-    g.act("b1", "ANSWER", {"question_id": qid_must, "text": "答"})
-    g.err(ErrorCode.ALREADY_SUBMITTED, "b2", "ANSWER", {"question_id": qid_must, "text": "再答"})
-    g.act("b2", "ANSWER", {"question_id": qid_own, "text": "答"})
-    assert g.step == Step.QA  # 還有問題沒提出
-
-
-def test_flag_rules_and_discuss(pack):
-    g = Game(pack, TEAMS_2V2)
-    _to_flag(g)
-    own = g.view("a1")["A"][0]["stone_id"]
+    g.do_bet()
     g.err(ErrorCode.WRONG_STEP, "a1", "CHAT", {"text": "嗨"})
-    bad = g.flag_payload("a1", False, own)
-    g.err_any({ErrorCode.INVALID_MESSAGE}, "a1", "PLACE_FLAGS", bad)
-    g.act("a1", "PLACE_FLAGS", g.flag_payload("a1", False))
-    g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "PLACE_FLAGS", g.flag_payload("a1", False))
-    for u in ("a2", "b1", "b2"):
-        g.act(u, "PLACE_FLAGS", g.flag_payload(u, False))
-    assert g.step == Step.DISCUSS
+    g.do_explain()
     _, outs = g.act("b1", "CHAT", {"text": "我覺得第二句怪怪的"})
     chats = [ob for ob in outs if ob.message["type"] == "CHAT"]
     assert chats and all(g.m.recipients(ob) == set(g.users) for ob in chats)
     assert chats[0].message["payload"]["text"] == "我覺得第二句怪怪的"
-    g.act("a1", "PLACE_FLAGS", g.flag_payload("a1", True))
-    g.err(ErrorCode.ALREADY_MOVED, "a1", "PLACE_FLAGS", g.flag_payload("a1", True))
-    assert g.step == Step.DISCUSS
-    for u in ("a2", "b1", "b2"):
-        g.act(u, "PLACE_FLAGS", g.flag_payload(u, True))
+    g.do_challenge()
     assert g.step == Step.MARK
+    _, outs = g.act("a2", "CHAT", {"text": "好"})
+    assert any(ob.message["type"] == "CHAT" for ob in outs)
+
+
+def test_mark_request_answer_card(pack):
+    g = Bridge(pack, TEAMS_2V2)
+    to_mark(g)
     mr = g.sent("MARK_REQUEST")
     assert mr and all(rec == set(g.users) for _, rec in mr)
     card = mr[-1][0].message["payload"]["answer_card"]
@@ -655,70 +690,132 @@ def test_flag_rules_and_discuss(pack):
         assert {"point_id", "name", "content", "source"} <= set(p)
 
 
-def test_discuss_timeout(pack):
-    g = Game(pack, TEAMS_1V1)
-    _to_flag(g)
-    g.do_flag()
-    assert g.step == Step.DISCUSS
-    g.deliver(g.m.on_discuss_timeout())
-    assert g.step == Step.MARK
-    assert g.sent("MARK_REQUEST")
-
-
 def test_mark_dispute_reveal(pack):
-    g = Game(pack, TEAMS_2V2, concept_ids=["c1", "c2"])
-    _to_flag(g)
-    first = g.cid
-    g.do_flag()
-    g.do_discuss()
-    assert g.step == Step.MARK
-    opp_stone = g.view("a1")["B"][0]["stone_id"]
+    g = Bridge(pack, TEAMS_2V2)
+    to_mark(g)
+    opp_stone = g.own_stones("b2")[0]["stone_id"]
     own_stone = g.own_stones("a1")[0]["stone_id"]
-    g.err_any({ErrorCode.NOT_YOUR_TURN}, "a1", "DISPUTE", {"stone_id": own_stone})
+    g.err(ErrorCode.NOT_YOUR_TURN, "a1", "DISPUTE", {"stone_id": own_stone})
     bad = {"concept_id": g.cid, "marks": [{"stone_id": opp_stone, "point_id": None, "verdict": "ok"}]}
-    g.err_any({ErrorCode.NOT_YOUR_TURN}, "a1", "SELF_MARK", bad)
+    g.err(ErrorCode.NOT_YOUR_TURN, "a1", "SELF_MARK", bad)
     g.act("a1", "DISPUTE", {"stone_id": opp_stone})
-    g.act("a1", "SELF_MARK", g.mark_payload("a1", lambda u, s: "ok"))
-    g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "SELF_MARK", g.mark_payload("a1", lambda u, s: "ok"))
+    g.act("a1", "SELF_MARK", g.mark_payload("a1", lambda u, pid: "ok"))
+    g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "SELF_MARK", g.mark_payload("a1", lambda u, pid: "ok"))
     assert not g.sent("REVEAL")
     for u in ("a2", "b1", "b2"):
-        g.act(u, "SELF_MARK", g.mark_payload(u, lambda u, s: "partial" if u == "b2" else "ok"))
+        g.act(u, "SELF_MARK", g.mark_payload(u, lambda u, pid: "partial" if u == "b2" else "ok"))
     reveals = g.sent("REVEAL")
-    assert reveals
-    assert set().union(*(rec for _, rec in reveals)) == set(g.users)
+    # 每位真人一則
     for ob, rec in reveals:
-        if "unwritten_answers" in ob.message["payload"]:
-            assert ob.audience.kind == "user" and rec == {ob.audience.key}
-    verdicts = {}
-    for ob, _ in reveals:
-        for v in ob.message["payload"].get("verdicts", []):
-            verdicts[v["stone_id"]] = v["verdict"]
-    assert verdicts[opp_stone] == "pending"
+        assert ob.audience.kind == "user" and rec == {ob.audience.key}
+    assert {ob.audience.key for ob, _ in reveals} == set(g.users)
+    v = g.verdicts()
+    assert v[opp_stone]["verdict"] == "pending"
     for s in g.own_stones("a2"):
-        assert verdicts[s["stone_id"]] == "ok"
+        assert v[s["stone_id"]]["verdict"] == "ok"
     for s in g.own_stones("b2"):
         if s["stone_id"] != opp_stone:
-            assert verdicts[s["stone_id"]] == "partial"
-    assert g.step == Step.BET and g.cid != first
+            assert v[s["stone_id"]]["verdict"] == "partial"
+    rv = g.reveal_for("a1")
+    assert rv["concept_id"] == "c1" and rv["sampled"] is None
+    for item in rv["verdicts"]:
+        assert {"stone_id", "team", "verdict", "point_id", "note", "correction", "flag_count", "pasted"} <= set(item)
+
+
+def test_reveal_flagged_last_and_flag_count(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    flagged = {}
+
+    def flag_fn(u):
+        flagged[u] = g.opp_stones(u)[1]["stone_id"]
+        return flagged[u]
+    to_mark(g, flag_fn=flag_fn)
+    g.do_mark()
+    rv = g.reveal_for("a1")
+    order = rv["order"]
+    ids = {v["stone_id"] for v in rv["verdicts"]}
+    assert set(order) == ids
+    k = len(flagged)
+    assert set(order[-k:]) == set(flagged.values())
+    counts = {v["stone_id"]: v["flag_count"] for v in rv["verdicts"]}
+    for sid in flagged.values():
+        assert counts[sid] == 1
+    assert all(c == 0 for s, c in counts.items() if s not in flagged.values())
+
+
+def test_reveal_correction_uses_card_content_for_wrong(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    to_mark(g)
+    g.do_mark(lambda u, pid: "wrong" if (u, pid) == ("a1", "p2") else "ok")
+    sid = g.own_point_stone("a1", "p2")["stone_id"]
+    v = g.verdicts()[sid]
+    assert v["verdict"] == "wrong" and v["point_id"] == "p2"
+    assert v["correction"] == g.point("p2").content
+
+
+def test_repair_actors_and_errors(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    to_mark(g)
+    g.do_mark(lambda u, pid: "wrong" if (u, pid) == ("a1", "p1") else "ok")
+    assert g.step == Step.REPAIR
+    assert g.repair_actors() == {"a1"}
+    for ob, rec in g.sent("REPAIR_TODO"):
+        assert ob.audience.kind == "user" and rec == {ob.audience.key}
+    todo = g.todo("a1")
+    assert [(it["concept_id"], it["point_id"], it["chain"]) for it in todo] == [("c1", "p1", False)]
+    assert todo[0]["needs_why"] is True
+    assert todo[0]["original"] == g.stone_text("a1", "p1")
+    assert not g.msgs("b1", "REPAIR_TODO") or not g.todo("b1")
+    g.err(ErrorCode.NOT_YOUR_TURN, "b1", "REPAIR", {"items": []})
+    g.act("a1", "REPAIR", g.repair_payload("a1"))
+    assert g.step == Step.SUMMARY and g.m.finished
+    g.err(ErrorCode.WRONG_STEP, "a1", "REPAIR", g.repair_payload("a1"))
+
+
+def test_repair_duplicate(pack):
+    g = Bridge(pack, TEAMS_2V2)
+    to_mark(g)
+    g.do_mark(lambda u, pid: "wrong" if u in ("a1", "b1") and pid is not None else "ok")
+    assert g.step == Step.REPAIR and g.repair_actors() == {"a1", "b1"}
+    g.act("a1", "REPAIR", g.repair_payload("a1"))
+    g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "REPAIR", g.repair_payload("a1"))
+    assert g.step == Step.REPAIR
+
+
+def test_missing_point_is_repair_item(pack):
+    # spec: game-rules §3.1「閉卷重講錯的與漏的重點」：沒寫到的負責重點也是待修項目（needs_why 為假）
+    g = Bridge(pack, TEAMS_1V1)
+    g.start()
+    g.do_bet()
+    g.act("a1", "SUBMIT_STONES", {"concept_id": g.cid, "stones": [{"kind": "text", "text": g.stone_text("a1", "p1")},
+                                                                   {"kind": "text", "text": g.stone_text("a1", "p2")}],
+                                  "chain": "因為甲所以乙"})
+    g.stone_point["a1"] = {g.stone_text("a1", "p1"): "p1", g.stone_text("a1", "p2"): "p2", "因為甲所以乙": None}
+    g.act("b1", "SUBMIT_STONES", g.stones_payload("b1"))
+    g.do_challenge()
+    g.do_mark()
+    assert g.step == Step.REPAIR and g.repair_actors() == {"a1"}
+    todo = g.todo("a1")
+    assert [it["point_id"] for it in todo] == ["p3"]
+    assert not todo[0]["needs_why"]
 
 
 def test_advance_only_creator(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
     g.err(ErrorCode.NOT_CREATOR, "b1", "ADVANCE")
-    g.act("a1", "BET", g.bet_payload("a1", "pre"))
+    g.act("a1", "BET", g.bet_payload("a1"))
     g.act("a1", "ADVANCE")
     assert g.step == Step.EXPLAIN
     assert g.sent("STEP")[-1][0].message["payload"]["step"] == "EXPLAIN"
-    # 推進後未押注者仍可照常進行下一步
     g.do_explain()
-    assert g.step == Step.QA
+    assert g.step == Step.CHALLENGE
 
 
 def test_advance_through_whole_game(pack):
-    g = Game(pack, TEAMS_1V1, concept_ids=["c1", "c2"])
+    g = Bridge(pack, TEAMS_1V1)
     g.start()
-    for _ in range(40):
+    for _ in range(20):
         if g.step == Step.SUMMARY:
             break
         g.act("a1", "ADVANCE")
@@ -736,75 +833,67 @@ def _types(outs):
 
 
 def test_disconnect_pauses_and_reconnect_resumes(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
     outs = g.deliver(g.m.on_disconnect("b1"))
     assert g.m.paused
+    assert "b1" in g.m.disconnected
     assert {"PEER_DISCONNECTED", "SESSION_PAUSED"} <= set(_types(outs))
     for ob in outs:
         if ob.message["type"] in ("PEER_DISCONNECTED", "SESSION_PAUSED"):
             assert ob.audience.kind == "all"
-    g.err(ErrorCode.SESSION_PAUSED, "a1", "BET", g.bet_payload("a1", "pre"))
+    g.err(ErrorCode.SESSION_PAUSED, "a1", "BET", g.bet_payload("a1"))
     outs = g.deliver(g.m.on_reconnect("b1"))
     assert not g.m.paused
-    t = _types(outs)
-    assert {"PEER_RECONNECTED", "SESSION_RESUMED", "SESSION_SYNC"} <= set(t)
+    assert {"PEER_RECONNECTED", "SESSION_RESUMED", "SESSION_SYNC"} <= set(_types(outs))
     for ob in outs:
         if ob.message["type"] == "SESSION_SYNC":
             assert ob.audience.kind == "user" and g.m.recipients(ob) == {"b1"}
             assert ob.message["payload"].get("step") == "BET"
-        elif ob.message["type"] in ("PEER_RECONNECTED", "SESSION_RESUMED"):
-            assert ob.audience.kind == "all"
-    assert g.step == Step.BET
-    g.do_bet("pre")
+    g.do_bet()
     assert g.step == Step.EXPLAIN
 
 
 def test_resume_only_when_all_back(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
     g.deliver(g.m.on_disconnect("b1"))
     g.deliver(g.m.on_disconnect("a2"))
     outs = g.deliver(g.m.on_reconnect("b1"))
-    assert g.m.paused
-    assert "SESSION_RESUMED" not in _types(outs)
+    assert g.m.paused and "SESSION_RESUMED" not in _types(outs)
     outs = g.deliver(g.m.on_reconnect("a2"))
-    assert not g.m.paused
-    assert "SESSION_RESUMED" in _types(outs)
+    assert not g.m.paused and "SESSION_RESUMED" in _types(outs)
 
 
 def test_snapshot_reflects_state(pack):
-    g = Game(pack, TEAMS_2V2)
-    g.start()
-    g.do_bet("pre")
-    g.do_explain()
+    g = Bridge(pack, TEAMS_2V2)
+    to_challenge(g)
     snap = g.m.snapshot_for("a1")
     assert isinstance(snap, dict)
-    assert snap.get("step") == "QA" and snap.get("concept_id") == g.cid
-    json.dumps(snap, ensure_ascii=False)  # 必須可序列化
-    # 不洩漏隊友的指派（私有）以外的人的 FOG/ASSIGNMENT：b1 的快照不含 a1 的作者資訊
-    snap_b = g.m.snapshot_for("b1")
-    a_stones = snap_b.get("bridges", {}).get("A", [])
-    for s in a_stones:
+    assert snap.get("step") == "CHALLENGE" and snap.get("concept_id") == "c1"
+    json.dumps(snap, ensure_ascii=False)
+    for s in g.m.snapshot_for("b1").get("bridges", {}).get("A", []):
         assert not s.get("author")
 
 
 def test_grace_expired_player_is_skipped(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
     g.deliver(g.m.on_disconnect("b1"))
     g.deliver(g.m.on_grace_expired("b1"))
     assert not g.m.paused and not g.m.finished
+    assert "b1" not in g.m.active
     g.active.discard("b1")
-    while g.step == Step.BET:
-        g.play_concept()
-    g.do_interleave()
-    g.do_repair()
-    assert g.step == Step.SUMMARY and g.m.finished
+    g.do_bet()
+    g.do_explain()
+    g.do_challenge()
+    g.do_mark()
+    g.finish()
+    assert g.m.finished
 
 
 def test_all_abandon_ends_session(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     g.start()
     for u in g.users:
         g.deliver(g.m.on_disconnect(u))
@@ -816,79 +905,265 @@ def test_all_abandon_ends_session(pack):
 
 
 def test_actions_rejected_while_paused_any_step(pack):
-    g = Game(pack, TEAMS_1V1)
-    g.start()
-    g.do_bet("pre")
+    g = Bridge(pack, TEAMS_1V1)
+    to_challenge(g)
     g.deliver(g.m.on_disconnect("b1"))
-    g.err(ErrorCode.SESSION_PAUSED, "a1", "SUBMIT_STONES", g.stones_payload("a1"))
-
-
-# ======================================================================
-# scoring sanity
-# ======================================================================
-
-def test_all_ok_scores_full_brightness(pack):
-    g = Game(pack, TEAMS_2V2)
-    g.play_all(verdict_fn=lambda u, s: "ok")
-    sc = g.score_for("a1")
-    n = len(g.concept("c1").points)
-    assert sc["max"] == brightness_max([n, n], 4)
-    assert sc["brightness"] == sc["max"]
-    assert sc["stars"] == 3
-    for u in g.users:
-        s = g.score_for(u)
-        assert (s["brightness"], s["max"], s["stars"]) == (sc["brightness"], sc["max"], sc["stars"])
-
-
-def test_ok_beats_wrong(pack):
-    ok = Game(pack, TEAMS_2V2)
-    ok.play_all(verdict_fn=lambda u, s: "ok")
-    wrong = Game(pack, TEAMS_2V2)
-    wrong.play_all(verdict_fn=lambda u, s: "wrong")
-    so, sw = ok.score_for("a1"), wrong.score_for("a1")
-    assert so["max"] == sw["max"]
-    assert so["brightness"] > sw["brightness"]
-    assert so["stars"] >= sw["stars"]
-    assert 0 <= sw["stars"] <= 3 and sw["brightness"] <= sw["max"]
-    xo, xw = ok.m.final_xp(), wrong.m.final_xp()
-    for u in ok.users:
-        assert xo[u] > xw[u]
-    # 錯的項目在 REPAIR_TODO 中出現，且 ✖ 需寫為什麼錯
-    for u in wrong.users:
-        todo = wrong.msgs(u, "REPAIR_TODO")[-1]["payload"]
-        assert todo["items"]
-        assert any(it.get("needs_why") for it in todo["items"])
-    for u in ok.users:
-        todo = ok.msgs(u, "REPAIR_TODO")[-1]["payload"]
-        assert not todo.get("items")
-
-
-def test_one_team_wrong_lowers_brightness(pack):
-    ok = Game(pack, TEAMS_1V1)
-    ok.play_all()
-    mixed = Game(pack, TEAMS_1V1)
-    mixed.play_all(verdict_fn=lambda u, s: "wrong" if u == "b1" else "ok")
-    assert ok.score_for("a1")["brightness"] > mixed.score_for("a1")["brightness"]
-    xm = mixed.m.final_xp()
-    assert xm["a1"] > xm["b1"]
-
-
-def test_bad_flags_never_make_xp_negative(pack):
-    """FR-SCORE-3：插錯多次後整場光點不為負。"""
-    g = Game(pack, TEAMS_1V1, concept_ids=["c1", "c2", "c3"])
-    g.play_all(verdict_fn=lambda u, s: "wrong",
-               opp_fn=lambda u: next(s for s in g.view(u)[other(g.team_of[u])] if not s["chain"])["stone_id"])
-    assert all(v >= 0 for v in g.m.final_xp().values())
-    sc = g.score_for("a1")
-    assert sc["brightness"] <= sc["max"] and 0 <= sc["stars"] <= 3
+    g.err(ErrorCode.SESSION_PAUSED, "a1", "CHALLENGE", g.challenge_payload("a1"))
 
 
 def test_recipients(pack):
-    g = Game(pack, TEAMS_2V2)
+    g = Bridge(pack, TEAMS_2V2)
     m = g.m
-    from shared.protocol import server_message
     msg = server_message("CHAT", {"from": "a1", "text": "x"})
     assert m.recipients(Outbound(Audience("all"), msg)) == {"a1", "a2", "b1", "b2"}
     assert m.recipients(Outbound(Audience("team", "A"), msg)) == {"a1", "a2"}
     assert m.recipients(Outbound(Audience("team", "B"), msg)) == {"b1", "b2"}
     assert m.recipients(Outbound(Audience("user", "b2"), msg)) == {"b2"}
+
+
+def test_members_and_creator(pack):
+    g = Bridge(pack, TEAMS_2V2)
+    assert set(g.m.members) == {"a1", "a2", "b1", "b2"}
+    assert set(g.m.humans) == {"a1", "a2", "b1", "b2"}
+    assert g.m.creator == "a1"
+
+
+# ======================================================================
+# scoring (§6.4)
+# ======================================================================
+
+def test_all_ok_1v1_exact_xp_and_brightness(pack):
+    g = Bridge(pack, TEAMS_1V1).play(level=3)
+    for u in g.users:
+        xr = g.xp_by_reason(u)
+        assert g.reason_items(u, "point_ok") == [3, 3, 3]
+        assert g.reason_items(u, "bet") == [3, 3, 3]
+        assert xr["chain"] == 2
+        assert xr["question"] == 1
+        assert sum(xr.values()) == 21
+        assert g.score_for(u)["xp"] == 21
+        assert g.m.final_xp()[u] == 21
+    sc = g.score_for("a1")
+    assert sc["max"] == 3 * 6 + 2
+    assert sc["brightness"] == sc["max"] and sc["stars"] == 3
+
+
+def test_all_ok_2v2_brightness(pack):
+    g = Bridge(pack, TEAMS_2V2).play()
+    sc = g.score_for("a1")
+    assert sc["max"] == 3 * 6 + 4
+    assert sc["brightness"] == 22 and sc["stars"] == 3
+    for u in g.users:
+        s = g.score_for(u)
+        assert (s["brightness"], s["max"], s["stars"]) == (22, 22, 3)
+
+
+def test_wrong_point_bet_and_repair_with_why(pack):
+    g = Bridge(pack, TEAMS_1V1).play(verdict_fn=lambda u, pid: "wrong" if (u, pid) == ("a1", "p1") else "ok",
+                                     level=3)
+    xr = g.xp_by_reason("a1")
+    assert g.reason_items("a1", "point_ok") == [3, 3]
+    assert sorted(g.reason_items("a1", "bet")) == [-3, 3, 3]
+    assert g.reason_items("a1", "repair") == [2]
+    assert sum(xr.values()) == 6 + 3 + 2 + 1 + 2
+    sc = g.score_for("a1")
+    assert sc["brightness"] == 2 + 3 + 3 + 9 + 2 and sc["max"] == 20
+
+
+def test_repair_without_why(pack):
+    g = Bridge(pack, TEAMS_1V1).play(verdict_fn=lambda u, pid: "wrong" if (u, pid) == ("a1", "p1") else "ok",
+                                     with_why=False)
+    assert g.reason_items("a1", "repair") == [1]
+    assert g.score_for("a1")["brightness"] == 1 + 6 + 9 + 2
+
+
+@pytest.mark.parametrize("level,ok_amt,bad_amt", [(1, 1, 0), (2, 2, -1), (3, 3, -3)])
+def test_bet_levels(pack, level, ok_amt, bad_amt):
+    g = Bridge(pack, TEAMS_1V1).play(verdict_fn=lambda u, pid: "wrong" if (u, pid) == ("a1", "p1") else "ok",
+                                     level=level)
+    assert sorted(g.reason_items("a1", "bet")) == sorted([bad_amt, ok_amt, ok_amt])
+    assert g.reason_items("b1", "bet") == [ok_amt] * 3
+
+
+def test_chain_partial_and_wrong(pack):
+    def vf(u, pid):
+        if pid is None:
+            return "partial" if u == "a1" else "wrong"
+        return "ok"
+    g = Bridge(pack, TEAMS_1V1).play(verdict_fn=vf)
+    assert g.reason_items("a1", "chain") == [1]
+    assert sum(g.reason_items("b1", "chain")) == 0
+    rep = g.m.learning_report()
+    assert rep["a1"]["concepts"][0]["chain_ok"] is False
+    assert rep["a1"]["counts"]["chain_ok"] == 0
+
+
+def test_hint_then_ok(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    g.start()
+    g.do_bet(level=3)
+    g.act("a1", "USE_HINT", {"concept_id": g.cid, "point_id": "p1"})
+    g.do_explain()
+    g.do_challenge()
+    g.do_mark()
+    g.finish()
+    assert g.reason_items("a1", "point_hint_ok") == [2]
+    assert g.reason_items("a1", "point_ok") == [3, 3]
+    assert sorted(g.reason_items("a1", "bet")) == [-3, 3, 3]   # 用過燈塔不算「對」
+    assert g.score_for("a1")["brightness"] == 2 + 3 + 3 + 9 + 2
+    rep = g.m.learning_report()["a1"]
+    pts = {p["point_id"]: p for p in rep["concepts"][0]["points"]}
+    assert pts["p1"]["hinted"] is True and pts["p1"]["success"] is False
+
+
+def test_pasted_stone_not_scored(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    g.start()
+    g.do_bet()
+    g.do_explain(pasted={"a1": [0]})          # 第 0 句是 p1
+    g.do_challenge()
+    g.do_mark()
+    g.finish()
+    assert "point_ok" in g.xp_by_reason("a1")
+    assert len(g.reason_items("a1", "point_ok")) == 2
+    sid = g.own_point_stone("a1", "p1")["stone_id"]
+    assert g.verdicts()[sid]["pasted"] is True
+    rep = g.m.learning_report()["a1"]
+    pts = {p["point_id"]: p for p in rep["concepts"][0]["points"]}
+    assert pts["p1"]["success"] is False
+
+
+def _flag_game(pack, owner_verdict, dispute=False):
+    """a1 把紅旗插在 b1 的 p1 石頭上；b1 自評該石頭為 owner_verdict。回傳 a1 的 flag 項目。"""
+    g = Bridge(pack, TEAMS_1V1)
+    to_challenge(g)
+    target = g.own_point_stone("b1", "p2")["stone_id"]
+    flag = g.own_point_stone("b1", "p1")["stone_id"]
+    r, _ = g.act("a1", "CHALLENGE", g.challenge_payload("a1", target, "explain", flag))
+    g.act("b1", "CHALLENGE", g.challenge_payload("b1"))
+    g.answer_all()
+    assert g.step == Step.MARK
+    if dispute:
+        g.act("a1", "DISPUTE", {"stone_id": flag})
+    g.do_mark(lambda u, pid: owner_verdict if (u, pid) == ("b1", "p1") else "ok")
+    g.finish()
+    return g
+
+
+@pytest.mark.parametrize("verdict,amount,hit", [("wrong", 2, True), ("partial", 0, False),
+                                                ("ok", -1, False), ("irrelevant", -1, False)])
+def test_flag_scoring(pack, verdict, amount, hit):
+    g = _flag_game(pack, verdict)
+    # spec: 0 分的紅旗是否列成一筆 xp_items 未規定，所以比較總和
+    assert sum(g.reason_items("a1", "flag")) == amount
+    rep = g.m.learning_report()["a1"]
+    assert rep["flags"] == [hit]
+    assert rep["counts"]["flag_hits"] == (1 if hit else 0)
+
+
+def test_flag_on_pending_is_zero_and_not_listed(pack):
+    g = _flag_game(pack, "wrong", dispute=True)
+    assert sum(g.reason_items("a1", "flag")) == 0
+    assert g.m.learning_report()["a1"]["flags"] == []
+
+
+def test_no_flag_no_flag_item(pack):
+    g = Bridge(pack, TEAMS_1V1).play()
+    assert sum(g.reason_items("a1", "flag")) == 0
+    assert g.m.learning_report()["a1"]["flags"] == []
+
+
+def test_question_unanswered_scores_zero(pack):
+    g = Bridge(pack, TEAMS_1V1)
+    to_challenge(g)
+    g.act("a1", "CHALLENGE", g.challenge_payload("a1"))
+    g.act("b1", "CHALLENGE", g.challenge_payload("b1"))
+    g.answer_all()
+    assert g.step == Step.MARK
+    g.do_mark()
+    g.finish()
+    assert g.reason_items("a1", "question") == [1]
+
+
+def test_xp_never_negative(pack):
+    """FR-SCORE-3：插錯又押錯，整場分數最低為 0。"""
+    g = Bridge(pack, TEAMS_1V1)
+    g.play(verdict_fn=lambda u, pid: "wrong", level=3, flag_fn=lambda u: g.opp_stones(u)[0]["stone_id"])
+    xp = g.m.final_xp()
+    assert all(v >= 0 for v in xp.values())
+    for u in g.users:
+        assert g.score_for(u)["xp"] == xp[u]
+    sc = g.score_for("a1")
+    assert 0 <= sc["brightness"] <= sc["max"] and 0 <= sc["stars"] <= 3
+
+
+def test_ok_beats_wrong(pack):
+    ok = Bridge(pack, TEAMS_2V2).play()
+    wrong = Bridge(pack, TEAMS_2V2).play(verdict_fn=lambda u, pid: "wrong")
+    assert ok.score_for("a1")["max"] == wrong.score_for("a1")["max"]
+    assert ok.score_for("a1")["brightness"] > wrong.score_for("a1")["brightness"]
+    xo, xw = ok.m.final_xp(), wrong.m.final_xp()
+    for u in ok.users:
+        assert xo[u] > xw[u]
+
+
+# ======================================================================
+# learning_report / replay_data (§6.4)
+# ======================================================================
+
+COUNT_KEYS = {"points_first_ok", "chain_ok", "deep_questions", "flag_hits", "repairs_ok"}
+
+
+def test_learning_report_shape(pack):
+    g = Bridge(pack, TEAMS_1V1).play(verdict_fn=lambda u, pid: "wrong" if (u, pid) == ("a1", "p1") else "ok",
+                                     level=2, card="why")
+    rep = g.m.learning_report()
+    assert set(rep) == set(g.users)
+    r = rep["a1"]
+    assert r["mode"] == "bridge"
+    assert r["xp"] == g.m.final_xp()["a1"]
+    assert r["stars"] == g.score_for("a1")["stars"]
+    assert len(r["concepts"]) == 1
+    c = r["concepts"][0]
+    assert c["concept_id"] == "c1" and c["chapter_id"] == "ch1" and c["stage"] == "novice"
+    assert c["chain_ok"] is True
+    pts = {p["point_id"]: p for p in c["points"]}
+    assert [p["point_id"] for p in c["points"]] == g.assigned("a1")
+    for p in c["points"]:
+        assert {"point_id", "bet", "sampled", "success", "hinted", "wrong_text", "correction", "repaired"} <= set(p)
+        assert p["bet"] == 2 and p["sampled"] is False and p["hinted"] is False
+    assert pts["p1"]["success"] is False
+    assert pts["p1"]["wrong_text"] == g.stone_text("a1", "p1")
+    assert pts["p1"]["correction"] == g.point("p1").content
+    assert pts["p1"]["repaired"] is True
+    assert pts["p2"]["success"] is True and pts["p2"]["repaired"] is False
+    assert r["calibration"] == [-1 if p == "p1" else 2 for p in g.assigned("a1")]
+    assert set(r["counts"]) >= COUNT_KEYS
+    assert r["counts"]["points_first_ok"] == 2
+    assert r["counts"]["chain_ok"] == 1
+    assert r["counts"]["deep_questions"] == 1   # why 卡被回答、沒有 AI 判定
+    assert r["counts"]["repairs_ok"] == 1
+    assert r["flags"] == []
+
+
+def test_learning_report_explain_card_not_deep(pack):
+    g = Bridge(pack, TEAMS_1V1).play(card="explain")
+    assert g.m.learning_report()["a1"]["counts"]["deep_questions"] == 0
+
+
+def test_replay_data_shape(pack):
+    g = Bridge(pack, TEAMS_1V1).play()
+    rd = g.m.replay_data()
+    json.dumps(rd, ensure_ascii=False)
+    assert rd["teams"] == TEAMS_1V1
+    assert len(rd["concepts"]) == 1
+    c = rd["concepts"][0]
+    assert c["concept_id"] == "c1" and c["title"] == "概念一"
+    assert all(s.get("author") == "a1" for s in c["bridges"]["A"])
+    assert all(s.get("author") == "b1" for s in c["bridges"]["B"])
+    assert {v["stone_id"] for v in c["verdicts"]} == {s["stone_id"] for T in "AB" for s in c["bridges"][T]}
+    assert len(c["questions"]) == 2
+    for q in c["questions"]:
+        assert {"question_id", "target_stone_id", "card", "text", "answer"} <= set(q)
+        assert q["answer"] == ANSWER_TEXT
+    assert {"brightness", "max", "stars"} <= set(rd["score"])

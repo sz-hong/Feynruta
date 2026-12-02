@@ -1,4 +1,7 @@
-"""interfaces §4.5（AI 學徒補位）、§4.7（大廳 ai_fill）；game-rules §5.10。"""
+"""interfaces §6.3（學徒自動動作）、§4.5、§4.7（大廳 ai_fill）；game-rules v8 §3.3。
+
+補位學徒：句子一定正確、不計分；會送出一次挑戰（why 卡、不插旗），並立即回答針對自己句子的問題。
+"""
 from __future__ import annotations
 
 import itertools
@@ -8,8 +11,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.game.machine import Audience, Outbound
-from backend.game.scoring import brightness_max
-from backend.tests.test_machine import Q_TEXT, other
+from backend.tests.test_machine import other
 from backend.tests.test_machine_ai import AIGame
 from shared.protocol import CreateRoomPayload, ErrorCode, JoinRoomPayload, ProtocolError, Step, server_message
 
@@ -17,88 +19,19 @@ APP = "AI學徒A"
 TEAMS_APP = {"A": ["a1", APP], "B": ["b1", "b2"]}  # A 隊 1 真人 + 1 學徒
 
 
-def mk(pack, teams=TEAMS_APP, apprentices=(APP,), judge="manual", concept_ids=None):
-    return AIGame(pack, teams, concept_ids=concept_ids, judge=judge, apprentices=apprentices)
+def mk(pack, teams=TEAMS_APP, apprentices=(APP,), judge="manual", **kw):
+    return AIGame(pack, teams, judge=judge, apprentices=apprentices, **kw)
 
 
-def questions(g):
-    return {ob.message["payload"]["question_id"]: ob.message["payload"] for ob, _ in g.sent("QUESTION_POSTED")}
+def apprentice_stones(g, app=APP):
+    """學徒所在隊的真人視角中，作者為學徒的石頭。"""
+    T = g.team_of[app]
+    human = next(u for u in g.teams[T] if u in g.users)
+    return [s for s in g.view(human)[T] if s.get("author") == app]
 
 
-def answered(g):
-    return {ob.message["payload"]["question_id"] for ob, _ in g.sent("ANSWER_POSTED")}
-
-
-def stone_team(g, sid):
-    u = g.users[0]
-    for T, stones in g.view(u).items():
-        if any(s["stone_id"] == sid for s in stones):
-            return T
-    raise AssertionError(sid)
-
-
-def do_qa_app(g):
-    """真人提問（必問＋每人自選），再由真人回答所有尚未回答的問題。"""
-    assert g.step == Step.QA
-    for T in ("A", "B"):
-        askers = [u for u in g.teams[other(T)] if u in g.active]
-        stones = g.view(askers[0])[T]
-        target = next(s for s in stones if not s["chain"])["stone_id"]
-        g.act(askers[0], "ASK", {"concept_id": g.cid, "target_stone_id": target, "card": "must", "text": Q_TEXT})
-        for o in askers:
-            g.act(o, "ASK", {"concept_id": g.cid, "target_stone_id": target, "card": "example", "text": Q_TEXT})
-    for qid, q in questions(g).items():
-        if qid in answered(g) or g.step != Step.QA:
-            continue
-        T = stone_team(g, q["target_stone_id"])
-        answerer = next(u for u in g.teams[T] if u in g.active)
-        g.act(answerer, "ANSWER", {"question_id": qid, "text": "答案是這樣的"})
-
-
-def mark_humans(g, verdict="ok"):
-    assert g.step == Step.MARK
-    for u in g.users:
-        g.act(u, "SELF_MARK", g.mark_payload(u, lambda u, s: verdict))
-
-
-def flags_no_fog(g, final, opp_fn=None):
-    """插旗但不插迷霧（避免迷霧紅旗的 +1 影響亮度比較）。"""
-    step = Step.DISCUSS if final else Step.FLAG
-    assert g.step == step
-    for u in g.users:
-        if g.step != step:
-            break
-        g.act(u, "PLACE_FLAGS", {"concept_id": g.cid, "final": final,
-                                 "opponent_stone_id": opp_fn(u) if opp_fn else None,
-                                 "fog_sentence_id": None, "fog_reason": None})
-
-
-def play_concept_app(g, verdict="ok", opp_fn=None, fog=True):
-    g.do_bet("pre")
-    g.do_explain()
-    do_qa_app(g)
-    g.do_bet("post")
-    if fog:
-        g.do_flag(opp_fn)
-        g.do_discuss(opp_fn)
-    else:
-        flags_no_fog(g, False, opp_fn)
-        flags_no_fog(g, True, opp_fn)
-    mark_humans(g, verdict)
-
-
-def play_all_app(g, verdict="ok", opp_fn=None, fog=True):
-    g.start()
-    while g.step == Step.BET:
-        play_concept_app(g, verdict, opp_fn, fog)
-    g.do_interleave()
-    g.do_repair()
-    assert g.step == Step.SUMMARY
-
-
-def apprentice_stones(g):
-    """A 隊視角中作者為學徒的石頭。"""
-    return [s for s in g.view("a1")["A"] if s.get("author") == APP]
+def questions_from(g, team):
+    return [q for q in g.questions().values() if q.get("from_team") == team]
 
 
 # ======================================================================
@@ -108,14 +41,13 @@ def apprentice_stones(g):
 def test_humans_and_assignment(pack):
     g = mk(pack)
     assert sorted(g.m.humans) == ["a1", "b1", "b2"]
+    assert APP in g.m.members
     g.start()
-    # a1 只分到一部分重點（學徒也分到）
     a1_pts = g.assigned("a1")
     assert 0 < len(a1_pts) < len(g.concept().points)
-    # 沒有任何訊息送給學徒
     for ob, rec in g.log:
         assert APP not in rec
-    assert APP not in g.inbox or not g.inbox[APP]
+    assert not g.inbox.get(APP)
 
 
 def test_recipients_exclude_apprentice(pack):
@@ -127,17 +59,16 @@ def test_recipients_exclude_apprentice(pack):
 
 
 def test_apprentice_never_in_actors(pack):
-    g = mk(pack, concept_ids=["c1", "c2"])
-    play_all_app(g)
+    g = mk(pack).play(verdict_fn=lambda u, pid: "wrong")
     for ob, _ in g.sent("STEP"):
         assert APP not in ob.message["payload"].get("actors", [])
     assert g.m.finished
 
 
-def test_final_xp_humans_only(pack):
-    g = mk(pack)
-    play_all_app(g)
+def test_final_xp_and_report_humans_only(pack):
+    g = mk(pack).play()
     assert set(g.m.final_xp()) == {"a1", "b1", "b2"}
+    assert set(g.m.learning_report()) == {"a1", "b1", "b2"}
 
 
 def test_game_start_teams_include_apprentice(pack):
@@ -154,7 +85,7 @@ def test_game_start_teams_include_apprentice(pack):
 def test_bet_only_humans_needed(pack):
     g = mk(pack)
     g.start()
-    g.do_bet("pre")
+    g.do_bet()
     assert g.step == Step.EXPLAIN
 
 
@@ -162,15 +93,14 @@ def test_apprentice_auto_stones(pack):
     g = mk(pack)
     g.start()
     a1_pts = set(g.assigned("a1"))
-    g.do_bet("pre")
+    g.do_bet()
     g.do_explain()  # 只有真人送出
-    assert g.step == Step.QA
+    assert g.step == Step.CHALLENGE
     mine = apprentice_stones(g)
     app_pts = [p for p in g.concept().points if p.point_id not in a1_pts]
     texts = [s["text"] for s in mine if not s["chain"]]
     assert sorted(texts) == sorted(p.content[:80] for p in app_pts)
     assert sum(1 for s in mine if s["chain"]) == 1
-    # 對手隊看到學徒的石頭但無作者
     b_view_ids = {s["stone_id"] for s in g.view("b1")["A"]}
     assert {s["stone_id"] for s in mine} <= b_view_ids
     for s in g.view("b1")["A"]:
@@ -181,90 +111,103 @@ def test_apprentice_stone_truncated_to_80(pack_dict):
     from backend.packs.schema import Pack
     for p in pack_dict["concepts"][0]["points"]:
         p["content"] = "長" * 120 + p["point_id"]
-    pk = Pack.model_validate(pack_dict)
-    g = mk(pk)
+    g = mk(Pack.model_validate(pack_dict))
     g.start()
-    g.do_bet("pre")
+    g.do_bet()
     g.do_explain()
-    for s in apprentice_stones(g):
-        if not s["chain"]:
-            assert len(s["text"]) == 80
+    non_chain = [s for s in apprentice_stones(g) if not s["chain"]]
+    assert non_chain
+    for s in non_chain:
+        assert len(s["text"]) == 80
 
 
-def test_apprentice_asks_rephrase_on_first_human_stone(pack):
+def test_apprentice_challenges_first_human_stone_with_why(pack):
     g = mk(pack)
     g.start()
-    g.do_bet("pre")
+    g.do_bet()
     g.do_explain()
-    qs = [q for q in questions(g).values() if q.get("from_team") == "A"]
-    assert len(qs) == 1, "學徒在進入 QA 時提出一題自選題"
+    qs = questions_from(g, "A")
+    assert len(qs) == 1, "學徒在進入 CHALLENGE 時送出一次挑戰"
     q = qs[0]
-    assert q["card"] == "rephrase"
-    # spec（更新）: 向對方隊「真人」的第一顆非因果鏈石頭提問
-    b_order = [s["stone_id"] for s in g.view("b1")["B"]]
-    authors = {s["stone_id"]: s.get("author") for s in g.view("b1")["B"]}
-    authors.update({s["stone_id"]: s.get("author") for s in g.view("b2")["B"]})
+    assert q["card"] == "why"
+    order = [s["stone_id"] for s in g.view("b1")["B"]]
+    authors = {s["stone_id"]: s.get("author") for u in ("b1", "b2") for s in g.view(u)["B"] if s.get("author")}
     chain = {s["stone_id"]: s["chain"] for s in g.view("b1")["B"]}
-    expected = next(sid for sid in b_order if not chain[sid] and authors[sid] in ("b1", "b2"))
+    expected = next(sid for sid in order if not chain[sid] and authors.get(sid) in ("b1", "b2"))
     assert q["target_stone_id"] == expected
-    # 不使用必問：a1 仍可提出必問
-    target = next(s for s in g.view("a1")["B"] if not s["chain"])["stone_id"]
-    g.act("a1", "ASK", {"concept_id": g.cid, "target_stone_id": target, "card": "must", "text": Q_TEXT})
+    # 學徒不插旗：揭曉時沒有任何石頭被插旗
+    g.do_challenge()
+    g.do_mark()
+    assert all(v["flag_count"] == 0 for v in g.verdicts().values())
 
 
-def test_apprentice_asks_human_stone_not_apprentice_stone(pack):
-    """對方隊也有學徒（其石頭先送出、排在前面）時，仍問真人的石頭。"""
+def test_apprentice_challenge_targets_human_not_apprentice(pack):
     teams = {"A": ["a1", "AI學徒A"], "B": ["b1", "AI學徒B"]}
     g = mk(pack, teams=teams, apprentices=("AI學徒A", "AI學徒B"))
     g.start()
-    g.do_bet("pre")
+    g.do_bet()
     g.do_explain()
-    qs = questions(g)
     for T, human in (("A", "b1"), ("B", "a1")):
-        from_t = [q for q in qs.values() if q.get("from_team") == T]
+        from_t = questions_from(g, T)
         assert len(from_t) == 1
-        target_team = other(T)
-        own_view = g.view(human)[target_team]
+        own_view = g.view(human)[other(T)]
         expected = next(s["stone_id"] for s in own_view if not s["chain"] and s.get("author") == human)
         assert from_t[0]["target_stone_id"] == expected
-        assert from_t[0]["card"] == "rephrase"
+        assert from_t[0]["card"] == "why"
 
 
 def test_question_answered_by_apprentice_immediately(pack):
     g = mk(pack)
     g.start()
-    g.do_bet("pre")
+    g.do_bet()
     g.do_explain()
     target = next(s for s in apprentice_stones(g) if not s["chain"])["stone_id"]
-    r, outs = g.act("b1", "ASK", {"concept_id": g.cid, "target_stone_id": target, "card": "must", "text": Q_TEXT})
+    r, outs = g.act("b1", "CHALLENGE", g.challenge_payload("b1", target))
     qid = r["question_id"]
     ans = [ob for ob in outs if ob.message["type"] == "ANSWER_POSTED"]
     assert ans and ans[-1].message["payload"]["question_id"] == qid
     g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "ANSWER", {"question_id": qid, "text": "我也想答"})
 
 
-def test_full_game_with_apprentice(pack):
-    g = mk(pack, concept_ids=["c1", "c2"])
-    play_all_app(g)
+def test_challenge_completes_with_apprentice_question_answered(pack):
+    g = mk(pack)
+    g.start()
+    g.do_bet()
+    g.do_explain()
+    for u in g.users:
+        g.act(u, "CHALLENGE", g.challenge_payload(u))
+    assert g.step == Step.CHALLENGE        # 學徒與真人的問題都還沒被回答
+    g.answer_all()
+    assert g.step == Step.MARK
+
+
+def test_full_game_apprentice_verdicts_ok(pack):
+    g = mk(pack).play()
     assert g.m.finished
-    # 學徒的石頭自評為 ok
-    reveals = {}
-    for ob, _ in g.sent("REVEAL"):
-        for v in ob.message["payload"].get("verdicts", []):
-            reveals[v["stone_id"]] = v
-    # 只檢查最後一個概念（view 為最新的 STONES_REVEALED）
+    v = g.verdicts()
     for s in apprentice_stones(g):
-        assert reveals[s["stone_id"]]["verdict"] == "ok"
+        assert v[s["stone_id"]]["verdict"] == "ok"
 
 
 def test_apprentice_in_ai_mode(pack):
     g = mk(pack, judge="ai")
     g.start()
-    g.do_bet("pre")
+    g.do_bet()
     g.do_explain()
     r = g.req("verify_bridge")
     ids = {s["stone_id"] for s in r.data["stones"]}
-    assert {s["stone_id"] for s in apprentice_stones(g)} <= ids
+    # spec §6.3-5：verify_bridge 的 stones 只含真人的石頭
+    assert ids.isdisjoint({s["stone_id"] for s in apprentice_stones(g)})
+    human_ids = {s["stone_id"] for u in g.users for s in g.own_stones(u)}
+    assert ids == human_ids
+    # 學徒的問題不送 judge_question
+    assert g.reqs("judge_question") == []
+    g.resolve_bridge()
+    g.do_challenge()
+    assert len(g.reqs("judge_question")) == len(g.users)
+    assert g.step == Step.SUMMARY
+    for s in apprentice_stones(g):
+        assert g.verdicts()[s["stone_id"]]["verdict"] == "ok"
 
 
 # ======================================================================
@@ -272,23 +215,21 @@ def test_apprentice_in_ai_mode(pack):
 # ======================================================================
 
 def test_brightness_max_humans_only(pack):
-    g = mk(pack)
-    play_all_app(g)
-    n = len(g.concept("c1").points)
-    a1_n = len(g.assigned("a1", "c1"))
+    g = mk(pack).play()
+    a1_n = len(g.assigned("a1"))
     sc = g.score_for("a1")
-    assert sc["max"] == brightness_max([a1_n, n], 3)
-    assert sc["brightness"] == sc["max"]
-    assert sc["stars"] == 3
+    assert sc["max"] == 3 * (a1_n + 3) + 3
+    assert sc["brightness"] == sc["max"] and sc["stars"] == 3
 
 
 def test_apprentice_stones_not_counted(pack):
     """真人全部講錯且不修復 → 亮度 0；學徒的 ✔ 不帶飛。"""
     g = mk(pack)
     g.start()
-    play_concept_app(g, verdict="wrong", fog=False)
-    assert g.step == Step.INTERLEAVE
-    g.act("a1", "ADVANCE")
+    g.do_bet()
+    g.do_explain()
+    g.do_challenge()
+    g.do_mark(lambda u, pid: "wrong")
     assert g.step == Step.REPAIR
     g.act("a1", "ADVANCE")
     assert g.step == Step.SUMMARY
@@ -296,30 +237,31 @@ def test_apprentice_stones_not_counted(pack):
 
 
 def test_flag_on_apprentice_ok_stone_scores_minus_one(pack):
-    base = mk(pack)
-    play_all_app(base, fog=False)
+    base = mk(pack).play()
     flagged = mk(pack)
 
-    def opp(u):
+    def flag(u):
         if u == "b1":
             return next(s for s in apprentice_stones(flagged) if not s["chain"])["stone_id"]
         return None
-    play_all_app(flagged, opp_fn=opp, fog=False)
-    assert base.score_for("a1")["brightness"] == base.score_for("a1")["max"]
-    assert flagged.score_for("a1")["brightness"] == base.score_for("a1")["brightness"] - 1
+    flagged.play(flag_fn=flag)
     xb, xf = base.m.final_xp(), flagged.m.final_xp()
     assert xf["b1"] == xb["b1"] - 1
     assert xf["a1"] == xb["a1"] and xf["b2"] == xb["b2"]
+    # v8：紅旗不影響亮度
+    assert flagged.score_for("a1")["brightness"] == base.score_for("a1")["brightness"]
 
 
-def test_apprentice_not_in_repair_or_interleave(pack):
+def test_apprentice_not_in_repair(pack):
     g = mk(pack)
     g.start()
-    play_concept_app(g)
-    assert g.step == Step.INTERLEAVE
-    assert not any(ob.audience.key == APP for ob, _ in g.sent("INTERLEAVE_ITEM"))
-    g.do_interleave()
+    g.do_bet()
+    g.do_explain()
+    g.do_challenge()
+    g.do_mark(lambda u, pid: "wrong")
     assert g.step == Step.REPAIR
+    assert APP not in g.repair_actors()
+    assert not any(ob.audience.key == APP for ob, _ in g.sent("REPAIR_TODO"))
     g.do_repair()
     assert g.step == Step.SUMMARY
 
