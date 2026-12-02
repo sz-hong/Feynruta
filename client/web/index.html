@@ -144,6 +144,8 @@
   .deckpanel { position: absolute; left: 0; right: 0; top: 58px; bottom: 64px; margin: auto; height: fit-content;
                width: min(540px, 92vw); max-height: calc(100vh - 128px); display: flex; flex-direction: column; }
   .deckpanel > .decktitle { justify-content: center; }
+  .deckpanel { transition: opacity .3s ease, transform .3s ease; }
+  .deckpanel.away { opacity: 0; transform: translateY(60px) scale(.96); pointer-events: none; }   /* 讓開，看石頭落到橋上 */
   .deckpanel > .decksub { text-align: center; }
   .centerpanel { left: 0 !important; right: 0 !important; top: 58px !important; bottom: 64px; margin: auto; height: fit-content; }
   .deckpanel > .decktitle { font-family: var(--title); font-size: 18px; color: var(--gold-2); text-shadow: 0 2px 0 #000;
