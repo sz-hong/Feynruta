@@ -6,3 +6,5 @@ pyproject.toml
 uv.lock
 *.db
 .pytest_cache/
+build/
+dist/
