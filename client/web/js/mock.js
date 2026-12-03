@@ -197,7 +197,12 @@
         concepts_due: [{ pack_id: "jh-science-seasons", concept_id: "day-length", next_due: "2026-12-02" }] } });
     }
     /** 舊的築橋場次（v9 前）的紀錄：只顯示文字，不再重播 3D 的橋。 */
-    function replayData() {
+    function replayData(id) {
+      if (id === 12) return { mode: "expedition", visits: [{ ended_at: "2026-11-30T14:20:00", stars: 2, xp: 14,
+        expedition: { cleared: true, answers: 2, exploration: { done: 20, total: 24 } }, log: [
+          { prompt: "地球自轉軸傾斜約 23.5 度。", answer: "對", level: 2, verdict: "ok", correction: "地球自轉軸相對公轉軌道面傾斜約 23.5 度", source: "國中自然課本" },
+          { prompt: "用 1–2 句、自己的話解釋「距離的角色」。", answer: "夏天是因為離太陽比較近", level: 3, verdict: "wrong",
+            correction: "季節與日地距離關係不大；北半球夏天時地球反而離太陽較遠", source: "國中自然課本" }] }] };
       const stones = (team, list) => list.map((text, i) => ({ stone_id: `${team}${i + 1}`, kind: "text", text, chain: i === list.length - 1,
         author: team === "A" ? st.user : undefined }));
       const A = stones("A", ["地球的自轉軸是傾斜的。", "夏天是因為地球離太陽比較近。", "因為地軸傾斜，所以有季節。"]);

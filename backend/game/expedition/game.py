@@ -39,6 +39,7 @@ ITEM_MAX = 3
 CHEST_REWARDS = ("charm", "honey", "map")
 KIND_QTYPE = {"villager": "talk", "monster": "fog", "cliff": "chain", "flower": "quiz", "chest": "scenario"}
 VERIFY = "verify_repair"
+LOG_MAX = 200               # 航海日誌最多保留的題數
 
 
 def level_for(lights: int) -> int:
@@ -49,6 +50,33 @@ def level_for(lights: int) -> int:
         step += 5
         need += step
     return level
+
+
+def readable_answer(q: dict, answer) -> str:
+    """把封閉式題型的作答換成看得懂的文字（航海日誌用）：選項文字、點的那一句、排出來的順序。"""
+    try:
+        if q.get("type") in ("quiz", "scenario") and isinstance(answer, int):
+            return q["choices"][answer]
+        if q.get("type") == "fog" and isinstance(answer, dict):
+            sent = next((s["text"] for s in q.get("sentences", []) if s["sentence_id"] == answer.get("sentence_id")), "（沒有點）")
+            choices = q.get("reason_choices") or []
+            reason = choices[answer["choice"]] if answer.get("choice") is not None and answer["choice"] < len(choices) else None
+            return f"{sent}（原因：{reason}）" if reason else sent
+        if q.get("type") == "chain" and isinstance(answer, list):
+            text = {c["card_id"]: c["text"] for c in q.get("cards", [])}
+            return " → ".join(text.get(cid, cid) for cid in answer)
+    except (KeyError, IndexError, TypeError):
+        pass
+    return str(answer)
+
+
+def add_mistake(p: "Player", m: dict) -> None:
+    """記一筆錯題；同一個重點已經有還沒修正的錯題時，只更新成最新的說法（不重複，§9）。"""
+    for old in p.mistakes:
+        if not old.get("repaired") and (old["concept_id"], old["point_id"]) == (m["concept_id"], m["point_id"]):
+            old.update(m)
+            return
+    p.mistakes.append({"id": f"m{len(p.mistakes) + 1}", **m, "repaired": False})
 
 
 @dataclass
@@ -113,7 +141,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
-                              "EXP_PEER_CANCEL"}}
+                              "EXP_PEER_CANCEL", "EXP_LOG"}}
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
@@ -394,7 +422,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
             verdict, detail = grade(qtype, cur["key"], plain)
         except (ValueError, KeyError, TypeError) as exc:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, str(exc)) from exc
-        cur["answer_text"] = str(plain)
+        cur["answer_text"] = readable_answer(cur.get("question") or (cur.get("public") or {}).get("question") or {}, plain)
         result, out = self._apply(p, cur, verdict, detail)
         return {"result": result}, out
 
@@ -411,6 +439,14 @@ class ExpeditionGame(PeerMixin, BaseGame):
         if p.current is None:
             return {}, []
         return {}, self._release(p)
+
+    def _on_exp_log(self, user, pl) -> tuple[dict, list[Outbound]]:
+        """航海日誌（§9）：到目前為止的每一題、還沒修正的錯題、這一趟與整體的進度。"""
+        p = self._player(user)
+        return {"log": p.log[-LOG_MAX:], "mistakes": [m for m in p.mistakes if not m.get("repaired")],
+                "lights": p.lights, "level": p.level, "exploration": self.exploration(p), "cleared": p.cleared,
+                "stars": p.counts.get("stars") if p.cleared else None,
+                "visit": {"answers": len(p.visit), "lights": p.visit_lights}}, []
 
     def _on_exp_use_item(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
@@ -500,10 +536,9 @@ class ExpeditionGame(PeerMixin, BaseGame):
             result["level_up"] = p.level
         # 錯題（押 2–3 答錯）
         if verdict == "wrong" and level >= 2 and cur.get("mistake") is None:
-            p.mistakes.append({"id": f"m{len(p.mistakes) + 1}", "concept_id": key["concept_id"], "point_id": key["point_id"],
-                               "prompt": entry["prompt"], "wrong": entry["answer"] if qtype == "talk" else None,
-                               "correction": key.get("correction"),
-                               "source": key.get("source", ""), "level": level, "repaired": False})
+            add_mistake(p, {"concept_id": key["concept_id"], "point_id": key["point_id"],
+                            "prompt": entry["prompt"], "wrong": entry["answer"] if qtype == "talk" else None,
+                            "correction": key.get("correction"), "source": key.get("source", ""), "level": level})
         out: list[Outbound] = []
         if "battle" in cur:
             out += self._battle_round(p, cur, verdict, level, result)
@@ -630,9 +665,11 @@ class ExpeditionGame(PeerMixin, BaseGame):
         concepts = [{"concept_id": cid, "chapter_id": self.chapter_of.get(cid, ""), "points": pts}
                     for cid, pts in by_concept.items()]
         counts = {k: v for k, v in p.counts.items() if isinstance(v, int) and k != "stars"}
+        keep = ("kind", "qtype", "concept_id", "prompt", "answer", "level", "verdict", "lights", "hp_loss", "correction", "source")
+        log = [{k: v.get(k) for k in keep} for v in p.visit[-LOG_MAX:]]          # 學習歷程裡看得到這一趟的每一題
         return {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": p.visit_lights,
                 "concepts": concepts, "calibration": [v["calibration"] for v in p.visit],
-                "flags": list(p.counts.get("boss_bet3", [])), "counts": counts,
+                "flags": list(p.counts.get("boss_bet3", [])), "counts": counts, "log": log,
                 "expedition": {"pack_id": self.pack.pack_id, "cleared": p.cleared, "answers": len(p.visit),
                                "exploration": self.exploration(p)}}
 

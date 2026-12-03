@@ -48,6 +48,16 @@
       return [a === key.answer ? "ok" : "wrong", { answer: key.answer }];
     }
 
+    /** 封閉式題型的答案寫成看得懂的文字（同 Server 的 readable_answer）。 */
+    function readable(q, a) {
+      if (q.type === "fog" && a) {
+        const s = (q.sentences || []).find(x => x.sentence_id === a.sentence_id), r = (q.reason_choices || [])[a.choice];
+        return (s ? s.text : "") + (r ? `（原因：${r}）` : "");
+      }
+      if (q.type === "chain") return (a || []).map(id => ((q.cards || []).find(c => c.card_id === id) || {}).text || id).join(" → ");
+      return (q.choices || [])[a] ?? String(a);
+    }
+
     function apply(cur, verdict, detail) {
       const e = encs[cur.id], lv = cur.level;
       let gained = verdict === "ok" ? LIGHTS_OK[lv] : verdict === "partial" ? LIGHTS_PARTIAL[lv] : 0;
@@ -66,7 +76,7 @@
                     correction: cur.key.correction, source: cur.key.source || "", reward: null, completed: false };
       if (p.level > before) { p.hp = Math.min(p.hp_max, p.hp + 1); res.level_up = p.level; }
       p.log.push({ encounter_id: cur.id, kind: e.kind, qtype: cur.q.type, prompt: cur.q.prompt || (cur.q.sentences || []).map(s => s.text).join(" "),
-                   answer: cur.text || "", level: lv, verdict, lights: gained, correction: cur.key.correction, source: cur.key.source });
+                   answer: cur.text || "", level: lv, verdict, lights: gained, hp_loss: loss, correction: cur.key.correction, source: cur.key.source });
       if (verdict === "wrong" && lv >= 2 && !cur.mistake) p.mistakes.push({ prompt: cur.q.prompt, correction: cur.key.correction, repaired: false });
       if (cur.battle) {
         const b = cur.battle;
@@ -115,7 +125,11 @@
     function clear() {
       p.cleared = true;
       const s = state();
-      later(300, () => out("EXP_CLEAR", { stars: s.exploration.done >= 0.7 * s.exploration.total ? 2 : 1, exploration: s.exploration,
+      // 星等同 Server：通關、探索度 ≥ 70%、平均校準分數（答對 +押注，答錯 0／−1／−3）≥ 1.5
+      const cal = p.log.map(r => r.verdict === "ok" ? r.level : -HP_LOSS[r.level]);
+      p.stars = 1 + (s.exploration.done >= 0.7 * s.exploration.total ? 1 : 0)
+        + (cal.length && cal.reduce((a, b) => a + b, 0) / cal.length >= 1.5 ? 1 : 0);
+      later(300, () => out("EXP_CLEAR", { stars: p.stars, exploration: s.exploration,
                                           lights: p.lights, level: p.level, log: p.log, mistakes: p.mistakes.filter(m => !m.repaired) }));
     }
 
@@ -237,6 +251,7 @@
           });
           return { pending: "ai" };
         }
+        cur.text = readable(cur.q, pl.answer);
         const [v, detail] = grade(cur.q, cur.key, pl.answer);
         return { result: apply(cur, v, detail) };
       },
@@ -247,6 +262,11 @@
         return { result: apply(cur, pl.verdict, {}) };
       },
       EXP_LEAVE_ENCOUNTER() { release(); return {}; },
+      EXP_LOG() {
+        const s = state();
+        return { log: p.log.slice(-200), mistakes: p.mistakes.filter(m => !m.repaired), lights: p.lights, level: p.level,
+                 exploration: s.exploration, cleared: p.cleared, stars: p.cleared ? p.stars : null, visit: { answers: p.log.length, lights: p.lights } };
+      },
       EXP_USE_ITEM(pl) {
         if ((p.items[pl.item] || 0) <= 0) return "內容格式不正確，請檢查後再送出。";
         const data = {};

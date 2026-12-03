@@ -17,14 +17,15 @@ def next_mastery(level: Optional[int], success: bool, now: datetime) -> tuple[in
 
 
 def lesson_candidates(report: dict) -> list[dict]:
-    out = []
+    """押 2–3 卻沒講對的重點。同一個重點在一份報告裡只算一次（保留最後一次的說法）。"""
+    out: dict[tuple, dict] = {}
     for c in report.get("concepts", []):
         for p in c.get("points", []):
             if (p.get("bet") or 0) >= 2 and not p.get("success"):
-                out.append({"concept_id": c["concept_id"], "point_id": p["point_id"],
+                out[(c["concept_id"], p["point_id"])] = {"concept_id": c["concept_id"], "point_id": p["point_id"],
                             "quote": p.get("wrong_text"), "correction": p.get("correction"),
-                            "bet_level": p["bet"]})
-    return out
+                            "bet_level": p["bet"]}
+    return list(out.values())
 
 
 def challenge(entry: dict, success: bool, now: datetime) -> dict:
