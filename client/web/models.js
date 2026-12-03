@@ -183,8 +183,13 @@
     rim.position.set(-20, 6, -30);
     scene.add(rim);
     let ocean = null;
-    if (opts.ocean !== false) { ocean = createOcean(); scene.add(ocean); }
-    return { sky, ocean, sun, hemi, rim };
+    if (opts.ocean !== false) {
+      // 有 env_realistic.js 時用 three.js 的反射海面，否則用原本的波浪海面
+      const real = global.FEYN && global.FEYN.createRealWater;
+      ocean = (real && real()) || createOcean();
+      scene.add(ocean);
+    }
+    return { sky, ocean, sun, hemi, rim, sunOffset: sun.position.clone() };
   }
 
   // ------------------------------------------------------------------ Kenney Nature Kit（CC0）
@@ -384,6 +389,32 @@
       }
       grid.push(row);
     }
+    const terrainMat = opts.realistic !== false && global.FEYN && global.FEYN.terrainMaterial;
+    if (terrainMat) {
+      // 寫實版：頂點共用（平滑法線），依高度與坡度混合沙、草、森林、岩的貼圖（env_realistic.js）
+      const g0 = new T.Group(), idx = [], verts = [];
+      grid.forEach(row => row.forEach(v => verts.push(v.x, v.y, v.z)));
+      const id = (i, j) => (i === 0 ? 0 : 1 + (i - 1) * segs + (j % segs));
+      for (let j = 0; j < segs; j++) idx.push(0, id(1, j + 1), id(1, j));
+      for (let i = 1; i < rings; i++) {
+        for (let j = 0; j < segs; j++) idx.push(id(i, j), id(i, j + 1), id(i + 1, j), id(i, j + 1), id(i + 1, j + 1), id(i + 1, j));
+      }
+      const geo = new T.BufferGeometry();
+      geo.setAttribute("position", new T.Float32BufferAttribute(verts, 3));
+      geo.setIndex(idx);
+      geo.computeVertexNormals();
+      const deep = new T.Color(0x3d8a8a), white = new T.Color(1, 1, 1), green = new T.Color(0xcfe6a6);
+      global.FEYN.applyTerrainWeights(geo, (x, y, z, ny) => {
+        const sand = smooth(0.52, 0.3, y), rock = smooth(0.82, 0.62, ny) * (1 - sand);
+        const rest = 1 - sand - rock, forest = smooth(0.35, 0.75, fbm(x * 0.5 + seed, z * 0.5, seed + 3)) * 0.8;
+        const tint = white.clone().lerp(green, rest).lerp(deep, smooth(-0.1, -1.3, y));   // 草地偏綠、水下偏藍綠
+        return { w: [rest * (1 - forest), rest * forest, sand, 0, rock, 0], tint };
+      });
+      const ground = new T.Mesh(geo, terrainMat());
+      ground.receiveShadow = true; ground.castShadow = true;
+      g0.add(ground);
+      return finishIsland(g0);
+    }
     const pos = [];
     const tri = (a, b, c) => pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
     for (let j = 0; j < segs; j++) tri(grid[0][0], grid[1][(j + 1) % segs], grid[1][j]);
@@ -417,9 +448,11 @@
     geo.setAttribute("color", new T.Float32BufferAttribute(cols, 3));
     const ground = new T.Mesh(geo, new T.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 }));
     ground.receiveShadow = true; ground.castShadow = true;
-    const g = new T.Group();
-    g.add(ground);
+    const g1 = new T.Group();
+    g1.add(ground);
+    return finishIsland(g1);
 
+    function finishIsland(g) {
     // 浪花：沿著海岸線的白色環
     const foamPos = [], fsegs = 90;
     for (let j = 0; j < fsegs; j++) {
@@ -471,6 +504,7 @@
     g.userData.heightAt = heightAt;
     g.userData.radius = R;
     return g;
+    }
   }
 
   // ------------------------------------------------------------------ 燈塔（提示）

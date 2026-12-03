@@ -87,12 +87,50 @@
 
     const X0 = b.x0 - 12, X1 = b.x1 + 12, Z0 = b.z0 - 10, Z1 = b.z1 + 8;
     const sx = 80, sz = Math.round((Z1 - Z0) / (X1 - X0) * sx);
-    const geo = new T.PlaneGeometry(X1 - X0, Z1 - Z0, sx, sz).toNonIndexed();
+    const TM = F.terrainMaterial;          // env_realistic.js：寫實貼圖地形；沒有時用原本的低多邊形配色
+    let geo = new T.PlaneGeometry(X1 - X0, Z1 - Z0, TM ? sx * 2 : sx, TM ? sz * 2 : sz);
+    if (!TM) geo = geo.toNonIndexed();
     geo.rotateX(-Math.PI / 2);
     geo.translate((X0 + X1) / 2, 0, (Z0 + Z1) / 2);
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) pos.setY(i, height(pos.getX(i), pos.getZ(i)));
     geo.computeVertexNormals();
+    if (TM) {
+      // 各區的地面：[草, 森林, 沙, 路, 岩, 雪] 的比例與色調
+      const LOOK = {
+        beach: { w: [1, 0.15, 0, 0, 0, 0], tint: 0xd8ecb8 },
+        forest: { w: [0.3, 1, 0, 0, 0, 0], tint: 0xe8f0e0 },
+        canyon: { w: [0, 0, 0.2, 1, 0.55, 0], tint: 0xffd8b0 },
+        mist: { w: [0.7, 0.5, 0, 0, 0.15, 0], tint: 0xc8d6d0 },
+        summit: { w: [0.35, 0, 0, 0, 1, 0], tint: 0xe0e0e0 },
+      };
+      const lookAt = z => { const zi = zoneAt(z); return LOOK[zi >= n ? "summit" : THEMES[themeIndex(world, zi)].name]; };
+      const tint = new T.Color(), tmp = new T.Color(), deep = new T.Color(0x3d8a8a);
+      F.applyTerrainWeights(geo, (x, y, z, ny) => {
+        const w = [0, 0, 0, 0, 0, 0];
+        tint.setRGB(0, 0, 0);
+        for (const dz of [-1.4, 0, 1.4]) {                // 區域交界處漸變
+          const L = lookAt(z + dz);
+          L.w.forEach((v, k) => { w[k] += v / 3; });
+          tint.add(tmp.setHex(L.tint).multiplyScalar(1 / 3));
+        }
+        const noise = F.noise2(x * 0.45, z * 0.45, 11);
+        w[0] *= 0.6 + noise * 0.8; w[1] *= 1.4 - noise * 0.8;           // 草與森林交錯成塊
+        const put = (k, a) => { for (let j = 0; j < 6; j++) w[j] *= 1 - a; w[k] += a; };
+        if (zoneAt(z) >= n) put(5, smooth(zoneH(n) + 0.6, zoneH(n) + 1.6, y));    // 山頂的雪
+        put(3, smooth(1.4, 0.7, Math.abs(x - path(z))) * 0.9);                       // 道路
+        const lk = lakeAt(x, z, 1.4);
+        if (lk) put(3, smooth(lk.r + 1.4, lk.r - 0.4, Math.hypot(x - lk.x, z - lk.z)) * 0.8);   // 湖岸泥地
+        if (zoneAt(z) === 0 || y < 0.2) put(2, smooth(0.75, 0.35, y));                // 沙灘（含海岸）
+        put(4, smooth(0.8, 0.62, ny));                                                // 陡坡露出岩石
+        tint.lerp(deep, smooth(-0.15, -1.4, y));                                    // 水下變暗、偏藍綠
+        return { w, tint };
+      });
+      const ground = new T.Mesh(geo, TM({ scale: 0.5 }));
+      ground.receiveShadow = true;
+      const hillAt0 = (x, z) => M.hills.reduce((h, hl) => { const k = Math.hypot(x - hl.x, z - hl.z) / hl.r; return k < 1 ? h + hl.h * Math.pow(1 - k * k, 2) : h; }, 0);
+      return { ground, height, zoneAt, path, theme, zoneH, summitZ, lakes, lakeAt, hillAt: hillAt0, extent: { X0, X1, Z0, Z1 } };
+    }
     const cols = [], c = new T.Color(), nrm = geo.attributes.normal;
     for (let f = 0; f < pos.count / 3; f++) {
       let x = 0, y = 0, z = 0, ny = 0;

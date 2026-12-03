@@ -32,6 +32,8 @@
 <script src="three.min.js"></script>
 <script src="kenney_nature.js"></script>
 <script src="models.js"></script>
+<script src="assets/vendor/three_examples.js"></script>
+<script src="env_realistic.js"></script>
 <script>
 "use strict";
 const F = window.FEYN;
@@ -44,7 +46,9 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 host.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 400);
-F.createEnvironment(scene);
+const env = F.createEnvironment(scene);
+const skies = F.createSkyManager ? F.createSkyManager(renderer, scene, env) : null;
+if (skies) skies.use("sunset");
 
 const pedestal = (() => {
   const g = new THREE.Group();
