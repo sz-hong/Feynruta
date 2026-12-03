@@ -108,7 +108,7 @@
         el("span.count", `${state.i + 1} / ${cards.length}`),
         nextBtn,
       ]);
-      const anim = dir === null ? "" : dir > 0 ? ".in-r" : dir < 0 ? ".in-l" : ".in";   // 原地重畫（refresh）不播進場動畫
+      const anim = dir === null ? ".still" : dir > 0 ? ".in-r" : dir < 0 ? ".in-l" : ".in";   // 原地重畫（refresh）不播進場動畫
       const view = el("div.cardx" + (c.tone ? "." + c.tone : "") + anim, [
         el("div.cardhead", [c.icon ? el("span.cardicon", c.icon) : null, el("div", [
           c.kicker ? el("div.kicker", c.kicker) : null, el("div.cardtitle", { html: val(c.title) })])]),
@@ -137,7 +137,7 @@
         if (!ok) submit.disabled = false;
       }, "wide");
       submit.disabled = !!s.done;
-      return el("div.cardx.review" + (dir === null ? "" : ".in-r"), [
+      return el("div.cardx.review" + (dir === null ? ".still" : ".in-r"), [
         el("div.cardhead", [el("span.cardicon", "🗂"), el("div", [el("div.kicker", "最後一步"), el("div.cardtitle", opts.review.title || "攤開檢查")])]),
         opts.review.sub ? el("div.cardhint", { html: opts.review.sub }) : null,
         fan,
