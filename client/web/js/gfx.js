@@ -28,7 +28,7 @@
   const KEY = "feyn.gfx";
 
   let renderer = null, scene = null, env = null, level = "high";
-  let post = null, envTex = null, hemiBase = null;
+  let post = null, envTex = null, hemiBase = null, envExternal = false;
 
   function storedLevel() {
     try {
@@ -69,10 +69,10 @@
     const qCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
     // 亮部：超過門檻的部分（柔和的膝部，避免硬邊）
-    const bright = quadPass(`uniform sampler2D src; uniform float threshold; varying vec2 vUv;
-      void main(){ vec3 c = min(texture2D(src, vUv).rgb, vec3(6.0)); float l = max(c.r, max(c.g, c.b));
+    const bright = quadPass(`uniform sampler2D src; uniform float threshold, cap; varying vec2 vUv;
+      void main(){ vec3 c = min(texture2D(src, vUv).rgb, vec3(threshold * cap)); float l = max(c.r, max(c.g, c.b));
         float k = clamp((l - threshold) / max(l, 1e-4), 0.0, 1.0); gl_FragColor = vec4(c * k * k, 1.0); }`,
-      { src: { value: null }, threshold: { value: 1.0 } });
+      { src: { value: null }, threshold: { value: 1.0 }, cap: { value: 6.0 } });
     // 縮小（4 點平均）
     const down = quadPass(`uniform sampler2D src; uniform vec2 texel; varying vec2 vUv;
       void main(){ vec3 c = texture2D(src, vUv + texel * vec2(-0.5,-0.5)).rgb + texture2D(src, vUv + texel * vec2(0.5,-0.5)).rgb
@@ -124,6 +124,12 @@
         levels.forEach(l => { l.a.setSize(lw, lh); l.b.setSize(lw, lh); l.w = lw; l.h = lh; lw = Math.max(1, lw >> 1); lh = Math.max(1, lh >> 1); });
       },
       render(s, cam) {
+        // 曝光跟著 renderer（HDRI 天空會調低曝光）；泛光門檻一起換算，亮部的定義不變
+        const ex = renderer.toneMappingExposure;
+        final.uniforms.exposure.value = ex;
+        // HDRI 天空整片都亮、太陽極亮：門檻拉高、上限壓低，只留柔和的太陽光暈與反光，不會把前景洗白
+        bright.uniforms.threshold.value = (envExternal ? 2.0 : 1.05) / ex;
+        bright.uniforms.cap.value = envExternal ? 2.0 : 6.0;
         renderer.setRenderTarget(scene);
         renderer.render(s, cam);
         bright.uniforms.src.value = scene.texture;
@@ -176,7 +182,10 @@
     }
     renderer.shadowMap.needsUpdate = true;
     // 環境光照：天空的光由環境貼圖提供，半球光減弱，避免整體過亮
-    if (spec.env) {
+    // （HDRI 天空載入後由 env_realistic.js 管環境貼圖與半球光，這裡不再改）
+    if (envExternal) {
+      /* 交給 HDRI */
+    } else if (spec.env) {
       if (!envTex) envTex = bakeEnvironment();
       scene.environment = envTex;
       if (env && env.hemi) env.hemi.intensity = hemiBase * 0.6;
@@ -206,6 +215,8 @@
       level = storedLevel() || (softwareRenderer(renderer) ? "low" : "high");
       apply();
     },
+    /** HDRI 天空已接手環境光照（scene.environment、半球光）。 */
+    useExternalEnvironment() { envExternal = true; },
     setLevel(l) {
       if (!LEVELS.includes(l) || l === level) return;
       level = l;

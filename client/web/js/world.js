@@ -21,6 +21,9 @@
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 400);
   const env = F.createEnvironment(scene);
   if (APP.gfx) APP.gfx.setup(renderer, scene, env);   // 畫質：環境光照、後製、陰影解析度（js/gfx.js）
+  // HDRI 天空（env_realistic.js）：港口用夕陽，探險島用白天；載入失敗時維持程式天空與 gfx 烘的環境光
+  const skies = F.createSkyManager ? F.createSkyManager(renderer, scene, env) : null;
+  if (skies) skies.use("sunset").then(ok => { if (ok && APP.gfx) APP.gfx.useExternalEnvironment(); skies.preload("day"); });
 
   // ---------------------------------------------------------------- 固定場景：兩座主島、燈塔、圖書塔、碼頭
   const islandL = F.createIsland({ radius: 4.8, seed: 3, palms: 4, bushes: 7,
@@ -95,7 +98,6 @@
   const rig = { target: new THREE.Vector3(...PRESETS.login.target), r: PRESETS.login.r, az: PRESETS.login.az, pol: PRESETS.login.pol };
   let tween = null, orbitEnabled = false, idleSway = true, follow = null, lastNow = 0, sunAt = false;
   scene.add(env.sun.target);
-  const SUN0 = env.sun.position.clone();
   const user = { az: 0, pol: 0, r: 1, lastInput: -1e9 };
 
   function flyTo(name, ms = 1800, opts = {}) {
@@ -206,8 +208,8 @@
     lastNow = now;
     const followAt = follow ? follow() : null;          // 跟隨目標（大廳裡自己的船、探險島上的自己）
     if (sunAt && followAt) {                             // 陰影只算得到太陽附近一塊，讓太陽跟著玩家走
-      env.sun.position.set(followAt.x - 14, followAt.y + 18, followAt.z + 9);
       env.sun.target.position.copy(followAt);
+      env.sun.position.copy(followAt).add(env.sunOffset);
     }
     if (tween && followAt) tween.to.target.set(followAt.x, followAt.y, followAt.z);
     else if (followAt) rig.target.lerp(followAt, 1 - Math.exp(-dt * 4));
@@ -249,7 +251,7 @@
   requestAnimationFrame(loop);
 
   APP.world = {
-    renderer, scene, camera, env, ground,
+    renderer, scene, camera, env, ground, skies,
     islandL, islandR, lighthouse, library, dock, boat,
     flyTo, pickable, unpickable, onFrame,
     setMist(on) { mistTarget = on ? 0.55 : 0; },
@@ -259,11 +261,12 @@
     /** 探險島（specs/expedition.md §14）佔用整片海面：把群島的固定場景藏起來。 */
     setHomeVisible(v) {
       [islandL, islandR, boat, gulls, ...fogs].forEach(o => { o.visible = v; });
+      if (skies) skies.use(v ? "sunset" : "day");
     },
     /** 太陽（與陰影範圍）跟著相機的跟隨目標移動；false 時回到原位。 */
     sunFollow(on) {
       sunAt = !!on;
-      if (!on) { env.sun.position.copy(SUN0); env.sun.target.position.set(0, 0, 0); }
+      if (!on) { env.sun.target.position.set(0, 0, 0); env.sun.position.copy(env.sunOffset); }
     },
     hasWebGL: !!renderer,
   };

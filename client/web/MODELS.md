@@ -7,6 +7,8 @@
 | 檔案 | 用途 |
 | --- | --- |
 | `models.js` | 模型庫，載入後提供全域 `FEYN` |
+| `env_realistic.js` | 寫實天空、海面、地面（見下方「寫實環境」） |
+| `assets/` | HDRI、地面貼圖、three.js 範例程式；出處見 `assets/CREDITS.md` |
 | `index.html`、`js/` | 整個遊戲畫面（登入、大廳、配對、8 步、揭曉、結算、學習歷程），見 specs/interfaces.md §3.3。網址加 `?mock` 用假資料預覽 |
 | `gallery.html` | 模型展示頁，逐一檢視每個模型與它在遊戲中的意義 |
 
@@ -58,6 +60,22 @@ renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFi
 ## 遊戲中用到的其他模型
 
 `createAvatar`（玩家小人，`ghost` 為空位）、`createLibraryTower`（學習歷程）、`createDock`（建立場次）、`createStone({ neutral: true })`（還沒判定的石頭，刻有拱心紋）。
+
+## 寫實環境（`env_realistic.js`）
+
+天空、海面、地面改用真實素材（來源與授權見 `assets/CREDITS.md`）。人物、植物、房子仍是低多邊形。
+
+| 項目 | 做法 |
+| --- | --- |
+| 天空與環境光 | `FEYN.createSkyManager(renderer, scene, env)`；`sky.use("sunset")` 用在港口、登入，`sky.use("day")` 用在探險島（`world.setHomeVisible` 會自動切換）。HDRI 同時當背景與 PMREM 環境光，霧色依 HDRI 地平線自動計算，太陽方向從 HDRI 找最亮點，再把整張圖轉到 `SKIES[*].sunAzimuth` 指定的方位 |
+| 海面 | three.js 的 `Water.js`（即時反射、波紋、太陽反光），由 `createEnvironment` 自動使用 |
+| 地面 | `FEYN.terrainMaterial()`：6 種地面貼圖（草、森林、沙、路、岩、雪）依頂點權重混合，岩壁用三向投影；`FEYN.applyTerrainWeights(geo, fn)` 設定權重。`createIsland` 與探險島地形都會用 |
+
+- 素材放在 `assets/`：`hdri/`、`textures/`、`vendor/`（three.js 範例改成一般 `<script>`）。
+- HDRI 用 `XMLHttpRequest` 讀取（`file://` 底下 `fetch` 不能用；QtWebEngine 已開 `LocalContentCanAccessFileUrls`）。
+- 沒載入 `env_realistic.js`、HDRI 讀取失敗或瀏覽器不支援 WebGL2 時，自動退回原本的程式天空、波浪海面與低多邊形地面。
+- 改地面材質：下載 Poly Haven 1K JPG（diff、nor_gl、rough）後執行 `python client/tools/build_terrain_atlas.py <材質資料夾> client/web/assets/textures`；格子順序要與 `env_realistic.js` 的 `TERRAIN` 一致。
+- 效能：海面反射每幀多畫一次場景（512×512）。學校電腦太慢時，可在 `createRealWater` 把 `resolution` 降到 256。
 
 ## Kenney Nature Kit（CC0）
 
