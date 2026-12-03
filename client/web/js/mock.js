@@ -15,10 +15,11 @@
 
   const PACKS = [{
     pack_id: "jh-science-seasons", title: "國中自然：季節與太陽",
+    chapters: [{ chapter_id: "ch1", title: "地球的運動與季節" }],
     concepts: [
-      { concept_id: "seasons-cause", title: "季節成因", point_count: 4 },
-      { concept_id: "day-length", title: "晝夜長短", point_count: 4 },
-      { concept_id: "solar-altitude", title: "太陽高度角", point_count: 4 },
+      { concept_id: "seasons-cause", title: "季節成因", chapter_id: "ch1", point_count: 4 },
+      { concept_id: "day-length", title: "晝夜長短", chapter_id: "ch1", point_count: 4 },
+      { concept_id: "solar-altitude", title: "太陽高度角", chapter_id: "ch1", point_count: 4 },
     ],
   }];
   const POINTS = [
@@ -179,26 +180,33 @@
     // ------------------------------------------------------------------ 學習歷程
     function learning() {
       emit({ kind: "learning", history: [
-        { session_id: 14, ended_at: "2026-12-01T08:10:00", mode: "daily", pack_id: "jh-science-seasons", stars: 0, xp: 5 },
+        { session_id: 18, ended_at: "2026-12-02T19:40:00", mode: "expedition", pack_id: "jh-science-seasons", stars: 3, xp: 21 },
+        { session_id: 16, ended_at: "2026-12-02T07:55:00", mode: "daily", pack_id: "jh-science-seasons", stars: 0, xp: 5 },
+        { session_id: 15, ended_at: "2026-12-01T20:30:00", mode: "fib", pack_id: "jh-science-seasons", stars: 0, xp: 4 },
         { session_id: 13, ended_at: "2026-11-30T20:00:00", mode: "hunt", pack_id: "jh-science-seasons", stars: 0, xp: 6 },
         { session_id: 12, ended_at: "2026-11-30T14:20:00", mode: "expedition", pack_id: "jh-science-seasons", stars: 2, xp: 14 },
         { session_id: 9, ended_at: "2026-11-28T10:05:00", mode: "bridge", pack_id: "jh-science-seasons", stars: 3, xp: 18 }] });
       emit({ kind: "learning", profile: {
-        total_xp: 43, due_reviews: 2, mode_counts: { expedition: 1, bridge: 1, hunt: 1, daily: 1 },
-        calibration_curve: [{ session_id: 4, average: -0.5 }, { session_id: 9, average: 1.0 }, { session_id: 12, average: 1.8 }],
-        xp_by_reason: { point_ok: 18, bet: 3, chain: 6, question: 5, flag: 4, repair: 6, hunt: 6, daily: 5 },
-        stages: [{ pack_id: "jh-science-seasons", chapter_id: "ch1", stage: "novice", probe_passed: false }],
+        total_xp: 72, due_reviews: 2, mode_counts: { expedition: 2, daily: 1, fib: 1, hunt: 1, bridge: 1 },
+        calibration_curve: [{ session_id: 9, average: 0.6 }, { session_id: 12, average: 1.2 }, { session_id: 18, average: 1.9 }],
+        xp_by_reason: { expedition: 35, point_ok: 10, chain: 4, flag: 4, hunt: 6, daily: 5, fib_truth: 2, fib_fool: 2, review: 4 },
+        stages: [{ pack_id: "jh-science-seasons", chapter_id: "ch1", stage: "expert", probe_passed: false }],
         badges: [
-          { name: "準星", tier: "silver", value: 3, next: 5 }, { name: "閉卷建築師", tier: "bronze", value: 4, next: 10 },
-          { name: "鷹眼", tier: "bronze", value: 1, next: 3 }, { name: "錯題翻轉", tier: null, value: 0, next: 1 },
-          { name: "迷霧獵人", tier: "bronze", value: 6, next: 20 }, { name: "每日一橋", tier: null, value: 1, next: 3 }] } });
+          { code: "sharpshooter", name: "準星", tier: "bronze", value: 1.9, next: 20 }, { code: "architect", name: "閉卷建築師", tier: "bronze", value: 14, next: 40 },
+          { code: "causal", name: "因果大師", tier: "bronze", value: 5, next: 20 }, { code: "hawkeye", name: "鷹眼", tier: null, value: 3, next: 5 },
+          { code: "digger", name: "深掘者", tier: null, value: 2, next: 10 }, { code: "rebuilder", name: "重建者", tier: "bronze", value: 4, next: 10 },
+          { code: "flag_accuracy", name: "插旗準確", tier: null, value: 0.5, next: 0.6 }, { code: "fog_hunter", name: "迷霧獵人", tier: "bronze", value: 6, next: 20 },
+          { code: "daily", name: "每日一橋", tier: null, value: 1, next: 3 }, { code: "guardian", name: "長橋守護者", tier: null, value: 0, next: 3 },
+          { code: "flipper", name: "錯題翻轉", tier: null, value: 0, next: 1 }, { code: "all_lit", name: "全島通明", tier: "single", value: 1, next: null }] } });
       emit({ kind: "learning", review: {
-        lessons: [{ pack_id: "jh-science-seasons", concept_id: "seasons-cause", point_id: "p4", due: "d1", quote: "夏天是因為地球離太陽比較近" }],
+        lessons: [
+          { pack_id: "jh-science-seasons", concept_id: "seasons-cause", point_id: "p4", due: "d1", bet_level: 3, quote: "夏天是因為地球離太陽比較近" },
+          { pack_id: "jh-science-seasons", concept_id: "solar-altitude", point_id: "p2", due: "waiting", bet_level: 2, quote: "中午太陽高度角一年四季都一樣" }],
         concepts_due: [{ pack_id: "jh-science-seasons", concept_id: "day-length", next_due: "2026-12-02" }] } });
     }
     /** 舊的築橋場次（v9 前）的紀錄：只顯示文字，不再重播 3D 的橋。 */
     function replayData(id) {
-      if (id === 12) return { mode: "expedition", visits: [{ ended_at: "2026-11-30T14:20:00", stars: 2, xp: 14,
+      if (id === 12 || id === 18) return { mode: "expedition", visits: [{ ended_at: "2026-11-30T14:20:00", stars: 2, xp: 14,
         expedition: { cleared: true, answers: 2, exploration: { done: 20, total: 24 } }, log: [
           { prompt: "地球自轉軸傾斜約 23.5 度。", answer: "對", level: 2, verdict: "ok", correction: "地球自轉軸相對公轉軌道面傾斜約 23.5 度", source: "國中自然課本" },
           { prompt: "用 1–2 句、自己的話解釋「距離的角色」。", answer: "夏天是因為離太陽比較近", level: 3, verdict: "wrong",

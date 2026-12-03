@@ -182,6 +182,8 @@ def test_packs(client):
     assert p["title"] == "測試主題包"
     assert [c["concept_id"] for c in p["concepts"]] == ["c1", "c2", "c3"]
     assert all("title" in c for c in p["concepts"])
+    chapters = {ch["chapter_id"] for ch in p["chapters"]}        # 學習歷程用章節名稱顯示階段
+    assert all(ch["title"] for ch in p["chapters"]) and all(c["chapter_id"] in chapters for c in p["concepts"])
 
 
 # ---------------- WebSocket ----------------

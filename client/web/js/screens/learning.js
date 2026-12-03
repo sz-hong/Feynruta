@@ -1,4 +1,4 @@
-/* 學習歷程：圖書塔。分頁：歷史（點選後看那一場的紀錄）、歷程（校準曲線）、獎章、複習（再挑戰）。
+/* 學習歷程：圖書塔。分頁：歷史（點選後看那一場的紀錄）、歷程（信心校準、分數來源、章節階段）、獎章、複習（再挑戰）。
  * 築橋對戰與速橋已移除（v9）：過去的築橋場次仍可查看文字紀錄，但不再重播 3D 的橋。 */
 (function () {
   "use strict";
@@ -10,9 +10,17 @@
   const STAGE_NAMES = { novice: "新手", transition: "新手", expert: "熟練" };
   const MODE_NAMES = { expedition: "🏝️ 島嶼探險", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗",
                        bridge: "🌉 築橋對戰（舊）", solo: "🧭 速橋（舊）", group: "🌉 讀書會（舊）" };
-  const REASONS = { point_ok: "一次講對", point_hint_ok: "用提示後講對", bet: "押注", chain: "因果鏈句", question: "提問", flag: "紅旗",
-    repair: "修復", hunt: "抓冒牌句", daily: "每日一橋", review: "複習加給", fog: "迷霧講法（舊）", fog_clear: "迷霧沒有錯句（舊）",
-    lesson: "錯題再挑戰（舊）", lesson_flip: "錯題翻轉（舊）", floor: "整場最低為 0", session: "場次（舊紀錄）" };
+  // 分數來源：現行的模式各一行；築橋時代（v9 前）的各種來源合成一行「舊紀錄」
+  const REASONS = { expedition: "🏮 島嶼探險的燈火", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋",
+    fib_truth: "🎭 真假大考驗：選中真的", fib_fool: "🎭 真假大考驗：騙到別人", review: "📚 複習加給", floor: "整場最低為 0" };
+  const LEGACY = "🌉 築橋時代的分數（舊紀錄）";
+  const OLD_REASONS = { point_ok: "一次講對", point_hint_ok: "用提示後講對", bet: "押注", chain: "因果鏈句", question: "提問", flag: "紅旗",
+    repair: "修復", fog: "迷霧講法", fog_clear: "迷霧沒有錯句", lesson: "錯題再挑戰", lesson_flip: "錯題翻轉", session: "場次" };
+  const BADGE_HINTS = {
+    sharpshooter: "信心選得準：最近幾題的信心校準平均 ≥ 1.5", architect: "村民的委託一次就答對", causal: "遺跡一次就修好（因果順序排對）",
+    digger: "互問時出「為什麼」題，而且對方答對", hawkeye: "一次就驅散迷霧怪（指出錯句）", flag_accuracy: "關主戰選信心 3 的題目答對率",
+    rebuilder: "在老學者那裡修正錯題", fog_hunter: "抓冒牌句命中、真假大考驗選中真的", daily: "完成每日一橋的天數（同一天只算一次）",
+    guardian: "概念的複習間隔拉長到 14 天", flipper: "錯題第 7 天再挑戰仍然正確", all_lit: "三星通關一座島" };
   const SQUARES = { ok: "🟩", partial: "🟨", wrong: "🟥" };
   APP.REASON_NAMES = REASONS;
   const VERDICT_NAMES = { ok: "✔ 正確", partial: "◐ 不完整", wrong: "✖ 錯誤", irrelevant: "無關", pending: "暫定" };
@@ -20,9 +28,23 @@
 
   let tab = "history", panel = null, replay = null;
 
+  // 主題包、章節、概念的名稱（GET /packs）；拿不到時退回代號
+  const packOf = id => (APP.store.packs || []).find(p => p.pack_id === id);
+  const packTitle = id => (packOf(id) || {}).title || id;
+  const conceptTitle = (pid, cid) => (((packOf(pid) || {}).concepts || []).find(c => c.concept_id === cid) || {}).title || cid;
+  const chapterTitle = (pid, ch) => (((packOf(pid) || {}).chapters || []).find(c => c.chapter_id === ch) || {}).title || ch;
+
+  /** 獎章進度：準星是「最近 N 題的平均」，插旗準確是答對率，其他是次數。 */
+  function badgeProgress(b) {
+    const v = b.value ?? 0;
+    if (b.code === "sharpshooter") return `最近平均 ${v}${b.next != null ? `／下一階：最近 ${b.next} 題平均 ≥ 1.5` : ""}`;
+    if (b.code === "flag_accuracy") return `答對率 ${Math.round(v * 100)}%${b.next != null ? `／下一階 ${Math.round(b.next * 100)}%` : ""}`;
+    return `目前 ${v}${b.next != null ? `／下一階 ${b.next}` : ""}`;
+  }
+
   function calibrationChart(points) {
     const c = document.createElement("canvas");
-    c.width = 680; c.height = 260;
+    c.width = 680; c.height = 220;
     c.style.width = "100%";
     const ctx = c.getContext("2d"), W = c.width, H = c.height, pad = 34;
     const y = v => pad + (3 - v) / 6 * (H - pad * 2);
@@ -31,7 +53,7 @@
     for (let v = -3; v <= 3; v++) { ctx.beginPath(); ctx.moveTo(pad, y(v)); ctx.lineTo(W - 10, y(v)); ctx.stroke(); ctx.fillText(String(v), 8, y(v) + 5); }
     ctx.setLineDash([6, 5]); ctx.strokeStyle = "#3f8f3a"; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(pad, y(1.5)); ctx.lineTo(W - 10, y(1.5)); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = "#3f8f3a"; ctx.fillText("準星門檻 1.5", W - 110, y(1.5) - 6);
+    ctx.fillStyle = "#3f8f3a"; ctx.fillText("準星門檻 1.5", pad + 6, y(1.5) - 6);
     if (!points.length) { ctx.fillStyle = "#5b4630"; ctx.font = "18px sans-serif"; ctx.fillText("還沒有紀錄，玩一場就會出現。", W / 2 - 120, H / 2); return c; }
     const x = i => pad + (points.length === 1 ? (W - pad * 2) / 2 : i / (points.length - 1) * (W - pad - 30));
     ctx.strokeStyle = "#b5651d"; ctx.lineWidth = 3; ctx.beginPath();
@@ -53,20 +75,32 @@
       body = rows.length ? el("div.list", rows.map(r => el("div.item", { onclick: () => { ui.toast("正在取出這一場的紀錄……"); APP.api.replay(r.session_id); } }, [
         el("div.row.between", [el("b", (r.ended_at || "").slice(0, 16).replace("T", " ")),
           el("span", ["expedition", "bridge", "solo", "group"].includes(r.mode) ? "★".repeat(r.stars || 0) + "☆".repeat(Math.max(0, 3 - (r.stars || 0))) : "")]),
-        el("div.muted", `${MODE_NAMES[r.mode] || r.mode}　${r.pack_id}　分數 ${r.xp ?? 0}　▸ 點我看紀錄`),
+        el("div.muted", `${MODE_NAMES[r.mode] || r.mode}　${packTitle(r.pack_id)}　${r.mode === "expedition" ? "燈火 +" : "分數 "}${r.xp ?? 0}　▸ 點我看${r.mode === "expedition" ? "航海日誌" : "紀錄"}`),
       ]))) : el("p", "還沒有玩過的場次。");
     } else if (tab === "profile") {
       const p = L.profile || {};
-      const reasons = Object.entries(p.xp_by_reason || {}).sort((a, b) => b[1] - a[1]);
+      const merged = {};
+      Object.entries(p.xp_by_reason || {}).forEach(([k, v]) => {
+        const name = REASONS[k] || (k in OLD_REASONS ? LEGACY : k);
+        merged[name] = (merged[name] || 0) + v;
+      });
+      const reasons = Object.entries(merged).filter(([, v]) => v).sort((a, b) => b[1] - a[1]);
       const max = Math.max(1, ...reasons.map(r => Math.abs(r[1])));
+      const played = Object.entries(p.mode_counts || {}).sort((a, b) => b[1] - a[1])
+        .map(([m, n]) => `${MODE_NAMES[m] || m} ${n} ${m === "expedition" ? "趟" : "場"}`).join("　");
       body = el("div", [
-        el("div.row.between", [el("b", `累計光點 ${p.total_xp ?? 0}`), el("span", `待複習 ${p.due_reviews ?? 0} 項`)]),
-        el("label", "校準曲線（每場平均；只有你看得到，不作為成績）"), calibrationChart((p.calibration_curve || []).map(c => c.average)),
-        el("label", "光點來源"),
-        el("div.list", reasons.length ? reasons.map(([k, v]) => el("div", [el("div.row.between", [el("span", REASONS[k] || k), el("b", (v > 0 ? "+" : "") + v)]),
-          el("div.bar", [el("i", { style: { width: `${Math.abs(v) / max * 100}%` } })])])) : [el("div.muted", "尚無")]),
-        el("label", "各章節階段"),
-        el("div.list", (p.stages || []).length ? p.stages.map(s => el("div.item.static", `${s.pack_id} / ${s.chapter_id}：${STAGE_NAMES[s.stage] || s.stage}${s.probe_passed ? "（已通過探測）" : ""}`))
+        el("div.row.between", [el("b", `累計分數 ${p.total_xp ?? 0}`), el("span", `待複習 ${p.due_reviews ?? 0} 項`)]),
+        played ? el("div.muted", `玩過：${played}`) : null,
+        el("label", "信心校準（每一趟的平均；只有你看得到，不作為成績）"),
+        el("div.muted", "每一題答完都會選信心 1–3：答對得 +1／+2／+3，答錯得 0／−1／−3。平均 ≥ 1.5 代表你知道自己會什麼、不會什麼。"),
+        calibrationChart((p.calibration_curve || []).map(c => c.average)),
+        el("label", "分數來源"),
+        el("div.list", reasons.length ? reasons.map(([k, v]) => el("div", [el("div.row.between", [el("span", k), el("b", (v > 0 ? "+" : "") + v)]),
+          el("div.bar", [el("i", { style: { width: `${Math.abs(v) / max * 100}%` } })])])) : [el("div.muted", "還沒有分數，去島上答幾題吧。")]),
+        el("label", "各章節階段（同一章最近 3 個概念答對 70% 以上升為熟練）"),
+        el("div.list", (p.stages || []).length ? p.stages.map(s => el("div.item.static.row.between", [
+          el("span", `${packTitle(s.pack_id)}・${chapterTitle(s.pack_id, s.chapter_id)}`),
+          el("b", `${s.stage === "expert" ? "🌟 " : "🌱 "}${STAGE_NAMES[s.stage] || s.stage}${s.probe_passed ? "（已通過探測）" : ""}`)]))
           : [el("div.muted", "全部為新手")]),
       ]);
     } else if (tab === "badges") {
@@ -77,19 +111,21 @@
           el("div", { style: { width: "54px", height: "54px", margin: "2px auto 6px", borderRadius: "50%", border: "4px solid #6b4510",
             background: `radial-gradient(circle at 35% 35%, #fff8, ${color} 45%, #0003)`, boxShadow: b.tier ? `0 0 14px ${color}` : "none",
             display: "flex", alignItems: "center", justifyContent: "center", fontSize: "22px" } }, b.tier ? "🏅" : "🔒"),
-          el("b", b.name), el("div.muted", `${tierName}　目前 ${b.value ?? 0}${b.next != null ? `／下一階 ${b.next}` : ""}`)]);
+          el("b", b.name), BADGE_HINTS[b.code] ? el("div", { style: { fontSize: "12px", margin: "2px 0" } }, BADGE_HINTS[b.code]) : null,
+          el("div.muted", `${tierName}　${badgeProgress(b)}`)]);
       }));
       if (!badges.length) body = el("p", "還沒有獎章資料。");
     } else {
       const r = L.review || {};
       const items = [
-        ...(r.lessons || []).map(e => ({ text: `[${DUE[e.due] || e.due}] ${e.concept_id} / ${e.point_id}：${e.quote || "（沒寫到）"}`, pack: e.pack_id, cid: e.concept_id })),
-        ...(r.concepts_due || []).map(c => ({ text: `[到期複習] ${c.concept_id}`, pack: c.pack_id, cid: c.concept_id })),
+        ...(r.lessons || []).map(e => ({ text: `[${DUE[e.due] || e.due}] ${conceptTitle(e.pack_id, e.concept_id)}：你當時答「${e.quote || "（沒寫到）"}」${e.bet_level ? `（信心 ${e.bet_level}）` : ""}`,
+          pack: e.pack_id, cid: e.concept_id, due: e.due })),
+        ...(r.concepts_due || []).map(c => ({ text: `[到期複習] ${conceptTitle(c.pack_id, c.concept_id)}`, pack: c.pack_id, cid: c.concept_id, due: "due" })),
       ];
       body = el("div", [
-        el("p.sub", "錯題本：押 2–3 箱卻沒講對的重點，第 1、7 天再挑戰。到期的概念依 1→3→7→14→30 天複習。"),
+        el("p.sub", "錯題本：信心選 2–3 卻答錯的題目，第 1、7 天再挑戰。到期的概念依 1→3→7→14→30 天複習。按「再挑戰」會開一場每日一橋。"),
         items.length ? el("div.list", items.map(it => el("div.item.static.row.between", [el("span.grow", it.text),
-          button("再挑戰", () => APP.dailyDialog(), "small")]))) : el("p", "目前沒有要複習的項目。"),
+          it.due === "waiting" ? el("span.muted", "還沒到期") : button("再挑戰", () => APP.dailyDialog(), "small")]))) : el("p", "目前沒有要複習的項目。"),
       ]);
     }
     panel = ui.mount(el("div.scroll" + (firstOpen ? ".fade-in" : ""), { style: { left: "18px", top: "70px", width: "min(560px, 54vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
