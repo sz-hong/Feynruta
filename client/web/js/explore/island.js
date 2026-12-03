@@ -543,6 +543,72 @@
   }
 
   // ------------------------------------------------------------------ 組裝
+  /**
+   * 草地（中、高畫質）：一叢叢的草，用 InstancedMesh 一次畫完；顏色照各區的草色，草尖較亮，
+   * 頂點著色器讓草尖隨風擺動（越高擺越多）。避開道路、沙灘、湖、陡坡、山頂的雪、遭遇點與房子樹木。
+   */
+  function makeGrass(world, terr, density, props, avoidPts) {
+    const n = world.zones.length, b = world.bounds, H = terr.height, r = F.rng(991 + (mapOf(world).seed % 9973));
+    // 一叢 = 5 片細長的三角形葉片，朝不同方向微微外傾
+    const pos = [], col = [], nrm = [];
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + r() * 0.6, w = 0.035 + r() * 0.02, h = 0.26 + r() * 0.16, lean = 0.06 + r() * 0.08;
+      const cx = Math.cos(a), cz = Math.sin(a), px = -cz * w, pz = cx * w, ox = cx * 0.04, oz = cz * 0.04;
+      pos.push(ox - px, 0, oz - pz, ox + px, 0, oz + pz, ox + cx * lean, h, oz + cz * lean);
+      col.push(0.55, 0.55, 0.55, 0.55, 0.55, 0.55, 1.15, 1.15, 1.0);
+      for (let k = 0; k < 3; k++) nrm.push(0, 1, 0);                // 法線朝上：受光和地面一致
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("normal", new T.Float32BufferAttribute(nrm, 3));
+    geo.setAttribute("color", new T.Float32BufferAttribute(col, 3));
+    const uTime = { value: 0 };
+    const m = new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide, roughness: 0.9 });
+    m.onBeforeCompile = sh => {
+      sh.uniforms.uTime = uTime;
+      sh.vertexShader = "uniform float uTime;\n" + sh.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>
+        vec3 ip = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        float bend = position.y * position.y * 4.0;
+        float gust = sin(ip.x * 0.35 + ip.z * 0.22 + uTime * 1.6) * 0.6 + sin(ip.x * 1.7 - ip.z * 1.3 + uTime * 3.1) * 0.25;
+        transformed.x += gust * 0.09 * bend;
+        transformed.z += gust * 0.05 * bend;`);
+    };
+    m.customProgramCacheKey = () => "feyn-grass";
+    const max = Math.round(9000 * density);
+    const mesh = new T.InstancedMesh(geo, m, max);
+    const mtx = new T.Matrix4(), q = new T.Quaternion(), s = new T.Vector3(), p = new T.Vector3(), c = new T.Color(), up = new T.Vector3(0, 1, 0);
+    let count = 0;
+    for (let k = 0; k < max * 6 && count < max; k++) {
+      const x = b.x0 - 2 + r() * (b.x1 - b.x0 + 4), z = b.z0 + r() * (b.z1 - b.z0);
+      const y = H(x, z), zi = terr.zoneAt(z);
+      if (zi >= n || (zi === 0 && y < 0.6) || y < 0.2) continue;             // 山頂、沙灘、海
+      if (Math.abs(x - terr.path(z)) < 1.3 || terr.lakeAt(x, z, 0.8)) continue;
+      if (Math.abs(H(x + 0.4, z) - H(x - 0.4, z)) > 0.45 || Math.abs(H(x, z + 0.4) - H(x, z - 0.4)) > 0.45) continue;   // 陡坡是岩石
+      if (avoidPts.some(([ex, ez]) => Math.hypot(ex - x, ez - z) < 1.1)) continue;
+      if (props.some(pp => pp.r > 0.9 && Math.hypot(pp.x - x, pp.z - z) < pp.r)) continue;
+      // 一片一片長：雜訊決定這裡是草叢還是空地
+      if (F.noise2(x * 0.45, z * 0.45, 31) < 0.38) continue;
+      const th = terr.theme(zi);
+      c.setHex(th.grass[Math.floor(r() * 3)]).offsetHSL((r() - 0.5) * 0.03, 0.05, (r() - 0.5) * 0.08);
+      q.setFromAxisAngle(up, r() * Math.PI * 2);
+      const sc = 0.7 + r() * 0.7;
+      s.set(sc, sc * (0.8 + r() * 0.5), sc);
+      p.set(x, y - 0.02, z);
+      mtx.compose(p, q, s);
+      mesh.setMatrixAt(count, mtx);
+      mesh.setColorAt(count, c);
+      count++;
+    }
+    mesh.count = count;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.frustumCulled = false;
+    mesh.userData.update = t => { uTime.value = t; };
+    return mesh;
+  }
+
   function build(world) {
     const terr = makeTerrain(world), group = new T.Group();
     group.add(terr.ground);
@@ -628,8 +694,8 @@
     const props = [];        // 碰撞用：{x, z, r}
     // 湖：水面、岸邊的蘆葦；湖本身擋路（碰撞用圓形）
     terr.lakes.forEach((l, k) => {
-      const water = new T.Mesh(new T.CircleGeometry(l.r + 0.35, 28), new T.MeshStandardMaterial({
-        color: 0x3a9ab0, transparent: true, opacity: 0.86, roughness: 0.15, metalness: 0.1, emissive: 0x0f3a48, emissiveIntensity: 0.4 }));
+      const water = new T.Mesh(new T.CircleGeometry(l.r + 0.35, 28), F.waterMaterial({
+        color: 0x2f8ea6, opacity: 0.86, waves: 0, ripple: 0.7, emissive: 0x0f3a48, emissiveIntensity: 0.35 }));
       water.rotation.x = -Math.PI / 2;
       water.position.set(l.x, l.level, l.z);
       water.receiveShadow = true;
@@ -691,6 +757,9 @@
       props.push({ x, z, r: 1.4, obj: hs });
       placed++;
     }
+    // 草地：只在中、高畫質（js/gfx.js）
+    const grassDensity = APP.gfx ? APP.gfx.spec.grass : 0;
+    if (grassDensity > 0) group.add(makeGrass(world, terr, grassDensity, props, avoidPts));
     // 第三區以上：飄霧
     world.zones.forEach((zn, i) => {
       if (THEMES[themeIndex(world, i)].name !== "mist") return;

@@ -51,7 +51,9 @@ FEYN.animate(scene, seconds);   // 呼叫所有模型的 userData.update(t)（�
 renderer.render(scene, camera);
 ```
 
-renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFilmicToneMapping`。
+renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFilmicToneMapping`。遊戲裡的畫質（環境光照、泛光、調色）由 `js/gfx.js` 處理，見 specs/client-ui.md §1.3。
+
+水面：`FEYN.waterMaterial({ color, waves, ripple, ... })`（`createOcean` 與探險島的湖都用它）：波浪法線、漣漪與天空反射；`waves: 0` 是平靜的湖面。
 
 ## 遊戲中用到的其他模型
 
