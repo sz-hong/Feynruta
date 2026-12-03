@@ -38,7 +38,7 @@
   ];
   const RULES = [
     "每一區打倒關主，才能進下一區；打倒守塔者就通關。",
-    "走到村民、怪物、斷崖、奇花、寶箱旁邊按 Enter，就會出題。",
+    "走到村民、怪物、遺跡、奇花、寶箱旁邊按 Enter，就會出題。",
     "每題都要選信心 1–3：越有把握，答對拿越多燈火，答錯也扣越多體力。",
     "體力歸零回到這一區的入口，拿到的東西都還在。",
     "答錯的題目可以找老學者重講，答對補體力。",
@@ -83,6 +83,8 @@
   function buildWorld(w) {
     teardownWorld();
     world = w;
+    chatLog = (w.chat || []).map(m => ({ user: m.user, text: m.text }));
+    paintChat();
     isle = APP.expIsland.build(w);
     isle.fresh = true;
     APP.world.scene.add(isle.group);
@@ -119,7 +121,7 @@
       o = makeAvatar(p.user, false);
       place(o, p.x, p.z, p.heading);
       others.set(p.user, o);
-      if (toast) ui.toast(`🧭 ${p.user} 登上了島`);
+      if (toast) { ui.toast(`🧭 ${p.user} 登上了島`); addChat({ sys: `${p.user} 登上了島` }); }
       paintTeam();
       return;
     }
@@ -177,8 +179,12 @@
     for (const p of isle.props) if (Math.hypot(p.x - x, p.z - z) < p.r + PLAYER_R) return true;
     for (const e of isle.encounters.values()) {
       if (!e.obj.visible) continue;
-      const r = e.data.kind === "boss" ? 1.6 : e.data.kind === "scholar" ? 1.0 : e.data.kind === "cliff" ? 0 : 0.6;
-      if (r && Math.hypot(e.data.x - x, e.data.z - z) < r + PLAYER_R) return true;
+      if (e.data.kind === "cliff") {        // 遺跡：中間可以穿過，兩根石柱擋路
+        if ([-1.15, 1.15].some(dx => Math.hypot(e.data.x + dx - x, e.data.z - z) < 0.4 + PLAYER_R)) return true;
+        continue;
+      }
+      const r = e.data.kind === "boss" ? 1.6 : e.data.kind === "scholar" ? 1.0 : 0.6;
+      if (Math.hypot(e.data.x - x, e.data.z - z) < r + PLAYER_R) return true;
     }
     return false;
   }
@@ -211,7 +217,7 @@
       return;
     }
     n.e.setNear(true);
-    const verb = { villager: "和村民說話", monster: "驅散迷霧怪", cliff: "搭橋過斷崖", flower: "採奇花", chest: "解開寶箱機關",
+    const verb = { villager: "和村民說話", monster: "驅散迷霧怪", cliff: "修復遺跡", flower: "採奇花", chest: "解開寶箱機關",
                    scholar: "找老學者修正錯題", boss: `挑戰 ${n.e.name}` }[n.e.data.kind] || "互動";
     prompt = ui.mount(ui.el("div.chip.harbor-prompt", { html: `${n.e.icon} 按 <kbd>Enter</kbd> ${verb}`, onclick: () => interact() }));
   }
@@ -296,6 +302,9 @@
       e.preventDefault();
       keys.clear();
       interact();
+    } else if (e.type === "keydown" && k === "t" && hud.chat) {
+      e.preventDefault();
+      hud.chat.input.focus();
     } else if (e.type === "keydown" && k === "l" && !busy()) {
       e.preventDefault();
       openLog();
@@ -425,7 +434,7 @@
 
   /** 航海日誌（§9）：每一題的題目、你的回答、信心、結果與正確說法（含出處），還有錯題本。
    *  p：EXP_LOG 的回覆或 EXP_CLEAR；opts.clear＝通關後（顯示星等、「回到港口」）。 */
-  const KIND_ICON = { villager: "🧑‍🌾", monster: "👾", cliff: "🪨", flower: "🌸", chest: "🏺", scholar: "📜", boss: "👑", peer: "🧭" };
+  const KIND_ICON = { villager: "🧑‍🌾", monster: "👾", cliff: "🏛️", flower: "🌸", chest: "🏺", scholar: "📜", boss: "👑", peer: "🧭" };
   let logFilter = "all";
   function logbook(p, opts = {}) {
     const { el } = ui;
@@ -543,6 +552,78 @@
     node.onclick = () => { i = text.length; node.textContent = text; };
   }
 
+  /**
+   * 因果鏈的步驟卡可以拖曳（滑鼠與觸控都用 pointer 事件）：拖到哪個位置就放在那個位置；
+   * 那裡已經有卡時：從卡堆拖來的會把它換回卡堆，在位置之間拖曳則兩張互換。拖回下方卡堆就拿回來；
+   * 拖到別處放開則不變。沒有拖動時仍當作點選。placed 的長度固定等於卡片數，空位是 null。
+   * from：卡堆為 "pool"，已排上的為它的位置。
+   */
+  let dragEndedAt = 0;
+  function chainDrag(node, cardId, from, placed) {
+    node.style.touchAction = "none";
+    node.addEventListener("pointerdown", ev => {
+      if (ev.button !== 0) return;
+      const sx = ev.clientX, sy = ev.clientY;
+      let ghost = null, target = null, dx = 0, dy = 0;
+      const pick = (x, y) => {
+        const hit = document.elementFromPoint(x, y), t = hit && hit.closest(".exp-slot, .exp-pool");
+        if (t === target) return;
+        if (target) target.classList.remove("drop");
+        target = t;
+        if (t) t.classList.add("drop");
+      };
+      const move = e => {
+        if (!ghost) {
+          if (Math.hypot(e.clientX - sx, e.clientY - sy) < 6) return;
+          const r = node.getBoundingClientRect();
+          dx = sx - r.left; dy = sy - r.top;
+          ghost = node.cloneNode(true);
+          ghost.classList.add("exp-ghost");
+          ghost.style.width = r.width + "px";
+          document.body.append(ghost);
+          node.classList.add("dragging");
+        }
+        ghost.style.transform = `translate(${e.clientX - dx}px, ${e.clientY - dy}px) rotate(-2deg)`;
+        pick(e.clientX, e.clientY);
+      };
+      const up = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", up);
+        if (!ghost) return;                                   // 沒拖動：交給 onclick（點選）
+        ghost.remove();
+        node.classList.remove("dragging");
+        dragEndedAt = performance.now();
+        if (target) target.classList.remove("drop");
+        if (!target) return;                                  // 放在別處：不變
+        if (target.classList.contains("exp-slot")) {
+          const i = +target.dataset.i;
+          if (from === "pool") placed[i] = cardId;             // 原本的卡（如果有）回到卡堆
+          else [placed[i], placed[from]] = [cardId, placed[i] || null];
+        } else if (from !== "pool") placed[from] = null;       // 拖回卡堆
+        renderPanel();
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", up);
+    });
+    return node;
+  }
+  const justDragged = () => performance.now() - dragEndedAt < 300;
+
+  /**
+   * 只有畫面真的換了（換遭遇、換階段、換題目、互問換步驟）才播卡片進場動畫；
+   * 點選項、選信心、拖卡片等原地重畫用 .still，不重播動畫。
+   */
+  let vidSeq = 0;
+  const vid = o => (o ? (o.__vid || (o.__vid = ++vidSeq)) : 0);
+  const viewKeys = new WeakMap();
+  function cardFor(panel, key) {
+    const same = viewKeys.get(panel) === key;
+    viewKeys.set(panel, key);
+    return ui.el(same ? "div.cardx.still" : "div.cardx.in");
+  }
+
   function renderPanel() {
     const { el, button } = ui;
     if (!enc) return;
@@ -553,7 +634,7 @@
     const qt = q && QTYPE[q.type];
     panel.appendChild(el("div.decktitle", [el("span", e.icon), e.name, qt ? el("span.tag.v-pending", `${qt.name}・${qt.desc}`) : null]));
     if (enc.battle) panel.appendChild(bossBar(enc.battle));
-    const card = el("div.cardx.in");
+    const card = cardFor(panel, `${vid(enc)}|${enc.phase}|${vid(enc.q)}`);
     panel.appendChild(card);
     const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", e.icon), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
     const nav = (...btns) => el("div.cardnav", btns);
@@ -626,16 +707,19 @@
           onclick: () => { enc.answer.choice = i; renderPanel(); } }, [el("div.ctext", r)]))));
       }
     } else if (kind === "chain") {
-      enc.answer = enc.answer || [];
+      if (!Array.isArray(enc.answer) || enc.answer.length !== q.cards.length) enc.answer = q.cards.map(() => null);
       const placed = enc.answer, byId = Object.fromEntries(q.cards.map(c => [c.card_id, c]));
       const slots = el("div.exp-slots", q.cards.map((_, i) => {
         const c = placed[i] && byId[placed[i]];
-        return el("div.exp-slot" + (c ? ".full" : ""), { onclick: () => { if (c) { placed.splice(i, 1); renderPanel(); } } },
-          [el("span.n", String(i + 1)), c ? c.text : "（空的橋板）"]);
+        const slot = el("div.exp-slot" + (c ? ".full" : ""), { "data-i": String(i),
+          onclick: () => { if (c && !justDragged()) { placed[i] = null; renderPanel(); } } },
+          [el("span.n", String(i + 1)), c ? c.text : "（空位）"]);
+        return c ? chainDrag(slot, c.card_id, i, placed) : slot;
       }));
-      const pool = el("div.fan", q.cards.filter(c => !placed.includes(c.card_id)).map((c, k) =>
-        el("div.mini", { style: { "--k": (k % 3) - 1 }, onclick: () => { placed.push(c.card_id); renderPanel(); } }, c.text)));
-      body = el("div.cardbody", [el("div.cardhint", "從原因到結果，依序點選步驟卡；點橋板上的卡可以拿回來。"), slots, pool]);
+      const pool = el("div.fan.exp-pool", q.cards.filter(c => !placed.includes(c.card_id)).map((c, k) =>
+        chainDrag(el("div.mini", { style: { "--k": (k % 3) - 1 },
+          onclick: () => { if (!justDragged()) { placed[placed.indexOf(null)] = c.card_id; renderPanel(); } } }, c.text), c.card_id, "pool", placed)));
+      body = el("div.cardbody", [el("div.cardhint", "從原因到結果排好步驟卡：可以拖曳到任一個位置、在位置之間拖曳調換順序，拖回下方就拿回來；也可以直接點選。"), slots, pool]);
     } else {
       const grid = q.choices.every(c => c.length <= 6);
       body = el("div.cardbody", [el("div.choices" + (grid ? ".grid2" : ""), q.choices.map((c, i) =>
@@ -676,7 +760,7 @@
       if (q.reason_choices && q.reason_choices.length && a.choice == null) return "請選它錯在哪裡。";
       return null;
     }
-    if (q.type === "chain") return a && a.length === q.cards.length ? null : "請把每一張步驟卡都放上橋板。";
+    if (q.type === "chain") return a && a.length === q.cards.length && a.every(Boolean) ? null : "請把每一張步驟卡都排上去。";
     return Number.isInteger(a) ? null : "請選一個答案。";
   }
 
@@ -726,6 +810,7 @@
     if (r.hp_loss) gains.push(el("span.exp-gain.loss.pop", `−${r.hp_loss} ❤`));
     if (r.charm_used) gains.push(el("span.exp-gain.pop", "🧿 護符擋下了傷害"));
     if (r.reward && r.reward.heal) gains.push(el("span.exp-gain.pop", `+${r.reward.heal} ❤`));
+    if (r.reward && r.reward.hp_max) gains.push(el("span.exp-gain.pop", `🏛️ 遺跡修好了：體力上限 +${r.reward.hp_max}`));
     if (r.reward && r.reward.item) { const it = ITEMS.find(i => i.key === r.reward.item); gains.push(el("span.exp-gain.pop", `得到 ${it ? it.icon + " " + it.name : r.reward.item}`)); }
     if (gains.length) card.append(el("div.row.wrap", { style: { margin: "4px 0 8px" } }, gains));
     // 依題型顯示正解
@@ -816,7 +901,7 @@
     const panel = hud.peerPanel;
     panel.innerHTML = "";
     panel.appendChild(el("div.decktitle", [el("span", "🧭"), `互問・${v.partner}`, el("span.tag.v-pending", v.concept.title)]));
-    const card = el("div.cardx.in");
+    const card = cardFor(panel, [v.peer_id, v.status, v.asked, v.answered, v.graded, !!v.question, !!v.to_grade, !!v.result].join("|"));
     panel.appendChild(card);
     const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", "🧭"), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
     const nav = (...btns) => el("div.cardnav", btns);
@@ -920,13 +1005,15 @@
     hud.quest = ui.mount(el("div.chip.exp-quest"));
     hud.stats = ui.mount(el("div.exp-stats"));
     hud.team = ui.mount(el("div.exp-team"));
+    hud.chat = ui.mount(chatBox());
+    paintChat();
     ui.mount(el("div.exp-buttons", [
       APP.lantern(),
       button("📔 日誌", openLog, "small ghost"),
       button("規則", showRules, "small ghost"),
       button("離開島", confirmLeave, "small ghost"),
     ]));
-    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・<kbd>L</kbd> 航海日誌・拖曳環視" }));
+    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・<kbd>L</kbd> 航海日誌・<kbd>T</kbd> 聊天・拖曳環視" }));
     const canvas = el("canvas", { width: MAP.w * 2, height: MAP.h * 2 });
     canvas.style.width = MAP.w + "px";
     canvas.style.height = MAP.h + "px";
@@ -980,6 +1067,56 @@
       el("div.exp-items", items),
     );
     paintTeam();
+  }
+
+  // ---------------------------------------------------------------- 聊天（expedition §7）：左下角，島上所有人都看得到
+  let chatLog = [], chatSentAt = 0;
+  const CHAT_SHOW = 50;
+
+  function chatBox() {
+    const { el } = ui;
+    const list = el("div.exp-chatlist");
+    const input = el("input.exp-chatinput", {
+      type: "text", maxLength: 100, placeholder: "按 T 輸入，Enter 送出",
+      onfocus: () => keys.clear(),                           // 正在移動時切到聊天，避免角色一直走
+      onkeydown: ev => {
+        ev.stopPropagation();
+        if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); sendChat(input); }
+        else if (ev.key === "Escape") { ev.preventDefault(); input.blur(); }
+      },
+    });
+    const box = el("div.exp-chat", [el("div.maptitle", "💬 島上聊天"), list, input]);
+    box.list = list;
+    box.input = input;
+    return box;
+  }
+
+  function addChat(entry) {
+    chatLog.push(entry);
+    if (chatLog.length > CHAT_SHOW) chatLog = chatLog.slice(-CHAT_SHOW);
+    paintChat();
+  }
+
+  function paintChat() {
+    if (!hud.chat) return;
+    const { el } = ui, mine = myName();
+    hud.chat.list.innerHTML = "";
+    if (!chatLog.length) hud.chat.list.append(el("div.exp-chatline.sys", "還沒有人說話。打個招呼吧！"));
+    chatLog.forEach(m => hud.chat.list.append(m.sys
+      ? el("div.exp-chatline.sys", m.sys)
+      : el("div.exp-chatline" + (m.user === mine ? ".me" : ""), [el("b", m.user), "：", m.text])));
+    hud.chat.list.scrollTop = hud.chat.list.scrollHeight;
+  }
+
+  function sendChat(input) {
+    const text = input.value.trim();
+    if (!text) { input.blur(); return; }
+    if (performance.now() - chatSentAt < 800) { ui.toast("訊息傳太快了，等一下再傳。"); return; }
+    chatSentAt = performance.now();
+    APP.api.send("EXP_CHAT", { text }).then(err => {
+      if (err) ui.toast(err, "error");
+      else input.value = "";
+    });
   }
 
   function paintTeam() {
@@ -1066,9 +1203,12 @@
         break;
       case "EXP_PLAYER_LEFT": {
         const o = others.get(p.user);
-        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); paintTeam(); }
+        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); addChat({ sys: `${p.user} 離開了島` }); paintTeam(); }
         break;
       }
+      case "EXP_CHAT":
+        addChat({ user: p.user, text: p.text });
+        break;
       case "EXP_ENCOUNTER_UPDATE": {
         const e = isle && isle.encounters.get(p.encounter_id);
         if (!e) return;

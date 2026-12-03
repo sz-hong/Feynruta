@@ -165,6 +165,22 @@ def test_peer_questioning_over_websocket(players):
     assert alice.w.raw_request("EXP_PEER_INVITE", {"user": "bob"})["payload"]["code"] == "ALREADY_SUBMITTED"
 
 
+def test_chat_over_websocket(players):
+    """聊天（expedition §7）：一人送出，島上所有人（含自己）都收到；後來登島的人看得到最近的聊天。"""
+    alice, bob = players("alice"), players("bob")
+    code = create(alice, size=3)
+    world(alice)
+    bob.w.request("JOIN_ROOM", {"code": code, "team": "A"})
+    world(bob)
+    assert alice.w.request("EXP_CHAT", {"text": "村民在左邊"}) == {}
+    for p in (alice, bob):
+        msg = p.w.wait(lambda m: m["type"] == "EXP_CHAT")["payload"]
+        assert msg == {"user": "alice", "text": "村民在左邊"}
+    carol = players("carol")
+    carol.w.request("JOIN_ROOM", {"code": code, "team": "A"})
+    assert world(carol)["chat"] == [{"user": "alice", "text": "村民在左邊"}]
+
+
 def test_history_record_for_expedition_visits(client, players):
     """學習歷程點一趟探險：沒有 3D 重播，改看那座島上每一趟的航海日誌（expedition §9）。"""
     alice, carol = players("alice"), players("carol")

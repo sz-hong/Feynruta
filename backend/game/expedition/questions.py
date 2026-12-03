@@ -18,7 +18,7 @@ BOSS_TYPES = ("talk", "fog", "quiz", "chain", "scenario")
 LINES = {
     "villager": "旅人，可以幫我一個忙嗎？我孫子一直問我「{name}」，我卻講不清楚……你能用自己的話解釋給我聽嗎？",
     "monster": "嘿嘿嘿……想過去？先聽我說完這段「真理」，你挑得出毛病，我就讓路！",
-    "cliff": "峽谷上散落著刻了字的橋板。照正確的因果順序排好，橋就會搭起來。",
+    "cliff": "倒塌的石門旁散落著刻了字的石塊。照正確的因果順序疊回去，遺跡就會修好。",
     "flower": "一朵會發光的奇花輕輕搖晃，花瓣上浮現一行字……",
     "chest": "古老的機關刻著一道謎題。答對了，石箱就會打開。",
     "scholar": "我是島上的老學者。之前答錯的題目，再講一次給我聽吧。講對了，我替你恢復體力。",
@@ -41,7 +41,7 @@ def auto_quiz(c: Concept) -> list[dict]:
 
 
 def chain_steps(c: Concept) -> list[str]:
-    """斷崖的步驟：優先用 causal_steps；否則把 chain 的配對串成最長路徑（至少 3 步）。"""
+    """遺跡（因果鏈）的步驟：優先用 causal_steps；否則把 chain 的配對串成最長路徑（至少 3 步）。"""
     if c.causal_steps:
         return list(c.causal_steps[0])
     nxt: dict[str, list[str]] = {}
@@ -118,7 +118,7 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
         while len(shuffled) > 1 and [x["card_id"] for x in shuffled] == ids:
             rng.shuffle(shuffled)
         public = {"type": "chain", "concept_id": c.concept_id, "cards": shuffled,
-                  "prompt": "把橋板照正確的因果順序排好（從原因到結果）。"}
+                  "prompt": "把石塊照正確的因果順序排好（從原因到結果）。"}
         key = {"order": ids, "concept_id": c.concept_id, "point_id": _closest_point(c, "".join(steps)),
                "correction": " → ".join(steps), "source": c.points[0].source}
         return public, key

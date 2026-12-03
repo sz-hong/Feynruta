@@ -60,6 +60,10 @@ class FakeWs:
     ("EXP_USE_ITEM", {"item": "charm"}, True, False),
     ("EXP_LEAVE_ENCOUNTER", {}, True, True),
     ("EXP_LOG", {}, True, True),
+    ("EXP_CHAT", {"text": "村民在左邊"}, True, True),
+    ("EXP_CHAT", {"text": "   "}, True, False),
+    ("EXP_CHAT", {"text": "字" * 101}, True, False),
+    ("EXP_CHAT", {"text": "嗨"}, False, False),
     ("EXP_LOG", {}, False, False),
     # 互問（expedition §7）
     ("EXP_PEER_INVITE", {"user": "bob"}, True, True),
@@ -169,7 +173,7 @@ def test_page_loads_explore_scripts_and_screen():
     assert index.index('src="js/mock_expedition.js"') < index.index('src="js/mock_explore.js"') < index.index('src="js/mock.js"')
     explore = (WEB / "js" / "screens" / "explore.js").read_text(encoding="utf-8")
     for name in ("EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM", "expMove",
-                 "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_PEER", "EXP_LOG",
+                 "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_PEER", "EXP_LOG", "EXP_CHAT",
                  "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR"):
         assert name in explore
     main = (WEB / "js" / "main.js").read_text(encoding="utf-8")

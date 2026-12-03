@@ -161,6 +161,10 @@ class ExpPeerInvitePayload(_Strict):
     user: str = Field(min_length=1, max_length=40)
 
 
+class ExpChatPayload(_Strict):
+    text: str = Field(min_length=1, max_length=100)
+
+
 class ExpPeerReplyPayload(_Strict):
     peer_id: str = Field(min_length=1, max_length=40)
     accept: bool
@@ -219,6 +223,7 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_PEER_GRADE": ExpPeerGradePayload,
     "EXP_PEER_CANCEL": ExpPeerIdPayload,
     "EXP_LOG": EmptyPayload,
+    "EXP_CHAT": ExpChatPayload,
     "HARBOR_ENTER": EmptyPayload,
     "HARBOR_LEAVE": EmptyPayload,
     "BOAT_MOVE": BoatMovePayload,
@@ -231,7 +236,7 @@ SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "STEP", "AI_STATUS", "LEARNING_UPDATE", "SCORE_REPORT",
     "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
-    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER",
+    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }

@@ -72,7 +72,16 @@ def test_deck_supports_finish_without_review():
 def test_refresh_does_not_replay_card_animation():
     """點選項時卡片原地重畫，不應再播一次進場動畫（押注卡選了箱子後只動一次）。"""
     assert "host.refresh = () => { dir = null; paint(); }" in CARDS
-    assert 'dir === null ? ""' in CARDS
+    assert 'dir === null ? ".still"' in CARDS
+    # 卡片裡的進場動畫（發牌、小卡、得分）在原地重畫時也不重播
+    assert ".cardx.still .choice.dealt" in INDEX and ".cardx.still .mini" in INDEX
+
+
+def test_explore_panels_animate_only_when_the_view_changes():
+    """探險的遭遇與互問視窗：點選項、選信心、拖卡片時不重播進場動畫，換階段或換題才播。"""
+    explore = (WEB / "js" / "screens" / "explore.js").read_text(encoding="utf-8")
+    assert 'return ui.el(same ? "div.cardx.still" : "div.cardx.in")' in explore
+    assert explore.count("const card = cardFor(panel,") == 2 and 'el("div.cardx.in")' not in explore
 
 
 def test_bridge_geometry_removed_from_world():

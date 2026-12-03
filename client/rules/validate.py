@@ -46,6 +46,13 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
     """探險訊息的合法性檢查；回傳白話的錯誤說明或 None。"""
     if not on_island:
         return "你不在探險島上。"
+    if action == "EXP_CHAT":
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return "請先輸入訊息。"
+        if len(text) > 100:
+            return "訊息最多 100 個字。"
+        return None
     if action in ("EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK"):
         if not isinstance(payload.get("encounter_id"), str) or not payload["encounter_id"]:
             return "沒有指定遭遇。"

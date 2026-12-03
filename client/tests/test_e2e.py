@@ -221,6 +221,10 @@ def test_two_players_ask_each_other(qapp, server):
     assert db["result"]["verdict"] == "ok" and db["result"]["lights"] == 3 and db["bonus"] == 1
     # 兩人幾乎同時評分：最後收到的 EXP_STATE 必須是最新的（Hub 依場次鎖定，訊息照順序送出）
     until(lambda: a.exp["EXP_STATE"]["hp"] == 7 and b.exp["EXP_STATE"]["lights"] == 4)
+    # 聊天：一人送出，兩邊的聊天室都收到
+    assert send(a, "EXP_CHAT", {"text": "謝謝你的問題！"}) is None
+    for w in (a, b):
+        until(lambda w=w: {"user": "erin", "text": "謝謝你的問題！"} in _exp_events(w, "EXP_CHAT"))
     for w in (a, b):
         w.ws.close()
 

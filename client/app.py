@@ -22,7 +22,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_HTML = WEB_DIR / "index.html"
 SCREENS = ("login", "lobby", "room", "game", "learning", "explore")
 EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
-               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_LOG"}
+               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT"}
 
 try:
     from PySide6.QtWebChannel import QWebChannel
@@ -263,7 +263,9 @@ class MainWindow(QMainWindow):
             ok = msg["type"] == "RESULT"
             p = msg.get("payload") or {}
             if not ok:
-                self.toast(error_text(p.get("code", "INVALID_MESSAGE")), "error")
+                code = p.get("code", "INVALID_MESSAGE")
+                text = "訊息傳太快了，等一下再傳。" if action == "EXP_CHAT" and code == "BUSY" else error_text(code)
+                self.toast(text, "error")
             self.bridge.emit_event("reply", action=action, ok=ok, payload=p)
 
         self.ws.send(action, payload, reply)

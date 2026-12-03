@@ -148,7 +148,7 @@ def build_world(pack: Pack) -> World:
             x, z = _place(rng, zone, taken)
             add(Encounter(f"z{zone.index}-monster-{k}", zone.index, "monster", x, z, c.concept_id,
                           {"fog_ids": fogs[k:] + fogs[:k]}))
-        # 斷崖：因果鏈
+        # 遺跡（內部代號 cliff）：因果鏈
         if chain_steps(c):
             x, z = _place(rng, zone, taken)
             add(Encounter(f"z{zone.index}-cliff-0", zone.index, "cliff", x, z, c.concept_id, {}))
@@ -158,7 +158,7 @@ def build_world(pack: Pack) -> World:
             x, z = _place(rng, zone, taken)
             rot = quiz_ids[k:] + quiz_ids[:k]
             add(Encounter(f"z{zone.index}-flower-{k}", zone.index, "flower", x, z, c.concept_id, {"quiz_ids": rot}))
-        # 遺跡寶箱：應用題；沒有時改放一朵奇花
+        # 寶箱：應用題；沒有時改放一朵奇花
         if c.scenarios:
             x, z = _place(rng, zone, taken)
             add(Encounter(f"z{zone.index}-chest-0", zone.index, "chest", x, z, c.concept_id,
