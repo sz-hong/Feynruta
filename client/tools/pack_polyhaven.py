@@ -9,8 +9,9 @@
 2. 貼圖縮到 512；有 alpha 的 diff 合成 RGBA PNG，材質改成 MASK（Poly Haven 的 JPG 沒有透明度）。
 3. gltfpack 簡化到 TARGETS 指定的三角形數，保留子節點（-kn：每個子節點是一個款式，例如 4 叢不同的蕨）。
 
-Poly Haven 的樹（island_tree、jacaranda、fir 等）原檔 40 萬～380 萬面，簡化到遊戲能跑的面數葉子會掉光，
-所以沒有收錄；樹仍用 Kenney 的低多邊形。
+樹（TREES）另外處理：原檔 40 萬～380 萬面，直接簡化葉子會掉光，所以先用 reduce_tree.py 把每片葉子
+換成一張葉片卡、只留一部分並放大，樹幹樹枝另外簡化，再交給 gltfpack（不再簡化）。
+樹需要另外安裝 numpy、scipy、fast-simplification。
 """
 import glob
 import json
@@ -31,6 +32,11 @@ TARGETS = {  # 名稱: 目標三角形數（整個檔案）
     "fern_02": 3000, "shrub_02": 4000, "shrub_03": 3000, "flower_gazania": 3000, "nettle_plant": 3000,
     "tree_stump_01": 2500, "dead_tree_trunk": 3000, "quiver_tree_02": 5000,
     "treasure_chest": 3000, "wooden_barrels_01": 4000, "wooden_crate_01": 6576,
+}
+TREES = {  # 名稱: (保留葉片數, 樹幹樹枝三角形數, 放大係數, 是否針葉樹)；每棵約 3.4 萬面
+    "island_tree_01": (12000, 10000, 1.0, False), "island_tree_02": (12000, 10000, 1.0, False),
+    "tree_small_02": (12000, 10000, 1.0, False), "jacaranda_tree": (12000, 10000, 0.9, False),
+    "fir_sapling_medium": (8000, 4000, 3.0, True),  # 3 個款式共約 5.2 萬面
 }
 UA = {"User-Agent": "feynruta-asset-fetch/1.0"}
 
@@ -98,16 +104,28 @@ def main(names):
             dst = Path(tmp) / name
             dst.mkdir()
             download(name, dst)
-            gltf, tris = prepare(dst)
-            ratio = min(1.0, TARGETS[name] / tris)
+            if name in TREES:
+                keep, bark, factor, conifer = TREES[name]
+                red = Path(tmp) / "reduced"
+                shutil.copytree(dst, red, ignore=shutil.ignore_patterns("*.gltf", "*.bin"))
+                src = glob.glob(str(dst / "*.gltf"))[0]
+                subprocess.run([sys.executable, str(Path(__file__).with_name("reduce_tree.py")), src,
+                                str(red / f"{name}.gltf"), str(keep), str(bark), str(factor)]
+                               + (["--sprites"] if conifer else []), check=True)
+                gltf, tris = prepare(red)
+                args, target = ["-si", "1"], tris
+            else:
+                gltf, tris = prepare(dst)
+                target = TARGETS[name]
+                args = ["-sa", "-si", f"{min(1.0, target / tris):.5f}"]
             out = OUT / f"{name}.glb"
             subprocess.run(["npx", "--yes", "gltfpack@1.3.0", "-i", gltf, "-o", str(out),
-                            "-noq", "-kn", "-sa", "-si", f"{ratio:.5f}"], check=True, capture_output=True)
-            print(f"{name}: {tris} → 約 {TARGETS[name]} 面，{out.stat().st_size // 1024} KB")
+                            "-noq", "-kn", *args], check=True, capture_output=True)
+            print(f"{name}: 約 {target} 面，{out.stat().st_size // 1024} KB")
 
 
 if __name__ == "__main__":
-    unknown = [n for n in sys.argv[1:] if n not in TARGETS]
+    unknown = [n for n in sys.argv[1:] if n not in TARGETS and n not in TREES]
     if unknown:
-        sys.exit(f"不在 TARGETS 裡：{unknown}")
-    main(sys.argv[1:] or list(TARGETS))
+        sys.exit(f"不在 TARGETS、TREES 裡：{unknown}")
+    main(sys.argv[1:] or [*TARGETS, *TREES])

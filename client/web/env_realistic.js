@@ -310,6 +310,7 @@
     "boulder_01", "namaqualand_boulder_02", "rock_moss_set_01", "rock_07",
     "fern_02", "shrub_02", "shrub_03", "flower_gazania", "nettle_plant",
     "tree_stump_01", "dead_tree_trunk", "quiver_tree_02",
+    "island_tree_01", "island_tree_02", "tree_small_02", "jacaranda_tree", "fir_sapling_medium",
     "treasure_chest", "wooden_barrels_01", "wooden_crate_01",
   ];
   const _models = {};          // name → { whole: Group, variants: [Group] }（底部中心在原點）

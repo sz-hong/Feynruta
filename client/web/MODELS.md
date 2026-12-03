@@ -63,7 +63,7 @@ renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFi
 
 ## 寫實環境（`env_realistic.js`）
 
-天空、海面、地面改用真實素材，探險島的岩石、灌木、蕨類、野花、寶箱、木桶也換成 Poly Haven 的模型（來源與授權見 `assets/CREDITS.md`）。人物、樹、房子仍是低多邊形。
+天空、海面、地面改用真實素材，探險島的樹、岩石、灌木、蕨類、野花、寶箱、木桶也換成 Poly Haven 的模型（來源與授權見 `assets/CREDITS.md`）。人物、房子仍是低多邊形；Poly Haven 沒有椰子樹，海灣改種闊葉樹與藍花楹。
 
 | 項目 | 做法 |
 | --- | --- |
@@ -73,11 +73,12 @@ renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFi
 | 地面 | `FEYN.terrainMaterial()`：6 種地面貼圖（草、森林、沙、路、岩、雪）依頂點權重混合，岩壁用三向投影；`FEYN.applyTerrainWeights(geo, fn)` 設定權重。`createIsland` 與探險島地形都會用 |
 
 - 素材放在 `assets/`：`hdri/`、`textures/`、`models/`、`vendor/`（three.js 範例與 GLTFLoader 改成一般 `<script>`）。
-- 加模型或重做：在 `client/tools/pack_polyhaven.py` 的 `TARGETS` 加一列（名稱＝Poly Haven 網址最後一段，數字＝目標三角形數），執行 `python client/tools/pack_polyhaven.py <名稱>`，再把名稱加進 `env_realistic.js` 的 `MODELS`。工具會把貼圖縮到 512、把葉片的 alpha 併進顏色貼圖、用 gltfpack 簡化。Poly Haven 的樹面數太高（40 萬～380 萬），簡化後葉子會掉光，所以沒有收錄。
+- 加模型或重做：在 `client/tools/pack_polyhaven.py` 的 `TARGETS` 加一列（名稱＝Poly Haven 網址最後一段，數字＝目標三角形數），執行 `python client/tools/pack_polyhaven.py <名稱>`，再把名稱加進 `env_realistic.js` 的 `MODELS`。工具會把貼圖縮到 512、把葉片的 alpha 併進顏色貼圖、用 gltfpack 簡化。
+- 樹：原檔 40 萬～380 萬面，直接簡化葉子會掉光，所以放在 `TREES`（保留葉片數、樹幹面數、放大係數、是否針葉樹），先由 `client/tools/reduce_tree.py` 把每片葉子換成一張葉片卡、隨機保留一部分並放大，樹幹另外簡化。針葉樹（`--sprites`）從葉子貼圖的 alpha 切出每束枝條，沿原本的小枝貼卡片。需要 numpy、scipy、fast-simplification。
 - HDRI 用 `XMLHttpRequest` 讀取（`file://` 底下 `fetch` 不能用；QtWebEngine 已開 `LocalContentCanAccessFileUrls`）。
 - 沒載入 `env_realistic.js`、HDRI 讀取失敗或瀏覽器不支援 WebGL2 時，自動退回原本的程式天空、波浪海面與低多邊形地面。
 - 改地面材質：下載 Poly Haven 1K JPG（diff、nor_gl、rough）後執行 `python client/tools/build_terrain_atlas.py <材質資料夾> client/web/assets/textures`；格子順序要與 `env_realistic.js` 的 `TERRAIN` 一致。
-- 效能：海面反射每幀多畫一次場景（512×512）。模型每個 1,400～6,600 面，15 個共 5.4 MB。學校電腦太慢時，可在 `createRealWater` 把 `resolution` 降到 256。
+- 效能：海面反射每幀多畫一次場景（512×512）。岩石、植物、道具每個 1,400～6,600 面；樹每棵約 3.4 萬面（冷杉 3 款共 5.2 萬）。20 個模型共 20 MB。畫質「高」整座探險島約 230 萬面（低多邊形約 14 萬）。學校電腦太慢時，可在 `createRealWater` 把 `resolution` 降到 256。
 
 ## Kenney Nature Kit（CC0）
 

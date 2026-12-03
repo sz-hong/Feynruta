@@ -794,17 +794,25 @@
       const pick = n => Math.floor(rnd() * n);
       if (flora === "palm") {
         if (rnd() < 0.35) {
+          // 寫實版沒有椰子樹（Poly Haven 沒有），改用海島的闊葉樹與箭袋樹
           o = F.kenney(["tree_palmDetailedTall", "tree_palmBend", "tree_palmTall"][pick(3)], { height: 2.6 + rnd() });
-          if (rnd() < 0.2) { const h = 2.4 + rnd(); o = real(() => R("quiver_tree_02", { height: h }), o); }
+          const tree = [["island_tree_01", 4.2], ["island_tree_02", 3.4], ["tree_small_02", 3.8], ["quiver_tree_02", 2.8], ["jacaranda_tree", 5.0]][pick(5)];
+          const h = tree[1] * (0.85 + rnd() * 0.3);
+          o = real(() => R(tree[0], { height: h }), o);
+          rr = 0.6;
         } else {
           const plant = [["fern_02", 0.7], ["shrub_02", 0.9], ["flower_gazania", 0.35], ["shrub_03", 0.6]][pick(4)];
           const v = pick(8), h = plant[1] * (0.8 + rnd() * 0.5);
           o = real(() => R(plant[0], { variant: v, height: h }),
             F.kenney(["plant_bushDetailed", "plant_bushLarge", "grass_large", "flower_redA", "flower_yellowA"][pick(5)], { height: 0.4 + rnd() * 0.3 }));
+          rr = 0.4;
         }
-        rr = 0.4;
       } else if (flora === "pine" || flora === "snowpine") {
-        if (rnd() < 0.75) o = pine(rnd, flora === "snowpine");
+        if (rnd() < 0.75) {
+          const low = pine(rnd, flora === "snowpine"), v = pick(3);
+          const h = new T.Box3().setFromObject(low).max.y * 1.3;
+          o = real(() => R("fir_sapling_medium", { variant: v, height: h }), low);
+        }
         else {
           const kind = [["fern_02", 0.6], ["nettle_plant", 0.7], ["tree_stump_01", 0.45], ["dead_tree_trunk", 0.35]][pick(4)];
           const v = pick(8), h = kind[1] * (0.8 + rnd() * 0.5);
