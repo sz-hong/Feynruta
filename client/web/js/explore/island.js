@@ -719,7 +719,30 @@
     group.add(beacon);
     props.push({ x: 0, z: lz, r: 2.2 });
 
+    // 全島共同燈火（§7.1）：登島處的三座火盆，每到一個里程碑點亮一座
+    const s0 = world.zones[0].south;
+    const braziers = [[-3.3, s0 - 0.8], [3.3, s0 - 0.8], [-3.3, s0 - 3.6]].map(([x, z]) => {
+      const g = new T.Group();
+      g.add(mesh(new T.CylinderGeometry(0.16, 0.22, 0.9, 7), mat(0x6b5a48), 0, 0.45, 0));
+      g.add(mesh(new T.CylinderGeometry(0.45, 0.25, 0.32, 8), mat(0x8a7560), 0, 1.02, 0));
+      const flame = mesh(new T.ConeGeometry(0.3, 0.75, 7), mat(0xffa23a, { emissive: 0xff7a1a, emissiveIntensity: 1.2 }), 0, 1.5, 0);
+      flame.castShadow = false;
+      flame.visible = false;
+      g.add(flame);
+      const glow = F.createGlow(0xff9a3c, 2.2, 0);
+      glow.position.y = 1.5;
+      g.add(glow);
+      g.position.set(x, H(x, z) - 0.05, z);
+      group.add(g);
+      props.push({ x, z, r: 0.5 });
+      return { flame, glow };
+    });
+
     return {
+      /** 點亮前 n 座火盆（全島共同燈火達到的里程碑數）。 */
+      setShared(n) {
+        braziers.forEach((b, i) => { b.flame.visible = i < n; b.glow.material.opacity = i < n ? 0.75 : 0; });
+      },
       group, height: H, zoneAt: terr.zoneAt, encounters: encs, gates, props, boat, lighthouse: lh, kindInfo: KIND_INFO,
       mapImage: renderMap(world, terr),
       lightUp() {

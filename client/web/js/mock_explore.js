@@ -8,7 +8,9 @@
   "use strict";
   const APP = (window.APP = window.APP || {});
 
-  const LIGHTS_OK = { 1: 1, 2: 2, 3: 3 }, LIGHTS_PARTIAL = { 1: 0, 2: 1, 3: 1 }, HP_LOSS = { 1: 0, 2: 1, 3: 3 };
+  const LIGHTS_OK = { 1: 1, 2: 2, 3: 3 }, LIGHTS_PARTIAL = { 1: 0, 2: 1, 3: 1 }, LIGHTS_WRONG = { 1: 0, 2: 1, 3: 3 }, HP_LOSS = { 1: 0, 2: 1, 3: 3 };
+  const SHARED_GOALS = [20, 50, 100];
+  const DEEP_CARDS = ["why", "whatif"];
   const LEVELS = [10, 25, 45];
   const CHEST = ["charm", "honey", "map"];
 
@@ -25,6 +27,7 @@
       ...d, attempts: d.attempts && d.attempts.map(Q), rounds: d.rounds && d.rounds.map(Q) }])) };
     const W = isle.world, encs = Object.fromEntries(W.encounters.map(e => [e.encounter_id, e]));
     let p = null, npcTimer = null, peer = null, peerSeq = 0;
+    const shared = { total: 0, reached: 0 };
     const NPC = "小華";
     const out = (type, payload) => emit({ kind: "exp", type, payload });
     const reply = (action, payload, ok = true) => later(120, () => emit({ kind: "reply", action, ok, payload }));
@@ -42,6 +45,55 @@
       };
     }
     const pushState = () => out("EXP_STATE", state());
+
+    // 全島共同燈火（§7.1）：島上每個人拿到的燈火加在一起，到里程碑每個人得到一個燈塔提示
+    const sharedPublic = () => ({ total: shared.total, goals: SHARED_GOALS, reached: shared.reached,
+                                  next: shared.reached < SHARED_GOALS.length ? SHARED_GOALS[shared.reached] : null });
+    function sharedAdd(n) {
+      if (n <= 0) return;
+      shared.total += n;
+      let milestone = null;
+      while (shared.reached < SHARED_GOALS.length && shared.total >= SHARED_GOALS[shared.reached]) {
+        milestone = SHARED_GOALS[shared.reached++];
+        if (p) p.items.hint = Math.min(3, p.items.hint + 1);
+      }
+      out("EXP_SHARED", milestone ? { ...sharedPublic(), milestone, reward: { item: "hint" } } : sharedPublic());
+      if (milestone && p) pushState();
+    }
+    /** 加減燈火：不低於 0；等級照拿過的最高燈火，不會降級（同 Server 的 _award）。 */
+    function award(n, zone) {
+      const before = p.level, old = p.lights;
+      p.lights = Math.max(0, p.lights + n);
+      const actual = p.lights - old;
+      p.peak = Math.max(p.peak, p.lights);
+      if (zone != null) p.zoneLights[zone] = Math.max(0, (p.zoneLights[zone] || 0) + actual);
+      p.level = 1 + LEVELS.filter(t => p.peak >= t).length;
+      if (p.level > before) { p.hp_max += p.level - before; p.hp = Math.min(p.hp_max, p.hp + 1); }
+      sharedAdd(actual);
+      return [actual, p.level > before];
+    }
+    /** 說明性回饋（同 Server 的 feedback，簡化版）。 */
+    function feedback() {
+      const by = {};
+      p.log.forEach(r => { (by[r.zone] = by[r.zone] || []).push(r); });
+      const lines = Object.keys(by).sort().map(z => {
+        const vs = by[z], title = (W.zones[z] || {}).title || "山頂", n = vs.length, ok = vs.filter(r => r.verdict === "ok").length;
+        const sureWrong = vs.filter(r => r.verdict === "wrong" && r.level === 3).length;
+        const unsureOk = vs.filter(r => r.verdict === "ok" && r.level === 1).length, sureOk = vs.filter(r => r.verdict === "ok" && r.level === 3).length;
+        if (sureWrong) return `${title}：有 ${sureWrong} 題選信心 3 卻答錯，這是最值得重看的地方；下次沒把握可以先選 2。`;
+        if (unsureOk >= 2) return `${title}：有 ${unsureOk} 題選信心 1 卻答對，你懂的比自己以為的多，可以試著選高一點。`;
+        if (sureOk >= 2 && ok === n) return `${title}：信心 3 的 ${sureOk} 題全部答對，你很清楚自己懂這個概念。`;
+        if (n >= 3 && ok / n < 0.5) return `${title}：答對 ${ok}／${n} 題，這個概念還不穩，可以多找村民練習講解。`;
+        return `${title}：答對 ${ok}／${n} 題，信心和結果大致相符。`;
+      });
+      if (p.log.length) {
+        const cal = p.log.reduce((a, r) => a + (r.verdict === "ok" ? r.level : -LIGHTS_WRONG[r.level]), 0) / p.log.length;
+        lines.push(`整趟的信心校準平均 ${cal.toFixed(1)}：` + (cal >= 1.5 ? "你選的信心和結果很一致。" : "平均 ≥ 1.5 就能拿到「信心選得準」那顆星。"));
+      }
+      const open = p.mistakes.filter(m => !m.repaired).length;
+      if (open) lines.push(`還有 ${open} 題錯題，可以到村莊找老學者重講。`);
+      return lines;
+    }
 
     function grade(q, key, a) {
       if (q.type === "fog") {
@@ -67,22 +119,18 @@
 
     function apply(cur, verdict, detail) {
       const e = encs[cur.id], lv = cur.level;
-      let gained = verdict === "ok" ? LIGHTS_OK[lv] : verdict === "partial" ? LIGHTS_PARTIAL[lv] : 0;
-      if (cur.hint) gained = Math.min(gained, 2);
+      let delta = verdict === "ok" ? LIGHTS_OK[lv] : verdict === "partial" ? LIGHTS_PARTIAL[lv] : -LIGHTS_WRONG[lv];
+      if (cur.hint) delta = Math.min(delta, 2);
       let loss = verdict === "wrong" ? HP_LOSS[lv] : 0, charm = false;
-      if (loss && cur.charm && p.items.charm > 0) { p.items.charm--; loss = 0; charm = true; }
-      const before = p.level;
-      p.lights += gained;
+      if ((loss || delta < 0) && cur.charm && p.items.charm > 0) { p.items.charm--; loss = 0; delta = 0; charm = true; }
       const z = e.zone >= 0 ? e.zone : W.zones.length;
-      p.zoneLights[z] = (p.zoneLights[z] || 0) + gained;
-      p.level = 1 + LEVELS.filter(t => p.lights >= t).length;
-      if (p.level > before) p.hp_max += p.level - before;
+      const [gained, leveled] = award(delta, z);
       p.hp = Math.max(0, p.hp - loss);
       p.attempts[cur.id] = (p.attempts[cur.id] || 0) + 1;
       const res = { encounter_id: cur.id, verdict, detail, lights: gained, hp_loss: loss, charm_used: charm,
                     correction: cur.key.correction, source: cur.key.source || "", reward: null, completed: false };
-      if (p.level > before) { p.hp = Math.min(p.hp_max, p.hp + 1); res.level_up = p.level; }
-      p.log.push({ encounter_id: cur.id, kind: e.kind, qtype: cur.q.type, prompt: cur.q.prompt || (cur.q.sentences || []).map(s => s.text).join(" "),
+      if (leveled) res.level_up = p.level;
+      p.log.push({ encounter_id: cur.id, kind: e.kind, zone: z, qtype: cur.q.type, prompt: cur.q.prompt || (cur.q.sentences || []).map(s => s.text).join(" "),
                    answer: cur.text || "", level: lv, verdict, lights: gained, hp_loss: loss, correction: cur.key.correction, source: cur.key.source });
       if (verdict === "wrong" && lv >= 2 && !cur.mistake) p.mistakes.push({ prompt: cur.q.prompt, correction: cur.key.correction, repaired: false });
       if (cur.battle) {
@@ -134,11 +182,12 @@
       p.cleared = true;
       const s = state();
       // 星等同 Server：通關、探索度 ≥ 70%、平均校準分數（答對 +押注，答錯 0／−1／−3）≥ 1.5
-      const cal = p.log.map(r => r.verdict === "ok" ? r.level : -HP_LOSS[r.level]);
+      const cal = p.log.map(r => r.verdict === "ok" ? r.level : -LIGHTS_WRONG[r.level]);
       p.stars = 1 + (s.exploration.done >= 0.7 * s.exploration.total ? 1 : 0)
         + (cal.length && cal.reduce((a, b) => a + b, 0) / cal.length >= 1.5 ? 1 : 0);
       later(300, () => out("EXP_CLEAR", { stars: p.stars, exploration: s.exploration,
-                                          lights: p.lights, level: p.level, log: p.log, mistakes: p.mistakes.filter(m => !m.repaired) }));
+                                          lights: p.lights, level: p.level, log: p.log, mistakes: p.mistakes.filter(m => !m.repaired),
+                                          feedback: feedback() }));
     }
 
     // ------------------------------------------------------------------ 互問：假玩家「小華」會接受、出題、回答、評分
@@ -173,7 +222,7 @@
         if (!peer || peer.graded[NPC]) return;
         const lv = peer.ans[p.user].level;
         peer.graded[NPC] = "ok";
-        p.lights += LIGHTS_OK[lv];
+        award(LIGHTS_OK[lv], peer.zone);
         peer.res[p.user] = { verdict: "ok", lights: LIGHTS_OK[lv], hp_loss: 0, correction: pts[0].content, source: "國中自然課本", graded_by: NPC };
         pushState();
         peerFinish();
@@ -208,8 +257,8 @@
       EXP_PEER_GRADE(pl) {
         if (!peer || !peer.ans[NPC] || peer.graded[p.user]) return "現在還不能做這件事。";
         peer.graded[p.user] = pl.verdict;
-        const bonus = 1 + (peer.q[p.user].card === "why" && pl.verdict === "ok" ? 1 : 0);
-        peer.bonus[p.user] = bonus; p.lights += bonus; pushState();
+        const bonus = 1 + (DEEP_CARDS.includes(peer.q[p.user].card) && pl.verdict === "ok" ? 1 : 0);
+        peer.bonus[p.user] = bonus; award(bonus, peer.zone); pushState();
         peerFinish(); return {};
       },
       EXP_PEER_CANCEL() {
@@ -281,7 +330,8 @@
       EXP_LOG() {
         const s = state();
         return { log: p.log.slice(-200), mistakes: p.mistakes.filter(m => !m.repaired), lights: p.lights, level: p.level,
-                 exploration: s.exploration, cleared: p.cleared, stars: p.cleared ? p.stars : null, visit: { answers: p.log.length, lights: p.lights } };
+                 exploration: s.exploration, cleared: p.cleared, stars: p.cleared ? p.stars : null, visit: { answers: p.log.length, lights: p.lights },
+                 feedback: feedback() };
       },
       EXP_USE_ITEM(pl) {
         if ((p.items[pl.item] || 0) <= 0) return "內容格式不正確，請檢查後再送出。";
@@ -303,19 +353,21 @@
 
     return {
       start(user) {
-        p = { user, x: 0, z: W.zones[0].south - 2, h: Math.PI, hp: 10, hp_max: 10, lights: 0, level: 1,
+        p = { user, x: 0, z: W.zones[0].south - 2, h: Math.PI, hp: 10, hp_max: 10, lights: 0, peak: 0, level: 1,
               items: { hint: 1, charm: 1, map: 1, honey: 1 }, done: new Set(), bosses: new Set(), attempts: {}, zoneLights: {},
               mistakes: [], log: [], chests: 0, cleared: false, cur: null };
         if (opts.preset === "boss") { W.encounters.filter(e => e.zone === 0 && e.kind !== "boss" && e.kind !== "scholar").slice(0, 3).forEach(e => p.done.add(e.encounter_id)); }
         if (opts.preset === "summit") W.zones.forEach(z => p.bosses.add(`z${z.index}-boss`));
+        if (opts.preset === "shared") shared.total = SHARED_GOALS[0] - 3;
         const npc = { user: "小華", x: 4, z: W.zones[0].south - 6, heading: 0 };
         out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: [npc], busy: {}, first_visit: !opts.preset,
-                            chat: [{ user: NPC, text: "我先往山頂那邊探探路！" }] });
+                            chat: [{ user: NPC, text: "我先往山頂那邊探探路！" }], shared: sharedPublic() });
         pushState();
         clearInterval(npcTimer);
-        let t = 0;
+        let t = 0, ticks = 0;
         npcTimer = setInterval(() => {
           t += 0.3;
+          if (++ticks % 24 === 0) sharedAdd(2);      // 假玩家小華大約每 7 秒答對一題，全島燈火 +2
           out("EXP_PLAYERS", { user: npc.user, x: npc.x + Math.cos(t * 0.4) * 5, z: npc.z + Math.sin(t * 0.4) * 3, heading: -t * 0.4 });
         }, 300);
       },

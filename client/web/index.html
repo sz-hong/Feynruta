@@ -310,7 +310,15 @@
   .exp-chatinput { width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,.25);
     background: rgba(255,255,255,.1); color: var(--text); font-size: 13px; outline: none; }
   .exp-chatinput:focus { border-color: var(--gold); background: rgba(255,255,255,.16); }
-  body.exp-focus .exp-chat:not(:focus-within) { opacity: .5; }
+  body.exp-focus .exp-chat:not(:focus-within):not(.peek) { opacity: .75; }
+  body.exp-focus .exp-chat:not(:focus-within):not(.peek) .exp-chatlist, body.exp-focus .exp-chat:not(:focus-within):not(.peek) .exp-chatinput { display: none; }
+  .exp-shared { position: absolute; right: 12px; top: 168px; width: 210px; padding: 7px 10px; border-radius: 12px; background: rgba(20,24,40,.72);
+                color: var(--text); font-size: 13px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+  .exp-shared b { color: var(--gold-2); }
+  .exp-shared .bar { height: 8px; margin: 4px 0 3px; border-radius: 99px; background: rgba(255,255,255,.15); overflow: hidden; }
+  .exp-shared .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ff9a3c, #ffd36b); }
+  .exp-shared small { opacity: .75; }
+  body.exp-focus .exp-shared { opacity: .35; }
   .exp-teamrow { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
   .exp-teamrow.me { color: var(--gold-2); font-weight: 700; }
   .exp-teamrow small { opacity: .75; font-weight: 400; color: var(--text); }
@@ -319,7 +327,21 @@
   .exp-label { font-size: 12px; padding: 3px 8px; transition: opacity .3s, transform .15s; pointer-events: none; }
   .exp-banner { top: 22vh; }
   .exp-banner h1 { font-size: clamp(32px, 5vw, 62px); letter-spacing: .15em; }
+  /* 圖書塔：開放式學習者模型（expedition §9.3） */
+  .lm-pack { margin: 4px 0 8px; }
+  .lm-packname { font-weight: 700; color: #5a3410; margin: 2px 0 4px; }
+  .lm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; margin: 4px 0 6px; }
+  .lm-tile { background: rgba(255,255,255,.55); border: 2px solid #b9b2a3; border-radius: 12px; padding: 8px 8px 6px; text-align: center; }
+  .lm-isle { position: relative; width: 54px; height: 34px; margin: 0 auto 4px; border-radius: 50% 50% 46% 46% / 60% 60% 40% 40%;
+             display: flex; align-items: center; justify-content: center; font-size: 20px; box-shadow: 0 4px 0 rgba(40,90,140,.35); }
+  .lm-due { position: absolute; top: -8px; right: -18px; font-style: normal; font-size: 11px; background: #c0392b; color: #fff; border-radius: 8px; padding: 0 5px; }
+  .lm-tile b { display: block; font-size: 14px; }
+  .lm-meta { font-size: 12px; color: #6b5a44; }
+  .lm-tip { font-size: 11px; color: #7a6a55; margin-top: 3px; line-height: 1.35; }
+  .lm-next { margin: 2px 0 6px; padding: 6px 10px; border-radius: 8px; background: rgba(255,215,122,.35); color: #5a3410; font-size: 13px; }
+  .lm-radar { display: block; margin: 4px auto; border-radius: 10px; }
   .exp-panel { z-index: 20; }
+  .exp-panel.exp-side { left: auto; right: 16px; top: 120px; bottom: 16px; margin: 0 0 auto; width: min(420px, 40vw); max-height: calc(100vh - 136px); }
   .exp-line { font-size: 16px; line-height: 1.7; min-height: 3.4em; padding: 8px 10px; border-radius: 10px; background: rgba(120,80,20,.08);
               border: 1.5px solid #d4b47a; cursor: pointer; }
   .exp-bossbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 4px 6px; font-size: 13px; color: #ffd9c0;
@@ -374,6 +396,8 @@
   .exp-logfix.ok { color: #2f7a46; }
   .exp-gain { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #5a3410; color: #ffe9a8; font-weight: 700; font-size: 14px; }
   .exp-gain.loss { background: #8e2318; color: #ffd9d0; }
+  .exp-feedback { margin: 8px 0 4px; padding: 8px 12px; border-radius: 10px; background: rgba(120,80,20,.12); font-size: 14px; }
+  .exp-feedback ul { margin: 4px 0 0; padding-left: 20px; } .exp-feedback li { margin: 2px 0; }
   .item.exp-miss { border-color: #b0563e; background: #fbe9df; }
   .exp-spinner { width: 42px; height: 42px; margin: 10px auto; border-radius: 50%; border: 4px solid rgba(120,80,20,.2); border-top-color: #8a5a1c;
                  animation: spin 1s linear infinite; }
@@ -432,6 +456,7 @@
 <script src="js/harbor.js"></script>
 <script src="js/world.js"></script>
 <script src="js/explore/island.js"></script>
+<script src="js/explore/lantern.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
 <script src="js/mock.js"></script>

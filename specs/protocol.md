@@ -38,7 +38,7 @@
 | `GET /packs` | 主題包清單 | — | `200 [{pack_id, title, chapters:[{chapter_id, title}], concepts:[{concept_id, title, chapter_id}]}]` | `401` |
 | `GET /me/history`（M3） | 場次列表 | — | `200 [...]` | `401` |
 | `GET /sessions/{id}/replay`（M3） | 重播資料（依權限過濾） | — | `200 {...}` | `403`、`404` |
-| `GET /me/profile`（M3） | 學習歷程：光點、校準曲線、獎章、階段 | — | `200 {...}` | `401` |
+| `GET /me/profile`（M3） | 學習歷程：光點、校準曲線、獎章、階段、學習者模型（`learner_model`，expedition.md §9.2） | — | `200 {...}` | `401` |
 | `GET /me/review`（M3） | 錯題本與到期複習 | — | `200 {...}` | `401` |
 
 ## 3. WebSocket 基本規則

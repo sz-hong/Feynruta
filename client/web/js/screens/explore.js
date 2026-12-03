@@ -21,7 +21,7 @@
   const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b];
   const ITEMS = [
     { key: "hint", icon: "🗼", name: "燈塔提示", desc: "答題時看一條提示（這題最多拿 2 燈火）" },
-    { key: "charm", icon: "🧿", name: "護符", desc: "押錯時不扣體力（押注時勾選）" },
+    { key: "charm", icon: "🧿", name: "護符", desc: "答錯時不扣體力也不扣燈火（選信心時勾選）" },
     { key: "map", icon: "🗺️", name: "地圖碎片", desc: "在地圖上標出這一區還沒去過的事件" },
     { key: "honey", icon: "🍯", name: "蜂蜜", desc: "立刻補 3 點體力" },
   ];
@@ -32,14 +32,14 @@
     peer: { name: "互問", desc: "隊友出的題目" },
   };
   const BETS = [
-    { level: 1, title: "不太確定", gain: "答對 +1 燈火", loss: "答錯不扣體力" },
-    { level: 2, title: "大概懂", gain: "答對 +2 燈火", loss: "答錯 −1 體力" },
-    { level: 3, title: "非常確定", gain: "答對 +3 燈火（關主扣 2 格血）", loss: "答錯 −3 體力" },
+    { level: 1, title: "不太確定", gain: "答對 +1 燈火", loss: "答錯不扣" },
+    { level: 2, title: "大概懂", gain: "答對 +2 燈火", loss: "答錯 −1 燈火 −1 體力" },
+    { level: 3, title: "非常確定", gain: "答對 +3 燈火（關主扣 2 格血）", loss: "答錯 −3 燈火 −3 體力" },
   ];
   const RULES = [
     "每一區打倒關主，才能進下一區；打倒守塔者就通關。",
     "走到村民、怪物、遺跡、奇花、寶箱旁邊按 Enter，就會出題。",
-    "每題都要選信心 1–3：越有把握，答對拿越多燈火，答錯也扣越多體力。",
+    "每題都要選信心 1–3：越有把握，答對拿越多燈火，答錯也扣越多燈火和體力。照實選最划算。",
     "體力歸零回到這一區的入口，拿到的東西都還在。",
     "答錯的題目可以找老學者重講，答對補體力。",
     "遇到隊友可以互相出題、互相評分。",
@@ -54,9 +54,11 @@
   let unframe = null, lastT = 0, lastSent = 0, sentAt = null, active = false, cutscene = false;
   let near = null, prompt = null, hud = {}, labels = new Map(), revealed = new Set(), enc = null, mapAt = 0;
   let pendingOps = [];
+  let shared = null;          // 全島共同燈火（expedition §7.1）：{total, goals, reached, next}
   let peer = null, peerDraft = {}, peerShown = null;     // 互問（expedition §7）：最近一次的 EXP_PEER 與本機草稿
   const busy = () => !!(enc || cutscene || (peer && peer.status === "active"));
 
+  const signed = n => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
   const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
   const myName = () => (APP.store.state || {}).user;
   const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
@@ -85,6 +87,7 @@
     world = w;
     chatLog = (w.chat || []).map(m => ({ user: m.user, text: m.text }));
     paintChat();
+    shared = w.shared || null;
     isle = APP.expIsland.build(w);
     isle.fresh = true;
     APP.world.scene.add(isle.group);
@@ -101,10 +104,12 @@
     Object.entries(w.busy || {}).forEach(([id, user]) => { const e = isle.encounters.get(id); if (e) e.busyBy = user; });
     applyState();
     paintLabels();
+    paintShared();
     landing(!!w.first_visit);
   }
 
   function teardownWorld() {
+    if (APP.expLantern && APP.expLantern.active()) { APP.expLantern.hide(); APP.world.setViewShift(0); }
     labels.forEach(l => l.remove());
     labels.clear();
     if (me) APP.world.scene.remove(me.obj);
@@ -304,7 +309,7 @@
       interact();
     } else if (e.type === "keydown" && k === "t" && hud.chat) {
       e.preventDefault();
-      hud.chat.input.focus();
+      openChat();
     } else if (e.type === "keydown" && k === "l" && !busy()) {
       e.preventDefault();
       openLog();
@@ -445,7 +450,7 @@
     const head = [];
     if (opts.clear) {
       head.push(el("div.bigstars", Array.from({ length: 3 }, (_, i) => el("span", { style: { animationDelay: `${i * 0.25}s`, opacity: i < p.stars ? 1 : 0.2 } }, "★"))));
-      head.push(el("p.sub", { style: { textAlign: "center" } }, "★ 通關　★ 探索度 ≥ 70%　★ 信心選得準（平均每題 ≥ 1.5 燈火）"));
+      head.push(el("p.sub", { style: { textAlign: "center" } }, "★ 通關　★ 探索度 ≥ 70%　★ 信心選得準（信心校準平均 ≥ 1.5）"));
     }
     head.push(el("div.exp-logstats", [
       el("div", [el("b", `${p.exploration.done}/${p.exploration.total}`), el("small", "探索度")]),
@@ -453,6 +458,9 @@
       el("div", [el("b", `Lv ${p.level}`), el("small", "等級")]),
       el("div", [el("b", String(log.length)), el("small", "已答題數")]),
     ]));
+    if ((p.feedback || []).length) {      // 說明性回饋（§9）：每個概念的信心和結果對不對得上、下一步
+      head.push(el("div.exp-feedback", [el("b", "🧭 這一趟的回顧"), el("ul", p.feedback.map(t => el("li", t)))]));
+    }
     const tabs = el("div.tabs");
     const list = el(opts.clear ? "div.list.exp-loglist.clear" : "div.list.exp-loglist");
     const paint = () => {
@@ -475,7 +483,7 @@
       rows.slice(0, 120).forEach(r => {
         const v = VERDICT[r.verdict] || VERDICT.wrong;
         const qt = QTYPE[r.qtype] ? QTYPE[r.qtype].name : r.qtype;
-        const delta = [r.lights ? `+${r.lights} 🏮` : null, r.hp_loss ? `−${r.hp_loss} ❤` : null].filter(Boolean).join("　");
+        const delta = [r.lights ? `${signed(r.lights)} 🏮` : null, r.hp_loss ? `−${r.hp_loss} ❤` : null].filter(Boolean).join("　");
         list.appendChild(el("div.item.static.exp-logrow." + v.cls, [
           el("div.row.between", [el("span", [`${KIND_ICON[r.kind] || "•"} `, el("span.tag." + v.cls, v.text), ` 信心 ${r.level}・${qt}`]), el("small", delta)]),
           el("div.exp-logq", r.prompt || ""),
@@ -523,7 +531,7 @@
     // 鏡頭推近：角色與對象面對面
     me.h = Math.atan2(e.data.x - me.x, e.data.z - me.z);
     lookAt((me.x + e.data.x) / 2, (me.z + e.data.z) / 2, { r: e.data.kind === "boss" ? 13 : 10, az: 0.45, pol: 1.05, ms: 900 });
-    document.body.classList.add("exp-focus");
+    focusMode(true);
     renderPanel();
   }
 
@@ -532,8 +540,9 @@
     if (notify) APP.api.send("EXP_LEAVE_ENCOUNTER", {});
     const r = enc.result;
     enc = null;
+    if (APP.expLantern && APP.expLantern.active()) { APP.expLantern.hide(); APP.world.setViewShift(0); }
     if (hud.panel) { hud.panel.remove(); hud.panel = null; }
-    document.body.classList.remove("exp-focus");
+    focusMode(false);
     if (r && r.knocked_out) { knockout(r.knocked_out); return; }
     if (r && r.gate_opened && r.battle && r.battle.won) { gateCutscene(isle.encounters.get(r.encounter_id).data.zone); return; }
     if (!cutscene) followMe();
@@ -624,6 +633,36 @@
     return ui.el(same ? "div.cardx.still" : "div.cardx.in");
   }
 
+  /**
+   * 拆（迷霧怪、關主戰裡的拆）：怪物說的每一句話飄在牠身邊，點一下就用燈籠照過去（= 選那一句）。
+   * 題目卡移到右邊，畫面往左移，讓霧裡的句子看得到（內在整合：Habgood & Ainsworth, 2011）。
+   */
+  function syncLantern(panel) {
+    const L = APP.expLantern;
+    const on = !!(L && enc && enc.q && enc.q.type === "fog" && ["question", "wait", "result"].includes(enc.phase));
+    panel.classList.toggle("exp-side", on);
+    if (!on) {
+      if (L && L.active()) { L.hide(); APP.world.setViewShift(0); }
+      return;
+    }
+    APP.world.setViewShift(Math.min(420, window.innerWidth * 0.4) / 2 + 12);
+    const first = !L.active();
+    const ed = enc.e.data;
+    L.show({
+      sentences: enc.q.sentences,
+      selected: enc.answer && enc.answer.sentence_id,
+      anchor: () => new THREE.Vector3(ed.x, isle.height(ed.x, ed.z), ed.z),
+      from: () => new THREE.Vector3(me.x, isle.height(me.x, me.z) + 1.15, me.z),
+      onPick: id => {
+        if (!enc || enc.phase !== "question") return;
+        enc.answer = enc.answer || { sentence_id: null, choice: null };
+        enc.answer.sentence_id = id;
+        renderPanel();
+      },
+    });
+    if (first) lookAt(ed.x * 0.75 + me.x * 0.25, ed.z * 0.75 + me.z * 0.25, { r: 12.5, az: 0.5, pol: 1.15, dy: 2.6, ms: 800 });
+  }
+
   function renderPanel() {
     const { el, button } = ui;
     if (!enc) return;
@@ -632,6 +671,7 @@
     panel.innerHTML = "";
     const e = enc.e, q = enc.q;
     const qt = q && QTYPE[q.type];
+    syncLantern(panel);
     panel.appendChild(el("div.decktitle", [el("span", e.icon), e.name, qt ? el("span.tag.v-pending", `${qt.name}・${qt.desc}`) : null]));
     if (enc.battle) panel.appendChild(bossBar(enc.battle));
     const card = cardFor(panel, `${vid(enc)}|${enc.phase}|${vid(enc.q)}`);
@@ -679,7 +719,7 @@
   function renderQuestion(card, head, nav, leave) {
     const { el, button } = ui;
     const q = enc.q, kind = q.type;
-    const title = kind === "talk" ? (q.prompt || "") : kind === "fog" ? "這段話裡有一句是錯的，把它找出來" : (q.prompt || "");
+    const title = kind === "talk" ? (q.prompt || "") : kind === "fog" ? "怪物說的話裡有一句是錯的，用燈籠照出來" : (q.prompt || "");
     card.append(head(QTYPE[kind].name, title));
     if (q.original) card.append(el("label", "你之前的說法"), el("div.cracked", q.original));
     const problem = el("div.problem");
@@ -701,7 +741,7 @@
       enc.answer = enc.answer || { sentence_id: null, choice: null };
       const list = el("div.choices", q.sentences.map(s => el("div.choice" + (enc.answer.sentence_id === s.sentence_id ? ".sel" : ""), {
         onclick: () => { enc.answer.sentence_id = s.sentence_id; renderPanel(); } }, [el("div.ctext", s.text)])));
-      body = el("div.cardbody", [list]);
+      body = el("div.cardbody", [el("div.cardhint", "🏮 點霧裡飄著的句子，用燈籠照出錯的那一句（也可以直接點下面的句子）。"), list]);
       if (q.reason_choices && q.reason_choices.length && enc.answer.sentence_id) {
         body.append(el("label", "它錯在哪裡？"), el("div.choices", q.reason_choices.map((r, i) => el("div.choice" + (enc.answer.choice === i ? ".sel" : ""), {
           onclick: () => { enc.answer.choice = i; renderPanel(); } }, [el("div.ctext", r)]))));
@@ -747,7 +787,7 @@
       el("input", { type: "checkbox", checked: enc.charm, onchange: ev => { enc.charm = ev.target.checked; } }), `🧿 護符（${charms}）`]) : null;
     return el("div.exp-betbox", [
       el("div.exp-betrow", [el("span.exp-betlabel", "信心"), el("div.exp-bets", boxes), charm]),
-      el("div.exp-betinfo", cur ? `${cur.gain}・${cur.loss}` : "越有把握，答對拿越多燈火，答錯也扣越多體力。"),
+      el("div.exp-betinfo", cur ? `${cur.gain}・${cur.loss}` : "越有把握，答對拿越多燈火，答錯也扣越多燈火和體力。照實選最划算。"),
     ]);
   }
 
@@ -791,6 +831,7 @@
     enc.phase = "result";
     const e = enc.e, v = res.verdict;
     if (res.battle) enc.battle = res.battle;
+    if (enc.q && enc.q.type === "fog" && APP.expLantern) APP.expLantern.resolve(v, (res.detail || {}).error_id);
     if (v === "wrong") flashRed();
     else burstAt(e.data.x, e.data.z, VERDICT[v].color);
     if (e.data.kind === "boss" && v === "ok") e.hit();
@@ -806,7 +847,7 @@
     if (r.verdict === "wrong") card.classList.add("shake");
     card.append(head(`信心 ${enc.level}・${BETS[enc.level - 1].title}`, `${v.icon} ${v.text}`));
     const gains = [];
-    if (r.lights) gains.push(el("span.exp-gain.pop", `+${r.lights} 🏮`));
+    if (r.lights) gains.push(el("span.exp-gain.pop" + (r.lights < 0 ? ".loss" : ""), `${signed(r.lights)} 🏮`));
     if (r.hp_loss) gains.push(el("span.exp-gain.loss.pop", `−${r.hp_loss} ❤`));
     if (r.charm_used) gains.push(el("span.exp-gain.pop", "🧿 護符擋下了傷害"));
     if (r.reward && r.reward.heal) gains.push(el("span.exp-gain.pop", `+${r.reward.heal} ❤`));
@@ -841,10 +882,14 @@
 
 
   // ================================================================== 互問（expedition §7）
+  // 問題卡以 King (1992) 的提問句幹改寫；★＝深層推理問題（Graesser & Person, 1994：因果前因、因果結果），對方答對出題者多 +1
   const CARD_INFO = {
     explain: { name: "說明", hint: "請對方說明一件事", tpl: n => `請用自己的話說明「${n}」是什麼？` },
-    why: { name: "為什麼 ★", hint: "問原因（對方答對，你多 +1 燈火）", tpl: n => `為什麼「${n}」會這樣？請說出原因。` },
     example: { name: "舉例", hint: "請對方舉例", tpl: n => `可以舉一個和「${n}」有關的例子嗎？` },
+    compare: { name: "比較", hint: "請對方比較兩個重點的異同",
+               tpl: (n, o) => (o ? `「${n}」和「${o}」有什麼相同和不同？` : `「${n}」和生活中的什麼很像？哪裡不一樣？`) },
+    why: { name: "為什麼 ★", hint: "問原因（對方答對，你多 +1 燈火）", tpl: n => `為什麼「${n}」會這樣？請說出原因。` },
+    whatif: { name: "如果 ★", hint: "問「如果改變了會怎樣」（對方答對，你多 +1 燈火）", tpl: n => `如果「${n}」改變了，會發生什麼事？為什麼？` },
   };
   const PEER_VERDICT = { ok: "✔ 答對", partial: "◐ 部分", wrong: "✖ 不對" };
 
@@ -862,7 +907,7 @@
   function closePeerUi() {
     [hud.peerPanel, hud.peerChip].forEach(n => n && n.remove());
     hud.peerPanel = hud.peerChip = null;
-    document.body.classList.remove("exp-focus");
+    focusMode(false);
   }
 
   function onPeer(v) {
@@ -897,7 +942,7 @@
     }
     if (hud.peerChip) { hud.peerChip.remove(); hud.peerChip = null; }
     if (!hud.peerPanel) hud.peerPanel = ui.mount(el("div.deckpanel.exp-panel.exp-peer"));
-    document.body.classList.add("exp-focus");
+    focusMode(true);
     const panel = hud.peerPanel;
     panel.innerHTML = "";
     panel.appendChild(el("div.decktitle", [el("span", "🧭"), `互問・${v.partner}`, el("span.tag.v-pending", v.concept.title)]));
@@ -918,7 +963,7 @@
       card.classList.add("gold");
       card.append(head("互問完成", `${v.partner} 評你：${vv.icon} ${vv.text}`));
       const gains = [];
-      if (r.lights) gains.push(el("span.exp-gain.pop", `+${r.lights} 🏮`));
+      if (r.lights) gains.push(el("span.exp-gain.pop" + (r.lights < 0 ? ".loss" : ""), `${signed(r.lights)} 🏮`));
       if (r.hp_loss) gains.push(el("span.exp-gain.loss.pop", `−${r.hp_loss} ❤`));
       if (v.bonus) gains.push(el("span.exp-gain.pop", `出題 +${v.bonus} 🏮`));
       if (gains.length) card.append(el("div.row.wrap", { style: { margin: "4px 0 8px" } }, gains));
@@ -932,18 +977,19 @@
     if (!v.asked) {                                                   // 1. 出題
       const pts = v.concept.points;
       const pname = (pts.find(p => p.point_id === d.point_id) || {}).name;
+      const tplFor = (cardKey, n) => CARD_INFO[cardKey].tpl(n, (pts.find(p => p.name !== n) || {}).name);
       card.append(head("出題", `從「${v.concept.title}」挑一個重點，出一題給 ${v.partner}`));
       card.append(el("label", "重點"), el("div.choices", pts.map(p => el("div.choice" + (d.point_id === p.point_id ? ".sel" : ""), {
-        onclick: () => { const old = d.card && pname ? CARD_INFO[d.card].tpl(pname) : null; d.point_id = p.point_id; if (d.card && (!d.text || d.text === old)) d.text = CARD_INFO[d.card].tpl(p.name); renderPeer(); },
+        onclick: () => { const old = d.card && pname ? tplFor(d.card, pname) : null; d.point_id = p.point_id; if (d.card && (!d.text || d.text === old)) d.text = tplFor(d.card, p.name); renderPeer(); },
       }, [el("div.ctext", p.name)]))));
       card.append(el("label", "問題卡"), el("div.exp-bets", Object.entries(CARD_INFO).map(([k, c]) => el("button.exp-bet" + (d.card === k ? ".sel" : ""), {
         type: "button", title: c.hint,
-        onclick: () => { const old = d.card && pname ? CARD_INFO[d.card].tpl(pname) : null; d.card = k; if (pname && (!d.text || d.text === old)) d.text = c.tpl(pname); renderPeer(); },
+        onclick: () => { const old = d.card && pname ? tplFor(d.card, pname) : null; d.card = k; if (pname && (!d.text || d.text === old)) d.text = tplFor(k, pname); renderPeer(); },
       }, c.name))));
       const ta = el("textarea", { rows: 2, maxLength: 120, placeholder: "至少 8 個字", value: d.text || "", oninput: ev => { d.text = ev.target.value; count.textContent = `${d.text.trim().length} / 120`; } });
       const count = el("span.count", `${(d.text || "").trim().length} / 120`);
       const problem = el("div.problem");
-      card.append(el("label", "問題"), ta, el("div.cardhint", "選「為什麼」卡、而且對方答對，你多拿 1 燈火。"), problem,
+      card.append(el("label", "問題"), ta, el("div.cardhint", "★ 深層問題（為什麼、如果）：對方答對，你多拿 1 燈火。"), problem,
         nav(el("div.row", [quit(), count]), button("送出問題 ▸", () => {
           if (!d.point_id) { problem.textContent = "請先選一個重點。"; return; }
           if (!d.card) { problem.textContent = "請選一張問題卡。"; return; }
@@ -993,7 +1039,7 @@
     ]));
     if (v.result) {
       const vv = VERDICT[v.result.verdict] || VERDICT.wrong;
-      card.append(el("div.cardhint", { style: { marginTop: "8px" } }, `${v.partner} 評你：${vv.icon} ${vv.text}　+${v.result.lights} 🏮${v.result.hp_loss ? `　−${v.result.hp_loss} ❤` : ""}`));
+      card.append(el("div.cardhint", { style: { marginTop: "8px" } }, `${v.partner} 評你：${vv.icon} ${vv.text}　${signed(v.result.lights)} 🏮${v.result.hp_loss ? `　−${v.result.hp_loss} ❤` : ""}`));
     }
     card.append(el("div.exp-spinner"), nav(quit(), el("span")));
   }
@@ -1004,6 +1050,7 @@
     hud.zone = ui.mount(el("div.chip.exp-zone"));
     hud.quest = ui.mount(el("div.chip.exp-quest"));
     hud.stats = ui.mount(el("div.exp-stats"));
+    hud.shared = ui.mount(el("div.exp-shared", { title: "島上每個人拿到的燈火都會加進來；每到一個里程碑，登島處點亮一座火盆，島上每個人得到一個 🗼 燈塔提示。" }));
     hud.team = ui.mount(el("div.exp-team"));
     hud.chat = ui.mount(chatBox());
     paintChat();
@@ -1069,8 +1116,59 @@
     paintTeam();
   }
 
+  // ---------------------------------------------------------------- 全島共同燈火（expedition §7.1；Slavin, 1996：團體目標 + 個人責任）
+  function paintShared() {
+    if (isle && shared) isle.setShared(shared.reached || 0);
+    if (!hud.shared) return;
+    const { el } = ui;
+    hud.shared.innerHTML = "";
+    if (!shared) return;
+    const goal = shared.next || shared.goals[shared.goals.length - 1];
+    const prev = shared.reached ? shared.goals[shared.reached - 1] : 0;
+    const k = shared.next ? Math.max(0, Math.min(1, (shared.total - prev) / (goal - prev))) : 1;
+    hud.shared.append(
+      el("div.row.between", [el("span", "🔥 全島燈火"), el("b", shared.next ? `${shared.total} / ${goal}` : `${shared.total}・全部點亮`)]),
+      el("div.bar", [el("i", { style: { width: `${k * 100}%` } })]),
+      el("small", shared.next ? `大家一起答對就會增加・火盆 ${shared.reached}/${shared.goals.length}` : "三座火盆都點亮了！"),
+    );
+  }
+
+  function onShared(p) {
+    shared = p;
+    paintShared();
+    if (p.milestone) {
+      ui.toast(`🔥 全島燈火達到 ${p.milestone}！登島處點亮一座火盆，島上每個人都得到一個 🗼 燈塔提示。`);
+      addChat({ sys: `全島燈火達到 ${p.milestone}，每個人得到一個燈塔提示` });
+    }
+  }
+
   // ---------------------------------------------------------------- 聊天（expedition §7）：左下角，島上所有人都看得到
-  let chatLog = [], chatSentAt = 0;
+  // 遭遇與互問進行中（exp-focus）聊天室收成一行，只顯示新訊息數，避免作答時分心（Harp & Mayer, 1998）
+  let chatLog = [], chatSentAt = 0, chatUnread = 0;
+
+  function focusMode(on) {
+    document.body.classList.toggle("exp-focus", !!on);
+    if (hud.chat) hud.chat.classList.remove("peek");
+    if (!on) chatUnread = 0;
+    paintChatTitle();
+  }
+
+  /** 作答中收起的聊天室：點標題或按 T 暫時打開，輸入框失焦就再收起。 */
+  function openChat() {
+    if (!hud.chat) return;
+    hud.chat.classList.add("peek");
+    chatUnread = 0;
+    paintChatTitle();
+    hud.chat.input.focus();
+  }
+
+  function paintChatTitle() {
+    if (!hud.chat) return;
+    const focus = document.body.classList.contains("exp-focus");
+    hud.chat.head.textContent = focus
+      ? (chatUnread ? `💬 ${chatUnread} 則新訊息（作答完再看，或按 T）` : "💬 聊天室已收起，作答完再看")
+      : "💬 島上聊天";
+  }
   const CHAT_SHOW = 50;
 
   function chatBox() {
@@ -1084,8 +1182,11 @@
         if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); sendChat(input); }
         else if (ev.key === "Escape") { ev.preventDefault(); input.blur(); }
       },
+      onblur: () => setTimeout(() => { if (hud.chat && !hud.chat.contains(document.activeElement)) hud.chat.classList.remove("peek"); }, 0),
     });
-    const box = el("div.exp-chat", [el("div.maptitle", "💬 島上聊天"), list, input]);
+    const title = el("div.maptitle", { onclick: () => openChat(), style: { cursor: "pointer" } }, "💬 島上聊天");
+    const box = el("div.exp-chat", [title, list, input]);
+    box.head = title;
     box.list = list;
     box.input = input;
     return box;
@@ -1093,6 +1194,7 @@
 
   function addChat(entry) {
     chatLog.push(entry);
+    if (document.body.classList.contains("exp-focus") && entry.user && entry.user !== myName()) { chatUnread++; paintChatTitle(); }
     if (chatLog.length > CHAT_SHOW) chatLog = chatLog.slice(-CHAT_SHOW);
     paintChat();
   }
@@ -1209,6 +1311,9 @@
       case "EXP_CHAT":
         addChat({ user: p.user, text: p.text });
         break;
+      case "EXP_SHARED":
+        onShared(p);
+        break;
       case "EXP_ENCOUNTER_UPDATE": {
         const e = isle && isle.encounters.get(p.encounter_id);
         if (!e) return;
@@ -1283,7 +1388,7 @@
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
       peer = null; peerDraft = {}; peerShown = null;
       hud = {};
-      document.body.classList.remove("exp-focus");
+      focusMode(false);
       teardownWorld();
       st = null;
       APP.world.follow(null);

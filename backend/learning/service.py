@@ -179,6 +179,70 @@ async def history(db, user: str) -> list[dict]:
     return await db.history(user)
 
 
+SKILLS = ("talk", "fog", "chain", "quiz", "scenario", "peer")
+VERDICT_SCORE = {"ok": 1.0, "partial": 0.5}
+
+
+def mastery_level(answered: int, rate: float, interval_level: int) -> str:
+    """開放式學習者模型（Bull & Kay, 2007、2013）的四級：答過的題數、答對率、間隔複習走到哪一級。"""
+    if answered == 0:
+        return "new"
+    if rate >= 0.8 and answered >= 3 and interval_level >= 1:
+        return "mastered"
+    if rate >= 0.5:
+        return "growing"
+    return "sprout"
+
+
+async def learner_model(db, user: str, now: datetime) -> dict:
+    """圖書塔的學習者模型（expedition §9.2）：每個概念的掌握度，與六種題型各自的答對率。
+
+    概念：探險每一題（航海日誌）與其他模式每個重點的成敗加總；答對 1、部分答對 0.5。
+    題型：只看探險的航海日誌（講、拆、因果鏈、快問快答、應用、互問）。"""
+    pack_of = {h["session_id"]: h["pack_id"] for h in await db.history(user)}
+    concepts: dict[tuple[str, str], dict] = {}
+    skills = {q: [0, 0.0] for q in SKILLS}
+
+    def tally(pack_id, cid, score):
+        c = concepts.setdefault((pack_id, cid), {"answered": 0, "correct": 0.0})
+        c["answered"] += 1
+        c["correct"] += score
+
+    for r in await db.reports(user):
+        pack_id = (r.get("expedition") or {}).get("pack_id") or pack_of.get(r["session_id"], "")
+        if r.get("log") is not None:
+            for v in r["log"]:
+                score = VERDICT_SCORE.get(v.get("verdict"), 0.0)
+                if v.get("qtype") in skills:
+                    skills[v["qtype"]][0] += 1
+                    skills[v["qtype"]][1] += score
+                if v.get("concept_id"):
+                    tally(pack_id, v["concept_id"], score)
+        else:
+            for c in r.get("concepts", []):
+                for pt in c.get("points", []):
+                    tally(pack_id, c["concept_id"], 1.0 if pt.get("success") else 0.0)
+    mastery = {(m["pack_id"], m["concept_id"]): m for m in await db.mastery_list(user)}
+    open_lessons: dict[tuple[str, str], int] = {}
+    for e in await db.lessons(user):
+        if e["resolved_at"] is None:
+            k = (e["pack_id"], e["concept_id"])
+            open_lessons[k] = open_lessons.get(k, 0) + 1
+    out = []
+    for key in sorted(set(concepts) | set(mastery)):
+        c = concepts.get(key, {"answered": 0, "correct": 0.0})
+        m = mastery.get(key)
+        rate = round(c["correct"] / c["answered"], 2) if c["answered"] else 0.0
+        lvl = m["interval_level"] if m else 0
+        out.append({"pack_id": key[0], "concept_id": key[1], "answered": c["answered"], "rate": rate,
+                    "interval_level": lvl, "next_due": m["next_due"].isoformat() if m else None,
+                    "due": bool(m and m["next_due"] <= now), "open_lessons": open_lessons.get(key, 0),
+                    "level": mastery_level(c["answered"], rate, lvl)})
+    return {"concepts": out,
+            "skills": [{"qtype": q, "answered": n, "rate": round(sc / n, 2) if n else None}
+                       for q, (n, sc) in skills.items()]}
+
+
 async def profile(db, user: str, now: datetime) -> dict:
     curve = []
     for r in await db.reports(user):
@@ -198,6 +262,7 @@ async def profile(db, user: str, now: datetime) -> dict:
         "badges": badge_rules.progress(await user_stats(db, user)),
         "stages": await db.stages(user),
         "due_reviews": sum(1 for e in rv["lessons"] if e["due"] != "waiting") + len(rv["concepts_due"]),
+        "learner_model": await learner_model(db, user, now),
     }
 
 

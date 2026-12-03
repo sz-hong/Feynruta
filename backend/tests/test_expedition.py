@@ -252,13 +252,14 @@ def test_encounter_is_busy_for_other_players(seasons):
 
 @pytest.mark.parametrize("level,correct,lights,hp_loss", [
     (1, True, 1, 0), (2, True, 2, 0), (3, True, 3, 0),
-    (1, False, 0, 0), (2, False, 0, 1), (3, False, 0, 3),
+    (1, False, 0, 0), (2, False, -1, 1), (3, False, -3, 3),
 ])
 def test_confidence_table(seasons, level, correct, lights, hp_loss):
     g = new_game(seasons)
+    g.players["alice"].lights = 10
     res = play(g, "alice", "z0-monster-0", level=level, correct=correct)
-    assert (res["lights"], res["hp_loss"]) == (lights, hp_loss)
-    assert g.players["alice"].hp == START_HP - hp_loss
+    assert (res["lights"], res["hp_loss"]) == (lights, hp_loss)          # 答錯也照信心扣燈火（§5）
+    assert g.players["alice"].hp == START_HP - hp_loss and g.players["alice"].lights == 10 + lights
 
 
 def test_partial_gives_partial_lights_and_does_not_complete(seasons):
