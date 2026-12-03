@@ -20,7 +20,7 @@ from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .peer import PeerMixin
 from .questions import LINES, boss_question, grade, make_question
-from .world import World, build_world
+from .world import World, build_world, new_seed
 
 START_HP = 10
 LIGHTS_OK = {1: 1, 2: 2, 3: 3}
@@ -99,6 +99,8 @@ class Player:
     mistakes: list = field(default_factory=list)        # 押 2–3 答錯的題目（老學者可以修）
     log: list = field(default_factory=list)             # 航海日誌
     cleared: bool = False
+    island: Optional[int] = None                        # 這份進度所在的島（種子）；換了島，done／attempts 重來
+    ruin_zones: set = field(default_factory=set)        # 修過遺跡的區域（每區第一次修好體力上限 +1，換島也保留）
     # 這一趟（加入後到離開）的學習紀錄
     visit: list = field(default_factory=list)
     visit_lights: int = 0
@@ -114,8 +116,8 @@ class Player:
 
     @property
     def ruins(self) -> int:
-        """修好的遺跡數（遭遇 id 為 z{區}-cliff-{n}；由 done 推算，舊存檔不必轉換）。"""
-        return sum(1 for e in self.done if "-cliff-" in e)
+        """修過遺跡的區域數（每區最多算一次，換島也保留）。"""
+        return len(self.ruin_zones)
 
     @property
     def hp_max(self) -> int:
@@ -126,14 +128,14 @@ class Player:
                 "lights": self.lights, "items": dict(self.items), "done": sorted(self.done), "bosses": sorted(self.bosses),
                 "attempts": dict(self.attempts), "zone_lights": {str(k): v for k, v in self.zone_lights.items()},
                 "chest_count": self.chest_count, "mistakes": list(self.mistakes), "log": self.log[-200:],
-                "cleared": self.cleared, "peer_done": {str(k): list(v) for k, v in self.peer_done.items()}}
+                "cleared": self.cleared, "peer_done": {str(k): list(v) for k, v in self.peer_done.items()},
+                "island": self.island, "ruin_zones": sorted(self.ruin_zones)}
 
     @classmethod
     def load(cls, user: str, data: dict) -> "Player":
         p = cls(user)
         p.x, p.z, p.heading = float(data.get("x", 0)), float(data.get("z", 0)), float(data.get("heading", math.pi / 2))
         p.lights = int(data.get("lights", 0))
-        p.hp = max(1, min(int(data.get("hp", START_HP)), p.hp_max))
         p.items.update({k: int(v) for k, v in (data.get("items") or {}).items() if k in p.items})
         p.done, p.bosses = set(data.get("done", [])), set(data.get("bosses", []))
         p.attempts = {k: int(v) for k, v in (data.get("attempts") or {}).items()}
@@ -141,8 +143,19 @@ class Player:
         p.chest_count = int(data.get("chest_count", 0))
         p.mistakes, p.log = list(data.get("mistakes", [])), list(data.get("log", []))
         p.cleared = bool(data.get("cleared", False))
+        p.island = data.get("island")
+        if "ruin_zones" in data:
+            p.ruin_zones = {int(z) for z in data["ruin_zones"]}
+        else:                                           # 舊存檔：由修好的遺跡（z{i}-cliff-k）推算
+            p.ruin_zones = {int(e[1:e.index("-")]) for e in p.done if "-cliff-" in e and e.startswith("z")}
         p.peer_done = {int(k): list(v) for k, v in (data.get("peer_done") or {}).items()}
+        p.hp = max(1, min(int(data.get("hp", START_HP)), p.hp_max))
         return p
+
+    def move_to_island(self, seed: int) -> None:
+        """登上另一座島（§10）：燈火、等級、道具、錯題、關主、遺跡加成都保留；這座島的事件從頭開始。"""
+        if self.island != seed:
+            self.done, self.attempts, self.island = set(), {}, seed
 
 
 class ExpeditionGame(PeerMixin, BaseGame):
@@ -155,7 +168,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
         super().__init__({"A": [], "B": []}, creator, rng, grace_sec, judge)
         self.pack = pack
-        self.world: World = build_world(pack)
+        self.world: World = build_world(pack, new_seed(rng))      # 每開一座新島就抽一張地圖與事件
         self.step = Step.EXPLORE
         self.players: dict[str, Player] = {}
         self.busy: dict[str, str] = {}            # 遭遇 id → 正在使用的玩家
@@ -173,6 +186,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
         if user in self.players:
             return self._welcome(user)
         p = Player.load(user, save) if save else Player(user)
+        p.move_to_island(self.world.seed)
         z0 = self.world.zones[min(self.frontier(p), len(self.world.zones) - 1)]
         p.x, p.z = z0.entrance if not save or self.frontier(p) < len(self.world.zones) else (0.0, z0.north - 3)
         if p.hp <= 0:
@@ -607,8 +621,13 @@ class ExpeditionGame(PeerMixin, BaseGame):
         elif enc.kind == "monster" and first_try:
             self._count(p, "flag_hits")
         elif enc.kind == "cliff":
-            p.hp = min(p.hp_max, p.hp + RUIN_HP)       # done 已加入：上限 +1，新的一格直接補滿
-            result["reward"] = {"hp_max": RUIN_HP}
+            if enc.zone not in p.ruin_zones:            # 這一區第一次修好遺跡：上限 +1，新的一格直接補滿
+                p.ruin_zones.add(enc.zone)
+                p.hp = min(p.hp_max, p.hp + RUIN_HP)
+                result["reward"] = {"hp_max": RUIN_HP}
+            else:                                       # 這一區已經拿過加成（之前的島）：改補體力
+                p.hp = min(p.hp_max, p.hp + FLOWER_HEAL)
+                result["reward"] = {"heal": FLOWER_HEAL}
             if first_try:
                 self._count(p, "chain_ok")
         elif enc.kind == "flower":

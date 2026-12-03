@@ -100,13 +100,13 @@ def test_play_an_encounter_and_resume_from_save(client, players):
     alice.w.request("LEAVE_ROOM", {})
     update = alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")["payload"]
     assert "new_badges" in update
-    # 再開一次同一個主題包：從存檔接續
+    # 再開一次同一個主題包：新的一座島（隨機地圖），燈火與日誌接續，事件從頭開始（§10）
     alice.w.mark_all_used()
     create(alice)
     w2 = world(alice)
     state = alice.w.wait(lambda m: m["type"] == "EXP_STATE")["payload"]
-    assert res["verdict"] == "ok" and "z0-flower-0" in state["done"]
-    assert w2["first_visit"] is False
+    assert res["verdict"] == "ok" and state["done"] == [] and state["lights"] >= 1
+    assert w2["first_visit"] is False and w2["map"]["seed"] != w["map"]["seed"]
 
 
 def test_too_far_and_locked_errors(players):

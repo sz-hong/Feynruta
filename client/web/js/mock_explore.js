@@ -13,10 +13,17 @@
   const CHEST = ["charm", "honey", "map"];
 
   APP.createMockExpedition = function (emit, opts) {
-    const D = window.FEYN_MOCK_EXP;
+    const RAW = window.FEYN_MOCK_EXP;
     const judge = opts.judge || "ai";
     const later = opts.later || ((ms, fn) => setTimeout(fn, ms));
-    const W = D.world, encs = Object.fromEntries(W.encounters.map(e => [e.encounter_id, e]));
+    // 每次開島隨機挑一張地圖（網址加 &map=twinlakes 可以指定）；題目在共用的 questions 表
+    let want = opts.map;
+    try { want = want || new URLSearchParams(location.search).get("map"); } catch (e) { /* 沒有網址 */ }
+    const isle = RAW.worlds.find(x => x.world.map.map_id === want) || RAW.worlds[Math.floor(Math.random() * RAW.worlds.length)];
+    const Q = i => RAW.questions[i];
+    const D = { points: RAW.points, encounters: Object.fromEntries(Object.entries(isle.encounters).map(([id, d]) => [id, {
+      ...d, attempts: d.attempts && d.attempts.map(Q), rounds: d.rounds && d.rounds.map(Q) }])) };
+    const W = isle.world, encs = Object.fromEntries(W.encounters.map(e => [e.encounter_id, e]));
     let p = null, npcTimer = null, peer = null, peerSeq = 0;
     const NPC = "小華";
     const out = (type, payload) => emit({ kind: "exp", type, payload });

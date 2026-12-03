@@ -1,8 +1,12 @@
-"""由主題包產生固定的探險島（specs/expedition.md §3、§4）。
+"""由主題包產生探險島（specs/expedition.md §3、§4）。
 
 座標：x 向東、z 向南（與 3D 場景一致）。島從南邊的海灘往北爬：
 第 i 區的南緣是 z = 30 − 28i，北緣（關卡）是南緣 − 26；最後一區的北邊是山頂。
-同一個主題包每次都產生同一張地圖（亂數種子 = pack_id），存檔才能接續。
+
+每開一座新島就抽一張地圖範本（MAPS）與亂數種子：
+- 地圖範本決定道路的彎法、海岸線、湖泊與山丘、村莊的位置、各區的風景順序，以及每一區固定的**事件點**。
+- 每一區的事件用抽的：每種事件至少一個（奇花至少兩朵），其餘的事件點隨機補上，所以同一個事件點每次可能是不同的事件。
+- 同一個種子一定產生同一座島（斷線重連、同一場次的其他玩家看到的都一樣）。
 """
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ import hashlib
 import math
 import random
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Optional
 
 from ...packs.schema import Pack
@@ -22,12 +27,65 @@ SUMMIT_DEPTH = 18
 MIN_GAP = 7.0            # 遭遇點之間的最小距離
 BOSS_HP = 3
 FINAL_BOSS_HP = 4
-ZONE_THEMES = [          # (區域名稱, 關主名稱, 關卡)
+ZONE_THEMES = [          # (區域名稱, 關主名稱, 關卡)；索引就是 Client 的風景（沙灘、森林、峽谷、霧嶺）
     ("海灣村", "巨蟹守衛", "木門"),
     ("暮光森林", "夜梟", "吊橋"),
     ("日晷峽谷", "石像", "石階"),
     ("霧嶺", "風之狼", "雲梯"),
 ]
+SLOT_LO, SLOT_HI = 4.0, 20.0     # 事件點離區域南緣的距離（入口在 2、關主在 22）
+SLOT_X = HALF_WIDTH - 3          # 事件點的 |x| 上限
+SLOTS_PER_ZONE = 8
+LAKE_GAP = 2.5                   # 事件點與湖岸的最小距離
+PATH_GAP = 2.0                   # 事件點與道路中線的最小距離
+
+# 每種事件在一區裡最少、最多幾個（還要看主題包有沒有題目）；其餘的事件點依權重抽
+KIND_MIN = {"villager": 1, "monster": 1, "cliff": 1, "flower": 2, "chest": 1}
+KIND_MAX = {"villager": 3, "monster": 3, "cliff": 1, "flower": 4, "chest": 2}
+KIND_WEIGHT = {"villager": 2, "monster": 2, "cliff": 0, "flower": 3, "chest": 1}
+VARIANTS = {"villager": 3, "monster": 3, "cliff": 2, "flower": 3, "chest": 3}   # 每種事件的模型樣式數（Client 依 variant 選）
+
+
+@dataclass(frozen=True)
+class MapTemplate:
+    """一張地圖範本。湖泊、山丘以「區域內座標」表示：(x, d, r[, h])，d = 離區域南緣的距離。
+    layouts[i % len(layouts)] 是第 i 區的地形；themes[i] 是第 i 區的風景（ZONE_THEMES 的索引）。"""
+    map_id: str
+    name: str
+    path: tuple[float, float, float, float, float, float]    # 道路中線 x = a1·sin(z·f1 + p1) + a2·sin(z·f2 + p2)
+    coast: tuple[float, float]                                # 海岸線起伏的幅度、雜訊偏移
+    village: tuple[float, float]                              # 第一區村莊（老學者）的 (x, d)
+    themes: tuple[int, int, int, int]
+    layouts: tuple[dict, ...]                                 # {"lakes": ((x, d, r), ...), "hills": ((x, d, r, h), ...)}
+
+    def path_x(self, z: float) -> float:
+        a1, f1, p1, a2, f2, p2 = self.path
+        return a1 * math.sin(z * f1 + p1) + a2 * math.sin(z * f2 + p2)
+
+
+MAPS: tuple[MapTemplate, ...] = (
+    MapTemplate("crescent", "新月灣", (3.5, 0.11, 0.0, 1.2, 0.27, 1.0), (5.0, 3.3), (-10.0, 7.0), (0, 1, 2, 3), (
+        {"lakes": (), "hills": ((-14.0, 14.0, 5.0, 1.4),)},
+        {"lakes": ((13.0, 12.0, 2.6),), "hills": ((-12.0, 9.0, 4.5, 1.2),)},
+    )),
+    MapTemplate("twinlakes", "雙湖島", (1.6, 0.09, 0.6, 0.8, 0.31, 2.0), (3.5, 8.1), (10.0, 6.5), (0, 2, 1, 3), (
+        {"lakes": ((-12.0, 12.0, 3.6), (12.5, 15.0, 3.0)), "hills": ()},
+        {"lakes": ((-13.0, 9.5, 3.0), (11.0, 13.5, 3.6)), "hills": ((-6.0, 18.0, 3.5, 0.9),)},
+    )),
+    MapTemplate("serpent", "蛇行島", (6.0, 0.17, 0.4, 1.0, 0.41, 0.0), (6.0, 1.7), (-11.0, 6.0), (0, 1, 3, 2), (
+        {"lakes": (), "hills": ((-13.0, 9.0, 4.0, 1.6), (13.0, 17.0, 4.0, 1.6))},
+        {"lakes": ((-15.0, 16.0, 2.4),), "hills": ((14.0, 8.0, 4.5, 1.8),)},
+    )),
+    MapTemplate("marsh", "沼澤島", (3.0, 0.14, 1.3, 1.4, 0.33, 0.5), (4.0, 12.6), (9.0, 6.0), (0, 3, 2, 1), (
+        {"lakes": ((-15.0, 8.5, 2.2), (-7.0, 17.5, 2.0), (15.0, 13.0, 2.4)), "hills": ()},
+        {"lakes": ((-14.0, 15.0, 2.4), (8.5, 8.0, 1.8), (15.0, 17.0, 2.0)), "hills": ()},
+    )),
+    MapTemplate("plateau", "台地島", (2.5, 0.12, 2.2, 1.0, 0.23, 0.3), (5.5, 21.4), (-9.0, 7.0), (0, 2, 3, 1), (
+        {"lakes": (), "hills": ((-13.0, 12.0, 6.0, 2.4), (14.0, 10.0, 5.0, 2.0))},
+        {"lakes": ((13.0, 15.0, 2.8),), "hills": ((-12.0, 11.0, 6.0, 2.6),)},
+    )),
+)
+MAP_IDS = tuple(m.map_id for m in MAPS)
 
 
 @dataclass
@@ -39,10 +97,11 @@ class Encounter:
     z: float
     concept_id: Optional[str] = None
     ref: dict = field(default_factory=dict)      # 題目來源（point_id、fog_ids、quiz_ids……）
+    variant: int = 0                             # 模型樣式
 
     def public(self) -> dict:
         return {"encounter_id": self.encounter_id, "zone": self.zone, "kind": self.kind,
-                "x": round(self.x, 2), "z": round(self.z, 2), "concept_id": self.concept_id}
+                "x": round(self.x, 2), "z": round(self.z, 2), "concept_id": self.concept_id, "variant": self.variant}
 
 
 @dataclass
@@ -55,6 +114,7 @@ class Zone:
     gate: str
     south: float
     north: float               # 關卡的位置
+    theme: int = 0             # 風景（ZONE_THEMES 的索引）
 
     @property
     def entrance(self) -> tuple[float, float]:
@@ -62,7 +122,7 @@ class Zone:
 
     def public(self) -> dict:
         return {"index": self.index, "concept_id": self.concept_id, "title": self.title, "name": self.name,
-                "boss_name": self.boss_name, "gate": self.gate, "south": self.south, "north": self.north}
+                "boss_name": self.boss_name, "gate": self.gate, "south": self.south, "north": self.north, "theme": self.theme}
 
 
 @dataclass
@@ -72,6 +132,8 @@ class World:
     zones: list[Zone]
     encounters: dict[str, Encounter]
     summit_north: float
+    seed: int = 0
+    template: MapTemplate = MAPS[0]
 
     def zone_of_z(self, z: float) -> int:
         """回傳座標所在的區域；山頂回傳 len(zones)。"""
@@ -83,8 +145,21 @@ class World:
     def bounds(self) -> dict:
         return {"x0": -HALF_WIDTH, "x1": HALF_WIDTH, "z0": self.summit_north, "z1": SOUTH + 4}
 
+    def lakes(self) -> list[dict]:
+        return [{"x": x, "z": zn.south - d, "r": r} for zn in self.zones for x, d, r in _layout(self.template, zn.index)["lakes"]]
+
+    def hills(self) -> list[dict]:
+        return [{"x": x, "z": zn.south - d, "r": r, "h": h}
+                for zn in self.zones for x, d, r, h in _layout(self.template, zn.index)["hills"]]
+
+    def map_public(self) -> dict:
+        t = self.template
+        vx, vd = t.village
+        return {"map_id": t.map_id, "name": t.name, "seed": self.seed, "path": list(t.path), "coast": list(t.coast),
+                "village": {"x": vx, "z": self.zones[0].south - vd}, "lakes": self.lakes(), "hills": self.hills()}
+
     def public(self) -> dict:
-        return {"pack_id": self.pack_id, "title": self.title, "bounds": self.bounds(),
+        return {"pack_id": self.pack_id, "title": self.title, "bounds": self.bounds(), "map": self.map_public(),
                 "zones": [z.public() for z in self.zones],
                 "summit": {"south": self.zones[-1].north, "north": self.summit_north, "boss_name": "守塔者"},
                 "encounters": [e.public() for e in self.encounters.values()]}
@@ -97,79 +172,120 @@ def _seed(text: str) -> int:
     return int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:12], 16)
 
 
-def _place(rng: random.Random, zone: Zone, taken: list[tuple[float, float]], prefer: Optional[tuple] = None) -> tuple[float, float]:
-    for attempt in range(400):
-        if prefer is not None and attempt < 200:
-            x = prefer[0] + rng.uniform(-6, 6)
-            z = prefer[1] + rng.uniform(-5, 5)
-        else:
-            x = rng.uniform(-HALF_WIDTH + 4, HALF_WIDTH - 4)
-            z = rng.uniform(zone.north + 8, zone.south - 5)
-        if not (zone.north + 6 <= z <= zone.south - 4 and abs(x) <= HALF_WIDTH - 3):
-            continue
-        if all(math.hypot(x - a, z - b) >= MIN_GAP for a, b in taken):
-            taken.append((x, z))
-            return x, z
-    x, z = rng.uniform(-HALF_WIDTH + 4, HALF_WIDTH - 4), rng.uniform(zone.north + 8, zone.south - 5)
-    taken.append((x, z))
-    return x, z
+def _layout(t: MapTemplate, zone: int) -> dict:
+    return t.layouts[zone % len(t.layouts)]
 
 
-def build_world(pack: Pack) -> World:
+def template_for(seed: int) -> MapTemplate:
+    return MAPS[seed % len(MAPS)]
+
+
+def new_seed(rng: Optional[random.Random] = None) -> int:
+    """開一座新島：隨機的種子（種子 mod 地圖數 = 地圖範本）。"""
+    return (rng or random.SystemRandom()).getrandbits(31)
+
+
+@lru_cache(maxsize=None)
+def zone_slots(map_id: str, zone: int) -> tuple[tuple[float, float], ...]:
+    """這張地圖第 zone 區固定的事件點（區域內座標 (x, d)）。
+
+    用固定的種子從候選點裡挑「離已選的點最遠」的點（best-candidate），避開入口、關主、湖、道路與村莊，
+    點與點至少相隔 MIN_GAP。同一張地圖的同一區永遠是同一組事件點。
+    """
+    t = next(m for m in MAPS if m.map_id == map_id)
+    lay = _layout(t, zone)
+    south = SOUTH - ZONE_STEP * zone
+    rng = random.Random(_seed(f"{map_id}/{zone}"))
+    taken: list[tuple[float, float]] = [(0.0, 2.0), (0.0, 22.0)]
+    if zone == 0:
+        taken.append(t.village)
+
+    def ok(x: float, d: float) -> bool:
+        if any(math.hypot(x - lx, d - ld) < lr + LAKE_GAP for lx, ld, lr in lay["lakes"]):
+            return False
+        return abs(x - t.path_x(south - d)) >= PATH_GAP
+
+    slots: list[tuple[float, float]] = []
+    for _ in range(SLOTS_PER_ZONE):
+        best, best_d = None, 0.0
+        for _ in range(300):
+            x, d = rng.uniform(-SLOT_X, SLOT_X), rng.uniform(SLOT_LO, SLOT_HI)
+            if not ok(x, d):
+                continue
+            gap = min(math.hypot(x - a, d - b) for a, b in taken + slots)
+            if gap >= MIN_GAP and gap > best_d:
+                best, best_d = (round(x, 2), round(d, 2)), gap
+        if best is None:
+            break
+        slots.append(best)
+    return tuple(slots)
+
+
+def _draw_kinds(rng: random.Random, caps: dict[str, int], n_slots: int) -> list[str]:
+    """抽這一區的事件：每種至少 KIND_MIN 個（有題目才算），再依權重補到 6–8 個。"""
+    kinds: list[str] = []
+    for k, cap in caps.items():
+        kinds += [k] * min(cap, KIND_MIN[k])
+    want = min(n_slots, sum(caps.values()), max(len(kinds), rng.randint(6, 8)))
+    while len(kinds) < want:
+        pool = [k for k, cap in caps.items() if kinds.count(k) < cap and KIND_WEIGHT[k] > 0]
+        if not pool:
+            break
+        kinds.append(rng.choices(pool, weights=[KIND_WEIGHT[k] for k in pool])[0])
+    rng.shuffle(kinds)
+    return kinds
+
+
+def build_world(pack: Pack, seed: Optional[int] = None) -> World:
+    """產生一座島。seed 決定地圖範本與事件；沒給就用 pack_id（固定的島，給工具與測試用）。"""
     from .questions import auto_quiz, chain_steps   # 避免循環匯入
 
-    rng = random.Random(_seed(pack.pack_id))
+    if seed is None:
+        seed = _seed(pack.pack_id) & 0x7FFFFFFF
+    t = template_for(seed)
+    rng = random.Random(seed)
     concepts = list(pack.concepts)[:4]
     zones: list[Zone] = []
     for i, c in enumerate(concepts):
         south = SOUTH - ZONE_STEP * i
-        name, boss, gate = ZONE_THEMES[i % len(ZONE_THEMES)]
-        zones.append(Zone(i, c.concept_id, c.title, name, boss, gate, south, south - ZONE_DEPTH))
+        theme = t.themes[i % len(t.themes)]
+        name, boss, gate = ZONE_THEMES[theme]
+        zones.append(Zone(i, c.concept_id, c.title, name, boss, gate, south, south - ZONE_DEPTH, theme))
     encounters: dict[str, Encounter] = {}
 
     def add(e: Encounter) -> None:
         encounters[e.encounter_id] = e
 
     for zone, c in zip(zones, concepts):
-        taken: list[tuple[float, float]] = [zone.entrance, (0.0, zone.north + 4)]
-        village = (-10.0, zone.south - 7.0)
         if zone.index == 0:
-            sx, sz = _place(rng, zone, taken, prefer=village)
-            add(Encounter("scholar", 0, "scholar", sx, sz))
-        # 村民：每人負責一個重點（最多 2 位）
-        for k, p in enumerate(c.points[:2]):
-            x, z = _place(rng, zone, taken, prefer=village)
-            add(Encounter(f"z{zone.index}-villager-{k}", zone.index, "villager", x, z, c.concept_id, {"point_id": p.point_id}))
-        # 怪物：迷霧講法（只用有 1 句錯的段落）
+            vx, vd = t.village
+            add(Encounter("scholar", 0, "scholar", vx, zone.south - vd))
         fogs = [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1]
-        for k in range(min(2, max(1, len(fogs)))):
-            if not fogs:
-                break
-            x, z = _place(rng, zone, taken)
-            add(Encounter(f"z{zone.index}-monster-{k}", zone.index, "monster", x, z, c.concept_id,
-                          {"fog_ids": fogs[k:] + fogs[:k]}))
-        # 遺跡（內部代號 cliff）：因果鏈
-        if chain_steps(c):
-            x, z = _place(rng, zone, taken)
-            add(Encounter(f"z{zone.index}-cliff-0", zone.index, "cliff", x, z, c.concept_id, {}))
-        # 奇花：快問快答
         quiz_ids = [q["quiz_id"] for q in auto_quiz(c)]
-        for k in range(2):
-            x, z = _place(rng, zone, taken)
-            rot = quiz_ids[k:] + quiz_ids[:k]
-            add(Encounter(f"z{zone.index}-flower-{k}", zone.index, "flower", x, z, c.concept_id, {"quiz_ids": rot}))
-        # 寶箱：應用題；沒有時改放一朵奇花
-        if c.scenarios:
-            x, z = _place(rng, zone, taken)
-            add(Encounter(f"z{zone.index}-chest-0", zone.index, "chest", x, z, c.concept_id,
-                          {"scenario_ids": [s.scenario_id for s in c.scenarios]}))
-        else:
-            x, z = _place(rng, zone, taken)
-            add(Encounter(f"z{zone.index}-flower-2", zone.index, "flower", x, z, c.concept_id,
-                          {"quiz_ids": quiz_ids[2:] + quiz_ids[:2]}))
+        scen_ids = [s.scenario_id for s in c.scenarios]
+        caps = {"villager": min(KIND_MAX["villager"], len(c.points)),
+                "monster": min(KIND_MAX["monster"], len(fogs)),
+                "cliff": KIND_MAX["cliff"] if chain_steps(c) else 0,
+                "flower": KIND_MAX["flower"] if quiz_ids else 0,
+                "chest": min(KIND_MAX["chest"], len(scen_ids))}
+        caps = {k: v for k, v in caps.items() if v > 0}
+        slots = list(zone_slots(t.map_id, zone.index))
+        rng.shuffle(slots)
+        count: dict[str, int] = {}
+        for kind, (x, d) in zip(_draw_kinds(rng, caps, len(slots)), slots):
+            k = count.get(kind, 0)
+            count[kind] = k + 1
+            rot = lambda ids: ids[k % len(ids):] + ids[:k % len(ids)]   # noqa: E731  第 k 個從第 k 題開始輪
+            ref = {"villager": lambda: {"point_id": c.points[k].point_id},
+                   "monster": lambda: {"fog_ids": rot(fogs)},
+                   "cliff": lambda: {},
+                   "flower": lambda: {"quiz_ids": rot(quiz_ids)},
+                   "chest": lambda: {"scenario_ids": rot(scen_ids)}}[kind]()
+            add(Encounter(f"z{zone.index}-{kind}-{k}", zone.index, kind, x, round(zone.south - d, 2), c.concept_id, ref,
+                          rng.randrange(VARIANTS[kind])))
         add(Encounter(f"z{zone.index}-boss", zone.index, "boss", 0.0, zone.north + 4, c.concept_id, {"hp": BOSS_HP}))
     summit_south = zones[-1].north
     summit_north = summit_south - SUMMIT_DEPTH
     add(Encounter("summit-boss", -1, "boss", 0.0, summit_south - 9, None,
                   {"hp": FINAL_BOSS_HP, "concept_ids": [c.concept_id for c in concepts]}))
-    return World(pack.pack_id, pack.title, zones, encounters, summit_north)
+    return World(pack.pack_id, pack.title, zones, encounters, summit_north, seed, t)

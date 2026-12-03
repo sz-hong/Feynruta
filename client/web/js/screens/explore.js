@@ -348,7 +348,7 @@
       if (k < 1 && isle) requestAnimationFrame(sail);
     };
     requestAnimationFrame(sail);
-    banner(`🏝️ ${world.title}`, "探險島", 2400);
+    banner(`🏝️ ${world.title}`, world.map ? `這次登上的是「${world.map.name}」` : "探險島", 2400);
     later(900, () => APP.world.flyTo({ target: [0, 1, b.z1 - 4], r: 24, az: 0.2, pol: 1.05 }, 1700, { sway: false }));
     later(2700, () => {
       cutscene = false;
@@ -1032,7 +1032,7 @@
   function paintZone() {
     if (!hud.zone || !me || !isle) return;
     const zi = isle.zoneAt(me.z);
-    const html = `🏝️ <b>${ui.esc(world.title)}</b>　${zoneName(zi)}　🧭 探索 ${st ? st.exploration.done : 0}/${st ? st.exploration.total : 0}`;
+    const html = `🏝️ <b>${ui.esc(world.title)}</b>${world.map ? `・${ui.esc(world.map.name)}` : ""}　${zoneName(zi)}　🧭 探索 ${st ? st.exploration.done : 0}/${st ? st.exploration.total : 0}`;
     if (hud.zone._html !== html) { hud.zone.innerHTML = html; hud.zone._html = html; }
   }
 
@@ -1302,6 +1302,7 @@
         me: me && { x: me.x, z: me.z, h: me.h }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
         others: [...others.keys()], state: st, cutscene, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
           answered: peer.answered, graded: peer.graded, question: !!peer.question, to_grade: !!peer.to_grade, result: peer.result },
+        world, isle, mapCanvas: isle && isle.mapImage.canvas, height: isle && isle.height,
       };
     },
     /** 測試用：直接邀請某人互問（不必走過去）。 */
