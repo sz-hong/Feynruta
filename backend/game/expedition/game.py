@@ -37,6 +37,7 @@ SCHOLAR_HEAL = 3
 HONEY_HEAL = 3
 ITEM_MAX = 3
 CHEST_REWARDS = ("charm", "honey", "map")
+RUIN_HP = 1            # 修好一座遺跡（內部代號 cliff）：體力上限 +1（§4）
 KIND_QTYPE = {"villager": "talk", "monster": "fog", "cliff": "chain", "flower": "quiz", "chest": "scenario"}
 VERIFY = "verify_repair"
 LOG_MAX = 200               # 航海日誌最多保留的題數
@@ -110,8 +111,13 @@ class Player:
         return level_for(self.lights)
 
     @property
+    def ruins(self) -> int:
+        """修好的遺跡數（遭遇 id 為 z{區}-cliff-{n}；由 done 推算，舊存檔不必轉換）。"""
+        return sum(1 for e in self.done if "-cliff-" in e)
+
+    @property
     def hp_max(self) -> int:
-        return START_HP + self.level - 1
+        return START_HP + self.level - 1 + RUIN_HP * self.ruins
 
     def save(self) -> dict:
         return {"x": round(self.x, 2), "z": round(self.z, 2), "heading": round(self.heading, 3), "hp": self.hp,
@@ -582,8 +588,11 @@ class ExpeditionGame(PeerMixin, BaseGame):
                 self._count(p, "points_first_ok")
         elif enc.kind == "monster" and first_try:
             self._count(p, "flag_hits")
-        elif enc.kind == "cliff" and first_try:
-            self._count(p, "chain_ok")
+        elif enc.kind == "cliff":
+            p.hp = min(p.hp_max, p.hp + RUIN_HP)       # done 已加入：上限 +1，新的一格直接補滿
+            result["reward"] = {"hp_max": RUIN_HP}
+            if first_try:
+                self._count(p, "chain_ok")
         elif enc.kind == "flower":
             p.hp = min(p.hp_max, p.hp + FLOWER_HEAL)
             result["reward"] = {"heal": FLOWER_HEAL}

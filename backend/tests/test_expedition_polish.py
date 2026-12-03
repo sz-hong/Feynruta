@@ -99,7 +99,7 @@ def test_full_island_playthrough_clears_with_three_stars_and_badges(seasons):  #
     assert got.get("all_lit") == "single"                                 # 全島通明：三星通關一座島
     assert report["counts"]["points_first_ok"] >= 1                     # 閉卷建築師：村民一次答對
     assert report["counts"]["flag_hits"] >= 1                           # 鷹眼：一次就驅散怪物
-    assert report["counts"]["chain_ok"] >= 1                             # 因果大師：斷崖一次就排對
+    assert report["counts"]["chain_ok"] >= 1                             # 因果大師：遺跡一次就修好
     assert all(report["flags"])                                         # 插旗準確：關主戰押 3 全對
 
 
@@ -111,3 +111,27 @@ def test_log_shows_readable_answers_for_closed_questions(seasons):  # noqa: F811
     assert log["z0-flower-0"]["answer"] in ("對", "錯")                  # 選項文字，不是索引
     assert "原因" in log["z0-monster-0"]["answer"] and "sentence_id" not in log["z0-monster-0"]["answer"]
     assert " → " in log["z0-cliff-0"]["answer"] and "c0" not in log["z0-cliff-0"]["answer"].split(" → ")
+
+
+# ---------------------------------------------------------------------- 遺跡（內部代號 cliff）
+
+
+def test_repairing_a_ruin_raises_max_hp(seasons):  # noqa: F811
+    """修好遺跡（因果鏈排對）：體力上限 +1，新的一格直接補滿；排錯不給（§4）。"""
+    g = new_game(seasons)
+    p = g.players["alice"]
+    p.hp = 6
+    res = play(g, "alice", "z0-cliff-0", level=1, correct=False)
+    assert res["reward"] is None and p.hp_max == 10
+    res = play(g, "alice", "z0-cliff-0", level=1)
+    assert res["completed"] and res["reward"] == {"hp_max": 1}
+    assert p.hp_max == 11 and p.hp == 7
+    assert g._state(p)["hp_max"] == 11
+
+
+def test_ruin_bonus_survives_save_and_load(seasons):  # noqa: F811
+    from backend.game.expedition.game import Player
+    g = new_game(seasons)
+    play(g, "alice", "z0-cliff-0", level=1)
+    loaded = Player.load("alice", g.players["alice"].save())
+    assert loaded.hp_max == 11

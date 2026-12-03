@@ -101,6 +101,7 @@
           res.completed = true;
           if (e.kind === "villager") { p.items.hint = Math.min(3, p.items.hint + 1); res.reward = { item: "hint" }; }
           else if (e.kind === "flower") { p.hp = Math.min(p.hp_max, p.hp + 2); res.reward = { heal: 2 }; }
+          else if (e.kind === "cliff") { p.hp_max += 1; p.hp = Math.min(p.hp_max, p.hp + 1); res.reward = { hp_max: 1 }; }   // 遺跡：體力上限 +1
           else if (e.kind === "chest") { const it = CHEST[p.chests++ % 3]; p.items[it] = Math.min(3, p.items[it] + 1); res.reward = { item: it }; }
           out("EXP_ENCOUNTER_UPDATE", { encounter_id: cur.id, completed: true });
         }

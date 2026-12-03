@@ -26,8 +26,8 @@
   ];
   const SUMMIT = { grass: [0x8f8a80, 0x9a968c, 0x857f74], dirt: 0xb8b0a0 };
   const KIND_INFO = {
-    villager: { icon: "🧑‍🌾", name: "村民" }, monster: { icon: "👾", name: "迷霧怪" }, cliff: { icon: "🪨", name: "斷崖" },
-    flower: { icon: "🌸", name: "奇花" }, chest: { icon: "🏺", name: "遺跡寶箱" }, scholar: { icon: "📜", name: "老學者" },
+    villager: { icon: "🧑‍🌾", name: "村民" }, monster: { icon: "👾", name: "迷霧怪" }, cliff: { icon: "🏛️", name: "遺跡" },
+    flower: { icon: "🌸", name: "奇花" }, chest: { icon: "🏺", name: "寶箱" }, scholar: { icon: "📜", name: "老學者" },
     boss: { icon: "👑", name: "關主" },
   };
   const BOSS_ICONS = ["🦀", "🦉", "🗿", "🐺"];
@@ -160,32 +160,29 @@
     return g;
   }
 
-  function cliffModel() {
+  /** 遺跡（內部代號 cliff）：倒塌的石門。修好時散落的石塊一塊塊飛回去，疊成兩根石柱與門楣。 */
+  function ruinModel() {
     const g = new T.Group();
-    const crack = mesh(new T.BoxGeometry(3.4, 0.12, 1.3), mat(0x1a1410), 0, 0.04, 0);
-    crack.receiveShadow = false;
-    g.add(crack);
-    for (const s of [-1, 1]) {
-      const lip = mesh(new T.BoxGeometry(3.8, 0.3, 0.35), mat(0x857a6e), 0, 0.08, s * 0.8);
-      g.add(lip);
-    }
-    const pile = new T.Group();
-    for (let i = 0; i < 4; i++) {
-      const p = mesh(new T.BoxGeometry(0.34, 0.08, 1.8), mat(0x9a6b3f), 0, 0.06 + i * 0.09, 0);
-      p.rotation.y = 1.4 + i * 0.12;
-      pile.add(p);
-    }
-    pile.position.set(2.4, 0, 1.2);
-    g.add(pile);
-    const planks = new T.Group();       // 答對後一塊塊鋪上的橋板
-    for (let i = 0; i < 6; i++) {
-      const p = mesh(new T.BoxGeometry(0.42, 0.08, 1.9), mat([0x9a6b3f, 0x8a5d35, 0xa77845][i % 3]), -1.25 + i * 0.5, 0.2, 0);
-      p.visible = false;
-      planks.add(p);
-    }
-    g.add(planks);
-    g.userData.planks = planks;
-    g.userData.pile = pile;
+    const stone = [0xb3a894, 0xa1967f, 0xc2b8a3];
+    g.add(mesh(new T.BoxGeometry(3.4, 0.16, 1.4), mat(0x8f8676), 0, 0.08, 0));          // 石台
+    for (const s of [-1, 1]) g.add(mesh(new T.BoxGeometry(0.62, 0.34, 0.62), mat(0x9a9080), s * 1.15, 0.33, 0));   // 柱腳
+    const rubble = new T.Group();       // 修好前：散落的石塊
+    [[1.9, 0.9, 0.5], [-1.8, -0.8, 1.2], [0.4, 1.0, 2.1], [-0.7, 1.15, 0.3], [2.1, -0.6, 2.6]].forEach(([x, z, ry], i) => {
+      const b = mesh(new T.BoxGeometry(0.5, 0.32, 0.5), mat(stone[i % 3]), x, 0.16, z);
+      b.rotation.set(0.25 * (i % 2 ? 1 : -1), ry, 0.15);
+      rubble.add(b);
+    });
+    g.add(rubble);
+    const blocks = new T.Group();       // 修好後：一塊塊疊回去的石柱與門楣
+    for (const s of [-1, 1]) for (let i = 0; i < 3; i++)
+      blocks.add(mesh(new T.BoxGeometry(0.5, 0.52, 0.5), mat(stone[(i + (s > 0 ? 1 : 0)) % 3]), s * 1.15, 0.76 + i * 0.54, 0));
+    blocks.add(mesh(new T.BoxGeometry(3.0, 0.4, 0.66), mat(0xb8ad97), 0, 2.48, 0));
+    const rune = mesh(new T.BoxGeometry(0.5, 0.22, 0.04), mat(0x8fe6ff, { emissive: 0x5fd0ff, emissiveIntensity: 0.9 }), 0, 2.48, 0.35);
+    blocks.add(rune);
+    blocks.children.forEach(b => { b.visible = false; b.userData.home = b.position.clone(); });
+    g.add(blocks);
+    g.userData.rubble = rubble;
+    g.userData.blocks = blocks;
     return g;
   }
 
@@ -404,7 +401,7 @@
       let obj;
       if (e.kind === "villager") obj = villagerModel(i + 3);
       else if (e.kind === "monster") obj = monsterModel(i + 5);
-      else if (e.kind === "cliff") obj = cliffModel();
+      else if (e.kind === "cliff") obj = ruinModel();
       else if (e.kind === "flower") obj = flowerModel(i + 7);
       else if (e.kind === "chest") obj = chestModel();
       else if (e.kind === "scholar") obj = scholarModel();
@@ -427,11 +424,21 @@
           done = true;
           const k = e.kind;
           if (k === "villager" || k === "scholar") return;
-          if (k === "cliff") {
-            obj.userData.pile.visible = false;
-            obj.userData.planks.children.forEach((p, j) => {
-              if (!animate) { p.visible = true; return; }
-              setTimeout(() => { p.visible = true; const b = F.createBurst(0xffd77a, { count: 10, size: 0.18, life: 0.6 }); b.position.copy(p.position); obj.add(b); }, 200 + j * 180);
+          if (k === "cliff") {                 // 遺跡：石塊從地上飛回原位
+            obj.userData.rubble.visible = false;
+            obj.userData.blocks.children.forEach((b, j) => {
+              if (!animate) { b.visible = true; return; }
+              setTimeout(() => {
+                const home = b.userData.home, t0 = performance.now();
+                b.visible = true;
+                const rise = () => {
+                  const kk = Math.min(1, (performance.now() - t0) / 380);
+                  b.position.set(home.x, 0.2 + (home.y - 0.2) * (1 - (1 - kk) * (1 - kk)), home.z);
+                  if (kk < 1) requestAnimationFrame(rise);
+                  else { const fx = F.createBurst(0xffe6a0, { count: 10, size: 0.18, life: 0.6 }); fx.position.copy(home); obj.add(fx); }
+                };
+                requestAnimationFrame(rise);
+              }, 200 + j * 170);
             });
             return;
           }

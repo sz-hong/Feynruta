@@ -38,7 +38,7 @@
   ];
   const RULES = [
     "每一區打倒關主，才能進下一區；打倒守塔者就通關。",
-    "走到村民、怪物、斷崖、奇花、寶箱旁邊按 Enter，就會出題。",
+    "走到村民、怪物、遺跡、奇花、寶箱旁邊按 Enter，就會出題。",
     "每題都要選信心 1–3：越有把握，答對拿越多燈火，答錯也扣越多體力。",
     "體力歸零回到這一區的入口，拿到的東西都還在。",
     "答錯的題目可以找老學者重講，答對補體力。",
@@ -177,8 +177,12 @@
     for (const p of isle.props) if (Math.hypot(p.x - x, p.z - z) < p.r + PLAYER_R) return true;
     for (const e of isle.encounters.values()) {
       if (!e.obj.visible) continue;
-      const r = e.data.kind === "boss" ? 1.6 : e.data.kind === "scholar" ? 1.0 : e.data.kind === "cliff" ? 0 : 0.6;
-      if (r && Math.hypot(e.data.x - x, e.data.z - z) < r + PLAYER_R) return true;
+      if (e.data.kind === "cliff") {        // 遺跡：中間可以穿過，兩根石柱擋路
+        if ([-1.15, 1.15].some(dx => Math.hypot(e.data.x + dx - x, e.data.z - z) < 0.4 + PLAYER_R)) return true;
+        continue;
+      }
+      const r = e.data.kind === "boss" ? 1.6 : e.data.kind === "scholar" ? 1.0 : 0.6;
+      if (Math.hypot(e.data.x - x, e.data.z - z) < r + PLAYER_R) return true;
     }
     return false;
   }
@@ -211,7 +215,7 @@
       return;
     }
     n.e.setNear(true);
-    const verb = { villager: "和村民說話", monster: "驅散迷霧怪", cliff: "搭橋過斷崖", flower: "採奇花", chest: "解開寶箱機關",
+    const verb = { villager: "和村民說話", monster: "驅散迷霧怪", cliff: "修復遺跡", flower: "採奇花", chest: "解開寶箱機關",
                    scholar: "找老學者修正錯題", boss: `挑戰 ${n.e.name}` }[n.e.data.kind] || "互動";
     prompt = ui.mount(ui.el("div.chip.harbor-prompt", { html: `${n.e.icon} 按 <kbd>Enter</kbd> ${verb}`, onclick: () => interact() }));
   }
@@ -425,7 +429,7 @@
 
   /** 航海日誌（§9）：每一題的題目、你的回答、信心、結果與正確說法（含出處），還有錯題本。
    *  p：EXP_LOG 的回覆或 EXP_CLEAR；opts.clear＝通關後（顯示星等、「回到港口」）。 */
-  const KIND_ICON = { villager: "🧑‍🌾", monster: "👾", cliff: "🪨", flower: "🌸", chest: "🏺", scholar: "📜", boss: "👑", peer: "🧭" };
+  const KIND_ICON = { villager: "🧑‍🌾", monster: "👾", cliff: "🏛️", flower: "🌸", chest: "🏺", scholar: "📜", boss: "👑", peer: "🧭" };
   let logFilter = "all";
   function logbook(p, opts = {}) {
     const { el } = ui;
@@ -631,11 +635,11 @@
       const slots = el("div.exp-slots", q.cards.map((_, i) => {
         const c = placed[i] && byId[placed[i]];
         return el("div.exp-slot" + (c ? ".full" : ""), { onclick: () => { if (c) { placed.splice(i, 1); renderPanel(); } } },
-          [el("span.n", String(i + 1)), c ? c.text : "（空的橋板）"]);
+          [el("span.n", String(i + 1)), c ? c.text : "（空位）"]);
       }));
       const pool = el("div.fan", q.cards.filter(c => !placed.includes(c.card_id)).map((c, k) =>
         el("div.mini", { style: { "--k": (k % 3) - 1 }, onclick: () => { placed.push(c.card_id); renderPanel(); } }, c.text)));
-      body = el("div.cardbody", [el("div.cardhint", "從原因到結果，依序點選步驟卡；點橋板上的卡可以拿回來。"), slots, pool]);
+      body = el("div.cardbody", [el("div.cardhint", "從原因到結果，依序點選步驟卡；點已放上的卡可以拿回來。"), slots, pool]);
     } else {
       const grid = q.choices.every(c => c.length <= 6);
       body = el("div.cardbody", [el("div.choices" + (grid ? ".grid2" : ""), q.choices.map((c, i) =>
@@ -676,7 +680,7 @@
       if (q.reason_choices && q.reason_choices.length && a.choice == null) return "請選它錯在哪裡。";
       return null;
     }
-    if (q.type === "chain") return a && a.length === q.cards.length ? null : "請把每一張步驟卡都放上橋板。";
+    if (q.type === "chain") return a && a.length === q.cards.length ? null : "請把每一張步驟卡都排上去。";
     return Number.isInteger(a) ? null : "請選一個答案。";
   }
 
@@ -726,6 +730,7 @@
     if (r.hp_loss) gains.push(el("span.exp-gain.loss.pop", `−${r.hp_loss} ❤`));
     if (r.charm_used) gains.push(el("span.exp-gain.pop", "🧿 護符擋下了傷害"));
     if (r.reward && r.reward.heal) gains.push(el("span.exp-gain.pop", `+${r.reward.heal} ❤`));
+    if (r.reward && r.reward.hp_max) gains.push(el("span.exp-gain.pop", `🏛️ 遺跡修好了：體力上限 +${r.reward.hp_max}`));
     if (r.reward && r.reward.item) { const it = ITEMS.find(i => i.key === r.reward.item); gains.push(el("span.exp-gain.pop", `得到 ${it ? it.icon + " " + it.name : r.reward.item}`)); }
     if (gains.length) card.append(el("div.row.wrap", { style: { margin: "4px 0 8px" } }, gains));
     // 依題型顯示正解

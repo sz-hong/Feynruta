@@ -78,7 +78,7 @@ class QuizItem(_Model):
 
 
 class Scenario(_Model):
-    """遺跡寶箱：新情境的應用題（specs/expedition.md §12）。"""
+    """寶箱：新情境的應用題（specs/expedition.md §12）。"""
     scenario_id: str
     prompt: str
     choices: list[str] = Field(min_length=2, max_length=4)
@@ -110,7 +110,7 @@ class Concept(_Model):
     fog: list[FogSegment] = Field(min_length=1)
     interleave: list[InterleaveItem] = Field(min_length=2)
     # 島嶼探險（選填；沒有時由程式自動產生，specs/expedition.md §12）
-    causal_steps: list[list[str]] = Field(default_factory=list)      # 斷崖：每組是正確順序的 3–5 句
+    causal_steps: list[list[str]] = Field(default_factory=list)      # 遺跡（因果鏈）：每組是正確順序的 3–5 句
     quiz: list[QuizItem] = Field(default_factory=list)
     scenarios: list[Scenario] = Field(default_factory=list)
 
