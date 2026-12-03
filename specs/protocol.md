@@ -35,7 +35,7 @@
 | `POST /auth/register` | 註冊 | `username`（3–20 字元）、`password`（≥ 8 字元） | `201 {username}` | `409 USERNAME_TAKEN`、`422 INVALID_MESSAGE` |
 | `POST /auth/login` | 登入 | `username`、`password` | `200 {token, user}` | `401 BAD_CREDENTIALS` |
 | `POST /auth/logout` | 登出（在場次中視同離開） | — | `204` | `401 UNAUTHORIZED` |
-| `GET /packs` | 主題包清單 | — | `200 [{pack_id, title, concepts:[{concept_id, title}]}]` | `401` |
+| `GET /packs` | 主題包清單 | — | `200 [{pack_id, title, chapters:[{chapter_id, title}], concepts:[{concept_id, title, chapter_id}]}]` | `401` |
 | `GET /me/history`（M3） | 場次列表 | — | `200 [...]` | `401` |
 | `GET /sessions/{id}/replay`（M3） | 重播資料（依權限過濾） | — | `200 {...}` | `403`、`404` |
 | `GET /me/profile`（M3） | 學習歷程：光點、校準曲線、獎章、階段 | — | `200 {...}` | `401` |

@@ -453,7 +453,8 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
         current_user(authorization)
         return [
             {"pack_id": p.pack_id, "title": p.title,
-             "concepts": [{"concept_id": c.concept_id, "title": c.title} for c in p.concepts]}
+             "chapters": [{"chapter_id": ch.chapter_id, "title": ch.title} for ch in p.chapters],
+             "concepts": [{"concept_id": c.concept_id, "title": c.title, "chapter_id": c.chapter_id} for c in p.concepts]}
             for p in hub.packs.values()
         ]
 
