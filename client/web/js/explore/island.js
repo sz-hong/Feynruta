@@ -9,6 +9,8 @@
  *   isle.lightUp()                             通關時點亮山頂燈塔
  *
  * 座標與 Server 一致：x 向東、z 向南；第一區在南邊的海灘，越往北越高，最北是山頂燈塔。
+ * 地形照 world.map（Server 抽的地圖範本）：道路的彎法、海岸線、湖泊、山丘、村莊位置；各區風景照 zone.theme。
+ * 遭遇模型依 encounter.variant 換樣式（村民、怪物、遺跡、奇花、寶箱各有 2–3 種）。
  * 全部程式建模（加上 Kenney 的植物與石頭），不需要外部模型檔。
  */
 (function () {
@@ -38,12 +40,19 @@
   const lerp = (a, b, k) => a + (b - a) * k;
 
   // ------------------------------------------------------------------ 地形
+  const DEFAULT_MAP = { path: [3.5, 0.11, 0, 1.2, 0.27, 1], coast: [5, 3.3], lakes: [], hills: [], seed: 1 };
+  const mapOf = world => Object.assign({}, DEFAULT_MAP, world.map || {});
+  const themeIndex = (world, i) => { const z = world.zones[i]; return z && z.theme != null ? z.theme : i % THEMES.length; };
+
   function makeTerrain(world) {
-    const zones = world.zones, n = zones.length, b = world.bounds;
+    const zones = world.zones, n = zones.length, b = world.bounds, M = mapOf(world);
     const zoneH = i => 0.8 + i * 1.8 + (i >= n ? 0.6 : 0);
     const summitZ = world.summit.south - 9;
-    const path = z => Math.sin(z * 0.11) * 3.5 + Math.sin(z * 0.27 + 1) * 1.2;
-    const halfW = z => b.x1 + 1.5 + (F.noise2(z * 0.09, 3.3, 5) - 0.5) * 5;
+    const [a1, f1, p1, a2, f2, p2] = M.path;
+    const path = z => a1 * Math.sin(z * f1 + p1) + a2 * Math.sin(z * f2 + p2);
+    const halfW = z => b.x1 + 1.5 + (F.noise2(z * 0.09, M.coast[1], 5) - 0.5) * M.coast[0];
+    const lakes = M.lakes.map(l => ({ ...l }));
+    const lakeAt = (x, z, pad = 0) => lakes.find(l => Math.hypot(x - l.x, z - l.z) < l.r + pad);
     function base(z) {
       let h = zoneH(0);
       zones.forEach((zn, i) => { h += (zoneH(i + 1) - zoneH(i)) * smooth(zn.north + 1.5, zn.north - 2.5, z); });
@@ -54,9 +63,17 @@
       let h = base(z) + (F.noise2(x * 0.18 + 7, z * 0.18, 9) - 0.5) * 0.55 + (F.noise2(x * 0.5, z * 0.5, 4) - 0.5) * 0.18;
       const d = Math.hypot(x, z - summitZ);
       if (d < 13) h += 1.6 * Math.pow(1 - d / 13, 2);                 // 山頂的小丘
+      for (const hl of M.hills) {                                        // 地圖範本的山丘
+        const k = Math.hypot(x - hl.x, z - hl.z) / hl.r;
+        if (k < 1) h += hl.h * Math.pow(1 - k * k, 2);
+      }
       // 道路與遭遇點附近壓平一點，讓人物站得穩
       const p = Math.abs(x - path(z));
       if (p < 2.2) h = lerp(base(z), h, smooth(0.6, 2.2, p));
+      for (const l of lakes) {                                           // 湖：往下挖成碗，水面在 l.level
+        const k = Math.hypot(x - l.x, z - l.z);
+        if (k < l.r + 1.6) h = lerp(l.level - 0.7, h, smooth(l.r - 1.0, l.r + 1.6, k));
+      }
       return h;
     }
     function height(x, z) {
@@ -64,8 +81,9 @@
       const k = smooth(-3, 2.2, d);
       return lerp(-1.8, landHeight(x, z), k);
     }
+    lakes.forEach(l => { l.level = base(l.z) - 0.3; });
     const zoneAt = z => { for (const zn of zones) if (z > zn.north) return zn.index; return n; };
-    const theme = i => (i >= n ? SUMMIT : THEMES[i % THEMES.length]);
+    const theme = i => (i >= n ? SUMMIT : THEMES[themeIndex(world, i)]);
 
     const X0 = b.x0 - 12, X1 = b.x1 + 12, Z0 = b.z0 - 10, Z1 = b.z1 + 8;
     const sx = 80, sz = Math.round((Z1 - Z0) / (X1 - X0) * sx);
@@ -80,7 +98,9 @@
       let x = 0, y = 0, z = 0, ny = 0;
       for (let k = 0; k < 3; k++) { x += pos.getX(f * 3 + k) / 3; y += pos.getY(f * 3 + k) / 3; z += pos.getZ(f * 3 + k) / 3; ny += nrm.getY(f * 3 + k) / 3; }
       const zi = zoneAt(z), th = theme(zi), r = F.noise2(x * 3.1, z * 3.1, 2);
-      if (y < -0.15) c.setHex(0xc9b47e).lerp(new T.Color(0x2f8c8c), smooth(-0.15, -1.5, y));
+      const lk = lakeAt(x, z, 0.9);
+      if (lk) c.setHex(0xb9a874).lerp(new T.Color(0x5f7f5a), smooth(lk.r + 0.9, lk.r - 0.6, Math.hypot(x - lk.x, z - lk.z)));
+      else if (y < -0.15) c.setHex(0xc9b47e).lerp(new T.Color(0x2f8c8c), smooth(-0.15, -1.5, y));
       else if (y < 0.5 && zi === 0) c.setHex([0xf0dca4, 0xe7d095, 0xf4e3b2][Math.floor(r * 3)]);
       else if (ny < 0.72) c.setHex([0x9b8f80, 0x857a6e, 0xa59a88][Math.floor(r * 3)]);
       else if (Math.abs(x - path(z)) < 1.1) c.setHex(th.dirt).offsetHSL(0, 0, (r - 0.5) * 0.06);
@@ -91,7 +111,8 @@
     geo.setAttribute("color", new T.Float32BufferAttribute(cols, 3));
     const ground = new T.Mesh(geo, new T.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 }));
     ground.receiveShadow = true;
-    return { ground, height, zoneAt, path, theme, zoneH, summitZ, extent: { X0, X1, Z0, Z1 } };
+    const hillAt = (x, z) => M.hills.reduce((h, hl) => { const k = Math.hypot(x - hl.x, z - hl.z) / hl.r; return k < 1 ? h + hl.h * Math.pow(1 - k * k, 2) : h; }, 0);
+    return { ground, height, zoneAt, path, theme, zoneH, summitZ, lakes, lakeAt, hillAt, extent: { X0, X1, Z0, Z1 } };
   }
 
   // ------------------------------------------------------------------ 植物、房子
@@ -126,59 +147,125 @@
     return glow;
   }
 
-  function villagerModel(seed) {
+  /** 村民：0 農夫（草帽）、1 漁夫（帽子與釣竿）、2 行商（頭巾與背包）。 */
+  function villagerModel(seed, variant = 0) {
     const r = F.rng(seed);
     const g = new T.Group();
-    const av = F.createAvatar({ color: new T.Color().setHSL(r(), 0.55, 0.5).getHex(), seed });
-    g.add(av);
-    const hat = mesh(new T.ConeGeometry(0.42, 0.22, 10), mat(0xd9b46a), 0, 1.33, 0);
-    g.add(hat);
+    const cloth = [new T.Color().setHSL(r(), 0.55, 0.5).getHex(), 0x3d6fa8, 0x8a5a2a][variant % 3];
+    g.add(F.createAvatar({ color: cloth, seed }));
+    if (variant % 3 === 1) {
+      g.add(mesh(new T.CylinderGeometry(0.24, 0.25, 0.16, 10), mat(0x2f4f7a), 0, 1.3, 0));
+      g.add(mesh(new T.BoxGeometry(0.3, 0.04, 0.2), mat(0x2f4f7a), 0, 1.24, 0.24));
+      const rod = mesh(new T.CylinderGeometry(0.02, 0.03, 1.8, 5), mat(0x6e4a2a), 0.34, 1.2, 0.1);
+      rod.rotation.z = -0.55;
+      g.add(rod);
+      g.add(mesh(new T.CylinderGeometry(0.006, 0.006, 0.9, 3), mat(0xeeeeee), 0.83, 1.5, 0.1));
+      g.add(mesh(new T.SphereGeometry(0.05, 6, 5), mat(0xe0453a), 0.83, 1.04, 0.1));
+    } else if (variant % 3 === 2) {
+      const band = mesh(new T.TorusGeometry(0.22, 0.07, 6, 12), mat(0xd9a640), 0, 1.22, 0);
+      band.rotation.x = Math.PI / 2;
+      g.add(band);
+      g.add(mesh(new T.BoxGeometry(0.46, 0.5, 0.26), mat(0x7a5a3a), 0, 0.68, -0.3));
+      g.add(mesh(new T.BoxGeometry(0.5, 0.12, 0.3), mat(0x5a3d22), 0, 0.98, -0.3));
+      g.add(mesh(new T.CylinderGeometry(0.09, 0.09, 0.5, 8), mat(0xb03a2e), 0, 1.06, -0.3).rotateZ(Math.PI / 2));
+    } else {
+      g.add(mesh(new T.ConeGeometry(0.42, 0.22, 10), mat(0xd9b46a), 0, 1.33, 0));
+    }
     return g;
   }
 
-  function monsterModel(seed) {
-    const r = F.rng(seed), g = new T.Group();
-    const color = [0x7a4bc2, 0x4b6fc2, 0x3a8a7a][Math.floor(r() * 3)];
-    const body = mesh(new T.IcosahedronGeometry(0.75, 1), mat(color, { roughness: 0.5 }), 0, 0.8, 0);
-    body.scale.set(1, 0.85, 1);
+  /** 迷霧怪：0 長角的霧團、1 霧幽靈（飄在空中）、2 刺刺史萊姆（一隻大眼睛）。 */
+  function monsterModel(seed, variant = 0) {
+    const r = F.rng(seed), g = new T.Group(), ph = r() * 6;
+    const body = new T.Group();
     g.add(body);
-    for (const s of [-1, 1]) {
-      const eye = mesh(new T.SphereGeometry(0.17, 8, 6), mat(0xffffff), s * 0.27, 1.05, 0.58);
-      const pupil = mesh(new T.SphereGeometry(0.08, 6, 5), mat(0x101010), s * 0.27, 1.05, 0.72);
-      const horn = mesh(new T.ConeGeometry(0.12, 0.4, 6), mat(0xf0e0c0), s * 0.4, 1.55, 0);
-      horn.rotation.z = -s * 0.4;
-      g.add(eye, pupil, horn);
+    if (variant % 3 === 1) {
+      const sheet = mat(0xd8d0f0, { transparent: true, opacity: 0.88, roughness: 0.4, emissive: 0x6a5aa0, emissiveIntensity: 0.25 });
+      body.add(mesh(new T.SphereGeometry(0.62, 12, 10, 0, Math.PI * 2, 0, Math.PI / 2), sheet, 0, 1.25, 0));
+      body.add(mesh(new T.CylinderGeometry(0.62, 0.78, 0.8, 12, 1, true), sheet, 0, 0.85, 0));
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        body.add(mesh(new T.ConeGeometry(0.17, 0.32, 5), sheet, Math.cos(a) * 0.7, 0.35, Math.sin(a) * 0.7).rotateX(Math.PI));
+      }
+      for (const s of [-1, 1]) {
+        body.add(mesh(new T.SphereGeometry(0.12, 8, 6), mat(0x1a1030), s * 0.22, 1.35, 0.55));
+        const arm = mesh(new T.SphereGeometry(0.2, 8, 6), sheet, s * 0.78, 1.0, 0.1);
+        arm.scale.set(0.6, 1, 0.6);
+        body.add(arm);
+      }
+      body.add(mesh(new T.SphereGeometry(0.09, 8, 6), mat(0x1a1030), 0, 1.12, 0.6));
+      g.userData.update = t => { body.position.y = 0.35 + Math.sin(t * 1.8 + ph) * 0.18; body.rotation.y = Math.sin(t * 0.6 + ph) * 0.4; };
+    } else if (variant % 3 === 2) {
+      const goo = mat(0x3f8a4a, { roughness: 0.35, emissive: 0x1f4a25, emissiveIntensity: 0.3 });
+      const dome = mesh(new T.SphereGeometry(0.85, 12, 9), goo, 0, 0.5, 0);
+      dome.scale.set(1.1, 0.75, 1.1);
+      body.add(dome);
+      for (let k = 0; k < 9; k++) {
+        const a = (k / 9) * Math.PI * 2, tilt = 0.6 + (k % 2) * 0.35;
+        const sp = mesh(new T.ConeGeometry(0.1, 0.45, 5), mat(0xc9d860), Math.cos(a) * 0.62 * Math.sin(tilt), 0.5 + Math.cos(tilt) * 0.62, Math.sin(a) * 0.62 * Math.sin(tilt));
+        sp.lookAt(sp.position.x * 3, sp.position.y * 3 - 1, sp.position.z * 3);
+        sp.rotateX(Math.PI / 2);
+        body.add(sp);
+      }
+      body.add(mesh(new T.SphereGeometry(0.3, 10, 8), mat(0xffffff), 0, 0.72, 0.62));
+      body.add(mesh(new T.SphereGeometry(0.15, 8, 6), mat(0xb02020, { emissive: 0x801010, emissiveIntensity: 0.6 }), 0, 0.72, 0.86));
+      g.userData.update = t => { const k = Math.sin(t * 3 + ph); body.scale.set(1 + k * 0.05, 1 - k * 0.07, 1 + k * 0.05); };
+    } else {
+      const color = [0x7a4bc2, 0x4b6fc2, 0x3a8a7a][Math.floor(r() * 3)];
+      const blob = mesh(new T.IcosahedronGeometry(0.75, 1), mat(color, { roughness: 0.5 }), 0, 0.8, 0);
+      blob.scale.set(1, 0.85, 1);
+      body.add(blob);
+      for (const s of [-1, 1]) {
+        const eye = mesh(new T.SphereGeometry(0.17, 8, 6), mat(0xffffff), s * 0.27, 1.05, 0.58);
+        const pupil = mesh(new T.SphereGeometry(0.08, 6, 5), mat(0x101010), s * 0.27, 1.05, 0.72);
+        const horn = mesh(new T.ConeGeometry(0.12, 0.4, 6), mat(0xf0e0c0), s * 0.4, 1.55, 0);
+        horn.rotation.z = -s * 0.4;
+        body.add(eye, pupil, horn);
+      }
+      const mouth = mesh(new T.TorusGeometry(0.18, 0.04, 5, 10, Math.PI), mat(0x1a1020), 0, 0.72, 0.66);
+      mouth.rotation.z = Math.PI;
+      body.add(mouth);
+      g.userData.update = t => { body.position.y = Math.sin(t * 2.4 + ph) * 0.12; body.rotation.y = Math.sin(t * 0.8 + ph) * 0.3; };
     }
-    const mouth = mesh(new T.TorusGeometry(0.18, 0.04, 5, 10, Math.PI), mat(0x1a1020), 0, 0.72, 0.66);
-    mouth.rotation.z = Math.PI;
-    g.add(mouth);
     const fog = F.createFogBank({ seed, count: 5, spread: 1.6, size: 1.4, opacity: 0.35 });
     fog.position.y = 0.4;
     g.add(fog);
-    const ph = r() * 6;
-    g.userData.update = t => { body.position.y = 0.8 + Math.sin(t * 2.4 + ph) * 0.12; body.rotation.y = Math.sin(t * 0.8 + ph) * 0.3; };
     return g;
   }
 
-  /** 遺跡（內部代號 cliff）：倒塌的石門。修好時散落的石塊一塊塊飛回去，疊成兩根石柱與門楣。 */
-  function ruinModel() {
-    const g = new T.Group();
-    const stone = [0xb3a894, 0xa1967f, 0xc2b8a3];
-    g.add(mesh(new T.BoxGeometry(3.4, 0.16, 1.4), mat(0x8f8676), 0, 0.08, 0));          // 石台
-    for (const s of [-1, 1]) g.add(mesh(new T.BoxGeometry(0.62, 0.34, 0.62), mat(0x9a9080), s * 1.15, 0.33, 0));   // 柱腳
+  /** 遺跡（內部代號 cliff）：倒塌的石門。修好時散落的石塊一塊塊飛回去，疊成兩根石柱與門楣。
+   *  0 方石門（門楣上有發光符文）、1 圓柱神殿（鼓形石柱與三角山牆）。兩種的石柱都在 x = ±1.15（碰撞一樣）。 */
+  function ruinModel(variant = 0) {
+    const g = new T.Group(), round = variant % 2 === 1;
+    const stone = round ? [0xd8d2c2, 0xcbc4b2, 0xe2ddd0] : [0xb3a894, 0xa1967f, 0xc2b8a3];
+    g.add(mesh(new T.BoxGeometry(3.4, 0.16, 1.4), mat(round ? 0xb8b2a2 : 0x8f8676), 0, 0.08, 0));          // 石台
+    for (const s of [-1, 1]) g.add(round
+      ? mesh(new T.CylinderGeometry(0.36, 0.4, 0.34, 10), mat(0xb8b2a2), s * 1.15, 0.33, 0)
+      : mesh(new T.BoxGeometry(0.62, 0.34, 0.62), mat(0x9a9080), s * 1.15, 0.33, 0));                   // 柱腳
+    const piece = (i, x, y, z) => (round
+      ? mesh(new T.CylinderGeometry(0.27, 0.27, 0.5, 10), mat(stone[i % 3]), x, y, z)
+      : mesh(new T.BoxGeometry(0.5, 0.52, 0.5), mat(stone[i % 3]), x, y, z));
     const rubble = new T.Group();       // 修好前：散落的石塊
     [[1.9, 0.9, 0.5], [-1.8, -0.8, 1.2], [0.4, 1.0, 2.1], [-0.7, 1.15, 0.3], [2.1, -0.6, 2.6]].forEach(([x, z, ry], i) => {
-      const b = mesh(new T.BoxGeometry(0.5, 0.32, 0.5), mat(stone[i % 3]), x, 0.16, z);
-      b.rotation.set(0.25 * (i % 2 ? 1 : -1), ry, 0.15);
+      const b = piece(i, x, 0.2, z);
+      if (round) b.rotation.set(Math.PI / 2, ry, 0); else b.rotation.set(0.25 * (i % 2 ? 1 : -1), ry, 0.15);
+      b.scale.setScalar(0.8);
       rubble.add(b);
     });
     g.add(rubble);
     const blocks = new T.Group();       // 修好後：一塊塊疊回去的石柱與門楣
-    for (const s of [-1, 1]) for (let i = 0; i < 3; i++)
-      blocks.add(mesh(new T.BoxGeometry(0.5, 0.52, 0.5), mat(stone[(i + (s > 0 ? 1 : 0)) % 3]), s * 1.15, 0.76 + i * 0.54, 0));
-    blocks.add(mesh(new T.BoxGeometry(3.0, 0.4, 0.66), mat(0xb8ad97), 0, 2.48, 0));
-    const rune = mesh(new T.BoxGeometry(0.5, 0.22, 0.04), mat(0x8fe6ff, { emissive: 0x5fd0ff, emissiveIntensity: 0.9 }), 0, 2.48, 0.35);
-    blocks.add(rune);
+    for (const s of [-1, 1]) for (let i = 0; i < 3; i++) blocks.add(piece(i + (s > 0 ? 1 : 0), s * 1.15, 0.76 + i * 0.54, 0));
+    if (round) {
+      blocks.add(mesh(new T.BoxGeometry(3.0, 0.3, 0.8), mat(0xe2ddd0), 0, 2.42, 0));
+      const pg = new T.CylinderGeometry(0.62, 0.62, 3.0, 3).rotateZ(Math.PI / 2).rotateX(-Math.PI / 2);   // 三角柱橫放、尖端朝上
+      const pedi = mesh(pg, mat(0xd8d2c2), 0, 2.72, 0);
+      pedi.scale.set(1, 0.55, 1);
+      blocks.add(pedi);
+      blocks.add(mesh(new T.SphereGeometry(0.14, 8, 6), mat(0xffe08a, { emissive: 0xffc040, emissiveIntensity: 1 }), 0, 2.78, 0.36));
+    } else {
+      blocks.add(mesh(new T.BoxGeometry(3.0, 0.4, 0.66), mat(0xb8ad97), 0, 2.48, 0));
+      blocks.add(mesh(new T.BoxGeometry(0.5, 0.22, 0.04), mat(0x8fe6ff, { emissive: 0x5fd0ff, emissiveIntensity: 0.9 }), 0, 2.48, 0.35));
+    }
     blocks.children.forEach(b => { b.visible = false; b.userData.home = b.position.clone(); });
     g.add(blocks);
     g.userData.rubble = rubble;
@@ -186,54 +273,122 @@
     return g;
   }
 
-  function flowerModel(seed) {
-    const r = F.rng(seed), g = new T.Group();
+  /** 奇花：0 發光的花、1 水晶花（一叢會轉的水晶）、2 螢光菇。 */
+  function flowerModel(seed, variant = 0) {
+    const r = F.rng(seed), g = new T.Group(), ph = r() * 6;
     const color = [0xff7ab8, 0xffd25a, 0x9a7aff][Math.floor(r() * 3)];
-    g.add(mesh(new T.CylinderGeometry(0.04, 0.06, 1.0, 5), mat(0x3f8a3a), 0, 0.5, 0));
-    const head = new T.Group();
-    head.position.y = 1.05;
-    for (let i = 0; i < 6; i++) {
-      const pet = mesh(new T.SphereGeometry(0.2, 6, 5), mat(color, { emissive: color, emissiveIntensity: 0.45 }));
-      pet.scale.set(1, 0.35, 0.6);
-      const a = (i / 6) * Math.PI * 2;
-      pet.position.set(Math.cos(a) * 0.22, 0, Math.sin(a) * 0.22);
-      pet.rotation.y = -a;
-      head.add(pet);
+    let glow;
+    if (variant % 3 === 1) {
+      const tint = [0x7ae0ff, 0xff8ad8, 0xa8ff9a][Math.floor(r() * 3)];
+      g.add(F.createRock(0.5, seed, 0x8a8478));
+      const cluster = new T.Group();
+      cluster.position.y = 0.35;
+      [[0, 0.55, 0, 0.32, 0], [0.28, 0.35, 0.1, 0.2, 0.5], [-0.25, 0.32, -0.08, 0.22, -0.45], [0.05, 0.28, 0.3, 0.16, 0.3]].forEach(([x, y, z, sz, tz]) => {
+        const c = mesh(new T.OctahedronGeometry(sz, 0), mat(tint, { emissive: tint, emissiveIntensity: 0.6, roughness: 0.2, metalness: 0.1 }), x, y, z);
+        c.scale.set(0.6, 1.8, 0.6);
+        c.rotation.z = tz;
+        cluster.add(c);
+      });
+      g.add(cluster);
+      glow = F.createGlow(tint, 2.4, 0.55);
+      glow.position.y = 0.9;
+      g.userData.update = t => { cluster.rotation.y = t * 0.5 + ph; glow.material.opacity = 0.45 + Math.sin(t * 2.4 + ph) * 0.15; };
+    } else if (variant % 3 === 2) {
+      const tint = [0x6affd0, 0x8ab8ff, 0xffb86a][Math.floor(r() * 3)];
+      const caps = new T.Group();
+      [[0, 0, 0, 1], [0.38, 0, 0.18, 0.6], [-0.3, 0, 0.22, 0.5]].forEach(([x, , z, k]) => {
+        caps.add(mesh(new T.CylinderGeometry(0.07 * k, 0.1 * k, 0.8 * k, 6), mat(0xf0e8d8), x, 0.4 * k, z));
+        const cap = mesh(new T.SphereGeometry(0.42 * k, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2), mat(tint, { emissive: tint, emissiveIntensity: 0.55 }), x, 0.78 * k, z);
+        caps.add(cap);
+        for (let d = 0; d < 3; d++) caps.add(mesh(new T.SphereGeometry(0.05 * k, 5, 4), mat(0xffffff, { emissive: 0xffffff, emissiveIntensity: 0.5 }),
+          x + Math.cos(d * 2.1) * 0.24 * k, 0.78 * k + 0.26 * k, z + Math.sin(d * 2.1) * 0.24 * k));
+      });
+      g.add(caps);
+      glow = F.createGlow(tint, 2.4, 0.5);
+      glow.position.y = 0.8;
+      g.userData.update = t => { glow.material.opacity = 0.4 + Math.sin(t * 1.6 + ph) * 0.15; caps.scale.y = 1 + Math.sin(t * 2 + ph) * 0.03; };
+    } else {
+      g.add(mesh(new T.CylinderGeometry(0.04, 0.06, 1.0, 5), mat(0x3f8a3a), 0, 0.5, 0));
+      const head = new T.Group();
+      head.position.y = 1.05;
+      for (let i = 0; i < 6; i++) {
+        const pet = mesh(new T.SphereGeometry(0.2, 6, 5), mat(color, { emissive: color, emissiveIntensity: 0.45 }));
+        pet.scale.set(1, 0.35, 0.6);
+        const a = (i / 6) * Math.PI * 2;
+        pet.position.set(Math.cos(a) * 0.22, 0, Math.sin(a) * 0.22);
+        pet.rotation.y = -a;
+        head.add(pet);
+      }
+      head.add(mesh(new T.SphereGeometry(0.11, 8, 6), mat(0xffe9a0, { emissive: 0xffd060, emissiveIntensity: 0.8 })));
+      g.add(head);
+      for (const s of [-1, 1]) {
+        const leaf = mesh(new T.SphereGeometry(0.18, 6, 4), mat(0x4a9a42), s * 0.16, 0.35, 0);
+        leaf.scale.set(1, 0.25, 0.5);
+        g.add(leaf);
+      }
+      glow = F.createGlow(color, 2.2, 0.55);
+      glow.position.y = 1.05;
+      g.userData.update = t => { head.rotation.y = t * 0.6 + ph; glow.material.opacity = 0.45 + Math.sin(t * 2 + ph) * 0.15; };
     }
-    head.add(mesh(new T.SphereGeometry(0.11, 8, 6), mat(0xffe9a0, { emissive: 0xffd060, emissiveIntensity: 0.8 })));
-    g.add(head);
-    for (const s of [-1, 1]) {
-      const leaf = mesh(new T.SphereGeometry(0.18, 6, 4), mat(0x4a9a42), s * 0.16, 0.35, 0);
-      leaf.scale.set(1, 0.25, 0.5);
-      g.add(leaf);
-    }
-    const glow = F.createGlow(color, 2.2, 0.55);
-    glow.position.y = 1.05;
     g.add(glow);
-    const ph = r() * 6;
-    g.userData.update = t => { head.rotation.y = t * 0.6 + ph; glow.material.opacity = 0.45 + Math.sin(t * 2 + ph) * 0.15; };
     return g;
   }
 
-  function chestModel() {
+  /** 寶箱：0 石台上的機關箱、1 古陶罐（蓋子會掀開）、2 半埋在沙裡的鐵框寶箱。都有 userData.lid（打開的動畫）。 */
+  function chestModel(variant = 0) {
     const g = new T.Group();
-    g.add(mesh(new T.BoxGeometry(1.6, 0.5, 1.3), mat(0x9b8f80), 0, 0.25, 0));
-    g.add(mesh(new T.BoxGeometry(1.8, 0.12, 1.5), mat(0x857a6e), 0, 0.52, 0));
-    const box = mesh(new T.BoxGeometry(0.9, 0.5, 0.6), mat(0x7a5a3a), 0, 0.83, 0);
-    g.add(box);
     const trim = mat(0xd4a640, { metalness: 0.6, roughness: 0.35 });
-    g.add(mesh(new T.BoxGeometry(0.94, 0.08, 0.64), trim, 0, 0.62, 0));
-    const lidPivot = new T.Group();
-    lidPivot.position.set(0, 1.08, -0.3);
-    const lid = mesh(new T.BoxGeometry(0.94, 0.2, 0.64), mat(0x6e4a2a), 0, 0.1, 0.3);
-    lidPivot.add(lid);
-    lidPivot.add(mesh(new T.BoxGeometry(0.16, 0.14, 0.06), trim, 0, 0.04, 0.63));
-    g.add(lidPivot);
-    for (const s of [-1, 1]) {
-      const rune = mesh(new T.BoxGeometry(0.2, 0.2, 0.04), mat(0x3a5a8a, { emissive: 0x6fa8ff, emissiveIntensity: 0.8 }), s * 0.55, 0.28, 0.66);
-      g.add(rune);
+    if (variant % 3 === 1) {
+      g.add(mesh(new T.CylinderGeometry(0.9, 1.0, 0.2, 8), mat(0x857a6e), 0, 0.1, 0));
+      const clay = mat(0xb8643a);
+      const belly = mesh(new T.SphereGeometry(0.55, 12, 10), clay, 0, 0.72, 0);
+      belly.scale.set(1, 1.1, 1);
+      g.add(belly);
+      g.add(mesh(new T.CylinderGeometry(0.26, 0.36, 0.34, 12), clay, 0, 1.3, 0));
+      const band = mesh(new T.TorusGeometry(0.52, 0.04, 6, 16), mat(0x2a1c12), 0, 0.8, 0);
+      band.rotation.x = Math.PI / 2;
+      g.add(band);
+      for (const s of [-1, 1]) {
+        const handle = mesh(new T.TorusGeometry(0.14, 0.04, 6, 10), clay, s * 0.5, 1.12, 0);
+        handle.rotation.y = Math.PI / 2;
+        g.add(handle);
+      }
+      const lidPivot = new T.Group();
+      lidPivot.position.set(0, 1.47, -0.28);
+      lidPivot.add(mesh(new T.CylinderGeometry(0.3, 0.3, 0.08, 12), mat(0x8a4a2a), 0, 0.04, 0.28));
+      lidPivot.add(mesh(new T.SphereGeometry(0.08, 8, 6), trim, 0, 0.12, 0.28));
+      g.add(lidPivot);
+      g.userData.lid = lidPivot;
+    } else if (variant % 3 === 2) {
+      g.add(mesh(new T.CylinderGeometry(1.1, 1.3, 0.16, 10), mat(0xe2cc94), 0, 0.02, 0));
+      const box = mesh(new T.BoxGeometry(1.1, 0.55, 0.7), mat(0x5a3d22), 0, 0.3, 0);
+      box.rotation.z = 0.08;
+      g.add(box);
+      const iron = mat(0x4a4f58, { metalness: 0.6, roughness: 0.4 });
+      for (const x of [-0.38, 0.38]) g.add(mesh(new T.BoxGeometry(0.08, 0.58, 0.74), iron, x, 0.32, 0));
+      const lidPivot = new T.Group();
+      lidPivot.position.set(0, 0.58, -0.35);
+      const lid = mesh(new T.CylinderGeometry(0.35, 0.35, 1.1, 10, 1, false, 0, Math.PI), mat(0x6e4a2a), 0, 0, 0.35);
+      lid.rotation.set(0, 0, Math.PI / 2);
+      lidPivot.add(lid);
+      for (const x of [-0.38, 0.38]) { const b = mesh(new T.TorusGeometry(0.36, 0.04, 5, 10, Math.PI), iron, x, 0, 0.35); b.rotation.y = Math.PI / 2; lidPivot.add(b); }
+      lidPivot.add(mesh(new T.BoxGeometry(0.16, 0.16, 0.06), trim, 0, 0.05, 0.72));
+      g.add(lidPivot);
+      for (let k = 0; k < 5; k++) g.add(mesh(new T.CylinderGeometry(0.09, 0.09, 0.03, 8), trim, -0.7 + k * 0.32, 0.1, 0.62 + (k % 2) * 0.12));
+      g.userData.lid = lidPivot;
+    } else {
+      g.add(mesh(new T.BoxGeometry(1.6, 0.5, 1.3), mat(0x9b8f80), 0, 0.25, 0));
+      g.add(mesh(new T.BoxGeometry(1.8, 0.12, 1.5), mat(0x857a6e), 0, 0.52, 0));
+      g.add(mesh(new T.BoxGeometry(0.9, 0.5, 0.6), mat(0x7a5a3a), 0, 0.83, 0));
+      g.add(mesh(new T.BoxGeometry(0.94, 0.08, 0.64), trim, 0, 0.62, 0));
+      const lidPivot = new T.Group();
+      lidPivot.position.set(0, 1.08, -0.3);
+      lidPivot.add(mesh(new T.BoxGeometry(0.94, 0.2, 0.64), mat(0x6e4a2a), 0, 0.1, 0.3));
+      lidPivot.add(mesh(new T.BoxGeometry(0.16, 0.14, 0.06), trim, 0, 0.04, 0.63));
+      g.add(lidPivot);
+      for (const s of [-1, 1]) g.add(mesh(new T.BoxGeometry(0.2, 0.2, 0.04), mat(0x3a5a8a, { emissive: 0x6fa8ff, emissiveIntensity: 0.8 }), s * 0.55, 0.28, 0.66));
+      g.userData.lid = lidPivot;
     }
-    g.userData.lid = lidPivot;
     return g;
   }
 
@@ -253,10 +408,10 @@
   }
 
   /** 各區關主：巨蟹、夜梟、石像、風之狼；山頂是守塔者。 */
-  function bossModel(zone) {
+  function bossModel(zone, theme) {
     const g = new T.Group(), body = new T.Group();
     g.add(body);
-    let kind = zone < 0 ? "guardian" : ["crab", "owl", "statue", "wolf"][zone % 4];
+    let kind = zone < 0 ? "guardian" : ["crab", "owl", "statue", "wolf"][theme % 4];
     if (kind === "crab") {
       const shell = mat(0xd8553a), dark = mat(0x9a2f1f);
       const b = mesh(new T.SphereGeometry(1, 10, 8), shell, 0, 0.9, 0);
@@ -394,18 +549,20 @@
     const H = terr.height;
     const encs = new Map();
     const avoidPts = world.encounters.map(e => [e.x, e.z]);
-    const rnd = F.rng(world.pack_id.length * 97 + 13);
+    const M = mapOf(world);
+    const rnd = F.rng((M.seed % 100000) * 7 + world.pack_id.length * 97 + 13);
 
     // 遭遇
     world.encounters.forEach((e, i) => {
       let obj;
-      if (e.kind === "villager") obj = villagerModel(i + 3);
-      else if (e.kind === "monster") obj = monsterModel(i + 5);
-      else if (e.kind === "cliff") obj = ruinModel();
-      else if (e.kind === "flower") obj = flowerModel(i + 7);
-      else if (e.kind === "chest") obj = chestModel();
+      const v = e.variant || 0;
+      if (e.kind === "villager") obj = villagerModel(i + 3, v);
+      else if (e.kind === "monster") obj = monsterModel(i + 5, v);
+      else if (e.kind === "cliff") obj = ruinModel(v);
+      else if (e.kind === "flower") obj = flowerModel(i + 7, v);
+      else if (e.kind === "chest") obj = chestModel(v);
       else if (e.kind === "scholar") obj = scholarModel();
-      else obj = bossModel(e.zone);
+      else obj = bossModel(e.zone, e.zone < 0 ? 0 : themeIndex(world, e.zone));
       obj.position.set(e.x, H(e.x, e.z) - 0.02, e.z);
       if (e.kind !== "cliff") obj.rotation.y = Math.atan2(-e.x * 0.3, 1);      // 大致面向道路與南方
       const ring = glowRing(e.kind === "boss" ? 0xff7a5a : 0xffd77a);
@@ -413,7 +570,7 @@
       group.add(obj);
       const info = KIND_INFO[e.kind] || KIND_INFO.boss;
       const name = e.kind === "boss" ? (e.zone < 0 ? world.summit.boss_name : world.zones[e.zone].boss_name) : info.name;
-      const icon = e.kind === "boss" ? (e.zone < 0 ? "🔥" : BOSS_ICONS[e.zone % 4]) : info.icon;
+      const icon = e.kind === "boss" ? (e.zone < 0 ? "🔥" : BOSS_ICONS[themeIndex(world, e.zone) % 4]) : info.icon;
       let done = false;
       const entry = {
         data: e, obj, name, icon,
@@ -469,8 +626,32 @@
     const nearEnc = (x, z, d) => avoidPts.some(([ex, ez]) => Math.hypot(ex - x, ez - z) < d);
     const nearGate = z => world.zones.some(zn => Math.abs(z - zn.north) < 2.5);
     const props = [];        // 碰撞用：{x, z, r}
+    // 湖：水面、岸邊的蘆葦；湖本身擋路（碰撞用圓形）
+    terr.lakes.forEach((l, k) => {
+      const water = new T.Mesh(new T.CircleGeometry(l.r + 0.35, 28), new T.MeshStandardMaterial({
+        color: 0x3a9ab0, transparent: true, opacity: 0.86, roughness: 0.15, metalness: 0.1, emissive: 0x0f3a48, emissiveIntensity: 0.4 }));
+      water.rotation.x = -Math.PI / 2;
+      water.position.set(l.x, l.level, l.z);
+      water.receiveShadow = true;
+      group.add(water);
+      const lr = F.rng(k * 31 + 5);
+      for (let j = 0; j < 7; j++) {
+        const a = lr() * Math.PI * 2, d = l.r + 0.2 + lr() * 0.5, rx = l.x + Math.cos(a) * d, rz = l.z + Math.sin(a) * d;
+        const reed = F.kenney("grass_large", { height: 0.5 + lr() * 0.3 }) || mesh(new T.ConeGeometry(0.1, 0.6, 4), mat(0x5f8a3a));
+        reed.position.set(rx, H(rx, rz) - 0.05, rz);
+        group.add(reed);
+      }
+      for (let j = 0; j < 2; j++) {
+        const a = lr() * Math.PI * 2, d = lr() * l.r * 0.5;
+        const pad = mesh(new T.CylinderGeometry(0.28, 0.28, 0.03, 9), mat(0x4f9a4a), l.x + Math.cos(a) * d, l.level + 0.03, l.z + Math.sin(a) * d);
+        pad.castShadow = false;
+        group.add(pad);
+      }
+      props.push({ x: l.x, z: l.z, r: l.r - 0.1 });
+    });
     const tryPlace = (x, z, minD) => {
       if (H(x, z) < 0.5 || nearEnc(x, z, minD) || nearGate(z) || Math.abs(x - terr.path(z)) < 2.4) return false;
+      if (terr.lakeAt(x, z, 1.4)) return false;
       if (Math.hypot(x, z - (world.zones[0].south - 2)) < 4) return false;
       return true;
     };
@@ -478,7 +659,7 @@
     for (let k = 0; k < 520; k++) {
       const x = b.x0 + 1 + rnd() * (b.x1 - b.x0 - 2), z = b.z0 + 2 + rnd() * (b.z1 - b.z0 - 4);
       if (!tryPlace(x, z, 3.2)) continue;
-      const zi = terr.zoneAt(z), th = zi >= world.zones.length ? null : THEMES[zi % THEMES.length];
+      const zi = terr.zoneAt(z), th = zi >= world.zones.length ? null : THEMES[themeIndex(world, zi)];
       let o = null, rr = 0.5;
       const flora = th ? th.flora : "rock";
       if (flora === "palm") {
@@ -499,7 +680,7 @@
       props.push({ x, z, r: rr, obj: o });
     }
     // 第一區的村莊：幾間小屋
-    const village = { x: -10, z: world.zones[0].south - 7 };
+    const village = M.village || { x: -10, z: world.zones[0].south - 7 };
     for (let k = 0, placed = 0; k < 60 && placed < 3; k++) {
       const x = village.x + (rnd() - 0.5) * 14, z = village.z + (rnd() - 0.5) * 9;
       if (!tryPlace(x, z, 4) || props.some(p => Math.hypot(p.x - x, p.z - z) < 3)) continue;
@@ -512,7 +693,7 @@
     }
     // 第三區以上：飄霧
     world.zones.forEach((zn, i) => {
-      if (THEMES[i % THEMES.length].name !== "mist") return;
+      if (THEMES[themeIndex(world, i)].name !== "mist") return;
       const fog = F.createFogBank({ seed: 50 + i, count: 10, spread: 18, size: 5, opacity: 0.3 });
       fog.position.set(0, H(0, (zn.south + zn.north) / 2) + 1.5, (zn.south + zn.north) / 2);
       group.add(fog);
@@ -560,13 +741,14 @@
     for (let py = 0; py < h; py++) {
       for (let px = 0; px < w; px++) {
         const x = X0 + px / S, z = Z0 + py / S, y = terr.height(x, z);
-        if (y < 0.05) col.setHex(0x1f5f7c).lerp(new T.Color(0x2a7c96), Math.max(0, Math.min(1, y + 1.8)) / 1.8);
+        if (terr.lakeAt(x, z)) col.setHex(0x3a9ab0);
+        else if (y < 0.05) col.setHex(0x1f5f7c).lerp(new T.Color(0x2a7c96), Math.max(0, Math.min(1, y + 1.8)) / 1.8);
         else {
           const zi = terr.zoneAt(z), th = terr.theme(zi);
           if (y < 0.5 && zi === 0) col.setHex(0xe7d095);
           else if (Math.abs(x - terr.path(z)) < 1.0) col.setHex(th.dirt);
           else col.setHex(th.grass[0]);
-          col.offsetHSL(0, 0, (y - 2) * 0.015);
+          col.offsetHSL(0, 0, (y - 2) * 0.015 + terr.hillAt(x, z) * 0.06);   // 山丘亮一點
         }
         const i = (py * w + px) * 4;
         img.data[i] = col.r * 255; img.data[i + 1] = col.g * 255; img.data[i + 2] = col.b * 255; img.data[i + 3] = 255;

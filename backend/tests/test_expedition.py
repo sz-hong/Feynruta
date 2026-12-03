@@ -493,7 +493,7 @@ def test_summit_is_locked_until_every_zone_boss_falls_then_clear(seasons):
             data, out = send(g, "alice", "EXP_SELF_MARK", {"encounter_id": "summit-boss", "verdict": "ok"})
     clear = next(o.message["payload"] for o in out if o.message["type"] == "EXP_CLEAR")
     assert p.cleared and 1 <= clear["stars"] <= 3 and clear["log"]
-    assert clear["exploration"]["total"] == 24
+    assert clear["exploration"]["total"] == len([e for e in g.world.encounters.values() if e.kind not in ("boss", "scholar")])
 
 
 # ======================================================================

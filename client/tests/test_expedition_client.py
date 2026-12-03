@@ -191,6 +191,12 @@ def test_mock_fixture_matches_server_world():
 
     text = (WEB / "js" / "mock_expedition.js").read_text(encoding="utf-8")
     data = json.loads(text[text.index("=") + 1:].strip().rstrip(";"))
-    pack = load_packs(str(Path(__file__).resolve().parents[2] / "content" / "packs"))[data["world"]["pack_id"]]
-    assert data["world"] == build_world(pack).public()
-    assert set(data["encounters"]) == {e["encounter_id"] for e in data["world"]["encounters"]}
+    from backend.game.expedition.world import MAPS
+
+    assert {d["world"]["map"]["map_id"] for d in data["worlds"]} == {m.map_id for m in MAPS}   # 每張地圖一座
+    for d in data["worlds"]:
+        pack = load_packs(str(Path(__file__).resolve().parents[2] / "content" / "packs"))[d["world"]["pack_id"]]
+        assert d["world"] == build_world(pack, d["world"]["map"]["seed"]).public()
+        assert set(d["encounters"]) == {e["encounter_id"] for e in d["world"]["encounters"]}
+        refs = [i for e in d["encounters"].values() for i in (e.get("attempts") or []) + (e.get("rounds") or [])]
+        assert refs and all(0 <= i < len(data["questions"]) for i in refs)
