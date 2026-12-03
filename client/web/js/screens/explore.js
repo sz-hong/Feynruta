@@ -547,6 +547,78 @@
     node.onclick = () => { i = text.length; node.textContent = text; };
   }
 
+  /**
+   * 因果鏈的步驟卡可以拖曳（滑鼠與觸控都用 pointer 事件）：拖到哪個位置就放在那個位置；
+   * 那裡已經有卡時：從卡堆拖來的會把它換回卡堆，在位置之間拖曳則兩張互換。拖回下方卡堆就拿回來；
+   * 拖到別處放開則不變。沒有拖動時仍當作點選。placed 的長度固定等於卡片數，空位是 null。
+   * from：卡堆為 "pool"，已排上的為它的位置。
+   */
+  let dragEndedAt = 0;
+  function chainDrag(node, cardId, from, placed) {
+    node.style.touchAction = "none";
+    node.addEventListener("pointerdown", ev => {
+      if (ev.button !== 0) return;
+      const sx = ev.clientX, sy = ev.clientY;
+      let ghost = null, target = null, dx = 0, dy = 0;
+      const pick = (x, y) => {
+        const hit = document.elementFromPoint(x, y), t = hit && hit.closest(".exp-slot, .exp-pool");
+        if (t === target) return;
+        if (target) target.classList.remove("drop");
+        target = t;
+        if (t) t.classList.add("drop");
+      };
+      const move = e => {
+        if (!ghost) {
+          if (Math.hypot(e.clientX - sx, e.clientY - sy) < 6) return;
+          const r = node.getBoundingClientRect();
+          dx = sx - r.left; dy = sy - r.top;
+          ghost = node.cloneNode(true);
+          ghost.classList.add("exp-ghost");
+          ghost.style.width = r.width + "px";
+          document.body.append(ghost);
+          node.classList.add("dragging");
+        }
+        ghost.style.transform = `translate(${e.clientX - dx}px, ${e.clientY - dy}px) rotate(-2deg)`;
+        pick(e.clientX, e.clientY);
+      };
+      const up = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", up);
+        if (!ghost) return;                                   // 沒拖動：交給 onclick（點選）
+        ghost.remove();
+        node.classList.remove("dragging");
+        dragEndedAt = performance.now();
+        if (target) target.classList.remove("drop");
+        if (!target) return;                                  // 放在別處：不變
+        if (target.classList.contains("exp-slot")) {
+          const i = +target.dataset.i;
+          if (from === "pool") placed[i] = cardId;             // 原本的卡（如果有）回到卡堆
+          else [placed[i], placed[from]] = [cardId, placed[i] || null];
+        } else if (from !== "pool") placed[from] = null;       // 拖回卡堆
+        renderPanel();
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", up);
+    });
+    return node;
+  }
+  const justDragged = () => performance.now() - dragEndedAt < 300;
+
+  /**
+   * 只有畫面真的換了（換遭遇、換階段、換題目、互問換步驟）才播卡片進場動畫；
+   * 點選項、選信心、拖卡片等原地重畫用 .still，不重播動畫。
+   */
+  let vidSeq = 0;
+  const vid = o => (o ? (o.__vid || (o.__vid = ++vidSeq)) : 0);
+  const viewKeys = new WeakMap();
+  function cardFor(panel, key) {
+    const same = viewKeys.get(panel) === key;
+    viewKeys.set(panel, key);
+    return ui.el(same ? "div.cardx.still" : "div.cardx.in");
+  }
+
   function renderPanel() {
     const { el, button } = ui;
     if (!enc) return;
@@ -557,7 +629,7 @@
     const qt = q && QTYPE[q.type];
     panel.appendChild(el("div.decktitle", [el("span", e.icon), e.name, qt ? el("span.tag.v-pending", `${qt.name}・${qt.desc}`) : null]));
     if (enc.battle) panel.appendChild(bossBar(enc.battle));
-    const card = el("div.cardx.in");
+    const card = cardFor(panel, `${vid(enc)}|${enc.phase}|${vid(enc.q)}`);
     panel.appendChild(card);
     const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", e.icon), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
     const nav = (...btns) => el("div.cardnav", btns);
@@ -630,16 +702,19 @@
           onclick: () => { enc.answer.choice = i; renderPanel(); } }, [el("div.ctext", r)]))));
       }
     } else if (kind === "chain") {
-      enc.answer = enc.answer || [];
+      if (!Array.isArray(enc.answer) || enc.answer.length !== q.cards.length) enc.answer = q.cards.map(() => null);
       const placed = enc.answer, byId = Object.fromEntries(q.cards.map(c => [c.card_id, c]));
       const slots = el("div.exp-slots", q.cards.map((_, i) => {
         const c = placed[i] && byId[placed[i]];
-        return el("div.exp-slot" + (c ? ".full" : ""), { onclick: () => { if (c) { placed.splice(i, 1); renderPanel(); } } },
+        const slot = el("div.exp-slot" + (c ? ".full" : ""), { "data-i": String(i),
+          onclick: () => { if (c && !justDragged()) { placed[i] = null; renderPanel(); } } },
           [el("span.n", String(i + 1)), c ? c.text : "（空位）"]);
+        return c ? chainDrag(slot, c.card_id, i, placed) : slot;
       }));
-      const pool = el("div.fan", q.cards.filter(c => !placed.includes(c.card_id)).map((c, k) =>
-        el("div.mini", { style: { "--k": (k % 3) - 1 }, onclick: () => { placed.push(c.card_id); renderPanel(); } }, c.text)));
-      body = el("div.cardbody", [el("div.cardhint", "從原因到結果，依序點選步驟卡；點已放上的卡可以拿回來。"), slots, pool]);
+      const pool = el("div.fan.exp-pool", q.cards.filter(c => !placed.includes(c.card_id)).map((c, k) =>
+        chainDrag(el("div.mini", { style: { "--k": (k % 3) - 1 },
+          onclick: () => { if (!justDragged()) { placed[placed.indexOf(null)] = c.card_id; renderPanel(); } } }, c.text), c.card_id, "pool", placed)));
+      body = el("div.cardbody", [el("div.cardhint", "從原因到結果排好步驟卡：可以拖曳到任一個位置、在位置之間拖曳調換順序，拖回下方就拿回來；也可以直接點選。"), slots, pool]);
     } else {
       const grid = q.choices.every(c => c.length <= 6);
       body = el("div.cardbody", [el("div.choices" + (grid ? ".grid2" : ""), q.choices.map((c, i) =>
@@ -680,7 +755,7 @@
       if (q.reason_choices && q.reason_choices.length && a.choice == null) return "請選它錯在哪裡。";
       return null;
     }
-    if (q.type === "chain") return a && a.length === q.cards.length ? null : "請把每一張步驟卡都排上去。";
+    if (q.type === "chain") return a && a.length === q.cards.length && a.every(Boolean) ? null : "請把每一張步驟卡都排上去。";
     return Number.isInteger(a) ? null : "請選一個答案。";
   }
 
@@ -821,7 +896,7 @@
     const panel = hud.peerPanel;
     panel.innerHTML = "";
     panel.appendChild(el("div.decktitle", [el("span", "🧭"), `互問・${v.partner}`, el("span.tag.v-pending", v.concept.title)]));
-    const card = el("div.cardx.in");
+    const card = cardFor(panel, [v.peer_id, v.status, v.asked, v.answered, v.graded, !!v.question, !!v.to_grade, !!v.result].join("|"));
     panel.appendChild(card);
     const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", "🧭"), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
     const nav = (...btns) => el("div.cardnav", btns);
