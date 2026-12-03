@@ -1,0 +1,13 @@
+.git
+.github
+.env
+*.db
+**/__pycache__
+.pytest_cache
+.venv
+client
+docs
+specs
+backend/tests
+build
+dist

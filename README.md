@@ -34,6 +34,7 @@
   - [AI 設定](#ai-設定)
   - [主題包](#主題包)
   - [執行測試](#執行測試)
+  - [CI／CD：自動測試、打包與 Docker](#cicd自動測試打包與-docker)
 - [專案結構](#專案結構)
 - [技術架構](#技術架構)
 - [文件](#文件)
@@ -192,7 +193,7 @@ cd Feynruta
 pip install -r requirements.txt
 ```
 
-Server 與 Client 共用同一份 `requirements.txt`，主要套件為 FastAPI、uvicorn、PySide6、anthropic、pytest。
+`requirements.txt` 包含 Server、Client 與測試全部的套件（FastAPI、uvicorn、PySide6、anthropic、pytest）；只跑 Server 時可以改裝 `requirements-server.txt`。
 
 Linux 若是精簡環境（例如容器）、沒有圖形函式庫，PySide6 會缺少系統函式庫，例如 Debian／Ubuntu：
 
@@ -318,6 +319,50 @@ pytest
 - 另有端對端測試：真的啟動 Server，讓 PySide6 Client 透過網路遊玩，包含兩人登上同一座探險島、AI 判定、存檔接續、抓冒牌句與每日一橋；3D 畫面與 Python 之間的介面另有 `client/tests/test_bridge.py`。
 - Client 測試會自動使用 Qt 的 offscreen 模式，不需要螢幕。
 - 所有測試都使用假 AI，不會呼叫真的 API。
+
+### CI／CD：自動測試、打包與 Docker
+
+GitHub Actions 設定在 `.github/workflows/`：
+
+| 時機 | 會做的事 |
+| --- | --- |
+| 開／更新 PR | `ci.yml`：跑 `pytest` |
+| 合併到 `main` | `cd.yml`：先跑 `pytest`，通過後打包 Client（Windows、macOS）並推送 Server 的 Docker image |
+| 推送 `v*` tag | 同上，再建立 GitHub Release，附上 Client 的壓縮檔 |
+
+**下載 Client（免安裝 Python）**
+
+- 開發版：到 GitHub 的 Actions → CD → 最新一次執行，下方 Artifacts 有 `Feynruta-windows-x64`、`Feynruta-macos-arm64`（保留 30 天，需登入 GitHub）。
+- 正式版：Releases 頁面。發布方式：
+
+```bash
+git tag v1.0.0
+```
+
+```bash
+git push origin v1.0.0
+```
+
+- Windows：解壓縮後執行 `Feynruta\Feynruta.exe`。若出現 SmartScreen 警告，按「其他資訊 → 仍要執行」。
+- macOS（Apple Silicon）：解壓縮得到 `Feynruta.app`。因為沒有簽章，第一次開啟前先執行：
+
+```bash
+xattr -cr Feynruta.app
+```
+
+- 登入畫面可以填 Server 網址；也可以在命令列帶參數，例如 `Feynruta.exe http://192.168.1.10:8000`。
+
+**用 Docker 跑 Server**
+
+```bash
+docker run -p 8000:8000 -v feynruta-data:/data ghcr.io/sz-hong/feynruta-server:main
+```
+
+- 資料庫存在 volume `feynruta-data`（容器內的 `/data/feynruta.db`），重建容器不會遺失。
+- 要開 AI 就加上 `--env-file .env`（或 `-e ANTHROPIC_API_KEY=...`）。
+- 標籤：`main` 是最新開發版；`v1.2.3` tag 會產生 `1.2.3`、`1.2` 與 `latest`。
+- 自己建置：`docker build -t feynruta-server .`。image 只安裝 `requirements-server.txt`，不含 PySide6。
+- image 預設是 private；要讓別人不登入就能拉，到 GitHub 個人頁 → Packages → `feynruta-server` → Package settings 改成 Public。
 
 ---
 

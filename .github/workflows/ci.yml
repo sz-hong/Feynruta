@@ -1,14 +1,13 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:      # main 的 push 由 cd.yml 呼叫，先測試再打包
 
 # 同一個分支／PR 有新的 push 時，取消還在跑的舊工作
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -26,7 +25,7 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements*.txt
 
       # PySide6／QtWebEngine 在無螢幕的 Linux 需要的系統函式庫
       - name: Install Qt system libraries

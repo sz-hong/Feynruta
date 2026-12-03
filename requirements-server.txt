@@ -1,0 +1,5 @@
+# Server 執行所需（Docker image 只裝這些）
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+anthropic>=2.14       # M2 AI 功能（可選；未設定金鑰時不使用）
