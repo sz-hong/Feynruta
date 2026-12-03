@@ -614,9 +614,7 @@
         m.lastChild.textContent = `${n} / 160`;
       };
       meter();
-      const starters = el("div.starters", ["因為……所以……", "也就是說，", "舉例來說，", "關鍵是"].map(s =>
-        el("span.starter", { onclick: () => { ta.value = (ta.value ? ta.value + " " : "") + s.replace(/……/g, ""); enc.answer = ta.value; meter(); ta.focus(); } }, s)));
-      body = el("div.cardbody", [ta, m, starters]);
+      body = el("div.cardbody", [ta, m]);
       setTimeout(() => ta.focus(), 50);
     } else if (kind === "fog") {
       enc.answer = enc.answer || { sentence_id: null, choice: null };
