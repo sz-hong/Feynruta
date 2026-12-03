@@ -138,6 +138,10 @@
 - 一個人不能同時在兩個遭遇或互問裡；互問進行中不能移動。任何一方都可以結束互問；對方離線或離開島時互問取消。取消時還沒評分的部分不計分，不扣任何人的體力；已經評分的部分保留。
 - 互問的回答和遭遇一樣寫進航海日誌與學習紀錄：信心 2–3 卻被評為答錯的，進錯題本（可以找老學者重講）。
 - 邀請的距離是 4（比遭遇稍遠，兩個人都可能在走動）。
+- **聊天**：畫面左下有島上的聊天室。Client 送 `EXP_CHAT`，Server 廣播給這座島上所有在線的玩家（含自己）；遭遇、互問進行中也能聊。
+  - 每則 1–100 字（連續空白收成一格），每人兩則之間至少隔 0.8 秒，太快回 `BUSY`。
+  - Server 保留最近 30 則，登島時放在 `EXP_WORLD.chat` 一起送，晚到的人也看得到。聊天不存檔，場次結束就消失。
+  - 有人登島或離開時，聊天室顯示一行系統訊息（只在 Client 顯示）。
 
 ## 8. 判定
 
@@ -183,6 +187,7 @@
 | `EXP_SELF_MARK` | 沒有 AI（或 AI 失敗）時的自評 | `encounter_id`、`verdict`（`ok`／`partial`／`wrong`） | `{result}` |
 | `EXP_LEAVE_ENCOUNTER` | 離開遭遇（未作答；關主戰視同撤退） | — | — |
 | `EXP_USE_ITEM` | 使用道具 | `item`（`hint`：遭遇中才能用，每題一次；`honey`；`map`） | `hint` → `{hint}`；`map` → `{revealed: [遭遇 id]}` |
+| `EXP_CHAT` | 島上聊天（§7） | `text`（1–100 字） | `{}`；訊息另以 `EXP_CHAT` 廣播給所有人。`BUSY`：傳太快（每人至少隔 0.8 秒）；`INVALID_MESSAGE`：只有空白 |
 | `EXP_LOG` | 打開航海日誌（§9） | — | `{log, mistakes, lights, level, exploration, cleared, stars, visit}`：`log` 是最近 200 題（`kind`、`qtype`、`encounter_id`、`concept_id`、`point_id`、`prompt`、`answer`、`level`、`verdict`、`lights`、`hp_loss`、`correction`、`source`）；`mistakes` 是還沒修正的錯題；`stars` 只在通關後有值；`visit` 是這一趟的 `answers` 與 `lights` |
 
 `result` 的內容：`encounter_id`、`verdict`、`detail`（封閉式題型的正解，例如錯句 id、正確順序）、`lights`、`hp_loss`、`charm_used`、`correction`、`source`、`reward`（`{item}` 或 `{heal}`）、`completed`；另外視情況有 `level_up`、`knocked_out`（回到的位置）、`battle`（`hp`、`hp_max`、`round`、`max_rounds`、`won`／`retreat`）、`next_question`（關主戰的下一題）、`gate_opened`。
@@ -191,7 +196,8 @@
 
 | 類型 | 對象 | 內容 |
 | --- | --- | --- |
-| `EXP_WORLD` | 本人（登島、重連時） | 島的配置：`bounds`、`zones`、`summit`、`encounters`（位置、類型、區域）、`me`（自己的位置）、`players`（其他人）、`busy`（正被占用的遭遇）、`first_visit` |
+| `EXP_WORLD` | 本人（登島、重連時） | 島的配置：`bounds`、`zones`、`summit`、`encounters`（位置、類型、區域）、`me`（自己的位置）、`players`（其他人）、`busy`（正被占用的遭遇）、`first_visit`、`chat`（最近 30 則聊天：`user`、`text`） |
+| `EXP_CHAT` | 島上所有在線的玩家（含送出的人） | 一則聊天：`user`、`text` |
 | `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（已打開的區域數）、`exploration`（`done`／`total`）、`done`、`bosses`、`boss_ready`、`mistakes_open`、`cleared` |
 | `EXP_PLAYERS` | 島上其他人 | 某人的位置（`user`、`x`、`z`、`heading`；剛登島時多 `joined: true`） |
 | `EXP_PLAYER_LEFT` | 島上其他人 | 某人離開或離線（`user`） |

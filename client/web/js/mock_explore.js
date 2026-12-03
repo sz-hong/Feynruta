@@ -263,6 +263,14 @@
         return { result: apply(cur, pl.verdict, {}) };
       },
       EXP_LEAVE_ENCOUNTER() { release(); return {}; },
+      EXP_CHAT(pl) {
+        const text = String(pl.text || "").split(/\s+/).filter(Boolean).join(" ");
+        if (!text) return "請先輸入訊息。";
+        later(0, () => out("EXP_CHAT", { user: p.user, text }));
+        if (/[?？]|嗨|哈囉|你好|安安/.test(text))          // 假玩家偶爾回一句
+          later(1500, () => out("EXP_CHAT", { user: NPC, text: /[?？]/.test(text) ? "我也不確定耶，去問村民看看？" : "嗨！一起加油 💪" }));
+        return {};
+      },
       EXP_LOG() {
         const s = state();
         return { log: p.log.slice(-200), mistakes: p.mistakes.filter(m => !m.repaired), lights: p.lights, level: p.level,
@@ -294,7 +302,8 @@
         if (opts.preset === "boss") { W.encounters.filter(e => e.zone === 0 && e.kind !== "boss" && e.kind !== "scholar").slice(0, 3).forEach(e => p.done.add(e.encounter_id)); }
         if (opts.preset === "summit") W.zones.forEach(z => p.bosses.add(`z${z.index}-boss`));
         const npc = { user: "小華", x: 4, z: W.zones[0].south - 6, heading: 0 };
-        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: [npc], busy: {}, first_visit: !opts.preset });
+        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: [npc], busy: {}, first_visit: !opts.preset,
+                            chat: [{ user: NPC, text: "我先往山頂那邊探探路！" }] });
         pushState();
         clearInterval(npcTimer);
         let t = 0;

@@ -299,8 +299,18 @@
   .exp-item.empty { filter: grayscale(.9) brightness(.6); }
   .exp-item.use { cursor: pointer; box-shadow: 0 0 10px rgba(255,215,122,.5); }
   .exp-item.use:hover { transform: translateY(-2px); }
-  .exp-team { position: absolute; left: 12px; bottom: 14px; min-width: 180px; padding: 8px 10px; border-radius: 12px;
+  .exp-team { position: absolute; left: 12px; bottom: 210px; min-width: 180px; padding: 8px 10px; border-radius: 12px;
               background: rgba(8,16,30,.72); border: 1px solid rgba(255,255,255,.12); font-size: 13px; }
+  .exp-chat { position: absolute; left: 12px; bottom: 14px; width: min(300px, 28vw); padding: 8px 10px; border-radius: 12px;
+    background: rgba(8, 22, 40, .72); color: var(--text); font-size: 13px; z-index: 6; }
+  .exp-chatlist { height: 118px; overflow-y: auto; margin: 4px 0 6px; padding-right: 4px; line-height: 1.5; word-break: break-word; }
+  .exp-chatline b { color: #9fd6ff; font-weight: 700; }
+  .exp-chatline.me b { color: var(--gold-2); }
+  .exp-chatline.sys { opacity: .65; font-style: italic; }
+  .exp-chatinput { width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,.25);
+    background: rgba(255,255,255,.1); color: var(--text); font-size: 13px; outline: none; }
+  .exp-chatinput:focus { border-color: var(--gold); background: rgba(255,255,255,.16); }
+  body.exp-focus .exp-chat:not(:focus-within) { opacity: .5; }
   .exp-teamrow { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
   .exp-teamrow.me { color: var(--gold-2); font-weight: 700; }
   .exp-teamrow small { opacity: .75; font-weight: 400; color: var(--text); }

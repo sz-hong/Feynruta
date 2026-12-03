@@ -83,6 +83,8 @@
   function buildWorld(w) {
     teardownWorld();
     world = w;
+    chatLog = (w.chat || []).map(m => ({ user: m.user, text: m.text }));
+    paintChat();
     isle = APP.expIsland.build(w);
     isle.fresh = true;
     APP.world.scene.add(isle.group);
@@ -119,7 +121,7 @@
       o = makeAvatar(p.user, false);
       place(o, p.x, p.z, p.heading);
       others.set(p.user, o);
-      if (toast) ui.toast(`🧭 ${p.user} 登上了島`);
+      if (toast) { ui.toast(`🧭 ${p.user} 登上了島`); addChat({ sys: `${p.user} 登上了島` }); }
       paintTeam();
       return;
     }
@@ -300,6 +302,9 @@
       e.preventDefault();
       keys.clear();
       interact();
+    } else if (e.type === "keydown" && k === "t" && hud.chat) {
+      e.preventDefault();
+      hud.chat.input.focus();
     } else if (e.type === "keydown" && k === "l" && !busy()) {
       e.preventDefault();
       openLog();
@@ -1000,13 +1005,15 @@
     hud.quest = ui.mount(el("div.chip.exp-quest"));
     hud.stats = ui.mount(el("div.exp-stats"));
     hud.team = ui.mount(el("div.exp-team"));
+    hud.chat = ui.mount(chatBox());
+    paintChat();
     ui.mount(el("div.exp-buttons", [
       APP.lantern(),
       button("📔 日誌", openLog, "small ghost"),
       button("規則", showRules, "small ghost"),
       button("離開島", confirmLeave, "small ghost"),
     ]));
-    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・<kbd>L</kbd> 航海日誌・拖曳環視" }));
+    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・<kbd>L</kbd> 航海日誌・<kbd>T</kbd> 聊天・拖曳環視" }));
     const canvas = el("canvas", { width: MAP.w * 2, height: MAP.h * 2 });
     canvas.style.width = MAP.w + "px";
     canvas.style.height = MAP.h + "px";
@@ -1060,6 +1067,56 @@
       el("div.exp-items", items),
     );
     paintTeam();
+  }
+
+  // ---------------------------------------------------------------- 聊天（expedition §7）：左下角，島上所有人都看得到
+  let chatLog = [], chatSentAt = 0;
+  const CHAT_SHOW = 50;
+
+  function chatBox() {
+    const { el } = ui;
+    const list = el("div.exp-chatlist");
+    const input = el("input.exp-chatinput", {
+      type: "text", maxLength: 100, placeholder: "按 T 輸入，Enter 送出",
+      onfocus: () => keys.clear(),                           // 正在移動時切到聊天，避免角色一直走
+      onkeydown: ev => {
+        ev.stopPropagation();
+        if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); sendChat(input); }
+        else if (ev.key === "Escape") { ev.preventDefault(); input.blur(); }
+      },
+    });
+    const box = el("div.exp-chat", [el("div.maptitle", "💬 島上聊天"), list, input]);
+    box.list = list;
+    box.input = input;
+    return box;
+  }
+
+  function addChat(entry) {
+    chatLog.push(entry);
+    if (chatLog.length > CHAT_SHOW) chatLog = chatLog.slice(-CHAT_SHOW);
+    paintChat();
+  }
+
+  function paintChat() {
+    if (!hud.chat) return;
+    const { el } = ui, mine = myName();
+    hud.chat.list.innerHTML = "";
+    if (!chatLog.length) hud.chat.list.append(el("div.exp-chatline.sys", "還沒有人說話。打個招呼吧！"));
+    chatLog.forEach(m => hud.chat.list.append(m.sys
+      ? el("div.exp-chatline.sys", m.sys)
+      : el("div.exp-chatline" + (m.user === mine ? ".me" : ""), [el("b", m.user), "：", m.text])));
+    hud.chat.list.scrollTop = hud.chat.list.scrollHeight;
+  }
+
+  function sendChat(input) {
+    const text = input.value.trim();
+    if (!text) { input.blur(); return; }
+    if (performance.now() - chatSentAt < 800) { ui.toast("訊息傳太快了，等一下再傳。"); return; }
+    chatSentAt = performance.now();
+    APP.api.send("EXP_CHAT", { text }).then(err => {
+      if (err) ui.toast(err, "error");
+      else input.value = "";
+    });
   }
 
   function paintTeam() {
@@ -1146,9 +1203,12 @@
         break;
       case "EXP_PLAYER_LEFT": {
         const o = others.get(p.user);
-        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); paintTeam(); }
+        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); addChat({ sys: `${p.user} 離開了島` }); paintTeam(); }
         break;
       }
+      case "EXP_CHAT":
+        addChat({ user: p.user, text: p.text });
+        break;
       case "EXP_ENCOUNTER_UPDATE": {
         const e = isle && isle.encounters.get(p.encounter_id);
         if (!e) return;

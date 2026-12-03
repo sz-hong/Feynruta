@@ -37,6 +37,8 @@ SCHOLAR_HEAL = 3
 HONEY_HEAL = 3
 ITEM_MAX = 3
 CHEST_REWARDS = ("charm", "honey", "map")
+CHAT_INTERVAL = 0.8    # 聊天：每人兩則之間至少隔幾秒
+CHAT_KEEP = 30         # 聊天：保留最近幾則，登島時一起送
 RUIN_HP = 1            # 修好一座遺跡（內部代號 cliff）：體力上限 +1（§4）
 KIND_QTYPE = {"villager": "talk", "monster": "fog", "cliff": "chain", "flower": "quiz", "chest": "scenario"}
 VERIFY = "verify_repair"
@@ -147,7 +149,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
-                              "EXP_PEER_CANCEL", "EXP_LOG"}}
+                              "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT"}}
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
@@ -161,6 +163,8 @@ class ExpeditionGame(PeerMixin, BaseGame):
         self._saves: list[tuple[str, dict]] = []
         self._reports: list[tuple[str, dict]] = []
         self.chapter_of = {c.concept_id: c.chapter_id for c in pack.concepts}
+        self.chat: list[dict] = []                # 島上的聊天（最近 CHAT_KEEP 則，登島時一起送）
+        self._last_chat: dict[str, float] = {}
         self._peer_init()
 
     # ------------------------------------------------------------------ 成員（可以隨時加入、離開）
@@ -274,7 +278,8 @@ class ExpeditionGame(PeerMixin, BaseGame):
         others = [{"user": q.user, "x": round(q.x, 2), "z": round(q.z, 2), "heading": round(q.heading, 3)}
                   for q in self.players.values() if q.user != user and q.user not in self.disconnected]
         world = {**self.world.public(), "me": {"user": user, "x": round(p.x, 2), "z": round(p.z, 2), "heading": round(p.heading, 3)},
-                 "players": others, "busy": dict(self.busy), "first_visit": not p.log and not p.done}
+                 "players": others, "busy": dict(self.busy), "first_visit": not p.log and not p.done,
+                 "chat": list(self.chat)}
         return [Outbound(to_user(user), server_message("EXP_WORLD", world)), self._state_msg(p)]
 
     def _broadcast_pos(self, p: Player, joined: bool = False) -> Outbound:
@@ -445,6 +450,19 @@ class ExpeditionGame(PeerMixin, BaseGame):
         if p.current is None:
             return {}, []
         return {}, self._release(p)
+
+    def _on_exp_chat(self, user, pl) -> tuple[dict, list[Outbound]]:
+        """聊天（§7）：廣播給島上所有在線的玩家（含自己）；每人每 CHAT_INTERVAL 秒最多一則。"""
+        text = " ".join(pl.text.split())
+        if not text:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "empty message")
+        now = self.clock()
+        if now - self._last_chat.get(user, -1e9) < CHAT_INTERVAL:
+            raise ProtocolError(ErrorCode.BUSY, "too many messages")
+        self._last_chat[user] = now
+        msg = {"user": user, "text": text}
+        self.chat = (self.chat + [msg])[-CHAT_KEEP:]
+        return {}, [Outbound(ALL, server_message("EXP_CHAT", msg))]
 
     def _on_exp_log(self, user, pl) -> tuple[dict, list[Outbound]]:
         """航海日誌（§9）：到目前為止的每一題、還沒修正的錯題、這一趟與整體的進度。"""
