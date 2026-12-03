@@ -173,7 +173,7 @@ class ExpPeerReplyPayload(_Strict):
 class ExpPeerAskPayload(_Strict):
     peer_id: str = Field(min_length=1, max_length=40)
     point_id: str = Field(min_length=1, max_length=40)
-    card: Literal["explain", "why", "example"]
+    card: Literal["explain", "why", "example", "compare", "whatif"]
     text: str = Field(min_length=8, max_length=120)
 
 
@@ -236,7 +236,7 @@ SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "STEP", "AI_STATUS", "LEARNING_UPDATE", "SCORE_REPORT",
     "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
-    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT",
+    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }

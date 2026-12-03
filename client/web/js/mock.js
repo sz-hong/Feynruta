@@ -5,7 +5,7 @@
  *   ?mock                     使用假伺服器
  *   &user=小明                 自動登入
  *   &mode=hunt|daily|fib      直接開始抓冒牌句、每日一橋或真假大考驗
- *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者）
+ *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者；&preset=shared：全島燈火快到第一個里程碑）
  *   &screen=lobby|room|learning
  *   &judge=manual             使用對照模式（自評），預設為 AI 判定
  */
@@ -191,6 +191,13 @@
         calibration_curve: [{ session_id: 9, average: 0.6 }, { session_id: 12, average: 1.2 }, { session_id: 18, average: 1.9 }],
         xp_by_reason: { expedition: 35, point_ok: 10, chain: 4, flag: 4, hunt: 6, daily: 5, fib_truth: 2, fib_fool: 2, review: 4 },
         stages: [{ pack_id: "jh-science-seasons", chapter_id: "ch1", stage: "expert", probe_passed: false }],
+        learner_model: {
+          concepts: [
+            { pack_id: "jh-science-seasons", concept_id: "seasons-cause", answered: 7, rate: 0.43, interval_level: 0, next_due: "2026-12-04T08:00:00", due: false, open_lessons: 1, level: "sprout" },
+            { pack_id: "jh-science-seasons", concept_id: "day-length", answered: 5, rate: 0.7, interval_level: 1, next_due: "2026-12-02T08:00:00", due: true, open_lessons: 0, level: "growing" },
+            { pack_id: "jh-science-seasons", concept_id: "solar-altitude", answered: 6, rate: 0.92, interval_level: 2, next_due: "2026-12-09T08:00:00", due: false, open_lessons: 0, level: "mastered" }],
+          skills: [{ qtype: "talk", answered: 6, rate: 0.75 }, { qtype: "fog", answered: 4, rate: 0.5 }, { qtype: "chain", answered: 3, rate: 0.67 },
+                   { qtype: "quiz", answered: 5, rate: 0.9 }, { qtype: "scenario", answered: 2, rate: 0.5 }, { qtype: "peer", answered: 0, rate: null }] },
         badges: [
           { code: "sharpshooter", name: "準星", tier: "bronze", value: 1.9, next: 20 }, { code: "architect", name: "閉卷建築師", tier: "bronze", value: 14, next: 40 },
           { code: "causal", name: "因果大師", tier: "bronze", value: 5, next: 20 }, { code: "hawkeye", name: "鷹眼", tier: null, value: 3, next: 5 },

@@ -62,6 +62,103 @@
     return c;
   }
 
+  // ------------------------------------------------------------------ 開放式學習者模型（expedition §9.2）
+  // 學生看得到系統怎麼看自己：每個概念掌握到哪裡、六種題型各自的答對率（Bull & Kay, 2007、2013；Sailer et al., 2017 的表現圖表）
+  const LEVELS = {
+    new: { name: "還沒探索", color: "#b9b2a3", icon: "🌫️" }, sprout: { name: "萌芽", color: "#e0894a", icon: "🌱" },
+    growing: { name: "成長中", color: "#e8c04a", icon: "🌿" }, mastered: { name: "掌握", color: "#4fa35a", icon: "🌳" },
+  };
+  const SKILL_NAMES = { talk: "講", fog: "拆", chain: "因果鏈", quiz: "快問快答", scenario: "應用", peer: "互問" };
+
+  function conceptMap(model) {
+    const { el } = ui;
+    const rows = (model && model.concepts) || [];
+    const byKey = new Map(rows.map(c => [c.pack_id + "|" + c.concept_id, c]));
+    // 玩過的主題包：把整包的概念都列出來，沒答過的顯示「還沒探索」
+    const packIds = [...new Set(rows.map(c => c.pack_id))];
+    if (!packIds.length) return el("div.muted", "還沒有紀錄，去島上答幾題，地圖就會亮起來。");
+    const tile = (pid, c) => {
+      const m = byKey.get(pid + "|" + c.concept_id) || { answered: 0, rate: 0, level: "new", open_lessons: 0, interval_level: 0 };
+      const lv = LEVELS[m.level] || LEVELS.new;
+      const tip = m.answered
+        ? [`答過 ${m.answered} 題，答對 ${Math.round(m.rate * 100)}%`,
+           m.next_due ? (m.due ? "現在就該複習" : `下次複習 ${String(m.next_due).slice(5, 10).replace("-", "/")}`) : null,
+           m.open_lessons ? `錯題本裡還有 ${m.open_lessons} 題` : null].filter(Boolean).join("・")
+        : "還沒答過這個概念";
+      return el("div.lm-tile", { style: { borderColor: lv.color }, title: tip }, [
+        el("div.lm-isle", { style: { background: lv.color } }, [el("span", lv.icon), m.due ? el("i.lm-due", "複習") : null]),
+        el("b", conceptTitle(pid, c.concept_id)),
+        el("div.lm-meta", m.answered ? `${lv.name}・${Math.round(m.rate * 100)}%` : lv.name),
+        el("div.lm-tip", tip),
+      ]);
+    };
+    return el("div", packIds.map(pid => {
+      const pk = packOf(pid);
+      const all = pk && pk.concepts ? pk.concepts : rows.filter(c => c.pack_id === pid);
+      const chapters = pk && pk.chapters ? pk.chapters : [{ chapter_id: null, title: "" }];
+      return el("div.lm-pack", [
+        el("div.lm-packname", packTitle(pid)),
+        ...chapters.map(ch => {
+          const list = all.filter(c => !ch.chapter_id || c.chapter_id === ch.chapter_id);
+          return list.length ? el("div", [ch.title ? el("div.muted", ch.title) : null, el("div.lm-grid", list.map(c => tile(pid, c)))]) : null;
+        }),
+      ]);
+    }));
+  }
+
+  /** 六種題型的雷達圖：答過的題型畫答對率，沒答過的畫成灰點。 */
+  function skillRadar(model) {
+    const skills = (model && model.skills) || [];
+    const c = document.createElement("canvas");
+    c.width = 440; c.height = 340;
+    c.style.width = "min(100%, 440px)";
+    c.className = "lm-radar";
+    const ctx = c.getContext("2d"), cx = 220, cy = 172, R = 118, n = skills.length || 6;
+    const ang = i => -Math.PI / 2 + i * 2 * Math.PI / n;
+    const pt = (i, r) => [cx + Math.cos(ang(i)) * r, cy + Math.sin(ang(i)) * r];
+    ctx.fillStyle = "rgba(255,255,255,.45)"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.strokeStyle = "rgba(90,52,16,.22)"; ctx.lineWidth = 1;
+    [0.25, 0.5, 0.75, 1].forEach(k => {
+      ctx.beginPath();
+      for (let i = 0; i <= n; i++) { const [x, y] = pt(i % n, R * k); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+      ctx.stroke();
+    });
+    ctx.font = "600 15px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    skills.forEach((s, i) => {
+      const [x, y] = pt(i, R);
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+      const [lx, ly] = pt(i, R + 26);
+      ctx.fillStyle = s.answered ? "#5b4630" : "#a99c88";
+      ctx.fillText(SKILL_NAMES[s.qtype] || s.qtype, lx, ly - 7);
+      ctx.font = "13px sans-serif";
+      ctx.fillText(s.answered ? `${Math.round(s.rate * 100)}%・${s.answered} 題` : "還沒答過", lx, ly + 10);
+      ctx.font = "600 15px sans-serif";
+    });
+    const done = skills.map((s, i) => [s, i]).filter(([s]) => s.answered);
+    if (done.length >= 3) {
+      ctx.beginPath();
+      skills.forEach((s, i) => { const [x, y] = pt(i, R * (s.answered ? s.rate : 0)); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.closePath();
+      ctx.fillStyle = "rgba(181,101,29,.28)"; ctx.fill();
+      ctx.strokeStyle = "#b5651d"; ctx.lineWidth = 2.5; ctx.stroke();
+    }
+    done.forEach(([s, i]) => { const [x, y] = pt(i, R * s.rate); ctx.fillStyle = "#b5651d"; ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill(); });
+    if (done.length < 3) {
+      ctx.fillStyle = "#5b4630"; ctx.font = "15px sans-serif";
+      ctx.fillText("答過三種以上的題型，就會畫出你的形狀", cx, cy);
+    }
+    return c;
+  }
+
+  function weakest(model) {
+    const s = ((model && model.skills) || []).filter(k => k.answered >= 3).sort((a, b) => a.rate - b.rate)[0];
+    const c = ((model && model.concepts) || []).filter(k => k.answered && k.level !== "mastered").sort((a, b) => a.rate - b.rate)[0];
+    const tips = [];
+    if (c) tips.push(`下一步可以多練「${conceptTitle(c.pack_id, c.concept_id)}」（答對 ${Math.round(c.rate * 100)}%）`);
+    if (s && s.rate < 0.7) tips.push(`「${SKILL_NAMES[s.qtype] || s.qtype}」這種題型目前最弱（${Math.round(s.rate * 100)}%）`);
+    return tips.length ? ui.el("div.lm-next", "🧭 " + tips.join("；") + "。") : null;
+  }
+
   function renderPanel() {
     const { el, button } = ui;
     const L = APP.store.learning || {};
@@ -91,6 +188,12 @@
       body = el("div", [
         el("div.row.between", [el("b", `累計分數 ${p.total_xp ?? 0}`), el("span", `待複習 ${p.due_reviews ?? 0} 項`)]),
         played ? el("div.muted", `玩過：${played}`) : null,
+        el("label", "我的概念地圖（系統眼中你對每個概念掌握到哪裡；滑過看細節）"),
+        el("div.muted", "🌫️ 還沒探索　🌱 萌芽（答對 < 50%）　🌿 成長中　🌳 掌握（答對 ≥ 80%、答過 3 題、通過一次間隔複習）"),
+        conceptMap(p.learner_model),
+        weakest(p.learner_model),
+        el("label", "題型雷達（島上六種題型各自的答對率）"),
+        skillRadar(p.learner_model),
         el("label", "信心校準（每一趟的平均；只有你看得到，不作為成績）"),
         el("div.muted", "每一題答完都會選信心 1–3：答對得 +1／+2／+3，答錯得 0／−1／−3。平均 ≥ 1.5 代表你知道自己會什麼、不會什麼。"),
         calibrationChart((p.calibration_curve || []).map(c => c.average)),

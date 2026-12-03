@@ -5,7 +5,7 @@
   2. 兩人各用這一區的概念出一題（EXP_PEER_ASK：選一個重點、問題卡、至少 8 字）。
   3. 拿到對方的題目後，各自選信心並作答（EXP_PEER_ANSWER）。
   4. 出題的人看著答案卡（自己選的重點）評分（EXP_PEER_GRADE）：套用到答題者的燈火與體力（§5）；
-     出題者另得 +1 燈火，選了「為什麼」卡且對方答對再 +1。
+     出題者另得 +1 燈火，選了深層問題卡（為什麼、如果）且對方答對再 +1。
   5. 兩人都評完分就結束。同一對玩家每一區只能互問一次；任何一方可以取消（EXP_PEER_CANCEL），
      離線或離開島也會取消。取消時還沒評分的部分不計分，不扣任何人的體力。
 
@@ -22,7 +22,8 @@ from ..base import Outbound, to_user
 from ..scoring import calibration_points
 
 PEER_REACH = 4.0            # 邀請的距離（比遭遇稍遠，兩個人都在走動）
-CARD_NAMES = {"explain": "說明", "why": "為什麼", "example": "舉例"}
+CARD_NAMES = {"explain": "說明", "why": "為什麼", "example": "舉例", "compare": "比較", "whatif": "如果"}
+DEEP_CARDS = ("why", "whatif")   # 深層推理問題（Graesser & Person, 1994：因果前因、因果結果）；對方答對出題者再 +1
 OPEN = ("invited", "active")
 
 
@@ -178,9 +179,9 @@ class PeerMixin:
         s["res"][v] = result
         out += more
         # 出題者：+1，選「為什麼」卡且對方答對再 +1
-        bonus = 1 + int(s["q"][user]["card"] == "why" and pl.verdict == "ok")
+        bonus = 1 + int(s["q"][user]["card"] in DEEP_CARDS and pl.verdict == "ok")
         s["bonus"][user] = bonus
-        if bonus == 2:                               # 獎章「深掘者」：出「為什麼」題而且對方答對（§13）
+        if bonus == 2:                               # 獎章「深掘者」：出深層問題（為什麼、如果）而且對方答對（§13）
             asker = self.players[user]
             asker.counts["deep_questions"] = asker.counts.get("deep_questions", 0) + 1
         out += self._peer_bonus(self.players[user], s, bonus)
@@ -204,18 +205,14 @@ class PeerMixin:
     # ------------------------------------------------------------------ 計分
 
     def _peer_apply_answer(self, p, s: dict, grader: str, verdict: str) -> tuple[dict, list[Outbound]]:
-        from .game import HP_LOSS, LIGHTS_OK, LIGHTS_PARTIAL, add_mistake   # 避免循環匯入
+        from .game import HP_LOSS, add_mistake, lights_delta   # 避免循環匯入
 
         ans, q = s["ans"][p.user], s["q"][grader]
         c = self.pack.concept(s["concept_id"])
         pt = c.point(q["point_id"])
         level = ans["level"]
-        gained = LIGHTS_OK[level] if verdict == "ok" else LIGHTS_PARTIAL[level] if verdict == "partial" else 0
         hp_loss = HP_LOSS[level] if verdict == "wrong" else 0
-        level_before = p.level
-        p.lights += gained
-        p.visit_lights += gained
-        p.zone_lights[s["zone"]] = p.zone_lights.get(s["zone"], 0) + gained
+        gained, leveled, out = self._award(p, lights_delta(level, verdict), s["zone"])
         p.hp = max(0, p.hp - hp_loss)
         entry = {"encounter_id": f"peer:{grader}", "kind": "peer", "qtype": "peer", "concept_id": c.concept_id,
                  "point_id": pt.point_id, "prompt": q["text"], "answer": ans["text"], "level": level,
@@ -228,10 +225,8 @@ class PeerMixin:
                             "correction": pt.content, "source": pt.source, "level": level})
         result = {"verdict": verdict, "lights": gained, "hp_loss": hp_loss, "correction": pt.content,
                   "source": pt.source, "graded_by": grader}
-        if p.level > level_before:
-            p.hp = min(p.hp_max, p.hp + 1)
+        if leveled:
             result["level_up"] = p.level
-        out: list[Outbound] = []
         if p.hp <= 0:
             out += self._knock_out(p, result)
         out.append(self._state_msg(p))
@@ -239,11 +234,6 @@ class PeerMixin:
         return result, out
 
     def _peer_bonus(self, p, s: dict, bonus: int) -> list[Outbound]:
-        level_before = p.level
-        p.lights += bonus
-        p.visit_lights += bonus
-        p.zone_lights[s["zone"]] = p.zone_lights.get(s["zone"], 0) + bonus
-        if p.level > level_before:
-            p.hp = min(p.hp_max, p.hp + 1)
+        _, _, out = self._award(p, bonus, s["zone"])
         self._saves.append((p.user, p.save()))
-        return [self._state_msg(p)]
+        return out + [self._state_msg(p)]

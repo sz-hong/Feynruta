@@ -25,7 +25,9 @@ from .world import World, build_world, new_seed
 START_HP = 10
 LIGHTS_OK = {1: 1, 2: 2, 3: 3}
 LIGHTS_PARTIAL = {1: 0, 2: 1, 3: 1}
+LIGHTS_WRONG = {1: 0, 2: 1, 3: 3}    # 答錯也扣燈火（同校準分數）：只有照實選信心，期望燈火才最高（§5）
 HP_LOSS = {1: 0, 2: 1, 3: 3}
+SHARED_GOALS = (20, 50, 100)         # 全島共同燈火的里程碑（§7.1）：每到一個，島上每個人得到一個燈塔提示
 HINT_CAP = 2
 REACH = 3.5                 # 互動距離（規格 2.5，留一點延遲的餘裕）
 MOVE_INTERVAL = 0.05
@@ -53,6 +55,15 @@ def level_for(lights: int) -> int:
         step += 5
         need += step
     return level
+
+
+def lights_delta(level: int, verdict: str) -> int:
+    """一題的燈火：答對 +1／+2／+3，部分正確 0／+1／+1，答錯 0／−1／−3（§5）。"""
+    if verdict == "ok":
+        return LIGHTS_OK[level]
+    if verdict == "partial":
+        return LIGHTS_PARTIAL[level]
+    return -LIGHTS_WRONG[level]
 
 
 def readable_answer(q: dict, answer) -> str:
@@ -90,6 +101,7 @@ class Player:
     heading: float = math.pi / 2
     hp: int = START_HP
     lights: int = 0
+    peak: int = 0                                       # 拿過最高的燈火：等級照這個算，答錯扣燈火不會降級
     items: dict = field(default_factory=lambda: {"hint": 0, "charm": 0, "map": 0, "honey": 0})
     done: set = field(default_factory=set)              # 已完成的遭遇
     bosses: set = field(default_factory=set)            # 已打倒的關主
@@ -112,7 +124,7 @@ class Player:
 
     @property
     def level(self) -> int:
-        return level_for(self.lights)
+        return level_for(max(self.peak, self.lights))
 
     @property
     def ruins(self) -> int:
@@ -125,7 +137,7 @@ class Player:
 
     def save(self) -> dict:
         return {"x": round(self.x, 2), "z": round(self.z, 2), "heading": round(self.heading, 3), "hp": self.hp,
-                "lights": self.lights, "items": dict(self.items), "done": sorted(self.done), "bosses": sorted(self.bosses),
+                "lights": self.lights, "peak": max(self.peak, self.lights), "items": dict(self.items), "done": sorted(self.done), "bosses": sorted(self.bosses),
                 "attempts": dict(self.attempts), "zone_lights": {str(k): v for k, v in self.zone_lights.items()},
                 "chest_count": self.chest_count, "mistakes": list(self.mistakes), "log": self.log[-200:],
                 "cleared": self.cleared, "peer_done": {str(k): list(v) for k, v in self.peer_done.items()},
@@ -136,6 +148,7 @@ class Player:
         p = cls(user)
         p.x, p.z, p.heading = float(data.get("x", 0)), float(data.get("z", 0)), float(data.get("heading", math.pi / 2))
         p.lights = int(data.get("lights", 0))
+        p.peak = max(int(data.get("peak", 0)), p.lights)
         p.items.update({k: int(v) for k, v in (data.get("items") or {}).items() if k in p.items})
         p.done, p.bosses = set(data.get("done", [])), set(data.get("bosses", []))
         p.attempts = {k: int(v) for k, v in (data.get("attempts") or {}).items()}
@@ -177,6 +190,8 @@ class ExpeditionGame(PeerMixin, BaseGame):
         self._reports: list[tuple[str, dict]] = []
         self.chapter_of = {c.concept_id: c.chapter_id for c in pack.concepts}
         self.chat: list[dict] = []                # 島上的聊天（最近 CHAT_KEEP 則，登島時一起送）
+        self.shared_total = 0                     # 全島共同燈火：這座島上所有人拿到的燈火（§7.1，不存檔）
+        self.shared_reached = 0
         self._last_chat: dict[str, float] = {}
         self._peer_init()
 
@@ -293,7 +308,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
                   for q in self.players.values() if q.user != user and q.user not in self.disconnected]
         world = {**self.world.public(), "me": {"user": user, "x": round(p.x, 2), "z": round(p.z, 2), "heading": round(p.heading, 3)},
                  "players": others, "busy": dict(self.busy), "first_visit": not p.log and not p.done,
-                 "chat": list(self.chat)}
+                 "chat": list(self.chat), "shared": self.shared_public()}
         return [Outbound(to_user(user), server_message("EXP_WORLD", world)), self._state_msg(p)]
 
     def _broadcast_pos(self, p: Player, joined: bool = False) -> Outbound:
@@ -484,7 +499,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
         return {"log": p.log[-LOG_MAX:], "mistakes": [m for m in p.mistakes if not m.get("repaired")],
                 "lights": p.lights, "level": p.level, "exploration": self.exploration(p), "cleared": p.cleared,
                 "stars": p.counts.get("stars") if p.cleared else None,
-                "visit": {"answers": len(p.visit), "lights": p.visit_lights}}, []
+                "visit": {"answers": len(p.visit), "lights": p.visit_lights}, "feedback": self.feedback(p)}, []
 
     def _on_exp_use_item(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
@@ -545,19 +560,16 @@ class ExpeditionGame(PeerMixin, BaseGame):
         first_try = p.attempts.get(enc.encounter_id, 0) == 0
         p.attempts[enc.encounter_id] = p.attempts.get(enc.encounter_id, 0) + 1
         cur["awaiting"] = None
-        gained = LIGHTS_OK[level] if verdict == "ok" else LIGHTS_PARTIAL[level] if verdict == "partial" else 0
+        delta = lights_delta(level, verdict)
         if cur.get("hint_used"):
-            gained = min(gained, HINT_CAP)
+            delta = min(delta, HINT_CAP)
         hp_loss = HP_LOSS[level] if verdict == "wrong" else 0
         charm_used = False
-        if hp_loss and cur.get("use_charm") and p.items["charm"] > 0:
+        if (hp_loss or delta < 0) and cur.get("use_charm") and p.items["charm"] > 0:   # 護符：這一題不扣體力也不扣燈火
             p.items["charm"] -= 1
-            hp_loss, charm_used = 0, True
-        level_before = p.level
-        p.lights += gained
-        p.visit_lights += gained
+            hp_loss, delta, charm_used = 0, 0, True
         zone = enc.zone if enc.zone >= 0 else len(self.world.zones)
-        p.zone_lights[zone] = p.zone_lights.get(zone, 0) + gained
+        gained, leveled, shared_out = self._award(p, delta, zone)
         p.hp = max(0, p.hp - hp_loss)
         success = verdict == "ok"
         entry = {"encounter_id": enc.encounter_id, "kind": enc.kind, "qtype": qtype, "concept_id": key.get("concept_id"),
@@ -569,15 +581,14 @@ class ExpeditionGame(PeerMixin, BaseGame):
         result = {"encounter_id": enc.encounter_id, "verdict": verdict, "detail": detail, "lights": gained,
                   "hp_loss": hp_loss, "charm_used": charm_used, "correction": key.get("correction"),
                   "source": key.get("source", ""), "reward": None, "completed": False}
-        if p.level > level_before:
-            p.hp = min(p.hp_max, p.hp + 1)
+        if leveled:
             result["level_up"] = p.level
         # 錯題（押 2–3 答錯）
         if verdict == "wrong" and level >= 2 and cur.get("mistake") is None:
             add_mistake(p, {"concept_id": key["concept_id"], "point_id": key["point_id"],
                             "prompt": entry["prompt"], "wrong": entry["answer"] if qtype == "talk" else None,
                             "correction": key.get("correction"), "source": key.get("source", ""), "level": level})
-        out: list[Outbound] = []
+        out: list[Outbound] = list(shared_out)
         if "battle" in cur:
             out += self._battle_round(p, cur, verdict, level, result)
         else:
@@ -587,6 +598,45 @@ class ExpeditionGame(PeerMixin, BaseGame):
         out.append(self._state_msg(p))
         self._saves.append((p.user, p.save()))
         return result, out
+
+    def _award(self, p: Player, delta: int, zone: int) -> tuple[int, bool, list[Outbound]]:
+        """加減燈火（不會低於 0；等級照拿過的最高燈火算，不會降級）。回傳（實際變化、是否升等、全島共同燈火的訊息）。"""
+        level_before = p.level
+        before = p.lights
+        p.lights = max(0, p.lights + delta)
+        actual = p.lights - before
+        p.peak = max(p.peak, p.lights)
+        p.visit_lights += actual
+        p.zone_lights[zone] = max(0, p.zone_lights.get(zone, 0) + actual)
+        leveled = p.level > level_before
+        if leveled:
+            p.hp = min(p.hp_max, p.hp + 1)
+        return actual, leveled, (self._shared_add(actual) if actual > 0 else [])
+
+    # ------------------------------------------------------------------ 全島共同燈火（§7.1）
+
+    def shared_public(self) -> dict:
+        nxt = SHARED_GOALS[self.shared_reached] if self.shared_reached < len(SHARED_GOALS) else None
+        return {"total": self.shared_total, "goals": list(SHARED_GOALS), "reached": self.shared_reached, "next": nxt}
+
+    def _shared_add(self, n: int) -> list[Outbound]:
+        """島上任何人拿到燈火，都加進全島共同燈火；每到一個里程碑，島上每個在線的人得到一個燈塔提示。"""
+        self.shared_total += n
+        out: list[Outbound] = []
+        milestone = None
+        while self.shared_reached < len(SHARED_GOALS) and self.shared_total >= SHARED_GOALS[self.shared_reached]:
+            milestone = SHARED_GOALS[self.shared_reached]
+            self.shared_reached += 1
+            for q in self.players.values():
+                if q.user in self.disconnected:
+                    continue
+                q.items["hint"] = min(ITEM_MAX, q.items["hint"] + 1)
+                out.append(self._state_msg(q))
+                self._saves.append((q.user, q.save()))
+        payload = self.shared_public()
+        if milestone is not None:
+            payload = {**payload, "milestone": milestone, "reward": {"item": "hint"}}
+        return [Outbound(ALL, server_message("EXP_SHARED", payload))] + out
 
     def _prompt_text(self, cur: dict) -> str:
         q = cur.get("question") or (cur.get("public") or {}).get("question") or {}
@@ -689,7 +739,8 @@ class ExpeditionGame(PeerMixin, BaseGame):
         self._count(p, "expedition_three_star", int(stars == 3))
         p.counts["stars"] = stars
         payload = {"stars": stars, "exploration": exp, "lights": p.lights, "level": p.level,
-                   "log": p.log[-200:], "mistakes": [m for m in p.mistakes if not m.get("repaired")]}
+                   "log": p.log[-200:], "mistakes": [m for m in p.mistakes if not m.get("repaired")],
+                   "feedback": self.feedback(p)}
         return [Outbound(to_user(p.user), server_message("EXP_CLEAR", payload))]
 
     # ------------------------------------------------------------------ 學習紀錄（Hub 寫入資料庫）
@@ -713,11 +764,49 @@ class ExpeditionGame(PeerMixin, BaseGame):
         counts = {k: v for k, v in p.counts.items() if isinstance(v, int) and k != "stars"}
         keep = ("kind", "qtype", "concept_id", "prompt", "answer", "level", "verdict", "lights", "hp_loss", "correction", "source")
         log = [{k: v.get(k) for k in keep} for v in p.visit[-LOG_MAX:]]          # 學習歷程裡看得到這一趟的每一題
-        return {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": p.visit_lights,
+        return {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": max(0, p.visit_lights),
                 "concepts": concepts, "calibration": [v["calibration"] for v in p.visit],
                 "flags": list(p.counts.get("boss_bet3", [])), "counts": counts, "log": log,
                 "expedition": {"pack_id": self.pack.pack_id, "cleared": p.cleared, "answers": len(p.visit),
-                               "exploration": self.exploration(p)}}
+                               "exploration": self.exploration(p), "feedback": self.feedback(p)}}
+
+    def feedback(self, p: Player) -> list[str]:
+        """這一趟的說明性回饋（§9；Hattie & Timperley, 2007；Deci et al., 1999）：
+        不只給燈火，而是用一兩句話說明每個概念的信心和結果對不對得上、下一步可以做什麼。不評價人。"""
+        by: dict[str, list] = {}
+        for v in p.visit:
+            if v.get("concept_id"):
+                by.setdefault(v["concept_id"], []).append(v)
+        order = {c.concept_id: i for i, c in enumerate(self.pack.concepts)}
+        lines: list[str] = []
+        for cid in sorted(by, key=lambda c: order.get(c, 99)):
+            vs = by[cid]
+            try:
+                title = self.pack.concept(cid).title
+            except (KeyError, ValueError, StopIteration):
+                title = cid
+            n, ok = len(vs), sum(v["verdict"] == "ok" for v in vs)
+            sure_wrong = sum(v["verdict"] == "wrong" and v["level"] == 3 for v in vs)
+            unsure_ok = sum(v["verdict"] == "ok" and v["level"] == 1 for v in vs)
+            sure_ok = sum(v["verdict"] == "ok" and v["level"] == 3 for v in vs)
+            if sure_wrong:
+                lines.append(f"{title}：有 {sure_wrong} 題選信心 3 卻答錯，這是最值得重看的地方；下次沒把握可以先選 2。")
+            elif unsure_ok >= 2:
+                lines.append(f"{title}：有 {unsure_ok} 題選信心 1 卻答對，你懂的比自己以為的多，可以試著選高一點。")
+            elif sure_ok >= 2 and ok == n:
+                lines.append(f"{title}：信心 3 的 {sure_ok} 題全部答對，你很清楚自己懂這個概念。")
+            elif n >= 3 and ok / n < 0.5:
+                lines.append(f"{title}：答對 {ok}／{n} 題，這個概念還不穩，可以多找村民練習講解。")
+            else:
+                lines.append(f"{title}：答對 {ok}／{n} 題，信心和結果大致相符。")
+        if p.visit:
+            cal = sum(v["calibration"] for v in p.visit) / len(p.visit)
+            lines.append(f"整趟的信心校準平均 {cal:.1f}：" + ("你選的信心和結果很一致。" if cal >= 1.5
+                         else "平均 ≥ 1.5 就能拿到「信心選得準」那顆星。"))
+        open_m = sum(1 for m in p.mistakes if not m.get("repaired"))
+        if open_m:
+            lines.append(f"還有 {open_m} 題錯題，可以到村莊找老學者重講。")
+        return lines
 
     def learning_report(self) -> dict[str, dict]:
         return {}

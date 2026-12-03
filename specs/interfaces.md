@@ -538,7 +538,8 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
     # 計算獎章並存新得到的；存 replay。回傳 user -> LEARNING_UPDATE payload。
 async def history(db, user) -> list[dict]       # [{session_id, pack_id, mode, stars, xp, ended_at}]，新到舊
 async def profile(db, user, now) -> dict        # {total_xp, xp_by_reason, calibration_curve:[{session_id, ended_at, average}],
-                                                #  badges: progress(), stages:[{pack_id, chapter_id, stage, probe_passed}], due_reviews: int}
+                                                #  badges: progress(), stages:[{pack_id, chapter_id, stage, probe_passed}], due_reviews: int,
+                                                #  learner_model: {concepts:[...], skills:[...]}（expedition.md §9.2）}
 async def review(db, user, now) -> dict         # {lessons:[未解決的錯題，鍵 due 為 "waiting"/"d1"/"d7"], concepts_due:[{pack_id, concept_id, next_due}]}
 async def replay(db, session_id, user) -> dict  # 非該場成員 → PermissionError；不存在 → KeyError
 ```
