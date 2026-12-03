@@ -141,23 +141,50 @@
     return sky;
   }
 
+  /**
+   * 水面材質：平滑的波浪法線＋細小漣漪（片段著色器擾動法線），反射環境貼圖（天空）與太陽。
+   * opts.waves：頂點起伏的高度（湖面 0）；opts.ripple：漣漪強度；其他欄位照 MeshStandardMaterial。
+   */
+  const waterTime = { value: 0 };
+  function waterMaterial(opts = {}) {
+    const { waves = 1, ripple = 1, ...rest } = opts;
+    const m = new T.MeshStandardMaterial(Object.assign({
+      color: 0x0d5876, roughness: 0.16, metalness: 0, transparent: true, opacity: 0.92, envMapIntensity: 0.45,
+    }, rest));
+    m.onBeforeCompile = sh => {
+      sh.uniforms.uTime = waterTime;
+      sh.uniforms.uWaves = { value: waves };
+      sh.uniforms.uRipple = { value: ripple };
+      sh.vertexShader = "uniform float uTime; uniform float uWaves; varying vec3 vWPos;\n" + sh.vertexShader
+        .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+          float a1 = position.x * 0.35 + uTime * 1.2, a2 = position.z * 0.5 + uTime * 0.9, a3 = (position.x + position.z) * 0.9 + uTime * 1.7;
+          float dx = (cos(a1) * 0.35 * 0.12 + cos(a3) * 0.9 * 0.05) * uWaves;
+          float dz = (cos(a2) * 0.5 * 0.10 + cos(a3) * 0.9 * 0.05) * uWaves;
+          objectNormal = normalize(vec3(-dx, 1.0, -dz));`)
+        .replace("#include <begin_vertex>", `#include <begin_vertex>
+          transformed.y += (sin(a1) * 0.12 + sin(a2) * 0.10 + sin(a3) * 0.05) * uWaves;`)
+        .replace("#include <worldpos_vertex>", `#include <worldpos_vertex>
+          vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+      sh.fragmentShader = "uniform float uTime; uniform float uRipple; varying vec3 vWPos;\n" + sh.fragmentShader
+        .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+          vec2 p = vWPos.xz;
+          vec2 g = vec2(cos(p.x * 2.3 + p.y * 0.7 + uTime * 2.1), cos(p.y * 2.9 - p.x * 0.5 + uTime * 1.7)) * 0.55
+                 + vec2(cos(p.x * 5.1 - p.y * 3.3 - uTime * 2.9), cos(p.y * 6.3 + p.x * 2.1 + uTime * 2.4)) * 0.3
+                 + vec2(cos(p.x * 11.0 + p.y * 7.0 + uTime * 3.7), cos(p.y * 13.0 - p.x * 5.0 - uTime * 3.1)) * 0.15;
+          float fade = 1.0 - smoothstep(25.0, 90.0, length(vWPos - cameraPosition));   // 遠處不要閃
+          normal = normalize(normal - (viewMatrix * vec4(g.x, 0.0, g.y, 0.0)).xyz * 0.16 * uRipple * fade);`);
+    };
+    m.customProgramCacheKey = () => "feyn-water";
+    return m;
+  }
+
   function createOcean(opts = {}) {
     const size = opts.size ?? 240, seg = opts.segments ?? 150;
     const geo = new T.PlaneGeometry(size, size, seg, seg);
     geo.rotateX(-Math.PI / 2);
-    const uTime = { value: 0 };
-    const m = mat(opts.color ?? 0x1d6a8a, { roughness: 0.22, metalness: 0.2, transparent: true, opacity: 0.9 });
-    m.onBeforeCompile = sh => {
-      sh.uniforms.uTime = uTime;
-      sh.vertexShader = "uniform float uTime;\n" + sh.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>
-        float w = sin(position.x * 0.35 + uTime * 1.2) * 0.12
-                + sin(position.z * 0.5 + uTime * 0.9) * 0.10
-                + sin((position.x + position.z) * 0.9 + uTime * 1.7) * 0.05;
-        transformed.y += w;`);
-    };
-    const sea = new T.Mesh(geo, m);
+    const sea = new T.Mesh(geo, waterMaterial({ color: opts.color ?? 0x0f5a78 }));
     sea.receiveShadow = true;
-    sea.userData.update = t => { uTime.value = t; };
+    sea.userData.update = t => { waterTime.value = t; };
     return sea;
   }
 
@@ -1235,7 +1262,7 @@
     VERDICT_COLORS, TEAM_COLORS,
     rng, noise2, animate, createGlow,
     kenney, kenneyAvailable, kenneyNames, KENNEY_SETS,
-    createEnvironment, createSky, createOcean,
+    createEnvironment, createSky, createOcean, waterMaterial,
     createIsland, createRock, createPalm, createBush,
     createLighthouse,
     createStone, createFlag, createTeamBanner,

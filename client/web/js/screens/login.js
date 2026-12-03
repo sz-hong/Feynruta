@@ -35,7 +35,7 @@
       el("div", { style: { height: "14px" } }),
       refs.go,
       refs.msg,
-      el("div.row.between", { style: { marginTop: "6px" } }, [APP.lantern(), ui.button("規則", APP.showRules, "small ghost")]),
+      el("div.row.between", { style: { marginTop: "6px" } }, [APP.lantern(), el("div.row", { style: { gap: "6px" } }, [APP.gfx ? APP.gfx.button() : null, ui.button("規則", APP.showRules, "small ghost")])]),
     ]);
     ui.mount(board);
     setTimeout(() => (refs.user.value ? refs.pw : refs.user).focus(), 50);

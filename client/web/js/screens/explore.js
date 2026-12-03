@@ -1057,6 +1057,7 @@
     ui.mount(el("div.exp-buttons", [
       APP.lantern(),
       button("📔 日誌", openLog, "small ghost"),
+      APP.gfx ? APP.gfx.button() : null,
       button("規則", showRules, "small ghost"),
       button("離開島", confirmLeave, "small ghost"),
     ]));
