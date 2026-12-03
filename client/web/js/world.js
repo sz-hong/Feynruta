@@ -20,6 +20,7 @@
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 400);
   const env = F.createEnvironment(scene);
+  if (APP.gfx) APP.gfx.setup(renderer, scene, env);   // 畫質：環境光照、後製、陰影解析度（js/gfx.js）
 
   // ---------------------------------------------------------------- 固定場景：兩座主島、燈塔、圖書塔、碼頭
   const islandL = F.createIsland({ radius: 4.8, seed: 3, palms: 4, bushes: 7,
@@ -189,6 +190,7 @@
   function resize() {
     if (!renderer) return;
     renderer.setSize(window.innerWidth, window.innerHeight);
+    if (APP.gfx) APP.gfx.setSize(window.innerWidth, window.innerHeight);
     applyView();
   }
   window.addEventListener("resize", resize);
@@ -231,7 +233,7 @@
     F.animate(scene, t);
     updatePick();
     if (renderer) {
-      renderer.render(scene, camera);
+      if (APP.gfx) APP.gfx.render(scene, camera); else renderer.render(scene, camera);
       APP.ui.updateLabels(camera, window.innerWidth, window.innerHeight);
     }
     if (firstFrame) { firstFrame = false; hideLoading(); }

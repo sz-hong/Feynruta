@@ -332,6 +332,7 @@
       el("div.chip", { html: `⚓ 群島港口　<b style="color:#ffd77a">${ui.esc(st.user || "")}</b>` }),
       el("div.grow"),
       APP.lantern(),
+      APP.gfx ? APP.gfx.button() : null,
       button("規則", APP.showRules, "small ghost"),
       button("登出", () => APP.api.logout(), "small ghost"),
     ]));
