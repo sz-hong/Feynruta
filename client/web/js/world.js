@@ -7,7 +7,7 @@
   const host = document.getElementById("scene");
   let renderer = null;
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });   // 雙顯卡時用獨立顯卡
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -58,7 +58,8 @@
 
   const decor = [["campfire_stones", -1.0, 2.4, 0.3], ["log_stack", -0.2, 2.9, 0.45]];
   for (const [name, x, z, h] of decor) {
-    const m = F.kenney(name, { height: h, tint: false });
+    const hqName = name === "campfire_stones" ? "campfire" : "logStack";     // 中／高畫質：程式建模的寫實營火與柴堆
+    const m = F.hq && F.hq.wanted() ? F.hq[hqName]() : F.kenney(name, { height: h, tint: false });
     if (!m) continue;
     m.position.set(x, islandL.userData.heightAt(x, z) - 0.03, z);
     m.rotation.y = x * 2;

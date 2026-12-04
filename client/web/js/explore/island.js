@@ -21,6 +21,8 @@
   // 寫實模型（env_realistic.js，Poly Haven）：R() 取模型（沒有時 null），real() 先放低多邊形、載入後換掉
   const R = (name, opts) => (F.realModel ? F.realModel(name, opts) : null);
   const real = (make, fallback) => (F.realSlot ? F.realSlot(make, fallback) : fallback);
+  /** 寫實版（models_hq.js、models_bosses.js；畫質低時沒有）：有就用，沒有回傳 null。 */
+  const hq = (name, ...args) => (F.hq && F.hq[name] && F.hq.wanted() ? F.hq[name](...args) : null);
 
   // 每一區的配色與植物（依區域順序循環）
   const THEMES = [
@@ -169,6 +171,8 @@
     return g;
   }
   function house(r, roofColor) {
+    const h = hq("house", r, roofColor);
+    if (h) return h;
     const g = new T.Group();
     const w = 1.6 + r() * 0.6, d = 1.4 + r() * 0.4;
     g.add(mesh(new T.BoxGeometry(w, 1.1, d), mat(0xe9d8b4), 0, 0.55, 0));
@@ -190,6 +194,8 @@
 
   /** 村民：0 農夫（草帽）、1 漁夫（帽子與釣竿）、2 行商（頭巾與背包）。 */
   function villagerModel(seed, variant = 0) {
+    const hqModel = hq("villager", seed, variant);
+    if (hqModel) return hqModel;
     const r = F.rng(seed);
     const g = new T.Group();
     const cloth = [new T.Color().setHSL(r(), 0.55, 0.5).getHex(), 0x3d6fa8, 0x8a5a2a][variant % 3];
@@ -217,6 +223,8 @@
 
   /** 迷霧怪：0 長角的霧團、1 霧幽靈（飄在空中）、2 刺刺史萊姆（一隻大眼睛）。 */
   function monsterModel(seed, variant = 0) {
+    const hqModel = hq("monster", seed, variant);
+    if (hqModel) return hqModel;
     const r = F.rng(seed), g = new T.Group(), ph = r() * 6;
     const body = new T.Group();
     g.add(body);
@@ -277,6 +285,8 @@
   /** 遺跡（內部代號 cliff）：倒塌的石門。修好時散落的石塊一塊塊飛回去，疊成兩根石柱與門楣。
    *  0 方石門（門楣上有發光符文）、1 圓柱神殿（鼓形石柱與三角山牆）。兩種的石柱都在 x = ±1.15（碰撞一樣）。 */
   function ruinModel(variant = 0) {
+    const hqModel = hq("ruin", variant);
+    if (hqModel) return hqModel;
     const g = new T.Group(), round = variant % 2 === 1;
     const stone = round ? [0xd8d2c2, 0xcbc4b2, 0xe2ddd0] : [0xb3a894, 0xa1967f, 0xc2b8a3];
     g.add(mesh(new T.BoxGeometry(3.4, 0.16, 1.4), mat(round ? 0xb8b2a2 : 0x8f8676), 0, 0.08, 0));          // 石台
@@ -316,6 +326,8 @@
 
   /** 奇花：0 發光的花、1 水晶花（一叢會轉的水晶）、2 螢光菇。 */
   function flowerModel(seed, variant = 0) {
+    const hqModel = hq("flower", seed, variant);
+    if (hqModel) return hqModel;
     const r = F.rng(seed), g = new T.Group(), ph = r() * 6;
     const color = [0xff7ab8, 0xffd25a, 0x9a7aff][Math.floor(r() * 3)];
     let glow;
@@ -377,6 +389,8 @@
 
   /** 寶箱：0 石台上的機關箱、1 古陶罐（蓋子會掀開）、2 半埋在沙裡的鐵框寶箱。都有 userData.lid（打開的動畫）。 */
   function chestModel(variant = 0) {
+    const hqModel = hq("chest", variant);
+    if (hqModel) return hqModel;
     const g = new T.Group();
     const trim = mat(0xd4a640, { metalness: 0.6, roughness: 0.35 });
     if (variant % 3 === 1) {
@@ -450,6 +464,8 @@
   }
 
   function scholarModel() {
+    const hqModel = hq("scholar");
+    if (hqModel) return hqModel;
     const g = new T.Group();
     const h = house(F.rng(5), 0x6a4a8a);
     h.position.set(0, 0, -1.6);
@@ -466,6 +482,8 @@
 
   /** 各區關主：巨蟹、夜梟、石像、風之狼；山頂是守塔者。 */
   function bossModel(zone, theme) {
+    const hqModel = hq("boss", zone, theme);
+    if (hqModel) return hqModel;
     const g = new T.Group(), body = new T.Group();
     g.add(body);
     let kind = zone < 0 ? "guardian" : ["crab", "owl", "statue", "wolf"][theme % 4];
@@ -562,23 +580,26 @@
   // ------------------------------------------------------------------ 關卡
   const GATE_COLORS = { 木門: 0x8a5d35, 吊橋: 0x6e4a2a, 石階: 0x9b8f80, 雲梯: 0xcfe0f0 };
   function gateModel(zone, height) {
-    const g = new T.Group();
-    const color = GATE_COLORS[zone.gate] || 0x8a5d35;
-    const post = mat(0x5a3d22), stone = mat(0x857a6e);
-    for (const s of [-1, 1]) {
-      g.add(mesh(new T.BoxGeometry(0.7, 3.4, 0.7), stone, s * 3.0, 1.7, 0));
-      g.add(mesh(new T.ConeGeometry(0.55, 0.6, 4), post, s * 3.0, 3.7, 0));
-    }
-    g.add(mesh(new T.BoxGeometry(6.6, 0.4, 0.5), post, 0, 3.3, 0));
+    const hqGate = hq("gate", zone);
+    const g = hqGate ? hqGate.obj : new T.Group();
     const doors = [];
-    for (const s of [-1, 1]) {
-      const pivot = new T.Group();
-      pivot.position.set(s * 2.6, 0, 0);
-      const d = mesh(new T.BoxGeometry(2.6, 2.8, 0.22), mat(color), -s * 1.3, 1.45, 0);
-      pivot.add(d);
-      for (let k = 0; k < 3; k++) pivot.add(mesh(new T.BoxGeometry(2.5, 0.12, 0.26), post, -s * 1.3, 0.5 + k * 0.95, 0));
-      g.add(pivot);
-      doors.push({ pivot, s });
+    if (!hqGate) {
+      const color = GATE_COLORS[zone.gate] || 0x8a5d35;
+      const post = mat(0x5a3d22), stone = mat(0x857a6e);
+      for (const s of [-1, 1]) {
+        g.add(mesh(new T.BoxGeometry(0.7, 3.4, 0.7), stone, s * 3.0, 1.7, 0));
+        g.add(mesh(new T.ConeGeometry(0.55, 0.6, 4), post, s * 3.0, 3.7, 0));
+      }
+      g.add(mesh(new T.BoxGeometry(6.6, 0.4, 0.5), post, 0, 3.3, 0));
+      for (const s of [-1, 1]) {
+        const pivot = new T.Group();
+        pivot.position.set(s * 2.6, 0, 0);
+        const d = mesh(new T.BoxGeometry(2.6, 2.8, 0.22), mat(color), -s * 1.3, 1.45, 0);
+        pivot.add(d);
+        for (let k = 0; k < 3; k++) pivot.add(mesh(new T.BoxGeometry(2.5, 0.12, 0.26), post, -s * 1.3, 0.5 + k * 0.95, 0));
+        g.add(pivot);
+        doors.push({ pivot, s });
+      }
     }
     // 兩側的岩壁（擋住關卡以外的地方）
     const wall = new T.Group();
@@ -596,6 +617,7 @@
         wall.add(rock);
       }
     }
+    if (hqGate) return { obj: g, wall, open: hqGate.open };
     let target = 0, now = 0;
     g.userData.update = () => {
       now += (target - now) * 0.05;
@@ -765,13 +787,17 @@
       const lr = F.rng(k * 31 + 5);
       for (let j = 0; j < 7; j++) {
         const a = lr() * Math.PI * 2, d = l.r + 0.2 + lr() * 0.5, rx = l.x + Math.cos(a) * d, rz = l.z + Math.sin(a) * d;
-        const reed = F.kenney("grass_large", { height: 0.5 + lr() * 0.3 }) || mesh(new T.ConeGeometry(0.1, 0.6, 4), mat(0x5f8a3a));
+        const rh = 0.5 + lr() * 0.3;
+        const reed = hq("reeds", k * 7 + j, rh + 0.2) || F.kenney("grass_large", { height: rh }) || mesh(new T.ConeGeometry(0.1, 0.6, 4), mat(0x5f8a3a));
         reed.position.set(rx, H(rx, rz) - 0.05, rz);
         group.add(reed);
       }
       for (let j = 0; j < 2; j++) {
         const a = lr() * Math.PI * 2, d = lr() * l.r * 0.5;
-        const pad = mesh(new T.CylinderGeometry(0.28, 0.28, 0.03, 9), mat(0x4f9a4a), l.x + Math.cos(a) * d, l.level + 0.03, l.z + Math.sin(a) * d);
+        const px = l.x + Math.cos(a) * d, pz = l.z + Math.sin(a) * d;
+        const hqPad = hq("lilyPad", k * 5 + j);
+        const pad = hqPad || mesh(new T.CylinderGeometry(0.28, 0.28, 0.03, 9), mat(0x4f9a4a));
+        pad.position.set(px, l.level + (hqPad ? 0.01 : 0.03), pz);
         pad.castShadow = false;
         group.add(pad);
       }
@@ -798,7 +824,9 @@
           o = F.kenney(["tree_palmDetailedTall", "tree_palmBend", "tree_palmTall"][pick(3)], { height: 2.6 + rnd() });
           const tree = [["island_tree_01", 4.2], ["island_tree_02", 3.4], ["tree_small_02", 3.8], ["quiver_tree_02", 2.8], ["jacaranda_tree", 5.0]][pick(5)];
           const h = tree[1] * (0.85 + rnd() * 0.3);
-          o = real(() => R(tree[0], { height: h }), o);
+          // 中／高畫質：一半換成程式建模的寫實椰子樹（不多抽亂數，島的配置跟低畫質一樣）
+          const hqPalm = k % 2 === 0 ? hq("palm", { seed: k, height: 2.4 + (h % 1.4) }) : null;
+          o = hqPalm || real(() => R(tree[0], { height: h }), o);
           rr = 0.6;
         } else {
           const plant = [["fern_02", 0.7], ["shrub_02", 0.9], ["flower_gazania", 0.35], ["shrub_03", 0.6]][pick(4)];
@@ -884,13 +912,18 @@
     // 全島共同燈火（§7.1）：登島處的三座火盆，每到一個里程碑點亮一座
     const s0 = world.zones[0].south;
     const braziers = [[-3.3, s0 - 0.8], [3.3, s0 - 0.8], [-3.3, s0 - 3.6]].map(([x, z]) => {
-      const g = new T.Group();
-      g.add(mesh(new T.CylinderGeometry(0.16, 0.22, 0.9, 7), mat(0x6b5a48), 0, 0.45, 0));
-      g.add(mesh(new T.CylinderGeometry(0.45, 0.25, 0.32, 8), mat(0x8a7560), 0, 1.02, 0));
-      const flame = mesh(new T.ConeGeometry(0.3, 0.75, 7), mat(0xffa23a, { emissive: 0xff7a1a, emissiveIntensity: 1.2 }), 0, 1.5, 0);
-      flame.castShadow = false;
-      flame.visible = false;
-      g.add(flame);
+      const hqB = hq("brazier");
+      const g = hqB || new T.Group();
+      let flame;
+      if (hqB) flame = hqB.userData.flame;
+      else {
+        g.add(mesh(new T.CylinderGeometry(0.16, 0.22, 0.9, 7), mat(0x6b5a48), 0, 0.45, 0));
+        g.add(mesh(new T.CylinderGeometry(0.45, 0.25, 0.32, 8), mat(0x8a7560), 0, 1.02, 0));
+        flame = mesh(new T.ConeGeometry(0.3, 0.75, 7), mat(0xffa23a, { emissive: 0xff7a1a, emissiveIntensity: 1.2 }), 0, 1.5, 0);
+        flame.castShadow = false;
+        flame.visible = false;
+        g.add(flame);
+      }
       const glow = F.createGlow(0xff9a3c, 2.2, 0);
       glow.position.y = 1.5;
       g.add(glow);

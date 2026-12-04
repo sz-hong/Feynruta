@@ -30,6 +30,28 @@
 | `models/treasure_chest.glb` | 寶箱（第 3 款，蓋子會打開） | [Poly Haven：treasure_chest](https://polyhaven.com/a/treasure_chest) | CC0 |
 | `models/wooden_barrels_01.glb` | 木桶（村莊屋旁） | [Poly Haven：wooden_barrels_01](https://polyhaven.com/a/wooden_barrels_01) | CC0 |
 | `models/wooden_crate_01.glb` | 木箱（村莊屋旁） | [Poly Haven：wooden_crate_01](https://polyhaven.com/a/wooden_crate_01) | CC0 |
+| `models/dutch_ship_medium.glb` | 港口與探險島的小帆船 | [Poly Haven：dutch_ship_medium](https://polyhaven.com/a/dutch_ship_medium) | CC0 |
+| `models/dutch_ship_large_01.glb` | 海上砲戰的戰艦 | [Poly Haven：dutch_ship_large_01](https://polyhaven.com/a/dutch_ship_large_01) | CC0 |
+| `models/cannon_01.glb` | 戰艦兩舷的大砲 | [Poly Haven：cannon_01](https://polyhaven.com/a/cannon_01) | CC0 |
+| `models/wooden_lantern_01.glb` | 碼頭燈柱的燈籠 | [Poly Haven：wooden_lantern_01](https://polyhaven.com/a/wooden_lantern_01) | CC0 |
+| `models/Lantern_01.glb` | 酒館的提燈、霧幽靈的燈籠 | [Poly Haven：Lantern_01](https://polyhaven.com/a/Lantern_01) | CC0 |
+| `models/lantern_chandelier_01.glb` | 酒館的吊燈 | [Poly Haven：lantern_chandelier_01](https://polyhaven.com/a/lantern_chandelier_01) | CC0 |
+| `models/bar_chair_round_01.glb` | 酒館的吧台椅 | [Poly Haven：bar_chair_round_01](https://polyhaven.com/a/bar_chair_round_01) | CC0 |
+| `models/wooden_stool_01.glb` | 酒館的板凳 | [Poly Haven：wooden_stool_01](https://polyhaven.com/a/wooden_stool_01) | CC0 |
+| `models/wine_barrel_01.glb` | 酒桶 | [Poly Haven：wine_barrel_01](https://polyhaven.com/a/wine_barrel_01) | CC0 |
+| `models/wine_bottles_01.glb` | 酒館架上的酒瓶 | [Poly Haven：wine_bottles_01](https://polyhaven.com/a/wine_bottles_01) | CC0 |
+| `models/brass_goblets.glb` | 酒館的黃銅酒杯 | [Poly Haven：brass_goblets](https://polyhaven.com/a/brass_goblets) | CC0 |
+| `models/jug_01.glb` | 酒館的陶壺 | [Poly Haven：jug_01](https://polyhaven.com/a/jug_01) | CC0 |
+| `models/wooden_bookshelf_worn.glb` | 酒館的書架 | [Poly Haven：wooden_bookshelf_worn](https://polyhaven.com/a/wooden_bookshelf_worn) | CC0 |
+| `models/wooden_bucket_01.glb` | 碼頭與酒館的木桶 | [Poly Haven：wooden_bucket_01](https://polyhaven.com/a/wooden_bucket_01) | CC0 |
+| `models/lion_head.glb` | 遺跡門楣的獅頭 | [Poly Haven：lion_head](https://polyhaven.com/a/lion_head) | CC0 |
+| `models/ornate_war_hammer.glb` | 群島守護者的戰鎚 | [Poly Haven：ornate_war_hammer](https://polyhaven.com/a/ornate_war_hammer) | CC0 |
+| `models/kite_shield.glb` | 守護者與石像的盾牌、酒館牆上的盾 | [Poly Haven：kite_shield](https://polyhaven.com/a/kite_shield) | CC0 |
+| `models/antique_estoc.glb` | 酒館牆上的劍 | [Poly Haven：antique_estoc](https://polyhaven.com/a/antique_estoc) | CC0 |
+| `models/fishermans_hat.glb` | 漁夫村民的帽子 | [Poly Haven：fishermans_hat](https://polyhaven.com/a/fishermans_hat) | CC0 |
+| `models/wicker_basket_01.glb` | 酒館的籃子 | [Poly Haven：wicker_basket_01](https://polyhaven.com/a/wicker_basket_01) | CC0 |
+| `models/spinning_wheel_01.glb` | 酒館的紡車 | [Poly Haven：spinning_wheel_01](https://polyhaven.com/a/spinning_wheel_01) | CC0 |
+| `models/book_encyclopedia_set_01.glb` | 學者與酒館的書 | [Poly Haven：book_encyclopedia_set_01](https://polyhaven.com/a/book_encyclopedia_set_01) | CC0 |
 
 地面貼圖集由 `client/tools/build_terrain_atlas.py` 從以下 Poly Haven 材質（1K JPG：diff、nor_gl、rough）產生：
 
@@ -41,6 +63,27 @@
 | 3 | 泥土小路、峽谷 | [rocky_trail](https://polyhaven.com/a/rocky_trail) |
 | 4 | 岩壁 | [rock_face](https://polyhaven.com/a/rock_face) |
 | 5 | 山頂的雪 | [snow_02](https://polyhaven.com/a/snow_02) |
+
+建築、衣服、盔甲用的材質（`textures/pbr/<名稱>_diff.jpg`、`_nor.jpg`、`_arm.jpg`，1K 縮到 512～1024）由 `client/tools/fetch_textures.py` 下載，全部是 Poly Haven，CC0：
+
+| 材質 | 用途 | 來源 |
+| --- | --- | --- |
+| brown_planks_03 | 木板、木門 | [brown_planks_03](https://polyhaven.com/a/brown_planks_03) |
+| old_planks_02 | 碼頭、舊木頭 | [old_planks_02](https://polyhaven.com/a/old_planks_02) |
+| clay_roof_tiles_02 | 房子、酒館的陶瓦屋頂 | [clay_roof_tiles_02](https://polyhaven.com/a/clay_roof_tiles_02) |
+| thatch_roof_angled | 茅草屋頂 | [thatch_roof_angled](https://polyhaven.com/a/thatch_roof_angled) |
+| roof_slates_02 | 圖書塔的石板屋頂 | [roof_slates_02](https://polyhaven.com/a/roof_slates_02) |
+| plastered_wall_02 | 白灰牆、燈塔 | [plastered_wall_02](https://polyhaven.com/a/plastered_wall_02) |
+| castle_brick_01 | 磚牆、城門、壁爐 | [castle_brick_01](https://polyhaven.com/a/castle_brick_01) |
+| stone_wall_04 | 石牆、遺跡、石像 | [stone_wall_04](https://polyhaven.com/a/stone_wall_04) |
+| marble_01 | 圓柱遺跡 | [marble_01](https://polyhaven.com/a/marble_01) |
+| fabric_pattern_07 | 衣服、旗子 | [fabric_pattern_07](https://polyhaven.com/a/fabric_pattern_07) |
+| denim_fabric | 褲子 | [denim_fabric](https://polyhaven.com/a/denim_fabric) |
+| brown_leather | 皮帶、靴子 | [brown_leather](https://polyhaven.com/a/brown_leather) |
+| wool_boucle | 毛料衣服 | [wool_boucle](https://polyhaven.com/a/wool_boucle) |
+| metal_plate | 守護者的盔甲 | [metal_plate](https://polyhaven.com/a/metal_plate) |
+| rusty_metal_02 | 生鏽的鐵件 | [rusty_metal_02](https://polyhaven.com/a/rusty_metal_02) |
+| palm_tree_bark | 椰子樹、原木 | [palm_tree_bark](https://polyhaven.com/a/palm_tree_bark) |
 
 模型由 `client/tools/pack_polyhaven.py` 從 Poly Haven 1K glTF 簡化而成（貼圖縮到 512，面數見該檔的 `TARGETS`）；樹另外用 `client/tools/reduce_tree.py` 把葉子換成葉片卡（參數見 `TREES`）。
 

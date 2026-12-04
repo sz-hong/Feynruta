@@ -312,6 +312,12 @@
     "tree_stump_01", "dead_tree_trunk", "quiver_tree_02",
     "island_tree_01", "island_tree_02", "tree_small_02", "jacaranda_tree", "fir_sapling_medium",
     "treasure_chest", "wooden_barrels_01", "wooden_crate_01",
+    // v12：船、碼頭、燈籠、酒館家具、雕像、城門、武器、港口雜物（models_hq.js 用）
+    "dutch_ship_medium", "dutch_ship_large_01", "cannon_01",
+    "wooden_lantern_01", "Lantern_01", "lantern_chandelier_01", "bar_chair_round_01", "wooden_stool_01", "wine_barrel_01", "wine_bottles_01", "brass_goblets", "jug_01", "wooden_bookshelf_worn",
+    "wooden_bucket_01", "lion_head",
+    "ornate_war_hammer", "kite_shield", "antique_estoc", "fishermans_hat", "wicker_basket_01",
+    "spinning_wheel_01", "book_encyclopedia_set_01",
   ];
   const _models = {};          // name → { whole: Group, variants: [Group] }（底部中心在原點）
   const _pendingSlots = [];
@@ -352,7 +358,8 @@
       .catch(e => console.warn("[models]", name, e.message))))
       .then(() => {
         _modelsLoaded = true;
-        _pendingSlots.splice(0).forEach(f => f());
+        // 一個換失敗不能拖累其他的（不然後面的全都停在低多邊形）
+        _pendingSlots.splice(0).forEach(f => { try { f(); } catch (e) { console.warn("[models] slot", e && e.message, e && e.stack && e.stack.split("\n")[1]); } });
         return true;
       });
     return _modelsPromise;
