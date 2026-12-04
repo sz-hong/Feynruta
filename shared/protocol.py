@@ -138,11 +138,6 @@ class ExpAnswerPayload(_Strict):
         return self
 
 
-class ExpSelfMarkPayload(_Strict):
-    encounter_id: str = Field(min_length=1, max_length=40)
-    verdict: Literal["ok", "partial", "wrong"]
-
-
 class ExpUseItemPayload(_Strict):
     item: Literal["hint", "map", "honey"]
 
@@ -252,7 +247,6 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_MOVE": ExpMovePayload,
     "EXP_INTERACT": ExpInteractPayload,
     "EXP_ANSWER": ExpAnswerPayload,
-    "EXP_SELF_MARK": ExpSelfMarkPayload,
     "EXP_LEAVE_ENCOUNTER": EmptyPayload,
     "EXP_USE_ITEM": ExpUseItemPayload,
     "EXP_PEER_INVITE": ExpPeerInvitePayload,

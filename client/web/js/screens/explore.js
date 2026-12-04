@@ -10,7 +10,7 @@
  *   EXP_RALLY   集合（合作關主戰、拼圖遺跡）開始、更新、解散 → 標籤、地圖、集合面板
  *   EXP_BATTLE  合作關主戰：開打、隊友答完、回合結算（下一題／勝利／撤退）
  *   EXP_JIGSAW  拼圖遺跡：手上的石塊、空位、誰同意了、判定結果、中止
- * 送出：APP.api.send("EXP_INTERACT"|"EXP_ANSWER"|"EXP_SELF_MARK"|"EXP_LEAVE_ENCOUNTER"|"EXP_USE_ITEM")，
+ * 送出：APP.api.send("EXP_INTERACT"|"EXP_ANSWER"|"EXP_LEAVE_ENCOUNTER"|"EXP_USE_ITEM")，
  *       位置用 APP.api.expMove（不需回覆）。
  */
 (function () {
@@ -712,21 +712,8 @@
     }
     if (enc.phase === "question") return renderQuestion(card, head, nav, leave);
     if (enc.phase === "wait") {
-      card.append(head("判定中", "🌫️ 老學者正在看你的說法……"), el("div.cardhint", "AI 判定通常只要幾秒；如果太久，會改成你自己對照答案卡。"),
+      card.append(head("判定中", "🌫️ 老學者正在看你的說法……"), el("div.cardhint", "AI 判定通常只要幾秒；如果 AI 連不上，會改用自動比對。"),
         el("div.exp-spinner"));
-      return;
-    }
-    if (enc.phase === "check") {
-      const c = enc.check || {};
-      card.append(head("對照答案卡", "你講對了嗎？"),
-        el("label", "你的說法"), el("div.cracked", enc.answer || ""),
-        el("label", `答案卡：${c.name || ""}`), el("div.item.static", [c.content || "", c.source ? el("div.muted", `出處：${c.source}`) : null]),
-        el("div.cardhint", { style: { marginTop: "8px" } }, "老實評分：講到關鍵、意思正確就算對。"),
-        el("div.row.wrap", [
-          button("✔ 講對了", () => selfMark("ok"), "small grow"),
-          button("◐ 部分", () => selfMark("partial"), "small ghost grow"),
-          button("✖ 不對", () => selfMark("wrong"), "small ghost grow"),
-        ]));
       return;
     }
     if (enc.phase === "result") return renderResult(card, head, nav);
@@ -855,13 +842,6 @@
     APP.api.send("EXP_ANSWER", payload).then(err => { if (err && enc) { enc.phase = "question"; renderPanel(); ui.toast(err, "error"); } });
   }
 
-  function selfMark(verdict) {
-    if (!enc) return;
-    enc.phase = "wait";
-    renderPanel();
-    APP.api.send("EXP_SELF_MARK", { encounter_id: enc.id, verdict });
-  }
-
   function useItem(item) {
     APP.api.send("EXP_USE_ITEM", { item }).then(err => { if (err) ui.toast(err, "error"); });
   }
@@ -905,6 +885,10 @@
       card.append(el("label", "正確的順序"), el("div.list", d.order.map((id, i) => el("div.item.static" + (d.correct_positions && d.correct_positions[i] ? "" : ".exp-miss"), `${i + 1}. ${byId[id]}`))));
     } else if (q && (q.type === "quiz" || q.type === "scenario") && d.answer != null) {
       card.append(el("label", "正確答案"), el("div.item.static", q.choices[d.answer]));
+    } else if (q && q.type === "talk" && d.judge) {
+      // 講給村民聽：由 AI 判定（AI 連不上時自動比對），不讓玩家自評
+      card.append(el("label", "你的說法"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), enc.answer || ""),
+        el("div.exp-judge", d.judge === "ai" ? "🤖 AI 判定" : `🔎 自動比對${d.feedback ? "：" + d.feedback : ""}`));
     }
     if (r.verdict !== "ok" && r.correction) card.append(el("label", "正確說法"), el("div.item.static", [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
     else if (r.verdict === "ok" && r.correction && q && q.type === "talk") card.append(el("div.muted", { style: { marginTop: "6px" } }, `重點：${r.correction}`));
@@ -1526,8 +1510,7 @@
       }
       case "EXP_RESULT":
         if (!enc || p.encounter_id !== enc.id) return;
-        if (p.check) { enc.check = p.check; enc.phase = "check"; renderPanel(); }
-        else showResult(p);
+        showResult(p);
         break;
       case "EXP_CLEAR":
         clearCutscene(p);
@@ -1556,11 +1539,10 @@
       else if (p.jigsaw) onJigsaw({ ...p.jigsaw, start: true });
     } else if ((ev.action === "EXP_JIGSAW_PLACE" || ev.action === "EXP_JIGSAW_AGREE") && ev.ok && p.jigsaw) {
       onJigsaw(p.jigsaw);
-    } else if (ev.action === "EXP_ANSWER" || ev.action === "EXP_SELF_MARK") {
+    } else if (ev.action === "EXP_ANSWER") {
       if (!enc) return;
-      if (!ev.ok) { enc.phase = ev.action === "EXP_ANSWER" ? "question" : "check"; renderPanel(); return; }
+      if (!ev.ok) { enc.phase = "question"; renderPanel(); return; }
       if (p.pending) { enc.phase = "wait"; renderPanel(); }
-      else if (p.check) { enc.check = p.check; enc.phase = "check"; renderPanel(); }
       else if (p.result) showResult(p.result);
     } else if (ev.action === "EXP_LOG" && ev.ok) {
       logbook(p);

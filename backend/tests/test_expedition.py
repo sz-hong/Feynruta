@@ -57,7 +57,12 @@ def right_answer(cur):
         return {"sentence_id": key["error_id"], "choice": key["correct_choice"]}
     if qt == "chain":
         return key["order"]
-    return "我用自己的話解釋這個重點。"
+    return key["answer_card"]["content"]          # 講給村民聽：自動比對會判 ok
+
+
+def partial_answer(cur):
+    """只講到重點名稱（自動比對判 partial）。"""
+    return f"這個和{cur['key']['answer_card']['name']}有關係"
 
 
 def wrong_answer(cur):
@@ -72,14 +77,14 @@ def wrong_answer(cur):
 
 
 def play(g, user, eid, level=2, correct=True, verdict=None):
-    """走過去、開始遭遇、作答（talk 用自評）。回傳 result。"""
+    """走過去、開始遭遇、作答（talk 沒有 AI 時自動比對）。回傳 result。"""
     goto(g, user, eid)
     send(g, user, "EXP_INTERACT", {"encounter_id": eid})
     cur = g.players[user].current
     ans = right_answer(cur) if correct else wrong_answer(cur)
+    if verdict and cur["qtype"] == "talk":           # 指定講給村民聽的結果：給一句會被判成那樣的話
+        ans = {"ok": right_answer, "partial": partial_answer, "wrong": wrong_answer}[verdict](cur)
     data, _ = send(g, user, "EXP_ANSWER", {"encounter_id": eid, "level": level, "answer": ans})
-    if "check" in data:
-        data, _ = send(g, user, "EXP_SELF_MARK", {"encounter_id": eid, "verdict": verdict or ("ok" if correct else "wrong")})
     return data["result"]
 
 
@@ -395,17 +400,40 @@ def test_talk_is_judged_by_ai_when_available(seasons):
     assert res["verdict"] == "ok" and res["lights"] == 2
 
 
-def test_ai_failure_falls_back_to_self_check(seasons):
+def test_ai_failure_falls_back_to_auto_judge_not_self_check(seasons):
     g = new_game(seasons, judge="ai")
     goto(g, "alice", "z0-villager-0")
     send(g, "alice", "EXP_INTERACT", {"encounter_id": "z0-villager-0"})
-    send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-villager-0", "level": 2, "answer": "地軸傾斜"})
+    card = g.players["alice"].current["key"]["answer_card"]
+    send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-villager-0", "level": 2, "answer": card["content"]})
     (req,) = g.take_ai_requests()
     out = g.on_ai_failed(req.request_id)
-    check = next(o.message["payload"] for o in out if o.message["type"] == "EXP_RESULT")
-    assert check["check"]["name"]
-    data, _ = send(g, "alice", "EXP_SELF_MARK", {"encounter_id": "z0-villager-0", "verdict": "ok"})
-    assert data["result"]["completed"]
+    res = next(o.message["payload"] for o in out if o.message["type"] == "EXP_RESULT")
+    assert "check" not in res                                            # 不再讓玩家看答案卡自評
+    assert res["verdict"] == "ok" and res["detail"]["judge"] == "auto" and res["completed"]
+
+
+def test_ai_verdict_is_marked_as_ai(seasons):
+    g = new_game(seasons, judge="ai")
+    goto(g, "alice", "z0-villager-0")
+    send(g, "alice", "EXP_INTERACT", {"encounter_id": "z0-villager-0"})
+    send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-villager-0", "level": 1, "answer": "地軸是斜的"})
+    (req,) = g.take_ai_requests()
+    out = g.on_ai_result(req.request_id, {"items": [{"key": "z0-villager-0", "verdict": "partial"}]})
+    res = next(o.message["payload"] for o in out if o.message["type"] == "EXP_RESULT")
+    assert res["verdict"] == "partial" and res["detail"] == {"judge": "ai"}
+
+
+def test_without_ai_talk_is_judged_automatically(seasons):
+    g = new_game(seasons)
+    goto(g, "alice", "z0-villager-0")
+    send(g, "alice", "EXP_INTERACT", {"encounter_id": "z0-villager-0"})
+    data, _ = send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-villager-0", "level": 2, "answer": "不知道"})
+    res = data["result"]
+    assert res["verdict"] == "wrong" and res["detail"]["judge"] == "auto" and res["detail"]["feedback"]
+    assert not g.take_ai_requests()
+    with pytest.raises(ProtocolError):
+        send(g, "alice", "EXP_SELF_MARK", {"encounter_id": "z0-villager-0", "verdict": "ok"})
 
 
 # ======================================================================
@@ -427,8 +455,6 @@ def fight(g, user, boss, correct=True, level=1):
             break
         ans = right_answer(cur) if correct else wrong_answer(cur)
         data, _ = send(g, user, "EXP_ANSWER", {"encounter_id": boss, "level": level, "answer": ans})
-        if "check" in data:
-            data, _ = send(g, user, "EXP_SELF_MARK", {"encounter_id": boss, "verdict": "ok" if correct else "wrong"})
         res = data["result"]
     return res
 
@@ -448,8 +474,6 @@ def test_bet_three_hits_the_boss_twice(seasons):
     send(g, "alice", "EXP_INTERACT", {"encounter_id": "z0-boss"})
     cur = g.players["alice"].current
     data, _ = send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-boss", "level": 3, "answer": right_answer(cur)})
-    if "check" in data:
-        data, _ = send(g, "alice", "EXP_SELF_MARK", {"encounter_id": "z0-boss", "verdict": "ok"})
     assert data["result"]["battle"]["hp"] == 1
 
 
@@ -466,9 +490,8 @@ def test_boss_questions_do_not_repeat_type_back_to_back(seasons):
         if cur is None:
             break
         seen.append(cur["qtype"])
-        data, _ = send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-boss", "level": 1, "answer": right_answer(cur) if cur["qtype"] == "talk" else wrong_answer(cur)})
-        if "check" in data:
-            send(g, "alice", "EXP_SELF_MARK", {"encounter_id": "z0-boss", "verdict": "partial"})
+        send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-boss", "level": 1,
+                                        "answer": partial_answer(cur) if cur["qtype"] == "talk" else wrong_answer(cur)})
     assert all(a != b for a, b in zip(seen, seen[1:]))
     assert len(seen) == BOSS_MAX_ROUNDS and p.current is None and "z0-boss" not in p.bosses   # 8 回合後撤退
 
@@ -490,8 +513,6 @@ def test_summit_is_locked_until_every_zone_boss_falls_then_clear(seasons):
         if cur is None:
             break
         data, out = send(g, "alice", "EXP_ANSWER", {"encounter_id": "summit-boss", "level": 1, "answer": right_answer(cur)})
-        if "check" in data:
-            data, out = send(g, "alice", "EXP_SELF_MARK", {"encounter_id": "summit-boss", "verdict": "ok"})
     clear = next(o.message["payload"] for o in out if o.message["type"] == "EXP_CLEAR")
     assert p.cleared and 1 <= clear["stars"] <= 3 and clear["log"]
     assert clear["exploration"]["total"] == len([e for e in g.world.encounters.values() if e.kind not in ("boss", "scholar")])

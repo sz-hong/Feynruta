@@ -109,18 +109,17 @@ def test_ai_mode_judges_talk_without_self_mark(make_client, players):
     assert item["point_id"] == "p1" and item["text"] == CONTENT["p1"] and "alice" not in str(fake.calls[0][1])
 
 
-def test_ai_failure_falls_back_to_self_check(make_client, players):
+def test_ai_failure_falls_back_to_auto_judge(make_client, players):
     backend = Router(FakeAI(), verify_repair=FakeAI(fail_times=3))
     client = make_client(ai="fake", ai_backend=backend)
     alice, res = talk(client, players)
     assert res == {"pending": "ai"}
     out = alice.w.wait(lambda m: m["type"] == "EXP_RESULT")["payload"]
-    assert out["encounter_id"] == VILLAGER and {"name", "content", "source"} <= set(out["check"])
+    assert out["encounter_id"] == VILLAGER and "check" not in out                      # 不讓玩家自評
+    assert out["verdict"] == "ok" and out["detail"]["judge"] == "auto" and out["completed"]
     st = [m["payload"] for m in alice.w.all if m["type"] == "AI_STATUS" and m["payload"]["kind"] == "verify_repair"]
     assert any(x["state"] == "fallback" for x in st)
     assert {x["attempt"] for x in st if x["state"] == "retrying"} == {2, 3}
-    done = alice.w.request("EXP_SELF_MARK", {"encounter_id": VILLAGER, "verdict": "partial"})["result"]
-    assert done["verdict"] == "partial" and done["lights"] == 1
 
 
 def test_fake_setting_without_injection(make_client, players):
@@ -130,10 +129,10 @@ def test_fake_setting_without_injection(make_client, players):
     assert alice.w.wait(lambda m: m["type"] == "EXP_RESULT")["payload"]["verdict"] == "ok"
 
 
-def test_ai_off_uses_answer_card(make_client, players):
+def test_ai_off_judges_automatically(make_client, players):
     client = make_client(ai="off")
     alice, res = talk(client, players)
-    assert res["check"]["content"] == CONTENT["p1"]
+    assert "check" not in res and res["result"]["verdict"] == "ok" and res["result"]["detail"]["judge"] == "auto"
     assert "AI_STATUS" not in alice.w.types()
 
 

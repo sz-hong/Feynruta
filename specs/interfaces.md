@@ -816,3 +816,16 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `APP.TAVERN_AT`（室內放在高空的位置）、`APP.buildTavernScene()`、`APP.enterTavern(tavern, ms)`；`APP.buildAvatars(teams, cap, me, {tavern, bots, ghostLabel})`。
 - `APP.world.setIndoor(on)`：進室內時調暗太陽、天光、輪廓光，離開時還原。
 - `mock.js`：`lobbyStatus(..., aiFill)`、`startFib` 補 AI 船長、AI 船長的傳說與押注、`ai_authors`、`ranking`。
+
+## 11. v11.2：講給村民聽不再自評
+
+- 島嶼探險的 talk（村民、老學者、關主戰裡的講）由 AI 判定；沒有 AI（`judge="manual"`）或 AI 失敗時，Server 用 `judge_talk(text, answer_card, misconceptions) -> (verdict, reason)`（`backend/game/expedition/judge.py`）自動比對。依序：
+  1. 太短 → `wrong`。
+  2. 和某條迷思的相似度 ≥ 0.6 且比和重點更像（或包含迷思原句）→ `wrong`。
+  3. 重點的方向詞（`fib.SWAPS`）講成相反詞的組數是奇數 → `wrong`；偶數表示整句反過來說，仍然是對的。
+  4. 重點有數字、說法也有數字但都對不上 → `wrong`。
+  5. `coverage = 0.6 × 重點內容關鍵字的涵蓋率 + 0.4 × 重點名稱的涵蓋率`（去掉常見虛字）：≥ 0.6 `ok`、≥ 0.35 `partial`，否則 `wrong`。
+- `result.detail`：AI 判定為 `{"judge": "ai"}`；自動比對為 `{"judge": "auto", "feedback": 原因}`。
+- 移除 `EXP_SELF_MARK`（協定、Server、`client/rules/validate.py`、`client/app.py`、web 畫面與假伺服器），也不再回傳或推送 `check`（答案卡）。
+- 假伺服器 `judge=manual` 改為模擬自動比對。
+

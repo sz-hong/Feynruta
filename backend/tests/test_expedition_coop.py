@@ -19,9 +19,6 @@ def answer(g, user, eid, correct=True, level=1):
     cur = g.players[user].current
     data, out = send(g, user, "EXP_ANSWER", {"encounter_id": eid, "level": level,
                                              "answer": right_answer(cur) if correct else wrong_answer(cur)})
-    if "check" in data:
-        data, out2 = send(g, user, "EXP_SELF_MARK", {"encounter_id": eid, "verdict": "ok" if correct else "wrong"})
-        out = out + out2
     return data["result"], out
 
 

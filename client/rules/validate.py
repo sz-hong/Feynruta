@@ -52,7 +52,7 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
         if len(text) > 100:
             return "訊息最多 100 個字。"
         return None
-    if action in ("EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"):
+    if action in ("EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"):
         if not isinstance(payload.get("encounter_id"), str) or not payload["encounter_id"]:
             return "沒有指定遭遇。"
     if action == "EXP_ANSWER":
@@ -73,8 +73,6 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
             return "沒有這個空位。"
     if action == "EXP_JIGSAW_AGREE" and payload.get("level") not in (1, 2, 3):
         return "請先選信心（1–3）。"
-    if action == "EXP_SELF_MARK" and payload.get("verdict") not in ("ok", "partial", "wrong"):
-        return "請選一個自評結果。"
     if action == "EXP_USE_ITEM" and payload.get("item") not in EXP_ITEMS:
         return "沒有這個道具。"
     if action.startswith("EXP_PEER_"):

@@ -456,23 +456,21 @@
         cur.level = pl.level; cur.charm = pl.use_charm;
         if (cur.q.type === "talk") {
           cur.text = String(pl.answer);
-          if (judge === "manual") { cur.awaiting = "self"; return { check: cur.key.answer_card }; }
+          // 假伺服器：用字數粗估。judge=manual 模擬沒有 AI（自動比對），否則模擬 AI 判定
+          const v = cur.text.length >= 14 ? "ok" : cur.text.length >= 6 ? "partial" : "wrong";
+          if (judge === "manual") {
+            const feedback = { ok: "講到重點了。", partial: "講到一部分，還少了關鍵的地方。", wrong: "說得太少了，村民還聽不懂。" }[v];
+            return { result: apply(cur, v, { judge: "auto", feedback }) };
+          }
           later(1400, () => {
             if (p.cur !== cur) return;
-            const v = cur.text.length >= 14 ? "ok" : cur.text.length >= 6 ? "partial" : "wrong";
-            out("EXP_RESULT", apply(cur, v, {}));
+            out("EXP_RESULT", apply(cur, v, { judge: "ai" }));
           });
           return { pending: "ai" };
         }
         cur.text = readable(cur.q, pl.answer);
         const [v, detail] = grade(cur.q, cur.key, pl.answer);
         return { result: apply(cur, v, detail) };
-      },
-      EXP_SELF_MARK(pl) {
-        const cur = p.cur;
-        if (!cur || cur.awaiting !== "self") return "現在還不能做這件事。";
-        cur.awaiting = null;
-        return { result: apply(cur, pl.verdict, {}) };
       },
       EXP_LEAVE_ENCOUNTER() {
         if (rally) { out("EXP_RALLY", rallyPub(true)); rally = null; }

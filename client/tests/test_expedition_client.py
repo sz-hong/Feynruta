@@ -54,8 +54,6 @@ class FakeWs:
     ("EXP_ANSWER", {"encounter_id": "e", "level": 1, "answer": []}, True, False),
     ("EXP_ANSWER", {"encounter_id": "e", "level": 1, "answer": {"sentence_id": "s2", "choice": 0}}, True, True),
     ("EXP_ANSWER", {"encounter_id": "e", "level": 1, "answer": {"choice": 0}}, True, False),
-    ("EXP_SELF_MARK", {"encounter_id": "e", "verdict": "partial"}, True, True),
-    ("EXP_SELF_MARK", {"encounter_id": "e", "verdict": "maybe"}, True, False),
     ("EXP_USE_ITEM", {"item": "honey"}, True, True),
     ("EXP_USE_ITEM", {"item": "charm"}, True, False),
     ("EXP_LEAVE_ENCOUNTER", {}, True, True),
@@ -195,7 +193,7 @@ def test_page_loads_explore_scripts_and_screen():
     assert index.index('src="js/explore/island.js"') < index.index('src="js/screens/explore.js"') < index.index('src="js/main.js"')
     assert index.index('src="js/mock_expedition.js"') < index.index('src="js/mock_explore.js"') < index.index('src="js/mock.js"')
     explore = (WEB / "js" / "screens" / "explore.js").read_text(encoding="utf-8")
-    for name in ("EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM", "expMove",
+    for name in ("EXP_INTERACT", "EXP_ANSWER", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM", "expMove",
                  "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_PEER", "EXP_LOG", "EXP_CHAT",
                  "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE", "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW",
                  "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR"):
@@ -224,3 +222,13 @@ def test_mock_fixture_matches_server_world():
         assert set(d["encounters"]) == {e["encounter_id"] for e in d["world"]["encounters"]}
         refs = [i for e in d["encounters"].values() for i in (e.get("attempts") or []) + (e.get("rounds") or [])]
         assert refs and all(0 <= i < len(data["questions"]) for i in refs)
+
+
+def test_talk_has_no_self_check():
+    """講給村民聽由 AI 判定（AI 連不上時自動比對），不再讓玩家看答案卡自評。"""
+    from shared.protocol import CLIENT_PAYLOADS
+    explore = (WEB / "js" / "screens" / "explore.js").read_text(encoding="utf-8")
+    mock = (WEB / "js" / "mock_explore.js").read_text(encoding="utf-8")
+    assert "EXP_SELF_MARK" not in explore + mock and "selfMark" not in explore
+    assert "🤖 AI 判定" in explore and "自動比對" in explore
+    assert "EXP_SELF_MARK" not in CLIENT_PAYLOADS
