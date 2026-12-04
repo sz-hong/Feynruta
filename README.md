@@ -231,6 +231,8 @@ python -m client.main http://127.0.0.1:8000
 
 整個 Client 是一款 3D 遊戲：開場是夜晚的燈塔，登入後相機飛到群島上空的港口大廳，配對、各模式的遊戲、揭曉、結算、學習歷程都在同一片 3D 群島中進行（滑鼠拖曳可環視、滾輪縮放）。電腦需要支援 3D（QtWebEngine 與 WebGL）。
 
+Windows 上 Client 會自動改用 OpenGL 合成畫面（`QSG_RHI_BACKEND=opengl`）；Qt 6 預設的 Direct3D 11 會讓地圖、左側欄等面板閃爍。要換回來，啟動前自己設定 `QSG_RHI_BACKEND`（例如 `d3d11`）即可。
+
 只想看畫面、不想開 Server 時，可以用瀏覽器預覽（假資料）：
 
 ```bash
