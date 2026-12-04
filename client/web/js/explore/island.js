@@ -18,6 +18,9 @@
   const APP = (window.APP = window.APP || {});
   const F = window.FEYN;
   const T = THREE;
+  // 寫實模型（env_realistic.js，Poly Haven）：R() 取模型（沒有時 null），real() 先放低多邊形、載入後換掉
+  const R = (name, opts) => (F.realModel ? F.realModel(name, opts) : null);
+  const real = (make, fallback) => (F.realSlot ? F.realSlot(make, fallback) : fallback);
 
   // 每一區的配色與植物（依區域順序循環）
   const THEMES = [
@@ -398,6 +401,22 @@
       g.add(lidPivot);
       g.userData.lid = lidPivot;
     } else if (variant % 3 === 2) {
+      // 寫實版（Poly Haven treasure_chest，中／高畫質）：蓋子是獨立節點，絞鍊在後緣；模型還沒載完就先放低多邊形，載完換掉
+      const realChest = () => {
+        const chest = R("treasure_chest", { width: 1.2 }), lid = chest && chest.getObjectByName("treasure_chest_lid");
+        if (!lid) return false;
+        const was = g.userData.lid ? g.userData.lid.rotation.x : 0;
+        g.clear();
+        g.add(mesh(new T.CylinderGeometry(1.1, 1.3, 0.16, 10), mat(0xe2cc94), 0, 0.02, 0));
+        chest.position.y = 0.08;
+        chest.rotation.z = 0.06;
+        g.add(chest);
+        lid.rotation.x = was;
+        g.userData.lid = lid;
+        return true;
+      };
+      if (realChest()) return g;
+      if (F.loadModels && F.realModelsWanted && F.realModelsWanted()) F.loadModels().then(realChest);
       g.add(mesh(new T.CylinderGeometry(1.1, 1.3, 0.16, 10), mat(0xe2cc94), 0, 0.02, 0));
       const box = mesh(new T.BoxGeometry(1.1, 0.55, 0.7), mat(0x5a3d22), 0, 0.3, 0);
       box.rotation.z = 0.08;
@@ -566,8 +585,13 @@
     const r = F.rng(zone.index * 13 + 7);
     for (const s of [-1, 1]) {
       for (let x = 3.9; x < 26; x += 1.5) {
-        const xx = s * x, rock = F.createRock(0.9 + r() * 0.6, zone.index * 50 + Math.round(x * 3) + (s > 0 ? 1 : 0), 0x857a6e);
-        rock.scale.set(1, 1.6 + r() * 0.8, 1);
+        const xx = s * x, size = 0.9 + r() * 0.6, seed = zone.index * 50 + Math.round(x * 3) + (s > 0 ? 1 : 0), sy = 1.6 + r() * 0.8;
+        const low = F.createRock(size, seed, 0x857a6e);
+        low.scale.set(1, sy, 1);
+        const kind = seed % 3, rh = size * sy * 0.95;
+        const rock = real(() => kind === 0 ? R("boulder_01", { height: rh }) : kind === 1 ? R("namaqualand_boulder_02", { height: rh })
+          : R("rock_moss_set_01", { variant: seed, height: rh }), low);
+        rock.rotation.y = seed * 1.7;
         rock.position.set(xx, height(xx, zone.north) - 0.2, zone.north + (r() - 0.5) * 0.6);
         wall.add(rock);
       }
@@ -766,18 +790,42 @@
       const zi = terr.zoneAt(z), th = zi >= world.zones.length ? null : THEMES[themeIndex(world, zi)];
       let o = null, rr = 0.5;
       const flora = th ? th.flora : "rock";
+      // 寫實模型（env_realistic.js，中／高畫質）：先放低多邊形，模型載入後自動換掉
+      const pick = n => Math.floor(rnd() * n);
       if (flora === "palm") {
-        if (rnd() < 0.35) o = F.kenney(["tree_palmDetailedTall", "tree_palmBend", "tree_palmTall"][Math.floor(rnd() * 3)], { height: 2.6 + rnd() });
-        else o = F.kenney(["plant_bushDetailed", "plant_bushLarge", "grass_large", "flower_redA", "flower_yellowA"][Math.floor(rnd() * 5)], { height: 0.4 + rnd() * 0.3 });
-        rr = 0.4;
+        if (rnd() < 0.35) {
+          // 寫實版沒有椰子樹（Poly Haven 沒有），改用海島的闊葉樹與箭袋樹
+          o = F.kenney(["tree_palmDetailedTall", "tree_palmBend", "tree_palmTall"][pick(3)], { height: 2.6 + rnd() });
+          const tree = [["island_tree_01", 4.2], ["island_tree_02", 3.4], ["tree_small_02", 3.8], ["quiver_tree_02", 2.8], ["jacaranda_tree", 5.0]][pick(5)];
+          const h = tree[1] * (0.85 + rnd() * 0.3);
+          o = real(() => R(tree[0], { height: h }), o);
+          rr = 0.6;
+        } else {
+          const plant = [["fern_02", 0.7], ["shrub_02", 0.9], ["flower_gazania", 0.35], ["shrub_03", 0.6]][pick(4)];
+          const v = pick(8), h = plant[1] * (0.8 + rnd() * 0.5);
+          o = real(() => R(plant[0], { variant: v, height: h }),
+            F.kenney(["plant_bushDetailed", "plant_bushLarge", "grass_large", "flower_redA", "flower_yellowA"][pick(5)], { height: 0.4 + rnd() * 0.3 }));
+          rr = 0.4;
+        }
       } else if (flora === "pine" || flora === "snowpine") {
-        o = rnd() < 0.75 ? pine(rnd, flora === "snowpine") : F.kenney("mushroom_redGroup", { height: 0.3 });
+        if (rnd() < 0.75) {
+          const low = pine(rnd, flora === "snowpine"), v = pick(3);
+          const h = new T.Box3().setFromObject(low).max.y * 1.3;
+          o = real(() => R("fir_sapling_medium", { variant: v, height: h }), low);
+        }
+        else {
+          const kind = [["fern_02", 0.6], ["nettle_plant", 0.7], ["tree_stump_01", 0.45], ["dead_tree_trunk", 0.35]][pick(4)];
+          const v = pick(8), h = kind[1] * (0.8 + rnd() * 0.5);
+          o = real(() => R(kind[0], { variant: v, height: h }), F.kenney("mushroom_redGroup", { height: 0.3 }));
+        }
         rr = 0.6;
       } else {
-        o = F.kenney(["rock_tallA", "rock_largeA", "rock_largeB", "stone_largeA", "rock_smallA"][Math.floor(rnd() * 5)], { height: 0.6 + rnd() * 1.4 });
+        const h = 0.6 + rnd() * 1.4, rock = [["boulder_01"], ["namaqualand_boulder_02"], ["rock_moss_set_01", pick(6)], ["rock_07"]][pick(4)];
+        o = real(() => R(rock[0], { variant: rock[1], height: h }),
+          F.kenney(["rock_tallA", "rock_largeA", "rock_largeB", "stone_largeA", "rock_smallA"][pick(5)], { height: h }));
         rr = 0.8;
       }
-      if (!o) o = F.createRock(0.5 + rnd() * 0.4, k + 3);
+      if (!o || (o.isGroup && !o.children.length)) o = F.createRock(0.5 + rnd() * 0.4, k + 3);
       o.position.set(x, H(x, z) - 0.05, z);
       o.rotation.y = rnd() * Math.PI * 2;
       group.add(o);
@@ -793,6 +841,13 @@
       hs.rotation.y = (rnd() - 0.5) * 0.8;
       group.add(hs);
       props.push({ x, z, r: 1.4, obj: hs });
+      // 屋旁的木桶、木箱（寫實模型；畫質低或沒載入時不放）
+      const side = rnd() < 0.5 ? -1 : 1, kind = placed % 2, ca = Math.cos(hs.rotation.y), sa = Math.sin(hs.rotation.y);
+      const px = x + ca * side * 1.5 + sa * 0.4, pz = z - sa * side * 1.5 + ca * 0.4;
+      const deco = real(() => kind ? R("wooden_crate_01", { width: 0.75 }) : R("wooden_barrels_01", { variant: 0, height: 0.85 }), null);
+      deco.position.set(px, H(px, pz) - 0.03, pz);
+      deco.rotation.y = hs.rotation.y + side * 0.4;
+      group.add(deco);
       placed++;
     }
     // 草地：只在中、高畫質（js/gfx.js）

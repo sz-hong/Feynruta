@@ -9,6 +9,27 @@
 | `textures/terrain_albedo.jpg`、`textures/terrain_normal.jpg` | 地面貼圖集（6 種地面合併，見下方） | Poly Haven textures | CC0 |
 | `textures/waternormals.jpg` | 海面波紋法線 | [three.js r160 examples](https://github.com/mrdoob/three.js/blob/r160/examples/textures/waternormals.jpg) | MIT |
 | `vendor/three_examples.js` | 反射海面 `Water.js`、HDR 讀取 `RGBELoader.js` | [three.js r160 examples/jsm](https://github.com/mrdoob/three.js/tree/r160/examples/jsm) | MIT（`../THREE_LICENSE.txt`） |
+| `vendor/three_gltf.js` | 模型讀取 `GLTFLoader.js` | [three.js r160 examples/jsm](https://github.com/mrdoob/three.js/tree/r160/examples/jsm) | MIT（`../THREE_LICENSE.txt`） |
+| `models/boulder_01.glb` | 巨石（關卡岩壁、峽谷） | [Poly Haven：boulder_01](https://polyhaven.com/a/boulder_01) | CC0 |
+| `models/namaqualand_boulder_02.glb` | 岩石（關卡岩壁、峽谷） | [Poly Haven：namaqualand_boulder_02](https://polyhaven.com/a/namaqualand_boulder_02) | CC0 |
+| `models/rock_moss_set_01.glb` | 長苔的岩石 6 款（關卡岩壁、峽谷） | [Poly Haven：rock_moss_set_01](https://polyhaven.com/a/rock_moss_set_01) | CC0 |
+| `models/rock_07.glb` | 岩石（峽谷、山頂） | [Poly Haven：rock_07](https://polyhaven.com/a/rock_07) | CC0 |
+| `models/fern_02.glb` | 蕨類 4 款（海灣、森林） | [Poly Haven：fern_02](https://polyhaven.com/a/fern_02) | CC0 |
+| `models/shrub_02.glb` | 開花灌木 4 款（海灣） | [Poly Haven：shrub_02](https://polyhaven.com/a/shrub_02) | CC0 |
+| `models/shrub_03.glb` | 灌木 4 款（海灣） | [Poly Haven：shrub_03](https://polyhaven.com/a/shrub_03) | CC0 |
+| `models/flower_gazania.glb` | 橘色野花 8 款（海灣） | [Poly Haven：flower_gazania](https://polyhaven.com/a/flower_gazania) | CC0 |
+| `models/nettle_plant.glb` | 蕁麻 6 款（森林） | [Poly Haven：nettle_plant](https://polyhaven.com/a/nettle_plant) | CC0 |
+| `models/tree_stump_01.glb` | 樹樁（森林） | [Poly Haven：tree_stump_01](https://polyhaven.com/a/tree_stump_01) | CC0 |
+| `models/dead_tree_trunk.glb` | 倒木（森林） | [Poly Haven：dead_tree_trunk](https://polyhaven.com/a/dead_tree_trunk) | CC0 |
+| `models/quiver_tree_02.glb` | 箭袋樹（海灣，少量） | [Poly Haven：quiver_tree_02](https://polyhaven.com/a/quiver_tree_02) | CC0 |
+| `models/island_tree_01.glb` | 海灣的闊葉樹（村莊、海灘） | [Poly Haven：island_tree_01](https://polyhaven.com/a/island_tree_01) | CC0 |
+| `models/island_tree_02.glb` | 海灣的闊葉樹 | [Poly Haven：island_tree_02](https://polyhaven.com/a/island_tree_02) | CC0 |
+| `models/tree_small_02.glb` | 海灣的小樹 | [Poly Haven：tree_small_02](https://polyhaven.com/a/tree_small_02) | CC0 |
+| `models/jacaranda_tree.glb` | 藍花楹（海灣，較高） | [Poly Haven：jacaranda_tree](https://polyhaven.com/a/jacaranda_tree) | CC0 |
+| `models/fir_sapling_medium.glb` | 冷杉 3 款（森林、雪山） | [Poly Haven：fir_sapling_medium](https://polyhaven.com/a/fir_sapling_medium) | CC0 |
+| `models/treasure_chest.glb` | 寶箱（第 3 款，蓋子會打開） | [Poly Haven：treasure_chest](https://polyhaven.com/a/treasure_chest) | CC0 |
+| `models/wooden_barrels_01.glb` | 木桶（村莊屋旁） | [Poly Haven：wooden_barrels_01](https://polyhaven.com/a/wooden_barrels_01) | CC0 |
+| `models/wooden_crate_01.glb` | 木箱（村莊屋旁） | [Poly Haven：wooden_crate_01](https://polyhaven.com/a/wooden_crate_01) | CC0 |
 
 地面貼圖集由 `client/tools/build_terrain_atlas.py` 從以下 Poly Haven 材質（1K JPG：diff、nor_gl、rough）產生：
 
@@ -20,6 +41,8 @@
 | 3 | 泥土小路、峽谷 | [rocky_trail](https://polyhaven.com/a/rocky_trail) |
 | 4 | 岩壁 | [rock_face](https://polyhaven.com/a/rock_face) |
 | 5 | 山頂的雪 | [snow_02](https://polyhaven.com/a/snow_02) |
+
+模型由 `client/tools/pack_polyhaven.py` 從 Poly Haven 1K glTF 簡化而成（貼圖縮到 512，面數見該檔的 `TARGETS`）；樹另外用 `client/tools/reduce_tree.py` 把葉子換成葉片卡（參數見 `TREES`）。
 
 既有素材：Kenney Nature Kit（CC0，`../KENNEY_LICENSE.txt`）、three.js 本體（MIT，`../THREE_LICENSE.txt`）。
 

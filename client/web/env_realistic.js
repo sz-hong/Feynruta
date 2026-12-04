@@ -304,9 +304,105 @@
     return geo;
   }
 
+  // ------------------------------------------------------------------ 模型（Poly Haven，已簡化成遊戲用）
+  // 每個 .glb 的每個子節點是一個「款式」（例如 fern_02 有 4 叢不同的蕨）。由 client/tools/pack_polyhaven.py 產生。
+  const MODELS = [
+    "boulder_01", "namaqualand_boulder_02", "rock_moss_set_01", "rock_07",
+    "fern_02", "shrub_02", "shrub_03", "flower_gazania", "nettle_plant",
+    "tree_stump_01", "dead_tree_trunk", "quiver_tree_02",
+    "island_tree_01", "island_tree_02", "tree_small_02", "jacaranda_tree", "fir_sapling_medium",
+    "treasure_chest", "wooden_barrels_01", "wooden_crate_01",
+  ];
+  const _models = {};          // name → { whole: Group, variants: [Group] }（底部中心在原點）
+  const _pendingSlots = [];
+  let _modelsPromise = null, _modelsLoaded = false;
+
+  /** 畫質「低」不用寫實模型（沿用低多邊形），其他畫質有載入就用。 */
+  function realModelsWanted() {
+    const gfx = global.APP && global.APP.gfx;
+    return !(gfx && gfx.level === "low");
+  }
+
+  function centred(obj) {
+    obj.updateMatrixWorld(true);
+    const box = new T.Box3().setFromObject(obj), c = box.getCenter(new T.Vector3());
+    const g = new T.Group();
+    obj.position.x -= c.x; obj.position.z -= c.z; obj.position.y -= box.min.y;
+    g.add(obj);
+    g.userData.size = box.getSize(new T.Vector3());
+    return g;
+  }
+
+  function loadModels() {
+    if (_modelsPromise) return _modelsPromise;
+    if (!V.GLTFLoader) return (_modelsPromise = Promise.resolve(false));
+    const loader = new V.GLTFLoader();
+    _modelsPromise = Promise.all(MODELS.map(name => loadBinary(BASE + "models/" + name + ".glb")
+      .then(buf => new Promise((res, rej) => loader.parse(buf, "", res, rej)))
+      .then(gltf => {
+        const root = gltf.scene;
+        root.traverse(o => {
+          if (!o.isMesh) return;
+          o.castShadow = true; o.receiveShadow = true;
+          [].concat(o.material).forEach(m => { if (m.alphaTest > 0) { m.side = T.DoubleSide; o.castShadow = true; } });
+        });
+        const variants = root.children.slice().map(ch => centred(ch.clone()));
+        _models[name] = { whole: centred(root), variants };
+      })
+      .catch(e => console.warn("[models]", name, e.message))))
+      .then(() => {
+        _modelsLoaded = true;
+        _pendingSlots.splice(0).forEach(f => f());
+        return true;
+      });
+    return _modelsPromise;
+  }
+
+  /**
+   * 取得一個寫實模型（新的 Group，幾何與材質共用）。沒載入、畫質低或沒有這個模型時回傳 null。
+   * opts.variant：第幾款（超過會繞回來；省略＝整個檔案）；opts.height／opts.width：縮放到指定高度或寬度。
+   */
+  function realModel(name, opts = {}) {
+    if (!realModelsWanted()) return null;
+    const m = _models[name];
+    if (!m) return null;
+    const src = opts.variant == null ? m.whole : m.variants[opts.variant % m.variants.length];
+    const g = src.clone();
+    const s = src.userData.size;
+    let k = 1;
+    if (opts.height) k = opts.height / Math.max(s.y, 1e-3);
+    else if (opts.width) k = opts.width / Math.max(s.x, s.z, 1e-3);
+    g.scale.setScalar(k);
+    g.userData.size = s.clone().multiplyScalar(k);
+    return g;
+  }
+
+  /**
+   * 放一個「之後會換成寫實模型」的位置：先放 fallback（低多邊形），模型載入完成後自動換掉。
+   * make() 要是確定的（隨機數請先取好），回傳 realModel(...) 的結果。
+   */
+  function realSlot(make, fallback) {
+    const g = new T.Group();
+    const swap = () => {
+      const m = make();
+      if (!m) return false;
+      g.clear();
+      g.add(m);
+      return true;
+    };
+    if (!swap()) {
+      if (fallback) g.add(fallback);
+      if (!_modelsLoaded && realModelsWanted() && V.GLTFLoader) _pendingSlots.push(swap);
+    }
+    return g;
+  }
+
+  if (global.document && V.GLTFLoader) loadModels();
+
   const realTerrain = !!(global.document && global.WebGL2RenderingContext);   // textureGrad 需要 WebGL2
   Object.assign(F, {
     createSkyManager, createRealWater, terrainMaterial: realTerrain ? terrainMaterial : null,
     applyTerrainWeights, TERRAIN, SKIES,
+    loadModels, realModel, realSlot, realModelsWanted, REAL_MODELS: MODELS,
   });
 })(window);
