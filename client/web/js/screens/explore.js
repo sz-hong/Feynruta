@@ -7,6 +7,9 @@
  *   EXP_ENCOUNTER_UPDATE  誰正在用某個遭遇、遭遇完成
  *   EXP_RESULT  AI 判定的結果（或改為自評）
  *   EXP_CLEAR   通關 → 點亮燈塔過場 → 航海日誌
+ *   EXP_RALLY   集合（合作關主戰、拼圖遺跡）開始、更新、解散 → 標籤、地圖、集合面板
+ *   EXP_BATTLE  合作關主戰：開打、隊友答完、回合結算（下一題／勝利／撤退）
+ *   EXP_JIGSAW  拼圖遺跡：手上的石塊、空位、誰同意了、判定結果、中止
  * 送出：APP.api.send("EXP_INTERACT"|"EXP_ANSWER"|"EXP_SELF_MARK"|"EXP_LEAVE_ENCOUNTER"|"EXP_USE_ITEM")，
  *       位置用 APP.api.expMove（不需回覆）。
  */
@@ -43,6 +46,7 @@
     "體力歸零回到這一區的入口，拿到的東西都還在。",
     "答錯的題目可以找老學者重講，答對補體力。",
     "遇到隊友可以互相出題、互相評分。",
+    "島上 2 人以上時：關主要所有人到齊一起打（每回合每人各答一題），遺跡要 2–4 人一起拼；打開的關卡全隊共用。",
   ];
   const VERDICT = {
     ok: { icon: "✅", text: "答對了！", color: 0x3fbf6f, cls: "v-ok" },
@@ -56,6 +60,8 @@
   let pendingOps = [];
   let shared = null;          // 全島共同燈火（expedition §7.1）：{total, goals, reached, next}
   let peer = null, peerDraft = {}, peerShown = null;     // 互問（expedition §7）：最近一次的 EXP_PEER 與本機草稿
+  let rallies = new Map();                               // 合作（expedition §4.1、§6.1）：遭遇 id → 正在集合的 EXP_RALLY
+  const RALLY_EXTRA = 3.0;                               // 集合可以站遠一點加入（Server 6 單位）
   const busy = () => !!(enc || cutscene || (peer && peer.status === "active"));
 
   const signed = n => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
@@ -88,6 +94,7 @@
     chatLog = (w.chat || []).map(m => ({ user: m.user, text: m.text }));
     paintChat();
     shared = w.shared || null;
+    rallies = new Map((w.rallies || []).map(r => [r.encounter_id, r]));
     isle = APP.expIsland.build(w);
     isle.fresh = true;
     APP.world.scene.add(isle.group);
@@ -157,6 +164,8 @@
   function labelHtml(e, id) {
     const done = doneSet().has(id);
     const d = e.data;
+    const r = rallies.get(id);
+    if (r) return `${e.icon} <b>${ui.esc(e.name)}</b><br><span style="color:#7fe3ff">🚩 集合中 ${r.ready.length}/${r.need.length}</span>`;
     if (d.kind === "boss") {
       if (done) return `${e.icon} <b>${ui.esc(e.name)}</b><br><span style="color:#9fe0b0">已打倒</span>`;
       const ready = d.zone < 0 ? st && st.frontier >= world.zones.length : st && st.boss_ready && st.boss_ready[d.zone];
@@ -200,8 +209,9 @@
     let best = null, bd = NEAR;
     isle.encounters.forEach((e, id) => {
       if (!e.obj.visible && !done.has(id)) return;
-      const d = Math.hypot(me.x - e.data.x, me.z - e.data.z) - (e.data.kind === "boss" ? 1.2 : 0);
-      if (d < bd && !(done.has(id) && e.data.kind !== "scholar")) { bd = d; best = { id, e }; }
+      const r = rallies.get(id), joinable = r && !r.ready.includes(myName());
+      const d = Math.hypot(me.x - e.data.x, me.z - e.data.z) - (e.data.kind === "boss" ? 1.2 : 0) - (joinable ? RALLY_EXTRA : 0);
+      if (d < bd && !(done.has(id) && e.data.kind !== "scholar" && !joinable)) { bd = d; best = { id, e }; }
     });
     others.forEach((o, u) => {                         // 其他探險家：可以邀請互問
       const d = Math.hypot(me.x - o.x, me.z - o.z);
@@ -224,7 +234,9 @@
     n.e.setNear(true);
     const verb = { villager: "和村民說話", monster: "驅散迷霧怪", cliff: "修復遺跡", flower: "採奇花", chest: "解開寶箱機關",
                    scholar: "找老學者修正錯題", boss: `挑戰 ${n.e.name}` }[n.e.data.kind] || "互動";
-    prompt = ui.mount(ui.el("div.chip.harbor-prompt", { html: `${n.e.icon} 按 <kbd>Enter</kbd> ${verb}`, onclick: () => interact() }));
+    const r = rallies.get(n.id);
+    const text = r ? `🚩 加入集合：${verb}（${r.ready.length}/${r.need.length}）` : verb;
+    prompt = ui.mount(ui.el("div.chip.harbor-prompt", { html: `${n.e.icon} 按 <kbd>Enter</kbd> ${text}`, onclick: () => interact() }));
   }
 
   function frame(t, now) {
@@ -522,10 +534,14 @@
   }
 
   function openEncounter(pub) {
-    const e = isle.encounters.get(pub.encounter_id);
+    const e = isle && isle.encounters.get(pub.encounter_id);
     if (!e) return;
     enc = { id: pub.encounter_id, e, pub, q: pub.question, phase: pub.question ? "intro" : "info", level: 0, charm: false,
             answer: null, hint: null, battle: pub.battle || null, result: null };
+    faceEncounter(e);
+  }
+
+  function faceEncounter(e) {
     keys.clear();
     if (prompt) { prompt.remove(); prompt = null; }
     // 鏡頭推近：角色與對象面對面
@@ -568,7 +584,7 @@
    * from：卡堆為 "pool"，已排上的為它的位置。
    */
   let dragEndedAt = 0;
-  function chainDrag(node, cardId, from, placed) {
+  function chainDrag(node, cardId, from, placed, onDrop) {
     node.style.touchAction = "none";
     node.addEventListener("pointerdown", ev => {
       if (ev.button !== 0) return;
@@ -605,6 +621,7 @@
         dragEndedAt = performance.now();
         if (target) target.classList.remove("drop");
         if (!target) return;                                  // 放在別處：不變
+        if (onDrop) { onDrop(target.classList.contains("exp-slot") ? +target.dataset.i : -1); return; }   // 拼圖遺跡：交給 Server
         if (target.classList.contains("exp-slot")) {
           const i = +target.dataset.i;
           if (from === "pool") placed[i] = cardId;             // 原本的卡（如果有）回到卡堆
@@ -673,13 +690,15 @@
     const qt = q && QTYPE[q.type];
     syncLantern(panel);
     panel.appendChild(el("div.decktitle", [el("span", e.icon), e.name, qt ? el("span.tag.v-pending", `${qt.name}・${qt.desc}`) : null]));
-    if (enc.battle) panel.appendChild(bossBar(enc.battle));
+    if (enc.battle) panel.appendChild(hud.bossbar = bossBar(enc.battle));
     const card = cardFor(panel, `${vid(enc)}|${enc.phase}|${vid(enc.q)}`);
     panel.appendChild(card);
     const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", e.icon), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
     const nav = (...btns) => el("div.cardnav", btns);
     const leave = () => button("離開", () => closeEncounter(true), "small ghost");
 
+    if (enc.phase === "rally") return renderRally(card, head, nav);
+    if (enc.phase === "jigsaw") return renderJigsaw(card, head, nav, leave);
     if (enc.phase === "info" || enc.phase === "intro") {
       const line = el("div.exp-line");
       card.append(head(e.data.kind === "boss" ? "關主戰" : "遭遇", e.name), line);
@@ -713,7 +732,26 @@
   function bossBar(b) {
     const { el } = ui;
     const pips = Array.from({ length: b.hp_max }, (_, i) => el("i" + (i < b.hp ? ".on" : "")));
-    return el("div.exp-bossbar", [el("span", `回合 ${Math.min(b.round, b.max_rounds)} / ${b.max_rounds}`), el("div.pips", pips)]);
+    const bar = el("div.exp-bossbar", [el("span", `回合 ${Math.min(b.round, b.max_rounds)} / ${b.max_rounds}`), el("div.pips", pips)]);
+    const ms = b.members || [];
+    if (ms.length < 2 || b.won || b.retreat) return bar;
+    // 合作關主戰：每位隊友這一回合答了沒（✅ 答完、⏳ 還在想、💫 退出）
+    return el("div", [bar, el("div.exp-mates", ms.map(m => el("span.exp-mate" + (!m.alive ? ".down" : m.answered ? ".ok" : ""),
+      `${!m.alive ? "💫" : m.answered ? "✅" : "⏳"} ${m.user}${m.user === myName() ? "（你）" : ""}`)))]);
+  }
+  function paintBossBar() {
+    if (!enc || !enc.battle || !hud.bossbar || !hud.bossbar.isConnected) return renderPanel();
+    const nb = bossBar(enc.battle);
+    hud.bossbar.replaceWith(nb);
+    hud.bossbar = nb;
+  }
+
+  /** 上一回合每個人的結果（合作關主戰）。 */
+  function lastRound(b) {
+    const { el } = ui;
+    if (!b || !b.last || !b.last.length || !b.members || b.members.length < 2) return null;
+    return el("div.exp-mates", b.last.map(a => el("span.exp-mate" + (a.verdict === "ok" ? ".ok" : ""),
+      `${(VERDICT[a.verdict] || VERDICT.wrong).icon} ${a.user}${a.damage ? ` ⚔️${a.damage}` : ""}`)));
   }
 
   function renderQuestion(card, head, nav, leave) {
@@ -775,7 +813,7 @@
   }
 
   /** 信心（押）：題目卡下方的三個選項 1–3，送出前一定要選。 */
-  function betRow() {
+  function betRow(opts = {}) {
     const { el } = ui;
     const cur = BETS.find(b => b.level === enc.level);
     const boxes = BETS.map(b => el("button.exp-bet" + (enc.level === b.level ? ".sel" : ""), {
@@ -783,7 +821,7 @@
       onclick: () => { enc.level = b.level; renderPanel(); },
     }, [el("b", String(b.level)), b.title]));
     const charms = (st && st.items && st.items.charm) || 0;
-    const charm = charms > 0 ? el("label.exp-charm", [
+    const charm = charms > 0 && opts.charm !== false ? el("label.exp-charm", [
       el("input", { type: "checkbox", checked: enc.charm, onchange: ev => { enc.charm = ev.target.checked; } }), `🧿 護符（${charms}）`]) : null;
     return el("div.exp-betbox", [
       el("div.exp-betrow", [el("span.exp-betlabel", "信心"), el("div.exp-bets", boxes), charm]),
@@ -871,15 +909,164 @@
     // 下一步
     const b = r.battle;
     let next;
+    if (r.next_question || (b && (b.won || b.retreat))) { const lr = lastRound(b); if (lr) card.append(el("label", "這一回合"), lr); }
     if (b && b.won) next = button("🏆 勝利！", () => closeEncounter(false), "small");
     else if (b && b.retreat) { card.append(el("div.cardhint", "回合用完了，先撤退整理一下，再來挑戰。")); next = button("撤退", () => closeEncounter(false), "small"); }
     else if (r.knocked_out) next = button("……", () => closeEncounter(false), "small");
+    else if (b && b.waiting && b.waiting.length && !r.next_question) {       // 合作關主戰：等隊友答完才結算
+      card.append(el("div.cardhint", `⏳ 等隊友作答：${b.waiting.join("、")}`));
+      next = button("等待中……", null, "small ghost");
+      next.disabled = true;
+    }
     else if (r.next_question) next = button("下一回合 ▸", () => { enc.q = r.next_question; enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.phase = "question"; renderPanel(); }, "small");
     else next = button("繼續探索", () => closeEncounter(false), "small");
     card.append(nav(el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next));
   }
   const e_kind = () => (enc ? enc.e.data.kind : "");
 
+
+  // ================================================================== 合作（expedition §4.1、§6.1）：集合、合作關主戰、拼圖遺跡
+  function openRally(r) {
+    const e = isle && isle.encounters.get(r.encounter_id);
+    if (!e) return;
+    enc = { id: r.encounter_id, e, pub: {}, q: null, phase: "rally", rally: r, level: 0, charm: false, battle: null, result: null };
+    faceEncounter(e);
+  }
+
+  function renderRally(card, head, nav) {
+    const { el, button } = ui;
+    const r = enc.rally, boss = r.kind === "boss", mine = myName();
+    card.append(head(boss ? "合作關主戰・集合" : "拼圖遺跡・集合", boss ? `🚩 大家到${enc.e.name}前集合` : "🚩 一起修復遺跡"),
+      el("div.cardhint", boss
+        ? "島上的每一位探險家都到齊才會開打。關主的體力會隨人數變多；每回合每個人各答一題，大家都答完才結算。"
+        : "2–4 人一起修：每個人只拿到幾塊石塊，要用聊天討論，一起排出因果順序。島上的人都到齊會自動開始，也可以 2 人以上先開始。"),
+      el("div.exp-mates", r.need.map(u => el("span.exp-mate" + (r.ready.includes(u) ? ".ok" : ""),
+        `${r.ready.includes(u) ? "✅" : "⏳"} ${u}${u === mine ? "（你）" : ""}`))));
+    const missing = r.need.filter(u => !r.ready.includes(u));
+    if (missing.length) card.append(el("div.muted", { style: { marginTop: "6px" } }, `還在等：${missing.join("、")}（可以按 T 在聊天叫他們過來）`));
+    const start = !boss && r.ready.length >= r.min
+      ? button("先開始修復 ▸", () => APP.api.send("EXP_RALLY_START", { encounter_id: enc.id }).then(err => { if (err) ui.toast(err, "error"); }), "small")
+      : el("span.count", `${r.ready.length} / ${r.need.length}`);
+    card.append(nav(button("離開集合", () => closeEncounter(true), "small ghost"), start));
+  }
+
+  function onRally(r) {
+    const id = r.encounter_id, e = isle && isle.encounters.get(id);
+    if (!e) return;
+    if (r.closed) {
+      rallies.delete(id);
+      // 集合結束可能是開打（接著會收到 EXP_BATTLE／EXP_JIGSAW），也可能是解散：等一下再看
+      if (enc && enc.phase === "rally" && enc.id === id) {
+        later(500, () => { if (enc && enc.phase === "rally" && enc.id === id) { ui.toast("集合解散了。"); closeEncounter(false); } });
+      }
+    } else {
+      const fresh = !rallies.has(id);
+      rallies.set(id, r);
+      if (fresh && r.by !== myName()) {
+        const what = r.kind === "boss" ? `挑戰${e.name}，要大家一起打` : `修復${e.name}，需要幫手`;
+        ui.toast(`🚩 ${r.by} 在集合：${what}！`, "info", 4500);
+        addChat({ sys: `🚩 ${r.by} 在集合：${what}` });
+      }
+      if (enc && enc.phase === "rally" && enc.id === id) { enc.rally = r; renderPanel(); }
+    }
+    paintLabels();
+  }
+
+  function onBattle(p) {
+    if (p.start) {
+      if (!enc || enc.id !== p.encounter_id || enc.phase === "rally") openEncounter(p.encounter);
+      return;
+    }
+    if (!enc || enc.id !== p.encounter_id || !enc.battle) {
+      if (p.battle && p.battle.won) ui.toast("🏆 隊友打倒了關主！", "info", 4000);    // 被擊倒、已經回到入口的人
+      return;
+    }
+    const before = enc.battle.hp;
+    enc.battle = p.battle;
+    if (p.battle.hp < before) { enc.e.hit(); burstAt(enc.e.data.x, enc.e.data.z, VERDICT.ok.color); }
+    if (enc.result) {
+      Object.assign(enc.result, { battle: p.battle });
+      if (p.next_question) enc.result.next_question = p.next_question;
+      if (p.gate_opened != null) enc.result.gate_opened = p.gate_opened;
+      if (p.battle.won) { enc.result.completed = true; enc.e.setDone(true); }
+    } else if (p.battle.won || p.battle.retreat) {
+      enc.result = { encounter_id: enc.id, verdict: "ok", lights: 0, battle: p.battle, gate_opened: p.gate_opened };
+    }
+    if (enc.phase === "question") paintBossBar();
+    else if (enc.phase === "result" || enc.phase === "intro") renderPanel();
+  }
+
+  function openJigsaw(v) {
+    const e = isle && isle.encounters.get(v.encounter_id);
+    if (!e) return;
+    enc = { id: v.encounter_id, e, pub: {}, q: null, phase: "jigsaw", jig: v, level: 0, charm: false, battle: null, result: null };
+    faceEncounter(e);
+  }
+
+  function jigsawPlace(cardId, slot) {
+    APP.api.send("EXP_JIGSAW_PLACE", { encounter_id: enc.id, card_id: cardId, slot }).then(err => { if (err) ui.toast(err, "error"); });
+  }
+
+  function renderJigsaw(card, head, nav, leave) {
+    const { el, button } = ui;
+    const v = enc.jig, mine = myName();
+    const agreed = new Set(v.agreed || []);
+    card.append(head("拼圖遺跡", "一起排出因果順序"));
+    if (!v.full) card.append(el("div.cardhint", v.prompt));
+    card.append(el("div.exp-mates", v.members.map(u => el("span.exp-mate" + (agreed.has(u) ? ".ok" : ""),
+      `${agreed.has(u) ? "✅" : "🧱"} ${u}${u === mine ? "（你）" : ""}`))));
+    const slots = el("div.exp-slots", v.slots.map((s, i) => {
+      const own = s && s.owner === mine;
+      const slot = el("div.exp-slot" + (s ? ".full" : "") + (s && !own ? ".theirs" : ""), { "data-i": String(i),
+        title: s && !own ? `${s.owner} 放的石塊（只有他能移動）` : "",
+        onclick: () => { if (own && !justDragged()) jigsawPlace(s.card_id, -1); } },
+        [el("span.n", String(i + 1)), s ? s.text : "（空位）", s ? el("span.exp-owner", s.owner === mine ? "你" : s.owner) : null]);
+      return own ? chainDrag(slot, s.card_id, i, null, to => jigsawPlace(s.card_id, to)) : slot;
+    }));
+    const pool = el("div.fan.exp-pool", v.hand.map((c, k) => chainDrag(el("div.mini", { style: { "--k": (k % 3) - 1 },
+      onclick: () => { if (justDragged()) return; const i = v.slots.indexOf(null); if (i >= 0) jigsawPlace(c.card_id, i); } }, c.text),
+      c.card_id, "pool", null, to => { if (to >= 0) jigsawPlace(c.card_id, to); })));
+    // 手上沒有石塊時只留一條細細的區域（還是可以把自己的石塊拖回來）
+    if (!v.hand.length) pool.classList.add("exp-pool-empty");
+    card.append(el("div.cardbody", [slots, el("label", v.hand.length ? `你手上的石塊（${v.hand.length}）` : "你的石塊都放上去了（點一下自己的石塊可以拿回來）"), pool]));
+    const problem = el("div.problem");
+    let act;
+    if (!v.full) {
+      card.append(el("div.cardhint", `還有 ${v.slots.filter(s => !s).length} 個空位。看不到別人的石塊：用聊天說說你手上有什麼，一起決定順序。`));
+      act = el("span.count", "放滿才能同意");
+    } else if (agreed.has(mine)) {
+      const wait = v.members.filter(u => !agreed.has(u));
+      card.append(el("div.cardhint", `✅ 你同意了（信心 ${enc.level}）。等待：${wait.join("、")}。有人移動石塊就要重新同意。`));
+      act = el("span.count", `${agreed.size} / ${v.members.length}`);
+    } else {
+      card.append(betRow({ charm: false }));
+      act = button("同意這個順序 ▸", () => {
+        if (![1, 2, 3].includes(enc.level)) { problem.textContent = "請先選信心（1–3）。"; return; }
+        APP.api.send("EXP_JIGSAW_AGREE", { encounter_id: enc.id, level: enc.level }).then(err => { if (err) ui.toast(err, "error"); });
+      }, "small");
+    }
+    card.append(problem, nav(leave(), act));
+  }
+
+  function onJigsaw(v) {
+    if (v.cancelled) {
+      if (enc && enc.id === v.encounter_id && enc.phase === "jigsaw") { ui.toast("修復的人不到 2 位，遺跡修復中止了。"); closeEncounter(false); }
+      return;
+    }
+    const here = enc && enc.id === v.encounter_id;
+    if (!here || enc.phase === "rally") {
+      if (!here && !v.start && !v.result) return;
+      openJigsaw(v);
+    } else if (enc.phase !== "jigsaw") return;
+    enc.jig = v;
+    if (v.result) {                 // 全部同意了：每個人用自己的信心計分，畫面和單人的因果鏈結果一樣
+      enc.q = { type: "chain", cards: v.slots.map(s => ({ card_id: s.card_id, text: s.text })) };
+      if (![1, 2, 3].includes(enc.level)) enc.level = 1;
+      showResult(v.result);
+      return;
+    }
+    renderPanel();
+  }
 
   // ================================================================== 互問（expedition §7）
   // 問題卡以 King (1992) 的提問句幹改寫；★＝深層推理問題（Graesser & Person, 1994：因果前因、因果結果），對方答對出題者多 +1
@@ -1271,6 +1458,17 @@
       c.strokeStyle = "rgba(0,0,0,.6)"; c.lineWidth = 1; c.stroke();
       if (revealed.has(id) && !isDone) { c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.beginPath(); c.arc(px, py, 6.5, 0, Math.PI * 2); c.stroke(); }
     });
+    // 正在集合的地方（合作關主戰、拼圖遺跡）：一閃一閃的青色圈
+    const pulse = 7 + 2 * Math.sin(performance.now() / 250);
+    rallies.forEach((r, id) => {
+      const e = isle.encounters.get(id);
+      if (!e) return;
+      const [px, py] = toMap(e.data.x, e.data.z);
+      c.strokeStyle = "#7fe3ff"; c.lineWidth = 2;
+      c.beginPath(); c.arc(px, py, pulse, 0, Math.PI * 2); c.stroke();
+      c.fillStyle = "#7fe3ff"; c.font = "bold 10px sans-serif"; c.textAlign = "center"; c.textBaseline = "bottom";
+      c.fillText(`🚩${r.ready.length}/${r.need.length}`, px, py - pulse - 1);
+    });
     const arrow = (p, color, size) => {
       const [px, py] = toMap(p.x, p.z);
       c.save(); c.translate(px, py); c.rotate(-p.h + Math.PI);
@@ -1334,13 +1532,27 @@
       case "EXP_PEER":
         onPeer(p);
         break;
+      case "EXP_RALLY":
+        onRally(p);
+        break;
+      case "EXP_BATTLE":
+        onBattle(p);
+        break;
+      case "EXP_JIGSAW":
+        onJigsaw(p);
+        break;
     }
   }
 
   function onReply(ev) {
     const p = ev.payload || {};
-    if (ev.action === "EXP_INTERACT") {
-      if (ev.ok && p.encounter) openEncounter(p.encounter);
+    if (ev.action === "EXP_INTERACT" || ev.action === "EXP_RALLY_START") {
+      if (!ev.ok) return;
+      if (p.encounter && !(enc && enc.id === p.encounter.encounter_id && enc.battle && enc.phase !== "rally")) openEncounter(p.encounter);
+      else if (p.rally) { rallies.set(p.rally.encounter_id, p.rally); openRally(p.rally); paintLabels(); }
+      else if (p.jigsaw) onJigsaw({ ...p.jigsaw, start: true });
+    } else if ((ev.action === "EXP_JIGSAW_PLACE" || ev.action === "EXP_JIGSAW_AGREE") && ev.ok && p.jigsaw) {
+      onJigsaw(p.jigsaw);
     } else if (ev.action === "EXP_ANSWER" || ev.action === "EXP_SELF_MARK") {
       if (!enc) return;
       if (!ev.ok) { enc.phase = ev.action === "EXP_ANSWER" ? "question" : "check"; renderPanel(); return; }
@@ -1388,6 +1600,7 @@
       keys.clear();
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
       peer = null; peerDraft = {}; peerShown = null;
+      rallies = new Map();
       hud = {};
       focusMode(false);
       teardownWorld();
@@ -1406,7 +1619,8 @@
     debug() {
       return {
         me: me && { x: me.x, z: me.z, h: me.h }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
-        others: [...others.keys()], state: st, cutscene, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
+        others: [...others.keys()], state: st, cutscene, rallies: [...rallies.values()],
+        coop: enc && { rally: enc.rally || null, jigsaw: enc.jig || null, battle: enc.battle || null, result: enc.result || null }, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
           answered: peer.answered, graded: peer.graded, question: !!peer.question, to_grade: !!peer.to_grade, result: peer.result },
         world, isle, mapCanvas: isle && isle.mapImage.canvas, height: isle && isle.height,
       };

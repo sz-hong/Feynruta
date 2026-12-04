@@ -3,6 +3,8 @@
  *
  *   APP.createMockExpedition(emit, opts) → { start(user, packTitle), send(action, payload) → 錯誤字串或 "",
  *                                            move(x, z, h), leave() }
+ * 假玩家「小華」也是隊友（expedition §4.1、§6.1）：關主與遺跡會過來集合，合作關主戰每回合跟著答題，
+ * 拼圖遺跡會把自己的石塊放到正確的位置、放滿後同意。網址加 &preset=solo 就只有自己一個人（不必集合）。
  */
 (function () {
   "use strict";
@@ -27,6 +29,8 @@
       ...d, attempts: d.attempts && d.attempts.map(Q), rounds: d.rounds && d.rounds.map(Q) }])) };
     const W = isle.world, encs = Object.fromEntries(W.encounters.map(e => [e.encounter_id, e]));
     let p = null, npcTimer = null, peer = null, peerSeq = 0;
+    let rally = null, battle = null, jig = null, npcAt = null;     // 合作：集合、合作關主戰、拼圖遺跡；npcAt＝小華被叫去的位置
+    const solo = opts.preset === "solo";
     const shared = { total: 0, reached: 0 };
     const NPC = "小華";
     const out = (type, payload) => emit({ kind: "exp", type, payload });
@@ -133,7 +137,16 @@
       p.log.push({ encounter_id: cur.id, kind: e.kind, zone: z, qtype: cur.q.type, prompt: cur.q.prompt || (cur.q.sentences || []).map(s => s.text).join(" "),
                    answer: cur.text || "", level: lv, verdict, lights: gained, hp_loss: loss, correction: cur.key.correction, source: cur.key.source });
       if (verdict === "wrong" && lv >= 2 && !cur.mistake) p.mistakes.push({ prompt: cur.q.prompt, correction: cur.key.correction, repaired: false });
-      if (cur.battle) {
+      if (cur.battle && cur.battle.team) {
+        teamAnswer(cur, verdict, lv, res);
+      } else if (cur.jigsaw) {
+        if (verdict === "ok") {
+          p.done.add(cur.id); res.completed = true;
+          p.hp_max += 1; p.hp = Math.min(p.hp_max, p.hp + 1); res.reward = { hp_max: 1 };
+          out("EXP_ENCOUNTER_UPDATE", { encounter_id: cur.id, completed: true });
+        }
+        release();
+      } else if (cur.battle) {
         const b = cur.battle;
         if (verdict === "ok") b.hp = Math.max(0, b.hp - (lv === 3 ? 2 : 1));
         b.round++;
@@ -174,8 +187,146 @@
     }
 
     function release() {
-      if (p.cur) out("EXP_ENCOUNTER_UPDATE", { encounter_id: p.cur.id, busy_by: null });
+      if (p.cur && !p.cur.rally) out("EXP_ENCOUNTER_UPDATE", { encounter_id: p.cur.id, busy_by: null });
       p.cur = null;
+    }
+
+    // ------------------------------------------------------------------ 合作：小華會過來集合、一起打關主、一起拼遺跡
+    const team = () => [p.user, NPC];
+    const rallyPub = (closed) => ({ encounter_id: rally.id, kind: rally.kind, by: rally.by, ready: [...rally.ready], need: team(),
+                                    min: rally.kind === "boss" ? 2 : 2, max: rally.kind === "boss" ? 2 : 4,
+                                    ...(rally.kind === "boss" ? { boss_name: D.encounters[rally.id].boss_name } : {}), ...(closed ? { closed: true } : {}) });
+    function startRally(e) {
+      rally = { id: e.encounter_id, kind: e.kind, by: p.user, ready: [p.user] };
+      p.cur = { id: e.encounter_id, rally: true };
+      later(10, () => out("EXP_RALLY", rallyPub()));
+      later(4000, () => {                       // 小華走過來集合
+        if (!rally || rally.id !== e.encounter_id) return;
+        npcAt = { x: e.x + 1.6, z: e.z + 1.2 };
+        rally.ready.push(NPC);
+        const kind = rally.kind;
+        out("EXP_RALLY", rallyPub(true));
+        rally = null;
+        if (kind === "boss") startBattle(e); else startJigsaw(e);
+      });
+      return { rally: rallyPub() };
+    }
+    function stopNpc() { npcAt = null; }
+
+    function battlePub() {
+      const b = battle;
+      return { hp: b.hp, hp_max: b.hp_max, round: b.round + 1, max_rounds: 8,
+               members: team().map(u => ({ user: u, alive: b.alive.includes(u), answered: u in b.answered })),
+               waiting: b.alive.filter(u => !(u in b.answered)), last: b.last };
+    }
+    function startBattle(e) {
+      const d = D.encounters[e.encounter_id];
+      battle = { id: e.encounter_id, hp: d.hp * 2, hp_max: d.hp * 2, round: 0, alive: team(), answered: {}, last: [], team: true };
+      const q = d.rounds[0];
+      p.cur = { id: e.encounter_id, battle, q: q.question, key: q.key };
+      out("EXP_ENCOUNTER_UPDATE", { encounter_id: e.encounter_id, busy_by: p.user });
+      out("EXP_BATTLE", { encounter_id: e.encounter_id, start: true, battle: battlePub(),
+                          encounter: { ...e, line: d.line, boss_name: d.boss_name, question: q.question, battle: battlePub() } });
+      npcAnswerLater();
+    }
+    function npcAnswerLater() {
+      const b = battle, round = b.round;
+      later(4000 + Math.random() * 2000, () => {
+        if (battle !== b || b.round !== round || !b.alive.includes(NPC)) return;
+        const ok = Math.random() < 0.75;
+        b.answered[NPC] = { user: NPC, verdict: ok ? "ok" : "wrong", level: 2, damage: ok ? 1 : 0 };
+        if (b.alive.every(u => u in b.answered)) resolveBattle();
+        else out("EXP_BATTLE", { encounter_id: b.id, battle: battlePub() });
+      });
+    }
+    function teamAnswer(cur, verdict, lv, res) {
+      const b = battle;
+      b.answered[p.user] = { user: p.user, verdict, level: lv, damage: verdict === "ok" ? (lv === 3 ? 2 : 1) : 0 };
+      if (p.hp <= 0) b.alive = b.alive.filter(u => u !== p.user);
+      res.battle = battlePub();
+      if (b.alive.every(u => u in b.answered)) later(400, resolveBattle);
+    }
+    function resolveBattle() {
+      const b = battle;
+      if (!b) return;
+      b.last = Object.values(b.answered);
+      b.hp = Math.max(0, b.hp - b.last.reduce((a, x) => a + x.damage, 0));
+      b.answered = {};
+      b.round++;
+      const e = encs[b.id], msg = { encounter_id: b.id };
+      if (b.hp <= 0) {
+        msg.battle = { ...battlePub(), won: true };
+        if (e.zone >= 0) msg.gate_opened = W.zones[e.zone].gate;
+        p.bosses.add(b.id);
+        out("EXP_BATTLE", msg);
+        battle = null; stopNpc();
+        if (p.cur && p.cur.battle === b) p.cur = null;
+        out("EXP_ENCOUNTER_UPDATE", { encounter_id: b.id, busy_by: null });
+        out("EXP_ENCOUNTER_UPDATE", { encounter_id: b.id, completed: true });
+        if (b.id === "summit-boss") clear();
+        pushState();
+        return;
+      }
+      if (b.round >= 8 || !b.alive.length) {
+        out("EXP_BATTLE", { ...msg, battle: { ...battlePub(), retreat: true } });
+        battle = null; stopNpc();
+        if (p.cur && p.cur.battle === b) p.cur = null;
+        out("EXP_ENCOUNTER_UPDATE", { encounter_id: b.id, busy_by: null });
+        return;
+      }
+      if (p.cur && p.cur.battle === b) {
+        const r = D.encounters[b.id].rounds[b.round % 8];
+        p.cur.q = r.question; p.cur.key = r.key; p.cur.hint = false;
+        msg.next_question = r.question;
+      }
+      out("EXP_BATTLE", { ...msg, battle: battlePub() });
+      npcAnswerLater();
+    }
+
+    function jigView(u = p.user) {
+      const placed = new Set(jig.slots.filter(Boolean));
+      return { encounter_id: jig.id, prompt: "每個人只看得到自己手上的石塊。一起把石塊放進空位，排出正確的因果順序（從原因到結果）。",
+               members: team(), slots: jig.slots.map(id => id && { ...jig.cards[id] }),
+               hand: Object.values(jig.cards).filter(c => c.owner === u && !placed.has(c.card_id)).map(c => ({ card_id: c.card_id, text: c.text })),
+               agreed: Object.keys(jig.agreed).sort(), full: jig.slots.every(Boolean) };
+    }
+    function startJigsaw(e) {
+      const d = D.encounters[e.encounter_id], a = d.attempts[(p.attempts[e.encounter_id] || 0) % d.attempts.length];
+      const cards = {};
+      a.question.cards.forEach((c, i) => { cards[c.card_id] = { card_id: c.card_id, text: c.text, owner: team()[i % 2] }; });
+      jig = { id: e.encounter_id, cards, slots: a.question.cards.map(() => null), agreed: {}, key: a.key, q: a.question };
+      p.cur = { id: e.encounter_id, jigsaw: jig, q: a.question, key: a.key };
+      out("EXP_ENCOUNTER_UPDATE", { encounter_id: e.encounter_id, busy_by: p.user });
+      out("EXP_JIGSAW", { ...jigView(), start: true });
+      npcJigsaw();
+    }
+    function npcJigsaw() {                      // 小華：每隔一下把一塊自己的石塊放到正確位置；放滿就同意
+      const j = jig;
+      later(1600, () => {
+        if (jig !== j) return;
+        const mine = j.key.order.map((id, i) => [id, i]).filter(([id, i]) => j.cards[id].owner === NPC && j.slots[i] !== id && !j.slots[i] && !j.slots.includes(id));
+        if (mine.length) { j.slots[mine[0][1]] = mine[0][0]; j.agreed = {}; out("EXP_JIGSAW", jigView()); }
+        else if (j.slots.every(Boolean) && !j.agreed[NPC]) {
+          j.agreed[NPC] = 2;
+          if (j.key.order.some((id, i) => j.slots[i] !== id)) out("EXP_CHAT", { user: NPC, text: "順序好像怪怪的？不過我先同意囉。" });
+          if (finishJigsaw()) return;
+          out("EXP_JIGSAW", jigView());
+        }
+        npcJigsaw();
+      });
+    }
+    function finishJigsaw() {
+      const j = jig;
+      if (!(p.user in j.agreed) || !(NPC in j.agreed)) return null;
+      const cur = p.cur;
+      cur.level = j.agreed[p.user]; cur.charm = false;
+      cur.text = readable(j.q, j.slots);
+      const [v, detail] = grade(j.q, j.key, j.slots);
+      const view = jigView();
+      jig = null; stopNpc();
+      const res = apply(cur, v, detail);
+      if (NPC in j.agreed) sharedAdd(v === "ok" ? 2 : 0);
+      return { ...view, result: res };
     }
 
     function clear() {
@@ -273,6 +424,11 @@
         if (e.zone === -1 ? fr < W.zones.length : e.zone > fr) return "這裡還沒開放：先完成這一區的事件，或打倒前一區的關主。";
         if (Math.hypot(p.x - e.x, p.z - e.z) > 3.5) return "離得太遠了，再走近一點。";
         if (p.done.has(e.encounter_id) || p.bosses.has(e.encounter_id)) return "這一步你已經送出過了。";
+        if (!solo && e.kind === "boss") {
+          if (e.zone >= 0 && !state().boss_ready[e.zone]) return "這裡還沒開放：先完成這一區的事件，或打倒前一區的關主。";
+          return startRally(e);
+        }
+        if (!solo && e.kind === "cliff") return startRally(e);
         const d = D.encounters[e.encounter_id];
         const pub = { ...e, line: d.line, question: null };
         const cur = { id: e.encounter_id };
@@ -318,7 +474,35 @@
         cur.awaiting = null;
         return { result: apply(cur, pl.verdict, {}) };
       },
-      EXP_LEAVE_ENCOUNTER() { release(); return {}; },
+      EXP_LEAVE_ENCOUNTER() {
+        if (rally) { out("EXP_RALLY", rallyPub(true)); rally = null; }
+        if (battle) { out("EXP_ENCOUNTER_UPDATE", { encounter_id: battle.id, busy_by: null }); battle = null; }
+        if (jig) { jig = null; }
+        stopNpc();
+        release();
+        return {};
+      },
+      EXP_RALLY_START() { return "現在還不能做這件事。"; },
+      EXP_JIGSAW_PLACE(pl) {
+        const j = jig, c = j && j.cards[pl.card_id];
+        if (!c || c.owner !== p.user) return "內容格式不正確，請檢查後再送出。";
+        const old = j.slots.indexOf(pl.card_id);
+        if (pl.slot < 0) { if (old >= 0) j.slots[old] = null; }
+        else if (j.slots[pl.slot] !== pl.card_id) {
+          const t = j.slots[pl.slot];
+          if (t && j.cards[t].owner !== p.user) return "有人正在進行這個事件，或你已經在另一個事件裡。";
+          if (old >= 0) j.slots[old] = t;
+          j.slots[pl.slot] = pl.card_id;
+        }
+        j.agreed = {};
+        return { jigsaw: jigView() };
+      },
+      EXP_JIGSAW_AGREE(pl) {
+        if (!jig || !jig.slots.every(Boolean)) return "現在還不能做這件事。";
+        jig.agreed[p.user] = pl.level;
+        const done = finishJigsaw();
+        return { jigsaw: done || jigView() };
+      },
       EXP_CHAT(pl) {
         const text = String(pl.text || "").split(/\s+/).filter(Boolean).join(" ");
         if (!text) return "請先輸入訊息。";
@@ -360,15 +544,18 @@
         if (opts.preset === "summit") W.zones.forEach(z => p.bosses.add(`z${z.index}-boss`));
         if (opts.preset === "shared") shared.total = SHARED_GOALS[0] - 3;
         const npc = { user: "小華", x: 4, z: W.zones[0].south - 6, heading: 0 };
-        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: [npc], busy: {}, first_visit: !opts.preset,
+        rally = battle = jig = npcAt = null;
+        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: solo ? [] : [npc], rallies: [], busy: {}, first_visit: !opts.preset,
                             chat: [{ user: NPC, text: "我先往山頂那邊探探路！" }], shared: sharedPublic() });
         pushState();
         clearInterval(npcTimer);
+        if (solo) { pushState(); return; }
         let t = 0, ticks = 0;
         npcTimer = setInterval(() => {
           t += 0.3;
           if (++ticks % 24 === 0) sharedAdd(2);      // 假玩家小華大約每 7 秒答對一題，全島燈火 +2
-          out("EXP_PLAYERS", { user: npc.user, x: npc.x + Math.cos(t * 0.4) * 5, z: npc.z + Math.sin(t * 0.4) * 3, heading: -t * 0.4 });
+          if (npcAt) out("EXP_PLAYERS", { user: npc.user, x: npcAt.x, z: npcAt.z, heading: Math.PI });
+          else out("EXP_PLAYERS", { user: npc.user, x: npc.x + Math.cos(t * 0.4) * 5, z: npc.z + Math.sin(t * 0.4) * 3, heading: -t * 0.4 });
         }, 300);
       },
       send(action, json) {

@@ -1,0 +1,429 @@
+"""合作（specs/expedition.md §3、§4.1、§6.1）：關卡全隊共用、集合、合作關主戰、拼圖遺跡。
+
+- 集合（rally）：關主（所有在線的人都要到齊）與拼圖遺跡（島上 2 人以上時，2–4 人）開始前，
+  大家先在旁邊集合。集合中的人 p.current = {"rally": True, ...}：不能移動、不能開始別的遭遇。
+- 合作關主戰：一場戰鬥 = 一個 battle dict（參戰者共用），每位參戰者有自己的 p.current（自己的題目）。
+  每回合所有在場的人都答完才結算；只有一個人時就是 1 人的合作戰，和以前的單人戰一樣（答完立刻進下一題）。
+- 拼圖遺跡：因果鏈的石塊分給每個人，每個人只能放、拿自己的石塊；放滿後每個人選信心同意，全部同意才判定。
+
+需要（由 ExpeditionGame 提供）：players、world、pack、rng、busy、disconnected、_saves、
+_state_msg、_apply、_clear、_boss_ready。
+"""
+from __future__ import annotations
+
+import math
+
+from shared.protocol import ErrorCode, ProtocolError, server_message
+
+from ..base import ALL, Outbound, to_user
+from .questions import LINES, boss_round_question, boss_round_type, grade, make_question
+
+REACH = 3.5                # 開始互動的距離（同 game.REACH）
+RALLY_REACH = 6.5          # 加入集合的距離（規格 6，留一點延遲的餘裕）
+JIGSAW_MIN = 2
+JIGSAW_MAX = 4
+BOSS_MAX_ROUNDS = 8
+JIGSAW_PROMPT = "每個人只看得到自己手上的石塊。一起把石塊放進空位，排出正確的因果順序（從原因到結果）。"
+
+
+class CoopMixin:
+    def _coop_init(self) -> None:
+        self.opened: set[str] = set()            # 這座島上已經打倒的關主（關卡全隊共用）
+        self.rallies: dict[str, dict] = {}       # 遭遇 id → 集合
+        self.battles: dict[str, dict] = {}       # 關主遭遇 id → 進行中的合作關主戰
+        self.jigsaws: dict[str, dict] = {}       # 遺跡遭遇 id → 進行中的拼圖
+
+    # ------------------------------------------------------------------ 查詢
+
+    def online(self) -> list[str]:
+        return [u for u in self.players if u not in self.disconnected]
+
+    def coop_active(self) -> bool:
+        return len(self.online()) >= JIGSAW_MIN
+
+    def _boss_name(self, enc) -> str:
+        return self.world.zones[enc.zone].boss_name if enc.zone >= 0 else "守塔者"
+
+    def _coop_reply(self, user: str) -> dict:
+        """自己現在在合作遭遇裡的樣子（EXP_INTERACT／EXP_RALLY_START 的回覆）。"""
+        cur = self.players[user].current
+        if cur is None:
+            return {}
+        if cur.get("rally"):
+            return {"rally": self._rally_public(self.rallies[cur["encounter_id"]])}
+        if "jigsaw" in cur:
+            return {"jigsaw": self._jigsaw_view(cur["jigsaw"], user)}
+        return {"encounter": cur["public"]}
+
+    # ------------------------------------------------------------------ 集合
+
+    def _rally_public(self, r: dict, closed: bool = False) -> dict:
+        need = self.online()
+        boss = r["kind"] == "boss"
+        data = {"encounter_id": r["encounter_id"], "kind": r["kind"], "by": r["by"], "ready": list(r["ready"]),
+                "need": need, "min": len(need) if boss else JIGSAW_MIN, "max": len(need) if boss else JIGSAW_MAX}
+        if boss:
+            data["boss_name"] = self._boss_name(self.world.encounters[r["encounter_id"]])
+        if closed:
+            data["closed"] = True
+        return data
+
+    def _rally_msg(self, r: dict, closed: bool = False) -> Outbound:
+        if not closed:
+            r["announced"] = True
+        return Outbound(ALL, server_message("EXP_RALLY", self._rally_public(r, closed)))
+
+    def _rally_join(self, p, enc) -> tuple[dict, list[Outbound]]:
+        r = self.rallies.get(enc.encounter_id)
+        if math.hypot(p.x - enc.x, p.z - enc.z) > (RALLY_REACH if r else REACH):
+            raise ProtocolError(ErrorCode.TOO_FAR)
+        if r is None:
+            r = self.rallies[enc.encounter_id] = {"encounter_id": enc.encounter_id, "kind": enc.kind, "by": p.user,
+                                                  "ready": [], "announced": False}
+        elif enc.kind == "cliff" and len(r["ready"]) >= JIGSAW_MAX:
+            raise ProtocolError(ErrorCode.BUSY, "the ruin team is full")
+        r["ready"].append(p.user)
+        p.current = {"encounter_id": enc.encounter_id, "kind": enc.kind, "rally": True}
+        out = self._rally_check(r, requester=p.user)
+        if enc.encounter_id in self.rallies:
+            out.append(self._rally_msg(r))
+        return self._coop_reply(p.user), out
+
+    def _rally_leave(self, user: str, enc_id: str) -> list[Outbound]:
+        r = self.rallies.get(enc_id)
+        if r is None or user not in r["ready"]:
+            return []
+        r["ready"].remove(user)
+        if r["by"] == user and r["ready"]:
+            r["by"] = r["ready"][0]
+        out = self._rally_check(r)
+        return out + ([self._rally_msg(r)] if enc_id in self.rallies else [])
+
+    def _rally_check(self, r: dict, requester: str | None = None) -> list[Outbound]:
+        """到齊就開始：所有在線的人都到了（關主一定要這樣；遺跡 2–4 人也可以先按開始）。"""
+        r["ready"] = [u for u in r["ready"] if u in self.players and u not in self.disconnected]
+        online = set(self.online())
+        if not r["ready"] or (r["kind"] == "cliff" and len(online) < JIGSAW_MIN):
+            return self._rally_cancel(r)                # 沒人了，或島上只剩一個人（遺跡改回單人）
+        if online <= set(r["ready"]) and (r["kind"] == "boss" or len(r["ready"]) >= JIGSAW_MIN):
+            return self._rally_start(r, requester)
+        return []
+
+    def _rally_cancel(self, r: dict) -> list[Outbound]:
+        del self.rallies[r["encounter_id"]]
+        for u in r["ready"]:
+            q = self.players.get(u)
+            if q is not None and q.current and q.current.get("rally"):
+                q.current = None
+        return [self._rally_msg(r, closed=True)] if r["announced"] else []
+
+    def _rally_start(self, r: dict, requester: str | None) -> list[Outbound]:
+        del self.rallies[r["encounter_id"]]
+        enc = self.world.encounters[r["encounter_id"]]
+        out = [self._rally_msg(r, closed=True)] if r["announced"] else []
+        if r["kind"] == "boss":
+            return out + self._battle_start(enc, list(r["ready"]), requester)
+        return out + self._jigsaw_start(enc, list(r["ready"]), requester)
+
+    def _on_exp_rally_start(self, user, pl) -> tuple[dict, list[Outbound]]:
+        r = self.rallies.get(pl.encounter_id)
+        if r is None or user not in r["ready"]:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not in this rally")
+        if r["kind"] != "cliff" or len(r["ready"]) < JIGSAW_MIN:
+            raise ProtocolError(ErrorCode.WRONG_STEP, f"need at least {JIGSAW_MIN} people")
+        out = self._rally_start(r, user)
+        return self._coop_reply(user), out
+
+    def _coop_recheck(self) -> list[Outbound]:
+        """有人登島、離開、離線或回來之後：重新檢查每個集合（可能到齊了，或只剩一個人）。"""
+        out: list[Outbound] = []
+        for r in list(self.rallies.values()):
+            out += self._rally_check(r)
+            if r["encounter_id"] in self.rallies:
+                out.append(self._rally_msg(r))
+        return out
+
+    def rallies_public(self) -> list[dict]:
+        return [self._rally_public(r) for r in self.rallies.values()]
+
+    # ------------------------------------------------------------------ 關主
+
+    def _boss_interact(self, p, enc) -> tuple[dict, list[Outbound]]:
+        if enc.encounter_id in self.opened:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already defeated")
+        if enc.encounter_id in self.battles:
+            raise ProtocolError(ErrorCode.BUSY, "a battle is in progress")
+        if enc.zone >= 0 and not self._boss_ready(p, enc.zone):
+            raise ProtocolError(ErrorCode.LOCKED, "complete more encounters in this zone first")
+        return self._rally_join(p, enc)
+
+    def _battle_start(self, enc, members: list[str], requester: str | None) -> list[Outbound]:
+        hp = enc.ref.get("hp", 3) * len(members)
+        b = {"encounter_id": enc.encounter_id, "hp": hp, "hp_max": hp, "round": 0, "last_type": None,
+             "concept_ids": enc.ref.get("concept_ids") or [enc.concept_id], "members": list(members),
+             "alive": list(members), "left": [], "answered": {}, "last": [], "over": False}
+        self.battles[enc.encounter_id] = b
+        self.busy[enc.encounter_id] = members[0]
+        name = self._boss_name(enc)
+        for u in members:
+            self.players[u].current = {"encounter_id": enc.encounter_id, "kind": "boss", "battle": b,
+                                       "public": {**enc.public(), "line": LINES["boss"].format(boss=name), "boss_name": name}}
+        self._battle_questions(b)
+        out = [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": enc.encounter_id, "busy_by": members[0]}))]
+        for u in members:
+            if u != requester:
+                out.append(Outbound(to_user(u), server_message("EXP_BATTLE", {
+                    "encounter_id": enc.encounter_id, "start": True, "encounter": self.players[u].current["public"],
+                    "battle": self._battle_public(b)})))
+        return out
+
+    def _battle_questions(self, b: dict) -> None:
+        """這一回合：每位在場的人各一題（同一種題型、不同題目）。"""
+        cid, qtype = boss_round_type(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng)
+        b["last_type"] = qtype
+        pub = self._battle_public(b)
+        for i, u in enumerate(b["alive"]):
+            cur = self.players[u].current
+            q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i)
+            cur.update(qtype=qtype, key=key, question=q, awaiting=None, hint_used=False)
+            cur["public"].update(question=q, battle=pub)
+
+    def _battle_public(self, b: dict) -> dict:
+        return {"hp": b["hp"], "hp_max": b["hp_max"], "round": b["round"] + 1, "max_rounds": BOSS_MAX_ROUNDS,
+                "members": [{"user": u, "alive": u in b["alive"], "answered": u in b["answered"]} for u in b["members"]],
+                "waiting": [u for u in b["alive"] if u not in b["answered"]], "last": list(b["last"])}
+
+    def _battle_push(self, b: dict, users) -> list[Outbound]:
+        pub = self._battle_public(b)
+        return [Outbound(to_user(u), server_message("EXP_BATTLE", {"encounter_id": b["encounter_id"], "battle": pub}))
+                for u in users]
+
+    def _battle_round(self, p, cur, verdict, level, result) -> list[Outbound]:
+        """一位參戰者答完（_apply 已經算好燈火與體力）。所有在場的人都答完才結算這一回合。"""
+        b = cur["battle"]
+        if level == 3:
+            p.counts.setdefault("boss_bet3", []).append(verdict == "ok")
+        damage = (2 if level == 3 else 1) if verdict == "ok" else 0
+        b["answered"][p.user] = {"user": p.user, "verdict": verdict, "level": level, "damage": damage}
+        if p.hp <= 0 and p.user in b["alive"]:          # 體力歸零：退出這場戰鬥（_apply 之後會送回入口）
+            b["alive"].remove(p.user)
+        if any(u not in b["answered"] for u in b["alive"]):
+            result["battle"] = self._battle_public(b)
+            return self._battle_push(b, [u for u in b["alive"] if u != p.user])
+        return self._battle_resolve(b, me=p.user, result=result)
+
+    def _battle_resolve(self, b: dict, me: str | None = None, result: dict | None = None) -> list[Outbound]:
+        """這一回合大家都答完了：扣關主體力，然後勝利、撤退或出下一題。"""
+        b["last"] = list(b["answered"].values())
+        b["hp"] = max(0, b["hp"] - sum(a["damage"] for a in b["last"]))
+        b["answered"] = {}
+        b["round"] += 1
+        enc = self.world.encounters[b["encounter_id"]]
+        end: dict = {}
+        if b["hp"] <= 0:
+            end = {"won": True}
+            if enc.zone >= 0:
+                end["gate_opened"] = self.world.zones[enc.zone].gate
+        elif b["round"] >= BOSS_MAX_ROUNDS or not b["alive"]:
+            end = {"retreat": True}
+        else:
+            self._battle_questions(b)
+        pub = {**self._battle_public(b), **{k: True for k in ("won", "retreat") if k in end}}
+        # 結束時通知所有還在島上、沒有自己離開的參戰者（含被擊倒的人）；還沒結束時通知還在場的人
+        notify = [u for u in b["members"] if u not in b["left"] and u in self.players] if end else list(b["alive"])
+        out: list[Outbound] = []
+        for u in notify:
+            msg: dict = {"battle": pub}
+            if "gate_opened" in end:
+                msg["gate_opened"] = end["gate_opened"]
+            if not end:
+                msg["next_question"] = self.players[u].current["question"]
+            if u == me:
+                result.update(msg)
+                if end.get("won"):
+                    result["completed"] = True
+            else:
+                out.append(Outbound(to_user(u), server_message("EXP_BATTLE", {"encounter_id": b["encounter_id"], **msg})))
+        if end.get("won"):
+            out += self._battle_win(b, enc)
+        elif end:
+            out += self._battle_end(b)
+        return out
+
+    def _battle_end(self, b: dict) -> list[Outbound]:
+        """戰鬥結束（勝利、撤退或沒人了）：放開每一位還在戰鬥裡的人。"""
+        b["over"] = True
+        self.battles.pop(b["encounter_id"], None)
+        for u in b["members"]:
+            q = self.players.get(u)
+            if q is not None and q.current and q.current.get("battle") is b:
+                q.current = None
+        self.busy.pop(b["encounter_id"], None)
+        return [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": b["encounter_id"], "busy_by": None}))]
+
+    def _battle_win(self, b: dict, enc) -> list[Outbound]:
+        out = self._battle_end(b)
+        self.opened.add(enc.encounter_id)
+        out.append(Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": enc.encounter_id, "completed": True})))
+        for u in b["members"]:                          # 參戰者（含被擊倒的人，不含自己離開的人）都記上這位關主
+            q = self.players.get(u)
+            if q is None or u in b["left"]:
+                continue
+            q.bosses.add(enc.encounter_id)
+            self._saves.append((u, q.save()))
+            if enc.encounter_id == "summit-boss":
+                out += self._clear(q)
+        return out + [self._state_msg(self.players[u]) for u in self.online()]   # 關卡全隊共用：大家的進度都變了
+
+    def _battle_leave(self, user: str, b: dict) -> list[Outbound]:
+        """參戰者自己離開（按離開、離線）：退出這場戰鬥；剩下的人都答完了就結算。"""
+        if b["over"] or user not in b["alive"]:
+            return []
+        b["alive"].remove(user)
+        b["left"].append(user)
+        b["answered"].pop(user, None)
+        if not b["alive"]:
+            return self._battle_end(b)
+        if b["answered"] and all(u in b["answered"] for u in b["alive"]):
+            return self._battle_resolve(b)
+        return self._battle_push(b, b["alive"])
+
+    # ------------------------------------------------------------------ 拼圖遺跡
+
+    def _ruin_interact(self, p, enc) -> tuple[dict, list[Outbound]]:
+        if enc.encounter_id in self.jigsaws:
+            raise ProtocolError(ErrorCode.BUSY, "the ruin is being repaired")
+        if enc.encounter_id in p.done and enc.encounter_id not in self.rallies:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already completed")
+        return self._rally_join(p, enc)
+
+    def _jigsaw_start(self, enc, members: list[str], requester: str | None) -> list[Outbound]:
+        attempt = max(self.players[u].attempts.get(enc.encounter_id, 0) for u in members)
+        q, key = make_question(self.pack, "chain", enc.concept_id, enc.ref, attempt, self.rng)
+        cards = {c["card_id"]: {"card_id": c["card_id"], "text": c["text"], "owner": members[i % len(members)]}
+                 for i, c in enumerate(q["cards"])}
+        j = {"encounter_id": enc.encounter_id, "key": key, "cards": cards, "slots": [None] * len(cards),
+             "agreed": {}, "members": list(members), "over": False}
+        self.jigsaws[enc.encounter_id] = j
+        self.busy[enc.encounter_id] = members[0]
+        for u in members:
+            pl = self.players[u]
+            pl.current = {"encounter_id": enc.encounter_id, "kind": "cliff", "jigsaw": j, "qtype": "chain",
+                          "key": key, "question": q, "hint_used": False, "helper": enc.encounter_id in pl.done,
+                          "public": {**enc.public(), "line": "", "question": None}}
+        out = [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": enc.encounter_id, "busy_by": members[0]}))]
+        return out + self._jigsaw_push(j, skip=requester, start=True)
+
+    def _jigsaw_view(self, j: dict, user: str) -> dict:
+        placed = {cid for cid in j["slots"] if cid is not None}
+        return {"encounter_id": j["encounter_id"], "prompt": JIGSAW_PROMPT, "members": list(j["members"]),
+                "slots": [None if cid is None else dict(j["cards"][cid]) for cid in j["slots"]],
+                "hand": [{"card_id": c["card_id"], "text": c["text"]} for c in j["cards"].values()
+                         if c["owner"] == user and c["card_id"] not in placed],
+                "agreed": sorted(j["agreed"]), "full": all(s is not None for s in j["slots"])}
+
+    def _jigsaw_push(self, j: dict, skip: str | None = None, start: bool = False) -> list[Outbound]:
+        extra = {"start": True} if start else {}
+        return [Outbound(to_user(u), server_message("EXP_JIGSAW", {**self._jigsaw_view(j, u), **extra}))
+                for u in j["members"] if u != skip]
+
+    def _jigsaw_of(self, user: str, enc_id: str) -> dict:
+        j = self.jigsaws.get(enc_id)
+        if j is None or user not in j["members"]:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not repairing this ruin")
+        return j
+
+    def _on_exp_jigsaw_place(self, user, pl) -> tuple[dict, list[Outbound]]:
+        """放（slot ≥ 0）或拿回（slot = −1）自己的一塊石塊；放到自己另一塊上面就互換。"""
+        j = self._jigsaw_of(user, pl.encounter_id)
+        card = j["cards"].get(pl.card_id)
+        if card is None or card["owner"] != user:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "not your stone")
+        slots = j["slots"]
+        if pl.slot >= len(slots):
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no such slot")
+        old = slots.index(pl.card_id) if pl.card_id in slots else -1
+        if pl.slot < 0:
+            if old >= 0:
+                slots[old] = None
+        elif slots[pl.slot] != pl.card_id:
+            target = slots[pl.slot]
+            if target is not None and j["cards"][target]["owner"] != user:
+                raise ProtocolError(ErrorCode.BUSY, f"{j['cards'][target]['owner']}'s stone is there")
+            if old >= 0:
+                slots[old] = target
+            slots[pl.slot] = pl.card_id
+        j["agreed"] = {}                                # 任何移動都要重新同意
+        return {"jigsaw": self._jigsaw_view(j, user)}, self._jigsaw_push(j, skip=user)
+
+    def _on_exp_jigsaw_agree(self, user, pl) -> tuple[dict, list[Outbound]]:
+        j = self._jigsaw_of(user, pl.encounter_id)
+        if any(s is None for s in j["slots"]):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "fill every slot first")
+        j["agreed"][user] = pl.level
+        if len(j["agreed"]) < len(j["members"]):
+            return {"jigsaw": self._jigsaw_view(j, user)}, self._jigsaw_push(j, skip=user)
+        return self._jigsaw_finish(j, user)
+
+    def _jigsaw_finish(self, j: dict, me: str) -> tuple[dict, list[Outbound]]:
+        """全部同意：判定一次，每個人用自己的信心各自計分（§4.1）。"""
+        verdict, detail = grade("chain", j["key"], list(j["slots"]))
+        j["over"] = True
+        self.jigsaws.pop(j["encounter_id"], None)
+        text = " → ".join(j["cards"][c]["text"] for c in j["slots"])
+        views = {u: self._jigsaw_view(j, u) for u in j["members"]}
+        out: list[Outbound] = []
+        reply: dict = {}
+        for u in j["members"]:
+            q = self.players[u]
+            cur = q.current
+            cur.update(level=j["agreed"][u], use_charm=False, answer_text=text)
+            res, o = self._apply(q, cur, verdict, detail)
+            out += o
+            if u == me:
+                reply = {"jigsaw": {**views[u], "result": res}}
+            else:
+                out.append(Outbound(to_user(u), server_message("EXP_JIGSAW", {**views[u], "result": res})))
+        if self.busy.pop(j["encounter_id"], None) is not None:
+            out.append(Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": j["encounter_id"], "busy_by": None})))
+        return reply, out
+
+    def _jigsaw_leave(self, user: str, j: dict) -> list[Outbound]:
+        if j["over"] or user not in j["members"]:
+            return []
+        j["members"].remove(user)
+        j["agreed"] = {}
+        if len(j["members"]) < JIGSAW_MIN:
+            return self._jigsaw_cancel(j)
+        mine = [c for c in j["cards"].values() if c["owner"] == user]
+        for i, c in enumerate(mine):                   # 離開的人的石塊（含已放上去的）分給留下的人
+            c["owner"] = j["members"][i % len(j["members"])]
+        return self._jigsaw_push(j)
+
+    def _jigsaw_cancel(self, j: dict) -> list[Outbound]:
+        j["over"] = True
+        self.jigsaws.pop(j["encounter_id"], None)
+        out = []
+        for u in j["members"]:
+            q = self.players.get(u)
+            if q is not None and q.current and q.current.get("jigsaw") is j:
+                q.current = None
+            out.append(Outbound(to_user(u), server_message("EXP_JIGSAW", {"encounter_id": j["encounter_id"], "cancelled": True})))
+        if self.busy.pop(j["encounter_id"], None) is not None:
+            out.append(Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": j["encounter_id"], "busy_by": None})))
+        return out
+
+    # ------------------------------------------------------------------ 離開（_release 會呼叫）
+
+    @staticmethod
+    def is_coop(cur: dict | None) -> bool:
+        return bool(cur) and bool(cur.get("rally") or "battle" in cur or "jigsaw" in cur)
+
+    def _coop_detach(self, user: str, cur: dict) -> list[Outbound]:
+        if cur.get("rally"):
+            return self._rally_leave(user, cur["encounter_id"])
+        if "battle" in cur:
+            return self._battle_leave(user, cur["battle"])
+        if "jigsaw" in cur:
+            return self._jigsaw_leave(user, cur["jigsaw"])
+        return []

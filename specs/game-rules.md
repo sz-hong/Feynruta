@@ -42,7 +42,7 @@
 
 ## 1. 規則卡
 
-**島嶼探險（6 條）**：見 [expedition.md §1](expedition.md)。
+**島嶼探險（7 條）**：見 [expedition.md §1](expedition.md)。
 
 **築橋對戰／速橋（5 條）——已移除（v9）**
 

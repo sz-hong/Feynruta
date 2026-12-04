@@ -82,6 +82,17 @@ class FakeWs:
     ("EXP_PEER_GRADE", {"peer_id": "peer1", "verdict": "maybe"}, True, False),
     ("EXP_PEER_CANCEL", {"peer_id": "peer1"}, True, True),
     ("EXP_PEER_CANCEL", {}, True, False),
+    # 合作（expedition §4.1、§6.1）
+    ("EXP_RALLY_START", {"encounter_id": "z0-cliff-0"}, True, True),
+    ("EXP_RALLY_START", {}, True, False),
+    ("EXP_JIGSAW_PLACE", {"encounter_id": "z0-cliff-0", "card_id": "c1", "slot": 2}, True, True),
+    ("EXP_JIGSAW_PLACE", {"encounter_id": "z0-cliff-0", "card_id": "c1", "slot": -1}, True, True),
+    ("EXP_JIGSAW_PLACE", {"encounter_id": "z0-cliff-0", "card_id": "c1", "slot": 12}, True, False),
+    ("EXP_JIGSAW_PLACE", {"encounter_id": "z0-cliff-0", "card_id": "", "slot": 0}, True, False),
+    ("EXP_JIGSAW_PLACE", {"encounter_id": "z0-cliff-0", "card_id": "c1", "slot": True}, True, False),
+    ("EXP_JIGSAW_AGREE", {"encounter_id": "z0-cliff-0", "level": 3}, True, True),
+    ("EXP_JIGSAW_AGREE", {"encounter_id": "z0-cliff-0", "level": 0}, True, False),
+    ("EXP_JIGSAW_AGREE", {"encounter_id": "z0-cliff-0", "level": 3}, False, False),
 ])
 def test_validate_expedition(action, payload, on, ok):
     assert (validate_expedition(action, payload, on) is None) is ok
@@ -174,6 +185,7 @@ def test_page_loads_explore_scripts_and_screen():
     explore = (WEB / "js" / "screens" / "explore.js").read_text(encoding="utf-8")
     for name in ("EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM", "expMove",
                  "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_PEER", "EXP_LOG", "EXP_CHAT",
+                 "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE", "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW",
                  "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR"):
         assert name in explore
     main = (WEB / "js" / "main.js").read_text(encoding="utf-8")

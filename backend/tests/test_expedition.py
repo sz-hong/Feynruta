@@ -542,7 +542,7 @@ def test_leaving_produces_a_learning_report_and_ends_when_empty(seasons):
     play(g, "alice", "z0-villager-0", level=3, verdict="wrong")
     play(g, "alice", "z0-flower-0", level=2)
     out = g.remove_player("alice")
-    assert types(out) == ["EXP_PLAYER_LEFT"] and not g.finished
+    assert types(out) == ["EXP_PLAYER_LEFT", "EXP_STATE"] and not g.finished   # 留下的人的狀態也更新（關主準備度全隊一起算）
     (user, report), = g.take_reports()
     assert user == "alice" and report["mode"] == "expedition"
     assert report["xp"] == 2 and len(report["calibration"]) == 2

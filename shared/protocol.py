@@ -192,6 +192,23 @@ class ExpPeerIdPayload(_Strict):
     peer_id: str = Field(min_length=1, max_length=40)
 
 
+# 合作（expedition §4.1、§6.1）：集合、拼圖遺跡
+class ExpEncounterPayload(_Strict):
+    encounter_id: str = Field(min_length=1, max_length=40)
+
+
+class ExpJigsawPlacePayload(_Strict):
+    """把自己的一塊石塊放進第 slot 格（−1＝拿回手上）。"""
+    encounter_id: str = Field(min_length=1, max_length=40)
+    card_id: str = Field(min_length=1, max_length=16)
+    slot: int = Field(ge=-1, le=11)
+
+
+class ExpJigsawAgreePayload(_Strict):
+    encounter_id: str = Field(min_length=1, max_length=40)
+    level: int = Field(ge=1, le=3)
+
+
 class RecallMarkPayload(_Strict):
     item_id: str
     verdict: Literal["ok", "partial", "wrong"]
@@ -224,6 +241,9 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_PEER_CANCEL": ExpPeerIdPayload,
     "EXP_LOG": EmptyPayload,
     "EXP_CHAT": ExpChatPayload,
+    "EXP_RALLY_START": ExpEncounterPayload,
+    "EXP_JIGSAW_PLACE": ExpJigsawPlacePayload,
+    "EXP_JIGSAW_AGREE": ExpJigsawAgreePayload,
     "HARBOR_ENTER": EmptyPayload,
     "HARBOR_LEAVE": EmptyPayload,
     "BOAT_MOVE": BoatMovePayload,
@@ -237,6 +257,7 @@ SERVER_TYPES = {
     "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED",
+    "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }

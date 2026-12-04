@@ -349,6 +349,14 @@
   .exp-bossbar .pips { display: flex; gap: 4px; }
   .exp-bossbar .pips i { width: 26px; height: 12px; border-radius: 3px; background: rgba(255,255,255,.18); border: 1px solid rgba(0,0,0,.5); }
   .exp-bossbar .pips i.on { background: linear-gradient(180deg, #ff8a7a, #d0402e); box-shadow: 0 0 8px rgba(255,90,70,.7); }
+  .exp-mates { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 4px 8px; }
+  .exp-mate { padding: 2px 10px; border-radius: 999px; font-size: 13px; background: rgba(120,80,20,.14); border: 1px solid rgba(120,80,20,.3); }
+  .exp-bossbar + .exp-mates .exp-mate { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.25); color: #ffe9d8; }
+  .exp-mate.ok { background: #2f7a4b; border-color: #2f7a4b; color: #eafff0; }
+  .exp-mate.down { opacity: .55; text-decoration: line-through; }
+  .exp-slot.theirs { background: linear-gradient(180deg, #cfd9e6, #a9b8cc); cursor: not-allowed; }
+  .exp-pool.exp-pool-empty { min-height: 14px; height: 14px; padding: 0; }
+  .exp-owner { margin-left: auto; flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(0,0,0,.18); }
   .exp-slots { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
   .exp-slot { display: flex; gap: 8px; align-items: center; min-height: 38px; padding: 6px 10px; border-radius: 8px; font-size: 14px;
               border: 1.5px dashed #b48e55; color: var(--ink-soft); background: rgba(154,107,63,.08); }
