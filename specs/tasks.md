@@ -140,6 +140,14 @@
 | E4 多人：位置同步、遭遇占用、互問、隊友名單 | SPEC-EXP §7、§11 | 兩個 Client 同島完成一次互問 | ✅ |
 | E5 收尾：航海日誌、獎章對應、README、數值調整 | SPEC-EXP §9、§13 | 完整試玩一座島 | ✅ |
 
+## K：寶藏競速島（競爭模式）
+
+| 任務 | 對應 | 完成條件 | 狀態 |
+| --- | --- | --- | --- |
+| K1a Server：`RaceGame`、協定、大廳、Hub 時鐘、學習紀錄 | SPEC-RACE §2–§7 | 單元測試涵蓋時鐘、搶寶箱、答錯鎖定、計分、排行榜、斷線；WebSocket 建立到結束 | ✅ |
+| K1b Client：寶藏島、等候室、3D 競速畫面、答題面板、結算、瀏覽器預覽 | SPEC-RACE §7–§8 | 瀏覽器預覽從建立玩到結算；兩個 PySide Client 連真的 Server 開寶箱作答 | ✅ |
+| K1c 規格、README、規則卡 | SPEC-RACE | 文件與實作一致 | ✅ |
+
 ## M4
 
 依 [requirements.md](requirements.md) §5.10 展開，M3 完成後再細分任務。

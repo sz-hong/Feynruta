@@ -38,7 +38,12 @@
   function rebuild() {
     const lobby = APP.store.state.lobby;
     if (avatars) APP.world.scene.remove(avatars);
-    avatars = lobby ? APP.buildAvatars(lobby.teams, lobby.capacity / 2, APP.store.state.user) : null;
+    let teams = lobby && lobby.teams;
+    if (lobby && lobby.mode === "race") {          // 競速島不分隊：輪流站在兩座小島上
+      const all = lobby.teams.A || [];
+      teams = { A: all.filter((_, i) => i % 2 === 0), B: all.filter((_, i) => i % 2 === 1) };
+    }
+    avatars = lobby ? APP.buildAvatars(teams, lobby.capacity / 2, APP.store.state.user) : null;
     renderPanel();
   }
 
@@ -54,10 +59,17 @@
       el("div", { style: { fontWeight: 700, color: team === "A" ? "#a9b6ff" : "#ffbe94", marginBottom: "4px" } }, `${team} 隊`),
       ...((lobby.teams || {})[team] || []).map(u => el("div", u + (u === lobby.creator ? " ⚓" : "") + (u === st.user ? "（你）" : ""))),
     ]);
+    const race = lobby.mode === "race";            // 寶藏競速島：不分隊，列出所有人
+    const people = race
+      ? el("div", { style: { padding: "0 10px" } }, [
+          el("div", { style: { fontWeight: 700, color: "#ffd77a", marginBottom: "4px" } }, `🏆 寶藏競速島・各自為戰（${lobby.teams.A.length}/${lobby.capacity}）`),
+          el("div.row.wrap", { style: { gap: "6px 16px" } }, lobby.teams.A.map(u => el("span", u + (u === lobby.creator ? " ⚓" : "") + (u === st.user ? "（你）" : "")))),
+        ])
+      : el("div.row", { style: { alignItems: "flex-start", gap: "24px", padding: "0 10px" } }, [teamCol("A"), teamCol("B")]);
     panel = ui.mount(el("div.board.fade-in", { style: { left: "50%", bottom: "20px", transform: "translateX(-50%)", width: "min(520px, 92vw)" } }, [
       el("h2", `場次代號　${lobby.code || ""}`),
       el("div", { style: { textAlign: "center", fontSize: "20px", fontWeight: 700, color: lobby.missing ? "#ffd77a" : "#8ff0b0", marginBottom: "10px" } }, msg),
-      el("div.row", { style: { alignItems: "flex-start", gap: "24px", padding: "0 10px" } }, [teamCol("A"), teamCol("B")]),
+      people,
       el("div.row.between", { style: { marginTop: "14px" } }, [
         button("離開", () => APP.api.leaveRoom(), "ghost"),
         el("div.muted", isCreator ? "" : "等建立者按下開始……"),

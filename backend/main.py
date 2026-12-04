@@ -35,6 +35,7 @@ from .game.expedition import ExpeditionGame
 from .game.harbor import Harbor
 from .game.base import AIRequest, BaseGame, Outbound
 from .game.lobby import Lobby, Room, default_machine
+from .game.race import RaceGame
 from .learning import service as learning
 from .packs.loader import load_packs
 from .store.db import Database
@@ -84,6 +85,8 @@ class Hub:
         self.harbor = Harbor()
         self.connections: dict[str, Connection] = {}
         self.grace_tasks: dict[str, asyncio.Task] = {}
+        self.race_tasks: set[asyncio.Task] = set()
+        self.race_tick = 1.0          # 寶藏競速島：每秒推進一次時間（寶箱冒出、過期、比賽結束）
 
     def _make_machine(self, room: Room):
         """依模式建立狀態機（interfaces §6.7）；每日一橋的題目由 _prepare 事先備好。"""
@@ -202,6 +205,23 @@ class Hub:
             else:
                 await self.dispatch(room, game.on_ai_result(req.request_id, data))
 
+    def _start_race(self, room: Room) -> None:
+        game = room.game
+        if not isinstance(game, RaceGame):
+            return
+        task = asyncio.create_task(self._race_ticker(room, game))
+        self.race_tasks.add(task)
+        task.add_done_callback(self.race_tasks.discard)
+
+    async def _race_ticker(self, room: Room, game: RaceGame) -> None:
+        """寶藏競速島的時鐘（specs/race.md §4）：狀態機本身不碰時間，由這裡定時呼叫 tick()。"""
+        while room.game is game and not game.finished:
+            await asyncio.sleep(self.race_tick)
+            if room.game is not game:
+                return
+            async with self._room_lock(room):
+                await self.dispatch(room, game.tick())
+
     async def _grace_timer(self, room: Room, user: str) -> None:
         await asyncio.sleep(self.settings.grace_sec)
         self.grace_tasks.pop(user, None)
@@ -305,7 +325,7 @@ class Hub:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
             async with self._room_lock(room):
                 data, out = room.game.handle(user, msg.type, msg.payload)
-                if msg.type == "EXP_MOVE":          # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
+                if msg.type in ("EXP_MOVE", "RACE_MOVE"):   # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
                     await self.dispatch(room, out, exclude=user)
                     return
                 await conn.send(result(msg.req_id, data))
@@ -374,6 +394,7 @@ class Hub:
                 [(u, t) for t, ms in room.teams.items() for u in ms])
             await conn.send(result(msg.req_id, {}))
             await self.dispatch(room, out)
+            self._start_race(room)
 
 
 def _make_ai(settings: Settings) -> Optional[AIRunner]:
@@ -397,7 +418,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     async def lifespan(app: FastAPI):
         await hub.db.init()
         yield
-        for task in list(hub.ai_tasks):
+        for task in list(hub.ai_tasks) + list(hub.race_tasks):
             task.cancel()
         await hub.db.close()
 

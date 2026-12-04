@@ -14,16 +14,19 @@ from PySide6.QtWidgets import QLabel, QMainWindow
 from client.bridge import GameBridge
 from client.net.rest import RestClient
 from client.net.ws import WsClient
-from client.rules.validate import validate, validate_expedition
+from client.rules.validate import validate, validate_expedition, validate_race
 from client.state.game_state import GameState
 from client.ui.common import error_text
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_HTML = WEB_DIR / "index.html"
-SCREENS = ("login", "lobby", "room", "game", "learning", "explore")
+SCREENS = ("login", "lobby", "room", "game", "learning", "explore", "race")
 EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT",
                "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"}
+RACE_ACTIONS = {"RACE_OPEN", "RACE_ANSWER", "RACE_CLOSE"}
+RACE_ERRORS = {"LOCKED": "這個寶箱你已經答過了。", "BUSY": "你正在答另一個寶箱。", "WRONG_STEP": "寶箱已經不見了。",
+               "TOO_FAR": "離寶箱太遠了，再走近一點。"}
 
 try:
     from PySide6.QtWebChannel import QWebChannel
@@ -62,6 +65,7 @@ class MainWindow(QMainWindow):
         else:
             self.setCentralWidget(QLabel("此電腦無法顯示 3D 遊戲畫面（需要 QtWebEngine）。"))
         self.exp: dict = {}                     # 島嶼探險：最近一次的 EXP_WORLD／EXP_STATE（畫面重新載入時重送）
+        self.race: dict = {}                    # 寶藏競速島：最近一次的 RACE_START／RACE_END（畫面重新載入時重送）
         self.ws.message.connect(self._on_message)
         self.ws.status_changed.connect(self._on_status)
 
@@ -84,6 +88,10 @@ class MainWindow(QMainWindow):
             for t in ("EXP_WORLD", "EXP_STATE"):
                 if t in self.exp:
                     self.bridge.emit_event("exp", type=t, payload=self.exp[t])
+        if self.screen == "race":
+            for t in ("RACE_START", "RACE_END"):
+                if t in self.race:
+                    self.bridge.emit_event("race", type=t, payload=self.race[t])
 
     def toast(self, text: str, level: str = "info") -> None:
         self.bridge.emit_event("toast", text=text, level=level)
@@ -151,7 +159,14 @@ class MainWindow(QMainWindow):
         self.ws.send("LIST_ROOMS", {}, done)
 
     def create_room(self, payload: dict) -> None:
-        """等人的多人場次：真假大考驗（fib，1–3 個概念）。島嶼探險用 start_expedition。"""
+        """等人的多人場次：真假大考驗（fib，1–3 個概念）、寶藏競速島（race，2–6 人）。島嶼探險用 start_expedition。"""
+        if payload.get("mode") == "race":
+            if not payload.get("pack_id"):
+                self.toast("請先選一個主題包。", "error")
+                return
+            cids = [c for c in (payload.get("concept_ids") or []) if isinstance(c, str)][:3]
+            self.ws.send("CREATE_ROOM", {"mode": "race", "pack_id": payload["pack_id"], "concept_ids": cids}, self._lobby_reply)
+            return
         payload = {k: v for k, v in payload.items() if k in ("pack_id", "concept_ids", "team_size")}
         payload["mode"] = "fib"
         n = len(payload.get("concept_ids") or [])
@@ -206,6 +221,7 @@ class MainWindow(QMainWindow):
 
     def _leave_room(self) -> None:
         self.exp = {}
+        self.race = {}
         self.ws.send("LEAVE_ROOM", {})
         user = self.state.user
         self.state.reset()
@@ -240,6 +256,8 @@ class MainWindow(QMainWindow):
         """先做合法性檢查（課程 Client 4），合法才送出；回傳 None 或白話錯誤訊息。"""
         if action in EXP_ACTIONS:
             return self._exp_send(action, payload)
+        if action in RACE_ACTIONS:
+            return self._race_send(action, payload)
         problem = validate(action, payload, self.state.to_validation_context())
         if problem:
             return error_text(problem)
@@ -287,6 +305,41 @@ class MainWindow(QMainWindow):
             self.set_screen("explore")
         self.bridge.emit_event("exp", type=t, payload=payload)
 
+    # ------------------------------------------------------------------ 寶藏競速島（specs/race.md）
+
+    def _race_send(self, action: str, payload: dict) -> Optional[str]:
+        problem = validate_race(action, payload, "RACE_START" in self.race and "RACE_END" not in self.race)
+        if problem:
+            return problem
+
+        def reply(msg: dict) -> None:
+            ok = msg["type"] == "RESULT"
+            p = msg.get("payload") or {}
+            if not ok:
+                code = p.get("code", "INVALID_MESSAGE")
+                self.toast(RACE_ERRORS.get(code) or error_text(code), "error")
+            self.bridge.emit_event("reply", action=action, ok=ok, payload=p)
+
+        self.ws.send(action, payload, reply)
+        return None
+
+    def race_move(self, x: float, z: float, heading: float) -> None:
+        if "RACE_START" not in self.race or "RACE_END" in self.race:
+            return
+        try:
+            self.ws.fire("RACE_MOVE", {"x": float(x), "z": float(z), "heading": float(heading)})
+        except ValueError:
+            pass
+
+    def _on_race_message(self, t: str, payload: dict) -> None:
+        if t == "RACE_START":
+            self.race = {"RACE_START": payload}
+        elif t == "RACE_END":
+            self.race["RACE_END"] = payload
+        if t == "RACE_START" and self.screen != "race":
+            self.set_screen("race")
+        self.bridge.emit_event("race", type=t, payload=payload)
+
     # ------------------------------------------------------------------ 港口裡的船（protocol §4.4）
 
     def harbor_enter(self) -> None:
@@ -314,8 +367,11 @@ class MainWindow(QMainWindow):
         if isinstance(t, str) and t.startswith("EXP_"):
             self._on_exp_message(t, msg.get("payload") or {})
             return
+        if isinstance(t, str) and t.startswith("RACE_"):
+            self._on_race_message(t, msg.get("payload") or {})
+            return
         changed = self.state.apply(msg)
-        if self.screen == "explore" and t not in ("KICKED",):
+        if self.screen in ("explore", "race") and t not in ("KICKED",):
             # 在探險島上：畫面只由 EXP_* 訊息驅動，不切到配對室或對戰畫面
             if changed:
                 self.push_state(changed)

@@ -327,3 +327,57 @@ def test_daily_mode(qapp, server):
     until(lambda: w.state.step == "SUMMARY" and w.state.score and "grid" in w.state.score)
     assert w.state.score["grid"] == "🟩🟨🟥" and w.state.score["xp"] == 3
     w.ws.close()
+
+
+def _race_events(w, t):
+    return [e["payload"] for e in w.bridge.sent if e["kind"] == "race" and e["type"] == t]
+
+
+def test_two_players_treasure_race(qapp, server):
+    """寶藏競速島：建立 → 另一人加入 → 開始 → 兩人都進競速畫面 → 走到寶箱旁打開作答 → 雙方看到分數。"""
+    import math
+
+    until, send = _helpers(qapp)
+    wins = _login(until, server, ("cara", "dino"))
+    a, b = wins["cara"], wins["dino"]
+    a.create_room({"mode": "race", "pack_id": PACK})
+    until(lambda: a.screen == "room")
+    b._refresh_rooms()
+    until(lambda: any(r.get("mode") == "race" for r in getattr(b, "rooms", [])))
+    b._join_room(next(r["code"] for r in b.rooms if r["mode"] == "race"), "A")
+    until(lambda: b.screen == "room")
+    a.bridge.startGame()
+    until(lambda: a.screen == "race" and b.screen == "race")
+    start = a.race["RACE_START"]
+    assert start["me"] == "cara" and {p["user"] for p in start["players"]} == {"cara", "dino"}
+    assert start["chests"] and start["remaining"] > 0
+    # cara 一步步走到最近的寶箱（Server 會限制速度與移動頻率）
+    me = next(p for p in start["players"] if p["user"] == "cara")
+    x, z = me["x"], me["z"]
+    chest = min(start["chests"], key=lambda c: math.hypot(c["x"] - x, c["z"] - z))
+    while math.hypot(chest["x"] - x, chest["z"] - z) > 1.5:
+        d = math.hypot(chest["x"] - x, chest["z"] - z)
+        step = min(0.4, d)
+        x += (chest["x"] - x) / d * step
+        z += (chest["z"] - z) / d * step
+        end = time.time() + 0.07                      # 讓 Qt 事件迴圈把移動送出去（Server 的移動節流 0.05 秒）
+        while time.time() < end:
+            qapp.processEvents()
+            time.sleep(0.01)
+        a.race_move(x, z, 0.0)
+    until(lambda: any(p["user"] == "cara" and math.hypot(p["x"] - chest["x"], p["z"] - chest["z"]) < 3
+                      for p in _race_events(b, "RACE_POS")))
+    send(a, "RACE_OPEN", {"chest_id": chest["chest_id"]})
+    until(lambda: _replies(a, "RACE_OPEN"))
+    r = _replies(a, "RACE_OPEN")[-1]
+    assert r["ok"], r
+    q = r["payload"]["question"]
+    answer = {"sentence_id": q["sentences"][0]["sentence_id"], "choice": 0} if q["type"] == "fog" else \
+        ([c["card_id"] for c in q["cards"]] if q["type"] == "chain" else 0)
+    send(a, "RACE_ANSWER", {"chest_id": chest["chest_id"], "level": 1, "answer": answer})
+    until(lambda: _replies(a, "RACE_ANSWER"))
+    assert _replies(a, "RACE_ANSWER")[-1]["ok"]
+    until(lambda: _race_events(a, "RACE_RESULT") and _race_events(b, "RACE_SCORES"))
+    assert _race_events(a, "RACE_RESULT")[-1]["verdict"] in ("ok", "partial", "wrong")
+    a._leave_room()
+    until(lambda: a.screen == "lobby")

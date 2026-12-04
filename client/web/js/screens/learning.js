@@ -8,11 +8,12 @@
 
   const TIERS = { bronze: ["銅", "#c98a4b"], silver: ["銀", "#c7ced6"], gold: ["金", "#f0c24a"], single: ["達成", "#8ff0b0"] };
   const STAGE_NAMES = { novice: "新手", transition: "新手", expert: "熟練" };
-  const MODE_NAMES = { expedition: "🏝️ 島嶼探險", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗",
+  const MODE_NAMES = { expedition: "🏝️ 島嶼探險", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗", race: "🏆 寶藏競速",
                        bridge: "🌉 築橋對戰（舊）", solo: "🧭 速橋（舊）", group: "🌉 讀書會（舊）" };
   // 分數來源：現行的模式各一行；築橋時代（v9 前）的各種來源合成一行「舊紀錄」
   const REASONS = { expedition: "🏮 島嶼探險的燈火", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋",
-    fib_truth: "🎭 真假大考驗：選中真的", fib_fool: "🎭 真假大考驗：騙到別人", review: "📚 複習加給", floor: "整場最低為 0" };
+    fib_truth: "🎭 真假大考驗：選中真的", fib_fool: "🎭 真假大考驗：騙到別人", race: "🏆 寶藏競速的分數", race_win: "🏆 寶藏競速第一名",
+    review: "📚 複習加給", floor: "整場最低為 0" };
   const LEGACY = "🌉 築橋時代的分數（舊紀錄）";
   const OLD_REASONS = { point_ok: "一次講對", point_hint_ok: "用提示後講對", bet: "押注", chain: "因果鏈句", question: "提問", flag: "紅旗",
     repair: "修復", fog: "迷霧講法", fog_clear: "迷霧沒有錯句", lesson: "錯題再挑戰", lesson_flip: "錯題翻轉", session: "場次" };
@@ -294,7 +295,12 @@
     replay = { data, index: 0 };
     if (panel) { panel.remove(); panel = null; }
     let lines;
-    if (data.mode === "hunt") {
+    if (data.mode === "race") {
+      const medal = r => ["🥇", "🥈", "🥉"][r - 1] || `${r}.`;
+      lines = (data.leaderboard || []).map(r => el("div.item.static", `${medal(r.rank)} ${r.user}　${r.score} 分・📦 ${r.chests}・答對 ${r.correct}/${r.answers}`));
+      (data.chests || []).filter(c => c.by).forEach(c => lines.push(el("div.item.static", { html:
+        `📦 <small>${ui.esc(c.by)} 拿到</small> ${ui.esc(c.prompt || "")}${c.correction ? `<br>✏️ ${ui.esc(c.correction)}` : ""}` })));
+    } else if (data.mode === "hunt") {
       lines = (data.rounds || []).map(r => el("div.item.static", { html: `<b>第 ${r.round} 輪</b>　${r.points >= 0 ? "+" : ""}${r.points}<br>` +
         r.sentences.map(s => `${s.is_error ? "🎭" : "・"} ${ui.esc(s.text)}${(r.picked || []).includes(s.sentence_id) ? " 🚩" : ""}`).join("<br>") }));
     } else {
@@ -327,7 +333,7 @@
     onLearning() { if (!replay) renderPanel(); },
     onReplay(data) {
       if (data && data.mode === "expedition") showExpeditionRecord(data);
-      else if (data && ["hunt", "daily"].includes(data.mode)) showSoloRecord(data);
+      else if (data && ["hunt", "daily", "race"].includes(data.mode)) showSoloRecord(data);
       else if (data && (data.concepts || []).length) showBridgeRecord(data, 0);
       else ui.toast("這一場沒有可以重播的內容。", "error");
     },

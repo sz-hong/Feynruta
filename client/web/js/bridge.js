@@ -41,6 +41,8 @@
     // 島嶼探險（specs/expedition.md §11）
     expedition: payload => call("expedition", JSON.stringify(payload)),
     expMove: (x, z, heading) => call("expMove", x, z, heading),
+    // 寶藏競速島（specs/race.md）
+    raceMove: (x, z, heading) => call("raceMove", x, z, heading),
   };
 
   APP.connect = function (onEvent) {
