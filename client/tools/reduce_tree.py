@@ -8,7 +8,7 @@
   取主成分平面做成四邊形，UV 用最小平方法擬合（葉形仍由貼圖的 alpha 決定）。
 - 隨機保留 N 片，每片放大 sqrt(全部/N) × 係數，讓樹冠一樣茂密。
 - 其他材質（樹幹、樹枝）用 fast-simplification 簡化到指定的三角形數（照各部分原本的面數分配）。
-- 只留 POSITION、NORMAL、TEXCOORD_0；輸出新的 .gltf + .bin（貼圖路徑不變，放在同一個資料夾）。
+- 只留 POSITION、NORMAL 與材質用到的那組 UV（有些樹枝材質用 TEXCOORD_1），一律輸出成 TEXCOORD_0；輸出新的 .gltf + .bin（貼圖路徑不變，放在同一個資料夾）。
 由 pack_polyhaven.py 呼叫；需要 numpy、scipy、fast-simplification。
 """
 import json
@@ -169,6 +169,23 @@ def sprite_cards(P, N, U, I, keep, factor, rng, sprites, trunk_xz):
             np.concatenate(oU).astype(np.float32), idx.astype(np.uint32), ncomp, factor)
 
 
+def uv_set(mat):
+    """材質的貼圖用哪一組 UV（以顏色貼圖為準）。"""
+    pbr = mat.get("pbrMetallicRoughness", {})
+    for t in (pbr.get("baseColorTexture"), mat.get("normalTexture"), pbr.get("metallicRoughnessTexture")):
+        if t:
+            return t.get("texCoord", 0)
+    return 0
+
+
+def texture_infos(x):
+    if isinstance(x, dict):
+        if "index" in x and isinstance(x["index"], int):
+            yield x
+        for v in x.values():
+            yield from texture_infos(v)
+
+
 def main(src, dst, keep, bark_tris, factor=0.6, seed=7, sprite_mode=False):
     src, dst = Path(src), Path(dst)
     j = json.load(open(src))
@@ -197,7 +214,8 @@ def main(src, dst, keep, bark_tris, factor=0.6, seed=7, sprite_mode=False):
             at = pr["attributes"]
             P = read_accessor(j, bins, at["POSITION"]).astype(np.float32)
             N = read_accessor(j, bins, at["NORMAL"]).astype(np.float32)
-            U = read_accessor(j, bins, at["TEXCOORD_0"]).astype(np.float32) if "TEXCOORD_0" in at else np.zeros((len(P), 2), np.float32)
+            uv = f"TEXCOORD_{uv_set(j['materials'][pr['material']])}"
+            U = read_accessor(j, bins, at[uv]).astype(np.float32) if uv in at else np.zeros((len(P), 2), np.float32)
             I = read_accessor(j, bins, pr["indices"]).astype(np.uint32)
             mname = j["materials"][pr["material"]]["name"]
             if is_foliage(mname) and sprite_mode:
@@ -227,6 +245,9 @@ def main(src, dst, keep, bark_tris, factor=0.6, seed=7, sprite_mode=False):
                                 "TEXCOORD_0": add(U, 34962, "VEC2")}
             pr["indices"] = add(I, 34963, "SCALAR")
             pr.pop("targets", None)
+    for mat in j["materials"]:          # 輸出只有一組 UV
+        for t in texture_infos(mat):
+            t.pop("texCoord", None)
     j["accessors"], j["bufferViews"] = accs, views
     j["buffers"] = [{"uri": dst.stem + ".bin", "byteLength": len(out)}]
     dst.with_suffix(".bin").write_bytes(bytes(out))
