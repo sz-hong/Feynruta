@@ -108,7 +108,6 @@ def test_v8_initial_fields(st):
     assert st.mode is None
     assert not st.daily_items
     assert st.daily_results == {}
-    assert st.recall_checks == {}
 
 
 def test_removed_fields(st):
@@ -145,10 +144,7 @@ def test_daily_items_checks_and_results(st):
     changed = st.apply(msg("DAILY_ITEMS", DAILY_ITEMS))
     assert "daily_items" in changed
     assert [it["item_id"] for it in _items(st.daily_items)] == ["d1", "d2"]
-    answer = {"name": "一", "content": "內容", "source": "課本"}
-    changed = st.apply(msg("RECALL_CHECK", {"item_id": "d1", "answer": answer}))
-    assert "recall_checks" in changed
-    assert st.recall_checks == {"d1": answer}
+    assert not hasattr(st, "recall_checks")                       # v11.3：不再自評，沒有答案卡
     r1 = {"item_id": "d1", "verdict": "partial", "correction": "內容", "points": 1}
     changed = st.apply(msg("RECALL_RESULT", r1))
     assert "daily_results" in changed
@@ -164,7 +160,7 @@ def test_to_dict_has_fields_and_is_json(st):
     st.apply(msg("DAILY_ITEMS", DAILY_ITEMS))
     d = st.to_dict()
     json.dumps(d, ensure_ascii=False)
-    for key in ("mode", "daily_items", "daily_results", "recall_checks"):
+    for key in ("mode", "daily_items", "daily_results"):
         assert key in d, key
     assert d["mode"] == "daily" and d["daily_items"]
     for key in ("hunt_round", "hunt_results", "asked_own", "must_asked", "flags_moved", "fog", "interleave_item", "bridges", "challenged", "meta"):

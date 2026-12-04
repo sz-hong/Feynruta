@@ -75,7 +75,6 @@ MODE_FLOW = {
         ("STEP", {"concept_id": None, "step": "DAILY", "actors": ["alice"]}),
         ("DAILY_ITEMS", {"items": [{"item_id": "d1", "kind": "concept", "concept_id": "c1", "point_id": "p1",
                                     "prompt": "用 1–2 句講清楚「地軸」。"}]}),
-        ("RECALL_CHECK", {"item_id": "d1", "answer": {"name": "地軸", "content": "內容", "source": "課本"}}),
         ("RECALL_RESULT", {"item_id": "d1", "verdict": "ok", "correction": None, "points": 2}),
     ],
 }
@@ -97,8 +96,7 @@ def test_game_screen_state_for_each_mode(win, mode):
         items = st["daily_items"]["items"] if isinstance(st["daily_items"], dict) else st["daily_items"]
         assert [it["item_id"] for it in items] == ["d1"]
         assert list(st["daily_results"]) == ["d1"]
-        # spec: 未規定 RECALL_RESULT 後是否保留 recall_checks；只檢查是 dict
-        assert isinstance(st["recall_checks"], dict)
+        assert "recall_checks" not in st                      # v11.3：不再自評
     assert "challenged" not in st and "bridges" not in st
 
 

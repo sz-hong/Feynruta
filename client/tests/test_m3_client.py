@@ -73,8 +73,9 @@ def _all_js():
 
 def test_game_screen_handles_v8_modes():
     code = _all_js()
-    for want in ('"daily"', '"RECALL"', '"RECALL_MARK"'):
+    for want in ('"daily"', '"RECALL"', "🤖 AI 判定", "自動比對"):
         assert want in code, want
+    assert "RECALL_MARK" not in code and "recall_checks" not in code         # v11.3：每日一橋不讓玩家自評
     for gone in ('"HUNT"', "huntPanel", "HUNT_ROUND"):
         assert gone not in code, gone
 

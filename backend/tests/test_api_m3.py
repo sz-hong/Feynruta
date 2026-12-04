@@ -44,6 +44,12 @@ def client(settings, clock):
         yield c
 
 
+def say(it: dict, verdict: str) -> str:
+    """test-pack 裡，沒有 AI 時自動比對會判成 verdict 的一句話（不讓玩家自評，v11.3）。"""
+    n = "一二三"[int(it["concept_id"][1:]) - 1]
+    return {"ok": f"概念{n}的第 {it['point_id'][1:]} 條重點內容", "partial": "概念的重點", "wrong": "不知道"}[verdict]
+
+
 def hdr(token):
     return {"Authorization": f"Bearer {token}"}
 
@@ -243,9 +249,7 @@ def test_daily_after_lesson_uses_due_items(client, players, clock):
     assert (items[1]["kind"], items[1]["concept_id"]) == ("concept", "c1")
     assert items[2]["kind"] == "practice"
     for it in items:
-        alice.w.request("RECALL", {"item_id": it["item_id"], "text": "我記得是這樣的"})
-        alice.w.wait(lambda m: m["type"] == "RECALL_CHECK" and m["payload"]["item_id"] == it["item_id"])
-        alice.w.request("RECALL_MARK", {"item_id": it["item_id"], "verdict": "ok"})
+        alice.w.request("RECALL", {"item_id": it["item_id"], "text": say(it, "ok")})
         alice.w.wait(lambda m: m["type"] == "RECALL_RESULT" and m["payload"]["item_id"] == it["item_id"])
     alice.w.step("SUMMARY")
     up = alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")["payload"]
@@ -269,8 +273,7 @@ def test_replay_permissions(client, players):
     alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
     items = alice.w.wait(lambda m: m["type"] == "DAILY_ITEMS")["payload"]["items"]
     for it in items:
-        alice.w.request("RECALL", {"item_id": it["item_id"], "text": "我記得"})
-        alice.w.request("RECALL_MARK", {"item_id": it["item_id"], "verdict": "ok"})
+        alice.w.request("RECALL", {"item_id": it["item_id"], "text": say(it, "ok")})
     alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")
     sid = client.get("/me/history", headers=hdr(alice.token)).json()[0]["session_id"]
     assert client.get(f"/sessions/{sid}/replay").status_code == 401

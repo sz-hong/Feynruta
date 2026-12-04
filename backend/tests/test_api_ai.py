@@ -150,7 +150,7 @@ def test_daily_ai_gives_recall_result_directly(make_client, players):
     for it in items:
         alice.w.request("RECALL", {"item_id": it["item_id"], "text": "我記得是這樣的"})
         r = alice.w.wait(lambda m: m["type"] == "RECALL_RESULT" and m["payload"]["item_id"] == it["item_id"])
-        assert r["payload"]["verdict"] == "ok" and r["payload"]["points"] == 2
+        assert r["payload"]["verdict"] == "ok" and r["payload"]["points"] == 2 and r["payload"]["judge"] == "ai"
     assert "RECALL_CHECK" not in alice.w.types()
     alice.w.step("SUMMARY")
     sc = alice.w.wait(lambda m: m["type"] == "SCORE_REPORT" and "grid" in m["payload"])["payload"]
@@ -158,16 +158,14 @@ def test_daily_ai_gives_recall_result_directly(make_client, players):
     assert [k for k, _ in fake.calls].count("verify_repair") == len(items)
 
 
-def test_daily_ai_failure_falls_back_to_recall_check(make_client, players):
+def test_daily_ai_failure_falls_back_to_auto_judge(make_client, players):
     backend = Router(FakeAI(), verify_repair=FakeAI(fatal=True, fail_times=99))
     client = make_client(ai="fake", ai_backend=backend)
     alice = players(client, "alice")
     alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
     items = alice.w.wait(lambda m: m["type"] == "DAILY_ITEMS")["payload"]["items"]
     first = items[0]["item_id"]
-    alice.w.request("RECALL", {"item_id": first, "text": "我記得是這樣的"})
-    chk = alice.w.wait(lambda m: m["type"] == "RECALL_CHECK" and m["payload"]["item_id"] == first)
-    assert {"name", "content", "source"} <= set(chk["payload"]["answer"])
-    alice.w.request("RECALL_MARK", {"item_id": first, "verdict": "partial"})
+    alice.w.request("RECALL", {"item_id": first, "text": "概念的重點"})
     r = alice.w.wait(lambda m: m["type"] == "RECALL_RESULT" and m["payload"]["item_id"] == first)
-    assert r["payload"]["verdict"] == "partial" and r["payload"]["points"] == 1
+    assert r["payload"]["verdict"] == "partial" and r["payload"]["points"] == 1 and r["payload"]["judge"] == "auto"
+    assert "RECALL_CHECK" not in alice.w.types()                            # 不讓玩家自評

@@ -40,7 +40,7 @@ def test_steps_use_cards(panel):
 
 
 @pytest.mark.parametrize("panel,action", [("dailyPanel", '"RECALL"'),
-                                          ("dailyPanel", '"RECALL_MARK"'), ("fibWritePanel", '"FIB_WRITE"'), ("fibVotePanel", '"FIB_VOTE"')])
+                                          ("dailyPanel", '"RECALL"'), ("fibWritePanel", '"FIB_WRITE"'), ("fibVotePanel", '"FIB_VOTE"')])
 def test_cards_still_send_protocol_actions(panel, action):
     body = _function(GAME, panel)
     assert f"send({action}" in body

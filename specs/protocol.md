@@ -66,7 +66,7 @@
 
 **海上砲戰（`naval`）**：`NAVAL`（船長開船、所有人同時拿題作答；Server 每秒推進時間並自動開火，打沉一艘船或 8 分鐘到 → `SUMMARY`）。不送 `STEP`，Client 收到 `SEA_START` 就切換畫面。
 
-**每日一橋（`daily`）**：`DAILY`（玩家送 `RECALL`；對照模式時另送 `RECALL_MARK`；全部題目有結果 → `SUMMARY`）。
+**每日一橋（`daily`）**：`DAILY`（玩家送 `RECALL`；AI 判定，沒有 AI 時自動比對；全部題目有結果 → `SUMMARY`）。
 
 推進：完成條件達成時自動推進；建立者可送 `ADVANCE` 強制推進。等待 AI 時的步驟是 `AI_PENDING`；結束後是 `SUMMARY`。
 
@@ -82,7 +82,6 @@
 | `START_GAME` | 建立者開始 | — | — |
 | `ADVANCE` | 建立者強制推進 | — | — |
 | `RECALL` | 每日一橋作答 | `item_id`、`text`（1–160 字） | — |
-| `RECALL_MARK` | 每日一橋自評（對照模式） | `item_id`、`verdict`（`ok`／`partial`／`wrong`） | — |
 | `FIB_WRITE` | 真假大考驗：寫假說法（畫面上是「編冒險傳說」） | `round`、`text`（4–80 字） | — |
 | `FIB_VOTE` | 真假大考驗：投票（畫面上是「押金幣」） | `round`、`option_id` | — |
 | `SEA_STEER`／`SEA_HELM`／`SEA_DRAW`／`SEA_ANSWER`／`SEA_CANCEL` | 海上砲戰：船長開船（不回覆）、接手／放開舵、拿題（開砲或修船）、作答、放棄 | 見 [naval.md §7](naval.md#7-協定) | `SEA_DRAW`：題目 |
@@ -106,8 +105,7 @@
 | `AI_STATUS` | 全場 | AI 處理狀態 | `request_id`、`kind`、`attempt`、`state`（`working`／`retrying`／`fallback`） |
 | `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`daily`：`xp`、`grid`；`fib`：`xp`、`rounds`、`truth_hits`、`fooled`、`ranking:[{name, bot, me, truth_hits, fooled, points}]`（只列本人與 AI 船長，v11） |
 | `DAILY_ITEMS` | 本人 | 每日一橋題目 | `items:[{item_id, kind:"lesson"|"concept"|"practice", concept_id, point_id, prompt}]` |
-| `RECALL_CHECK` | 本人 | 對照模式：請自評 | `item_id`、`answer:{name, content, source}` |
-| `RECALL_RESULT` | 本人 | 該題結果 | `item_id`、`verdict`、`correction`、`points` |
+| `RECALL_RESULT` | 本人 | 該題結果 | `item_id`、`verdict`、`correction`、`points`、`judge`（`ai`／`auto`）；`auto` 另有 `feedback`（一句原因） |
 | `FIB_ROUND` | 全場 | 真假大考驗的一輪題目 | `round`、`total`、`concept_id`、`point_id`、`prompt` |
 | `FIB_OPTIONS` | 每人一則 | 投票選項 | `round`、`options:[{option_id, text, mine}]`（`mine` 為本人寫的說法） |
 | `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes, ai_authors}]`（`ai_authors`：吹這句的 AI 船長；不公開真人作者）、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
@@ -284,9 +282,7 @@ sequenceDiagram
     C->>S: CREATE_ROOM {mode: "daily"}
     S-->>C: GAME_START + STEP {DAILY} + DAILY_ITEMS
     C->>S: RECALL {item_id, text}
-    S-->>C: RECALL_RESULT（AI 判定）或 RECALL_CHECK（對照模式）
-    C->>S: RECALL_MARK {item_id, verdict}（對照模式）
-    S-->>C: RECALL_RESULT
+    S-->>C: RECALL_RESULT（AI 判定；沒有 AI 時自動比對）
 ```
 
 ## 已移除（v9）

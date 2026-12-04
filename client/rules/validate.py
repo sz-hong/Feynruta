@@ -8,7 +8,7 @@ from shared.protocol import ErrorCode
 
 # 各步驟可以送出的動作（築橋對戰與速橋的 BET、SUBMIT_STONES、CHALLENGE 等已在 v9 移除）
 STEP_ACTIONS: dict[str, set[str]] = {
-    "DAILY": {"RECALL", "RECALL_MARK"},
+    "DAILY": {"RECALL"},
     "FIB_WRITE": {"FIB_WRITE"},
     "FIB_VOTE": {"FIB_VOTE"},
     "SUMMARY": set(),

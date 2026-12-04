@@ -1,7 +1,7 @@
 """interfaces §6.6：每日一橋 DailyGame；game-rules v8 §6、§7.4。
 
-對照模式：RECALL → RECALL_CHECK → RECALL_MARK → RECALL_RESULT。
-AI 模式：RECALL → verify_repair（以 FakeAI／AIRunner 產生結果）→ RECALL_RESULT；AI 失敗 → RECALL_CHECK。
+沒有 AI：RECALL → 自動比對（backend/game/judge.py）→ RECALL_RESULT（judge="auto"）。不讓玩家自評（v11.3）。
+AI 模式：RECALL → verify_repair（以 FakeAI／AIRunner 產生結果）→ RECALL_RESULT（judge="ai"）；AI 失敗 → 自動比對。
 """
 from __future__ import annotations
 
@@ -78,8 +78,13 @@ class Daily:
     def recall(self, item_id, text="我記得是這樣的"):
         return self.act("RECALL", {"item_id": item_id, "text": text})
 
-    def mark(self, item_id, verdict):
-        return self.act("RECALL_MARK", {"item_id": item_id, "verdict": verdict})
+    def say(self, item_id, verdict):
+        """寫一句沒有 AI 時會被自動比對判成 verdict 的話。"""
+        it = next(i for i in self.items if i["item_id"] == item_id)
+        text = {"ok": self.point(it["concept_id"], it["point_id"]).content, "partial": "概念的重點", "wrong": "不知道"}[verdict]
+        out = self.recall(item_id, text)
+        assert self.result_for(item_id)["verdict"] == verdict
+        return out
 
     def result_for(self, item_id):
         rs = [r for r in self.msgs("RECALL_RESULT") if r["item_id"] == item_id]
@@ -106,8 +111,7 @@ class Daily:
 
 def play_manual(d, verdicts):
     for it, v in zip(d.items, verdicts):
-        d.recall(it["item_id"])
-        d.mark(it["item_id"], v)
+        d.say(it["item_id"], v)
 
 
 # ======================================================================
@@ -160,30 +164,31 @@ def test_zero_items_immediate_summary(pack):
 # manual path
 # ======================================================================
 
-def test_recall_sends_check_with_answer_card(pack):
+def test_recall_without_ai_is_judged_automatically_not_self_checked(pack):
     d = Daily(pack)
     d.start()
-    res, outs = d.recall("d2")
-    checks = [ob for ob in outs if ob.message["type"] == "RECALL_CHECK"]
-    assert checks and checks[-1].audience.kind == "user" and d.m.recipients(checks[-1]) == {P}
-    c = checks[-1].message["payload"]
-    pt = d.point("c2", "p3")
-    assert c["item_id"] == "d2"
-    assert c["answer"] == {"name": pt.name, "content": pt.content, "source": pt.source}
-    assert not d.msgs("RECALL_RESULT")
+    res, outs = d.recall("d2", "不知道")
+    assert "RECALL_CHECK" not in [ob.message["type"] for ob in outs]      # 不再顯示答案卡讓玩家自評
+    r = d.result_for("d2")
+    assert r["verdict"] == "wrong" and r["judge"] == "auto" and r["feedback"]
     assert d.m.take_ai_requests() == []
 
 
+def test_self_check_messages_are_gone():
+    with pytest.raises(ProtocolError) as ei:
+        parse_client_message({"type": "RECALL_MARK", "payload": {"item_id": "d1", "verdict": "ok"}})
+    assert ei.value.code == ErrorCode.INVALID_MESSAGE
+
+
 @pytest.mark.parametrize("verdict,points,correction", [("ok", 2, False), ("partial", 1, True), ("wrong", 0, True)])
-def test_recall_mark_result(pack, verdict, points, correction):
+def test_recall_auto_result(pack, verdict, points, correction):
     d = Daily(pack)
     d.start()
-    d.recall("d1")
-    _, outs = d.mark("d1", verdict)
+    _, outs = d.say("d1", verdict)
     rr = [ob for ob in outs if ob.message["type"] == "RECALL_RESULT"]
     assert rr and rr[-1].audience.kind == "user"
     r = rr[-1].message["payload"]
-    assert r["item_id"] == "d1" and r["verdict"] == verdict and r["points"] == points
+    assert r["item_id"] == "d1" and r["verdict"] == verdict and r["points"] == points and r["judge"] == "auto"
     assert r["correction"] == (d.point("c1", "p1").content if correction else None)
 
 
@@ -206,19 +211,16 @@ def test_grid_follows_item_order_not_answer_order(pack):
     d = Daily(pack)
     d.start()
     for iid, v in (("d3", "ok"), ("d1", "wrong"), ("d2", "partial")):
-        d.recall(iid)
-        d.mark(iid, v)
+        d.say(iid, v)
     assert grid_list(d.score()["grid"]) == ["🟥", "🟨", "🟩"]
 
 
 def test_not_finished_until_all_items(pack):
     d = Daily(pack)
     d.start()
-    d.recall("d1")
-    d.mark("d1", "ok")
-    d.recall("d2")
+    d.say("d1", "ok")
     assert d.step == Step.DAILY and not d.m.finished
-    d.mark("d2", "ok")
+    d.say("d2", "ok")
     assert d.step == Step.DAILY
     assert not d.msgs("SCORE_REPORT")
 
@@ -236,19 +238,8 @@ def test_unknown_item_invalid(pack):
 def test_recall_twice_already_submitted(pack):
     d = Daily(pack)
     d.start()
-    d.recall("d1")
+    d.say("d1", "ok")
     d.err(ErrorCode.ALREADY_SUBMITTED, "RECALL", {"item_id": "d1", "text": "再一次"})
-    d.mark("d1", "ok")
-    d.err(ErrorCode.ALREADY_SUBMITTED, "RECALL", {"item_id": "d1", "text": "再一次"})
-
-
-def test_recall_mark_without_pending_wrong_step(pack):
-    d = Daily(pack)
-    d.start()
-    d.err(ErrorCode.WRONG_STEP, "RECALL_MARK", {"item_id": "d1", "verdict": "ok"})
-    d.recall("d1")
-    d.mark("d1", "ok")
-    d.err(ErrorCode.WRONG_STEP, "RECALL_MARK", {"item_id": "d1", "verdict": "wrong"})
 
 
 def test_recall_text_limits_by_protocol():
@@ -301,7 +292,7 @@ def test_ai_recall_sends_verify_repair(pack):
     assert d.pull() == []
     text = "地球自轉軸傾斜造成季節"
     _, outs = d.recall("d2", text)
-    assert "RECALL_CHECK" not in [ob.message["type"] for ob in outs]
+    assert not d.msgs("RECALL_RESULT")
     reqs = d.pull()
     assert len(reqs) == 1
     r = reqs[0]
@@ -322,9 +313,8 @@ async def test_ai_fakeai_default_ok(pack):
         res = await fake.call(r.kind, r.data, 15)
         d.deliver(d.m.on_ai_result(r.request_id, res))
         rr = d.result_for(it["item_id"])
-        assert rr["verdict"] == "ok" and rr["points"] == 2 and rr["correction"] is None
+        assert rr["verdict"] == "ok" and rr["points"] == 2 and rr["correction"] is None and rr["judge"] == "ai"
     assert [k for k, _ in fake.calls] == ["verify_repair"] * 3
-    assert not d.msgs("RECALL_CHECK")
     assert d.step == Step.SUMMARY and d.m.finished
     assert d.score()["xp"] == 6
     assert grid_list(d.score()["grid"]) == ["🟩"] * 3
@@ -347,22 +337,19 @@ async def test_ai_verdict_mapping(pack, ai_verdict, verdict, points):
     assert rr["correction"] == (None if verdict == "ok" else d.point("c1", "p1").content)
 
 
-async def test_ai_failure_falls_back_to_recall_check(pack):
+async def test_ai_failure_falls_back_to_auto_judge(pack):
     d = Daily(pack, judge="ai")
     d.start()
-    d.recall("d1")
+    d.recall("d1", "概念的重點")
     (r,) = d.pull()
     runner = AIRunner(FakeAI(fatal=True, fail_times=99))
     with pytest.raises(AIUnavailable):
         await runner.run(r.kind, r.data)
     outs = d.deliver(d.m.on_ai_failed(r.request_id))
-    checks = [ob.message["payload"] for ob in outs if ob.message["type"] == "RECALL_CHECK"]
-    assert checks and checks[-1]["item_id"] == "d1"
-    pt = d.point("c1", "p1")
-    assert checks[-1]["answer"] == {"name": pt.name, "content": pt.content, "source": pt.source}
-    assert not d.msgs("RECALL_RESULT")
-    d.mark("d1", "partial")
-    assert d.result_for("d1")["points"] == 1
+    types = [ob.message["type"] for ob in outs]
+    assert "RECALL_CHECK" not in types and "RECALL_RESULT" in types
+    rr = d.result_for("d1")
+    assert rr["verdict"] == "partial" and rr["points"] == 1 and rr["judge"] == "auto"
 
 
 async def test_ai_retry_exhausted_falls_back(pack):
@@ -379,15 +366,14 @@ async def test_ai_retry_exhausted_falls_back(pack):
         await AIRunner(FakeAI(fail_times=3)).run(r.kind, r.data, on_retry=on_retry)
     assert attempts == [2, 3]
     d.deliver(d.m.on_ai_failed(r.request_id))
-    assert [c["item_id"] for c in d.msgs("RECALL_CHECK")] == ["d3"]
+    assert [(x["item_id"], x["judge"]) for x in d.msgs("RECALL_RESULT")] == [("d3", "auto")]
 
 
-def test_recall_mark_while_awaiting_ai_wrong_step(pack):
+def test_other_items_can_be_answered_while_awaiting_ai(pack):
     d = Daily(pack, judge="ai")
     d.start()
     d.recall("d1")
     d.pull()
-    d.err(ErrorCode.WRONG_STEP, "RECALL_MARK", {"item_id": "d1", "verdict": "ok"})
     d.recall("d2")                       # 等 AI 時仍可作答其他題
     assert len(d.pull()) == 1
 

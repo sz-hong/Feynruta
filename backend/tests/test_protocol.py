@@ -70,9 +70,6 @@ VALID = [
     {"type": "CREATE_ROOM", "payload": {"mode": "fib", "pack_id": "p", "concept_ids": ["a", "b", "c"]}},
     {"type": "RECALL", "payload": {"item_id": "d1", "text": "x"}},
     {"type": "RECALL", "payload": {"item_id": "d1", "text": "x" * 160}},
-    {"type": "RECALL_MARK", "payload": {"item_id": "d1", "verdict": "ok"}},
-    {"type": "RECALL_MARK", "payload": {"item_id": "d1", "verdict": "partial"}},
-    {"type": "RECALL_MARK", "payload": {"item_id": "d1", "verdict": "wrong"}},
 ]
 
 
@@ -125,11 +122,10 @@ INVALID = [
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "fib", "difficulty": "hard"}},
     {"type": "JOIN_ROOM", "payload": {"code": "X", "team": "C"}},
     {"type": "HUNT", "payload": {"round": 1, "sentence_ids": [], "reason": None}},                  # v10 移除
-    # RECALL / RECALL_MARK
+    # RECALL；v11.3 移除自評 RECALL_MARK
     {"type": "RECALL", "payload": {"item_id": "d1", "text": ""}},
     {"type": "RECALL", "payload": {"item_id": "d1", "text": "x" * 161}},
-    {"type": "RECALL_MARK", "payload": {"item_id": "d1", "verdict": "irrelevant"}},
-    {"type": "RECALL_MARK", "payload": {"item_id": "d1", "verdict": "pending"}},
+    {"type": "RECALL_MARK", "payload": {"item_id": "d1", "verdict": "ok"}},
 ]
 
 
@@ -162,20 +158,19 @@ def test_builders():
 
 @pytest.mark.parametrize("t,payload", [
     ("RECALL", {"item_id": "d1", "text": "x"}),
-    ("RECALL_MARK", {"item_id": "d1", "verdict": "ok"}),
     ("EXP_ANSWER", {"encounter_id": "z0-flower-0", "level": 2, "answer": 1}),
 ])
 def test_client_builder_new_types(t, payload):
     assert client_message(t, payload)["type"] == t
 
 
-@pytest.mark.parametrize("t", ["ASK", "PLACE_FLAGS", "INTERLEAVE_ANSWER", "COMPARE", "HUNT"] + BRIDGE_CLIENT)
+@pytest.mark.parametrize("t", ["ASK", "PLACE_FLAGS", "INTERLEAVE_ANSWER", "COMPARE", "HUNT", "RECALL_MARK"] + BRIDGE_CLIENT)
 def test_client_builder_removed_types(t):
     with pytest.raises(ValueError):
         client_message(t, {})
 
 
-@pytest.mark.parametrize("t", ["DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
+@pytest.mark.parametrize("t", ["DAILY_ITEMS", "RECALL_RESULT",
                                "SCORE_REPORT", "LEARNING_UPDATE", "AI_STATUS", "LOBBY_STATUS", "STEP", "GAME_START",
                                "EXP_WORLD", "EXP_RESULT"])
 def test_server_types_v9(t):

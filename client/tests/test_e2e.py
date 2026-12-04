@@ -293,20 +293,34 @@ def test_expedition_talk_judged_by_ai(qapp, ai_server):
 
 
 def test_daily_mode(qapp, server):
-    """每日一橋（沒有 AI）：作答 → 對照答案卡自評 → 方塊成績。"""
+    """每日一橋（沒有 AI）：作答 → 伺服器自動比對（不讓玩家自評）→ 方塊成績。"""
+    from pathlib import Path
+    from backend.game.judge import judge_talk
+    from backend.packs.loader import load_packs
+    pack = load_packs(str(Path(__file__).resolve().parents[2] / "content" / "packs"))["jh-science-seasons"]
     until, send = _helpers(qapp)
     w = _login(until, server, ("gus",))["gus"]
     w.start_single({"pack_id": "jh-science-seasons", "mode": "daily"})
     until(lambda: w.state.step == "DAILY" and w.state.daily_items)
     items = w.state.daily_items
     assert len(items) == 3 and all(it["kind"] == "practice" for it in items)   # 新玩家：補 3 題練習
+    got = []
     for it, verdict in zip(items, ("ok", "partial", "wrong")):
-        send(w, "RECALL", {"item_id": it["item_id"], "text": "地軸傾斜造成季節"})
-        until(lambda: it["item_id"] in w.state.recall_checks)
-        send(w, "RECALL_MARK", {"item_id": it["item_id"], "verdict": verdict})
+        pt = next(p for p in pack.concept(it["concept_id"]).points if p.point_id == it["point_id"])
+        text = {"ok": pt.content, "partial": pt.content[: max(4, len(pt.content) // 2)], "wrong": "我不知道耶"}[verdict]
+        send(w, "RECALL", {"item_id": it["item_id"], "text": text[:160]})
         until(lambda: it["item_id"] in w.state.daily_results)
+        r = w.state.daily_results[it["item_id"]]
+        c = pack.concept(it["concept_id"])
+        want = judge_talk(text[:160], {"name": pt.name, "content": pt.content}, [m.wrong for m in c.misconceptions])[0]
+        assert r["judge"] == "auto" and r["verdict"] == want, (text, r)
+        if verdict != "partial":
+            assert want == verdict                       # 講出重點 → 對；答不出來 → 錯
+        got.append(want)
     until(lambda: w.state.step == "SUMMARY" and w.state.score and "grid" in w.state.score)
-    assert w.state.score["grid"] == "🟩🟨🟥" and w.state.score["xp"] == 3
+    tile = {"ok": "🟩", "partial": "🟨", "wrong": "🟥"}
+    assert w.state.score["grid"] == "".join(tile[v] for v in got)
+    assert w.state.score["xp"] == sum({"ok": 2, "partial": 1, "wrong": 0}[v] for v in got)
     w.ws.close()
 
 
