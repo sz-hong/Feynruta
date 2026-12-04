@@ -277,6 +277,8 @@
     };
     return pivot;
   }
+  // createIsland 的寫實樹：[模型名稱, 相對椰子樹高度的倍率]
+  const REAL_TREES = [["island_tree_01", 0.8], ["island_tree_02", 0.75], ["tree_small_02", 0.8], ["jacaranda_tree", 0.9]];
   const KENNEY_SETS = {
     palms: ["tree_palmDetailedTall", "tree_palmDetailedShort", "tree_palmBend", "tree_palmTall"],
     bushes: ["plant_bushDetailed", "plant_bushLarge", "plant_bushSmall"],
@@ -518,7 +520,14 @@
     const pick = arr => arr[Math.floor(r() * arr.length)];
     const spin = o => { o.rotation.y = r() * Math.PI * 2; return o; };
     if (useKenney) {
-      scatter(opts.palms ?? 4, 0.35, 0.82, () => spin(swaying(kenney(pick(KENNEY_SETS.palms), { height: 2.3 + r() * 1.0 }))));
+      // 樹：有寫實模型（env_realistic.js）時換成 Poly Haven 的闊葉樹，載入前先放 Kenney 的椰子樹
+      const FX = global.FEYN || {}, realTrees = opts.realTrees !== false && FX.realSlot && FX.realModel;
+      scatter(opts.palms ?? 4, 0.35, 0.82, () => {
+        const h = 2.3 + r() * 1.0, palm = kenney(pick(KENNEY_SETS.palms), { height: h });
+        const [name, k] = REAL_TREES[Math.floor((h - 2.3) * 997) % REAL_TREES.length];   // 不多抽亂數，島上其他東西的位置不變
+        const tree = realTrees ? FX.realSlot(() => FX.realModel(name, { height: h * k }), palm) : palm;
+        return spin(swaying(tree, realTrees ? 0.02 : 0.035));
+      });
       scatter(opts.bushes ?? 6, 0.15, 0.8, () => spin(kenney(pick(KENNEY_SETS.bushes), { height: 0.45 + r() * 0.35 })));
       scatter(opts.decor ?? 12, 0.1, 0.8, () => spin(kenney(pick(KENNEY_SETS.ground), { height: 0.22 + r() * 0.18 })));
       scatter(opts.rocks ?? 6, 0.82, 1.05, () => spin(kenney(pick(KENNEY_SETS.rocks), { height: 0.3 + r() * 0.45 })));
