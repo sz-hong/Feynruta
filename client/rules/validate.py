@@ -109,3 +109,24 @@ def _peer(action: str, p: dict) -> Optional[str]:
     if action == "EXP_PEER_GRADE" and p.get("verdict") not in ("ok", "partial", "wrong"):
         return "請選一個評分。"
     return None
+
+
+# ---------------------------------------------------------------------- 寶藏競速島（specs/race.md §7）
+
+def validate_race(action: str, payload: dict, racing: bool) -> Optional[str]:
+    """競速島訊息的合法性檢查；回傳白話的錯誤說明或 None。"""
+    if not racing:
+        return "比賽沒有在進行。"
+    if not isinstance(payload.get("chest_id"), str) or not payload["chest_id"]:
+        return "沒有指定寶箱。"
+    if action == "RACE_ANSWER":
+        if payload.get("level") not in (1, 2, 3):
+            return "請先選信心（1–3）。"
+        ans = payload.get("answer")
+        if isinstance(ans, bool) or ans is None or ans == [] or isinstance(ans, str):
+            return "還沒有作答。"
+        if isinstance(ans, dict) and not ans.get("sentence_id"):
+            return "請先點出錯的那一句。"
+        if isinstance(ans, list) and (len(ans) > 8 or not all(isinstance(a, str) and a for a in ans)):
+            return "請把每一張步驟卡都排上去。"
+    return None

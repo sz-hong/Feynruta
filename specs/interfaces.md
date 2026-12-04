@@ -725,3 +725,34 @@ too_close(fake: str, truth: str) -> bool        # 模組層級函式
 - `GameState` 新增 `fib_round`（`FIB_ROUND`）、`fib_options`（`FIB_OPTIONS`）、`fib_results: dict[round, result]`（`FIB_RESULT`）；`to_dict()` 包含這三者（`fib_results` 的鍵轉成字串）。
 - 網頁：大廳加入「🎭 真假大考驗」入口（建立：主題包、1–3 個概念、人數上限 4／6）；場次大廳沿用；遊戲畫面依步驟顯示寫說法、投票、公布（真的選項、票數、你騙到幾人、正確說法）；結算顯示選中真的次數與騙到人數。`?mock&mode=fib` 可預覽。
 - 規則卡加入真假大考驗（game-rules v8 §1）。
+
+## 8. 寶藏競速島（`race`，[race.md](race.md)）
+
+### 8.1 `backend/game/race.py` 的 `RaceGame`
+
+```python
+RaceGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: str, rng=None, grace_sec=60,
+         clock=time.monotonic, duration=600.0)
+```
+
+- `concept_ids` 空清單＝主題包的全部概念。`teams` 只用 A 隊名單（不分隊）。
+- `start()`：每人一則 `RACE_START`（開場寶箱已包含在內）。
+- `tick()`：Hub 每 `race_tick` 秒呼叫；處理作答逾時、時間到、寶箱過期、冒出新寶箱（race.md §4）。狀態機不讀系統時間，只讀注入的 `clock()`。
+- `remaining()`：剩餘秒數；`leaderboard()`：排行榜（race.md §6）。
+- 動作：`RACE_MOVE`、`RACE_OPEN`、`RACE_ANSWER`、`RACE_CLOSE`（race.md §5、§7）。
+- 斷線不暫停；`on_reconnect` 重送 `RACE_START`（或 `RACE_END`）；`on_grace_expired`／`on_leave` 移除玩家，沒人時 `finished=True` 且 `score_public=None`（不寫紀錄）。
+- `learning_report()`：`{"mode": "race", "stars": 0, "xp", "concepts"（信心 2–3 卻沒答對的題目）, "calibration", "flags": [], "counts": {"race_chests", "race_answers", "race_wins"}, "race": {rank, players, score, chests, answers, correct, feedback}}`。`replay_data()`：`{"mode": "race", "leaderboard", "chests": [{chest_id, tier, qtype, by, prompt?, correction?}]}`。
+- 經驗值：`("race", max(0, score))`；唯一第一名且分數 > 0、至少 2 人另加 `("race_win", 3)`。
+
+### 8.2 大廳與 Hub
+
+- `race` 場次：`capacity = 6`；`JOIN_ROOM` 一律進 A 隊、只能在 `LOBBY` 加入，滿員 → `TEAM_FULL`；`missing = max(0, 2 − 人數)`；`can_start` 為人數 ≥ 2。
+- Hub：`START_GAME` 成功後 `_start_race(room)` 建立一個背景工作，每 `race_tick`（預設 1 秒）在場次鎖內呼叫 `tick()` 並送出訊息；場次結束時停止，Server 關閉時取消。
+- `RACE_MOVE` 同 `EXP_MOVE`：不回覆、不回傳給送出的人。
+
+### 8.3 Client
+
+- `client/rules/validate.validate_race(action, payload, racing)`：見 race.md §7。
+- `MainWindow.race`：最近一次的 `RACE_START`／`RACE_END`；收到 `RACE_START` 時切到 `race` 畫面；`push_all()` 重送。所有 `RACE_*` 以事件 `{"kind": "race", "type", "payload"}` 轉給網頁。
+- `GameBridge.raceMove(x, z, heading)`：比賽中才以 `ws.fire` 送出 `RACE_MOVE`。
+- 網頁：`screens/race.js`（競速畫面）、`mock_race.js`（瀏覽器預覽的假比賽）；大廳的 🏆 寶藏島與建立對話框（`lobby.js`）、單一名單的等候室（`room.js`）、學習歷程的競速紀錄（`learning.js`）。

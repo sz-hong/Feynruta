@@ -340,6 +340,26 @@
   .lm-tip { font-size: 11px; color: #7a6a55; margin-top: 3px; line-height: 1.35; }
   .lm-next { margin: 2px 0 6px; padding: 6px 10px; border-radius: 8px; background: rgba(255,215,122,.35); color: #5a3410; font-size: 13px; }
   .lm-radar { display: block; margin: 4px auto; border-radius: 10px; }
+  /* 寶藏競速島（specs/race.md） */
+  .race-timer { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); font-size: 20px; font-weight: 700; padding: 6px 16px; }
+  .race-timer.urgent, .race-left.urgent { color: #ff7a7a; }
+  .race-score { position: absolute; left: 12px; top: 48px; font-size: 15px; }
+  .race-score b { color: var(--gold-2); font-size: 18px; }
+  .race-board { top: 92px; bottom: auto; min-width: 200px; }
+  .race-boardtitle { font-weight: 700; margin-bottom: 4px; color: var(--gold-2); }
+  .race-prompt { position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%); font-size: 15px; padding: 7px 16px;
+                 box-shadow: 0 0 14px rgba(255,215,122,.45); }
+  .race-left { margin-left: 10px; font-weight: 700; }
+  .race-end { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, 92vw); max-height: 86vh; overflow-y: auto; z-index: 25; }
+  .race-end h2 { text-align: center; }
+  .race-final { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
+  .race-finalrow { display: grid; grid-template-columns: 42px 1fr auto auto; gap: 10px; align-items: center; padding: 6px 10px;
+                   border-radius: 10px; background: rgba(255,255,255,.45); font-size: 15px; }
+  .race-finalrow.me { background: rgba(255,215,122,.6); font-weight: 700; }
+  .race-finalrow .rk { font-size: 20px; text-align: center; }
+  .race-feedback { margin: 4px 0 8px; padding-left: 20px; line-height: 1.7; }
+  .race-mistakes summary { cursor: pointer; font-weight: 700; margin: 6px 0; }
+  .race-mistakes .item { margin: 4px 0; }
   .exp-panel { z-index: 20; }
   .exp-panel.exp-side { left: auto; right: 16px; top: 120px; bottom: 16px; margin: 0 0 auto; width: min(420px, 40vw); max-height: calc(100vh - 136px); }
   .exp-line { font-size: 16px; line-height: 1.7; min-height: 3.4em; padding: 8px 10px; border-radius: 10px; background: rgba(120,80,20,.08);
@@ -471,6 +491,7 @@
 <script src="js/explore/lantern.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
+<script src="js/mock_race.js"></script>
 <script src="js/mock.js"></script>
 <script src="js/bridge.js"></script>
 <script src="js/screens/login.js"></script>
@@ -479,6 +500,7 @@
 <script src="js/screens/game.js"></script>
 <script src="js/screens/learning.js"></script>
 <script src="js/screens/explore.js"></script>
+<script src="js/screens/race.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

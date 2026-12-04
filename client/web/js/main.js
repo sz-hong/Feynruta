@@ -5,7 +5,7 @@
   const ui = APP.ui;
 
   APP.store = { state: {}, screen: null, conn: "disconnected", server: APP.params.get("server") || "http://127.0.0.1:8000",
-                packs: [], rooms: [], learning: {}, exp: null };
+                packs: [], rooms: [], learning: {}, exp: null, race: null };
   let current = null;
 
   function switchTo(name) {
@@ -42,6 +42,7 @@
         const prevConn = st.conn;
         st.state = ev.state || {};
         if (ev.screen !== "explore") st.exp = null;
+        if (ev.screen !== "race") st.race = null;
         st.conn = ev.conn || st.conn;
         if (ev.server) st.server = ev.server;
         const changed = new Set(ev.changed || []);
@@ -78,6 +79,11 @@
         if (ev.type === "EXP_WORLD") st.exp = { world: ev.payload, state: null };
         else if (ev.type === "EXP_STATE" && st.exp) st.exp.state = ev.payload;
         call("onExp", ev);
+        break;
+      case "race":                     // 寶藏競速島（specs/race.md）：保留開場與結算，畫面重建時用
+        if (ev.type === "RACE_START") st.race = { start: ev.payload, end: null };
+        else if (ev.type === "RACE_END" && st.race) st.race.end = ev.payload;
+        call("onRace", ev);
         break;
       case "toast":
         ui.toast(ev.text, ev.level);
