@@ -118,8 +118,8 @@ class GameBridge(QObject):
         self.win.exp_move(x, z, heading)
 
     @Slot(float, float, float)
-    def raceMove(self, x: float, z: float, heading: float) -> None:  # noqa: N802
-        self.win.race_move(x, z, heading)
+    def seaSteer(self, x: float, z: float, heading: float) -> None:  # noqa: N802
+        self.win.sea_steer(x, z, heading)
 
     @Slot()
     def harborEnter(self) -> None:  # noqa: N802

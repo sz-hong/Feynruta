@@ -111,16 +111,20 @@ def _peer(action: str, p: dict) -> Optional[str]:
     return None
 
 
-# ---------------------------------------------------------------------- 寶藏競速島（specs/race.md §7）
+# ---------------------------------------------------------------------- 海上砲戰（specs/naval.md §7）
 
-def validate_race(action: str, payload: dict, racing: bool) -> Optional[str]:
-    """競速島訊息的合法性檢查；回傳白話的錯誤說明或 None。"""
-    if not racing:
-        return "比賽沒有在進行。"
-    if not isinstance(payload.get("chest_id"), str) or not payload["chest_id"]:
-        return "沒有指定寶箱。"
-    if action == "RACE_ANSWER":
-        if payload.get("level") not in (1, 2, 3):
+def validate_naval(action: str, payload: dict, sailing: bool) -> Optional[str]:
+    """海上砲戰訊息的合法性檢查；回傳白話的錯誤說明或 None。"""
+    if not sailing:
+        return "砲戰沒有在進行。"
+    if action == "SEA_HELM":
+        return None if isinstance(payload.get("take"), bool) else "要接手還是放開舵？"
+    if action == "SEA_DRAW":
+        return None if payload.get("action") in ("fire", "repair") else "請選開砲或修船。"
+    if not isinstance(payload.get("qid"), str) or not payload["qid"]:
+        return "沒有指定題目。"
+    if action == "SEA_ANSWER":
+        if payload.get("level") not in (1, 2, 3) or isinstance(payload.get("level"), bool):
             return "請先選信心（1–3）。"
         ans = payload.get("answer")
         if isinstance(ans, bool) or ans is None or ans == [] or isinstance(ans, str):

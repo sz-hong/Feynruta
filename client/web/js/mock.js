@@ -5,7 +5,7 @@
  *   ?mock                     使用假伺服器
  *   &user=小明                 自動登入
  *   &mode=hunt|daily|fib      直接開始抓冒牌句、每日一橋或真假大考驗
- *   &mode=race                直接開始寶藏競速島（&duration=60：比賽縮短成 60 秒）
+ *   &mode=naval               直接開始海上砲戰（&duration=60：比賽縮短成 60 秒）
  *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者；&preset=shared：全島燈火快到第一個里程碑）
  *   &screen=lobby|room|learning
  *   &judge=manual             使用對照模式（自評），預設為 AI 判定
@@ -51,7 +51,7 @@
   }
 
   APP.createMock = function (emit, params) {
-    let screen = "login", conn = "disconnected", st = blank(), fast = false, exp = null, race = null;
+    let screen = "login", conn = "disconnected", st = blank(), fast = false, exp = null, naval = null;
     const opp = "小華", judge = params.get("judge") === "manual" ? "manual" : "ai";
     const later = (ms, fn) => (fast ? fn() : setTimeout(fn, ms));
     const clone = o => JSON.parse(JSON.stringify(o));
@@ -64,7 +64,7 @@
       { code: "W4TX", mode: "expedition", pack_title: "國中自然：季節與太陽", members: 2, capacity: 4, status: "PLAYING", current_step: "EXPLORE" },
       { code: "B8LN", mode: "expedition", pack_title: "國中自然：季節與太陽", members: 1, capacity: 1, status: "PLAYING", current_step: "EXPLORE" },
       { code: "F5MK", mode: "fib", pack_title: "國中自然：季節與太陽", members: 2, capacity: 6, status: "LOBBY", current_step: null },
-      { code: "R9GD", mode: "race", pack_title: "國中自然：季節與太陽", members: 3, capacity: 6, status: "LOBBY", current_step: null },
+      { code: "N7SE", mode: "naval", pack_title: "國中自然：季節與太陽", members: 3, capacity: 4, status: "LOBBY", current_step: null },
     ];
     const setStep = (step, actors) => { st.step = step; st.actors = actors || [st.user, opp]; push(["step", "actors"]); };
 
@@ -169,14 +169,14 @@
     };
     const ALLOWED = { HUNT: ["HUNT"], DAILY: ["RECALL", "RECALL_MARK"], FIB_WRITE: ["FIB_WRITE"], FIB_VOTE: ["FIB_VOTE"] };
 
-    function startRace() {
-      race = APP.createMockRace(emit, { later });
-      screen = "race"; push(["screen"]);
-      later(300, () => race && race.start(st.user));
+    function startNaval() {
+      naval = APP.createMockNaval(emit, { later });
+      screen = "naval"; push(["screen"]);
+      later(300, () => naval && naval.start(st.user));
     }
     function send(action, json) {
       if (action.startsWith("EXP_")) return exp ? exp.send(action, json) : "你不在探險島上。";
-      if (action.startsWith("RACE_")) return race ? race.send(action, JSON.parse(json || "{}")) : "比賽沒有在進行。";
+      if (action.startsWith("SEA_")) return naval ? naval.send(action, JSON.parse(json || "{}")) : "砲戰沒有在進行。";
       const p = JSON.parse(json || "{}");
       if (!(ALLOWED[st.step] || []).includes(action)) return "現在還不能做這件事。";
       if (action === "FIB_WRITE" && (p.text || "").length < 4) return "內容格式不正確，請檢查後再送出。";
@@ -258,14 +258,15 @@
       },
       logout() { st = blank(); screen = "login"; conn = "disconnected"; push(["screen", "conn"]); },
       listRooms() { emit({ kind: "rooms", rooms: rooms() }); },
-      createRoom(json) {          // 真假大考驗、寶藏競速島：等人到齊再開始
+      createRoom(json) {          // 真假大考驗、海上砲戰：等人到齊再開始
         const p = JSON.parse(json);
-        if (p.mode === "race") {
-          st.lobby = { code: "R9GD", mode: "race", creator: st.user, teams: { A: [st.user], B: [] }, capacity: 6, missing: 1, can_start: false };
+        if (p.mode === "naval") {
+          const size = p.team_size || 2;
+          st.lobby = { code: "N7SE", mode: "naval", creator: st.user, teams: { A: [st.user], B: [] }, capacity: size * 2, missing: 1, can_start: false };
           screen = "room"; push(["screen", "lobby"]);
           later(1500, () => {
             if (screen !== "room") return;
-            st.lobby = { ...st.lobby, teams: { A: [st.user, "小華", "阿明"], B: [] }, missing: 0, can_start: true };
+            st.lobby = { ...st.lobby, teams: { A: [st.user, "小華"], B: ["阿明", "小美"] }, missing: 0, can_start: true };
             push(["lobby"]);
           });
           return;
@@ -282,13 +283,13 @@
         later(300, () => exp && exp.start(st.user, p.pack_id));
       },
       expMove(x, z, h) { if (exp) exp.move(x, z, h); },
-      raceMove(x, z, h) { if (race) race.move(x, z, h); },
+      seaSteer(x, z, h) { if (naval) naval.steer(x, z, h); },
       joinRoom(code, team) {
         if (rooms().some(r => r.code === code && r.mode === "expedition")) { api.expedition("{}"); return; }
-        if (rooms().some(r => r.code === code && r.mode === "race")) {
-          st.lobby = { code, mode: "race", creator: "小華", teams: { A: ["小華", "阿明", st.user], B: [] }, capacity: 6, missing: 0, can_start: true };
+        if (rooms().some(r => r.code === code && r.mode === "naval")) {      // 假伺服器裡你一律在紅帆號
+          st.lobby = { code, mode: "naval", creator: "小華", teams: { A: ["小華", st.user], B: ["阿明", "小美"] }, capacity: 4, missing: 0, can_start: true };
           screen = "room"; push(["screen", "lobby"]);
-          later(3000, () => { if (screen === "room") startRace(); });
+          later(3000, () => { if (screen === "room") startNaval(); });
           return;
         }
         const teams = { A: [opp], B: [] }; teams[team].push(st.user);
@@ -300,8 +301,8 @@
         const p = JSON.parse(json || "{}");
         later(600, () => (p.mode === "hunt" ? startHunt(p.difficulty) : startDaily()));
       },
-      startGame() { if (st.lobby && st.lobby.mode === "race") startRace(); else startFib(); },
-      leaveRoom() { if (exp) { exp.leave(); exp = null; } if (race) { race.leave(); race = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
+      startGame() { if (st.lobby && st.lobby.mode === "naval") startNaval(); else startFib(); },
+      leaveRoom() { if (exp) { exp.leave(); exp = null; } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
       send,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },
       loadLearning: learning,
@@ -332,7 +333,7 @@
       const scr = params.get("screen"), m = params.get("mode");
       if (m === "hunt") startHunt(params.get("difficulty")); else if (m === "daily") startDaily(); else if (m === "fib") startFib();
       if (m === "explore") { fast = false; api.expedition("{}"); return; }
-      if (m === "race") { fast = false; startRace(); return; }
+      if (m === "naval") { fast = false; startNaval(); return; }
       if (scr === "room") api.createRoom(JSON.stringify({ mode: "fib", pack_id: "jh-science-seasons", concept_ids: ["seasons-cause"], team_size: 1 }));
       if (scr === "learning") { screen = "learning"; learning(); }
       fast = false;

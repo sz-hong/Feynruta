@@ -14,7 +14,7 @@ from .daily import DailyGame
 from .expedition import ExpeditionGame
 from .fib import FibGame
 from .hunt import HuntGame
-from .race import MAX_PLAYERS as RACE_MAX, RaceGame
+from .naval import MAX_TEAM as NAVAL_TEAM, NavalGame
 
 SINGLE_MODES = {"hunt", "daily"}
 
@@ -39,8 +39,6 @@ class Room:
             return 1
         if self.mode == "expedition":               # 探險：1–4 人，不分隊（specs/expedition.md §2）
             return self.team_size
-        if self.mode == "race":                     # 寶藏競速島：2–6 人，各自為戰（specs/race.md）
-            return RACE_MAX
         return self.team_size * 2
 
     def members(self) -> list[str]:
@@ -48,8 +46,10 @@ class Room:
 
     @property
     def missing(self) -> int:
-        if self.mode in ("fib", "race"):            # 真假大考驗、寶藏競速島：2 人以上即可開始（interfaces §7.3）
+        if self.mode == "fib":                      # 真假大考驗：2 人以上即可開始（interfaces §7.3）
             return max(0, 2 - len(self.members()))
+        if self.mode == "naval":                    # 海上砲戰：兩艘船各至少 1 人（specs/naval.md §2）
+            return sum(1 for t in ("A", "B") if not self.teams[t])
         return self.capacity - len(self.members())
 
     @property
@@ -128,8 +128,8 @@ class Lobby:
         n = len(payload.concept_ids)
         if payload.mode in ("hunt", "fib") and not 1 <= n <= 3:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "this mode takes 1-3 concepts")
-        if payload.mode == "fib" and payload.team_size > 3:
-            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "fib rooms have at most 6 players")
+        if payload.mode in ("fib", "naval") and payload.team_size > NAVAL_TEAM:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "at most 3 players per team")
         code = self.code_factory()
         while code in self.rooms:
             code = self.code_factory()
@@ -166,16 +166,10 @@ class Lobby:
             room.teams["A"].append(user)
             self.user_room[user] = room.code
             return room, []
-        if room.mode not in ("fib", "race"):
+        if room.mode not in ("fib", "naval"):
             raise ProtocolError(ErrorCode.TEAM_FULL, "single-player room")
         if room.status != "LOBBY":
             raise ProtocolError(ErrorCode.SETTINGS_LOCKED, "game already started")
-        if room.mode == "race":                     # 不分隊：全部放在 A
-            if room.full:
-                raise ProtocolError(ErrorCode.TEAM_FULL)
-            room.teams["A"].append(user)
-            self.user_room[user] = room.code
-            return room, [self._status(room)]
         if len(room.teams[payload.team]) >= room.team_size or (room.mode == "fib" and room.full):
             raise ProtocolError(ErrorCode.TEAM_FULL)
         room.teams[payload.team].append(user)
@@ -235,8 +229,8 @@ def default_machine(pack: Pack, room: Room, judge: str = "manual", items=None, *
         return DailyGame(pack, room.creator, items or [], judge=judge, **kw)
     if room.mode == "fib":
         return FibGame(pack, room.concept_ids, room.teams, room.creator, **kw)
-    if room.mode == "race":
-        return RaceGame(pack, room.concept_ids, room.teams, room.creator, grace_sec=kw.get("grace_sec", 60))
+    if room.mode == "naval":
+        return NavalGame(pack, room.concept_ids, room.teams, room.creator, grace_sec=kw.get("grace_sec", 60))
     if room.mode == "expedition":
         return ExpeditionGame(pack, room.creator, judge=judge, grace_sec=kw.get("grace_sec", 60))
     raise ValueError(f"unknown mode: {room.mode}")

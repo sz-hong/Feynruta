@@ -35,7 +35,7 @@ from .game.expedition import ExpeditionGame
 from .game.harbor import Harbor
 from .game.base import AIRequest, BaseGame, Outbound
 from .game.lobby import Lobby, Room, default_machine
-from .game.race import RaceGame
+from .game.naval import NavalGame
 from .learning import service as learning
 from .packs.loader import load_packs
 from .store.db import Database
@@ -85,8 +85,8 @@ class Hub:
         self.harbor = Harbor()
         self.connections: dict[str, Connection] = {}
         self.grace_tasks: dict[str, asyncio.Task] = {}
-        self.race_tasks: set[asyncio.Task] = set()
-        self.race_tick = 1.0          # 寶藏競速島：每秒推進一次時間（寶箱冒出、過期、比賽結束）
+        self.tick_tasks: set[asyncio.Task] = set()
+        self.tick_sec = 1.0           # 海上砲戰：每秒推進一次時間（作答逾時、自動開火、比賽結束）
 
     def _make_machine(self, room: Room):
         """依模式建立狀態機（interfaces §6.7）；每日一橋的題目由 _prepare 事先備好。"""
@@ -205,18 +205,18 @@ class Hub:
             else:
                 await self.dispatch(room, game.on_ai_result(req.request_id, data))
 
-    def _start_race(self, room: Room) -> None:
+    def _start_ticker(self, room: Room) -> None:
         game = room.game
-        if not isinstance(game, RaceGame):
+        if not isinstance(game, NavalGame):
             return
-        task = asyncio.create_task(self._race_ticker(room, game))
-        self.race_tasks.add(task)
-        task.add_done_callback(self.race_tasks.discard)
+        task = asyncio.create_task(self._ticker(room, game))
+        self.tick_tasks.add(task)
+        task.add_done_callback(self.tick_tasks.discard)
 
-    async def _race_ticker(self, room: Room, game: RaceGame) -> None:
-        """寶藏競速島的時鐘（specs/race.md §4）：狀態機本身不碰時間，由這裡定時呼叫 tick()。"""
+    async def _ticker(self, room: Room, game: NavalGame) -> None:
+        """海上砲戰的時鐘（specs/naval.md §4）：狀態機本身不碰時間，由這裡定時呼叫 tick()。"""
         while room.game is game and not game.finished:
-            await asyncio.sleep(self.race_tick)
+            await asyncio.sleep(self.tick_sec)
             if room.game is not game:
                 return
             async with self._room_lock(room):
@@ -325,8 +325,13 @@ class Hub:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
             async with self._room_lock(room):
                 data, out = room.game.handle(user, msg.type, msg.payload)
-                if msg.type in ("EXP_MOVE", "RACE_MOVE"):   # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
-                    await self.dispatch(room, out, exclude=user)
+                if msg.type in ("EXP_MOVE", "SEA_STEER"):   # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
+                    # 位置不回傳給送出的人；開船觸發的開火、結束等訊息照常送給所有人
+                    moves = [o for o in out if msg.type == "EXP_MOVE" or o.message.get("type") == "SEA_SHIP"]
+                    await self.dispatch(room, moves, exclude=user)
+                    rest = [o for o in out if o not in moves]
+                    if rest:
+                        await self.dispatch(room, rest)
                     return
                 await conn.send(result(msg.req_id, data))
                 if room.session_id is not None:
@@ -394,7 +399,7 @@ class Hub:
                 [(u, t) for t, ms in room.teams.items() for u in ms])
             await conn.send(result(msg.req_id, {}))
             await self.dispatch(room, out)
-            self._start_race(room)
+            self._start_ticker(room)
 
 
 def _make_ai(settings: Settings) -> Optional[AIRunner]:
@@ -418,7 +423,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     async def lifespan(app: FastAPI):
         await hub.db.init()
         yield
-        for task in list(hub.ai_tasks) + list(hub.race_tasks):
+        for task in list(hub.ai_tasks) + list(hub.tick_tasks):
             task.cancel()
         await hub.db.close()
 

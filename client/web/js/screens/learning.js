@@ -8,11 +8,12 @@
 
   const TIERS = { bronze: ["銅", "#c98a4b"], silver: ["銀", "#c7ced6"], gold: ["金", "#f0c24a"], single: ["達成", "#8ff0b0"] };
   const STAGE_NAMES = { novice: "新手", transition: "新手", expert: "熟練" };
-  const MODE_NAMES = { expedition: "🏝️ 島嶼探險", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗", race: "🏆 寶藏競速",
+  const MODE_NAMES = { expedition: "🏝️ 島嶼探險", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗", naval: "⚓ 海上砲戰", race: "🏆 寶藏競速（舊）",
                        bridge: "🌉 築橋對戰（舊）", solo: "🧭 速橋（舊）", group: "🌉 讀書會（舊）" };
   // 分數來源：現行的模式各一行；築橋時代（v9 前）的各種來源合成一行「舊紀錄」
   const REASONS = { expedition: "🏮 島嶼探險的燈火", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋",
-    fib_truth: "🎭 真假大考驗：選中真的", fib_fool: "🎭 真假大考驗：騙到別人", race: "🏆 寶藏競速的分數", race_win: "🏆 寶藏競速第一名",
+    fib_truth: "🎭 真假大考驗：選中真的", fib_fool: "🎭 真假大考驗：騙到別人", naval: "⚓ 海上砲戰：命中＋修船", naval_win: "⚓ 海上砲戰獲勝",
+    race: "🏆 寶藏競速的分數（舊）", race_win: "🏆 寶藏競速第一名（舊）",
     review: "📚 複習加給", floor: "整場最低為 0" };
   const LEGACY = "🌉 築橋時代的分數（舊紀錄）";
   const OLD_REASONS = { point_ok: "一次講對", point_hint_ok: "用提示後講對", bet: "押注", chain: "因果鏈句", question: "提問", flag: "紅旗",
@@ -295,7 +296,18 @@
     replay = { data, index: 0 };
     if (panel) { panel.remove(); panel = null; }
     let lines;
-    if (data.mode === "race") {
+    if (data.mode === "naval") {
+      const SHIP = { A: "🟥 紅帆號", B: "🟦 藍鯨號" }, ships = data.ships || {};
+      const reason = { sunk: "打沉了對方", time: "時間到比血量", forfeit: "對方全員離開" }[data.reason] || "";
+      lines = [el("div.item.static", { html: `<b>${data.winner ? `${SHIP[data.winner]}獲勝` : "平手"}</b>　${reason}<br>`
+        + ["A", "B"].map(t => `${SHIP[t]} ❤️ ${(ships[t] || {}).hp ?? "?"}/${(ships[t] || {}).max_hp ?? "?"}`).join("　") })];
+      (data.leaderboard || []).forEach(r => lines.push(el("div.item.static",
+        `${SHIP[r.team] || ""}　${r.user}　💥${r.damage}・🔧${r.healed}・🔥−${r.self_damage}・答對 ${r.correct}/${r.answers}`)));
+      const KIND = { shot: "💥 命中", repair: "🔧 修船", misfire: "🔥 炸膛" };
+      const ev = (data.events || []).filter(e => e.amount);
+      if (ev.length) lines.push(el("div.item.static", { html: "<b>戰況</b><br>" + ev.slice(0, 40).map(e =>
+        `${SHIP[e.team] ? SHIP[e.team].slice(0, 2) : ""} ${ui.esc(e.user)} ${KIND[e.kind] || e.kind} ${e.kind === "repair" ? "+" : "−"}${e.amount}${e.volley ? "（齊射）" : ""}`).join("<br>") }));
+    } else if (data.mode === "race") {
       const medal = r => ["🥇", "🥈", "🥉"][r - 1] || `${r}.`;
       lines = (data.leaderboard || []).map(r => el("div.item.static", `${medal(r.rank)} ${r.user}　${r.score} 分・📦 ${r.chests}・答對 ${r.correct}/${r.answers}`));
       (data.chests || []).filter(c => c.by).forEach(c => lines.push(el("div.item.static", { html:
@@ -333,7 +345,7 @@
     onLearning() { if (!replay) renderPanel(); },
     onReplay(data) {
       if (data && data.mode === "expedition") showExpeditionRecord(data);
-      else if (data && ["hunt", "daily", "race"].includes(data.mode)) showSoloRecord(data);
+      else if (data && ["hunt", "daily", "race", "naval"].includes(data.mode)) showSoloRecord(data);
       else if (data && (data.concepts || []).length) showBridgeRecord(data, 0);
       else ui.toast("這一場沒有可以重播的內容。", "error");
     },

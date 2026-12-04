@@ -13,8 +13,8 @@
 
   function hashCode(s) { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; }
   const STEP_NAMES = { SUMMARY: "結算", AI_PENDING: "判定中", HUNT: "抓冒牌句", DAILY: "每日一橋", FIB_WRITE: "寫說法", FIB_VOTE: "投票",
-                       EXPLORE: "探索中", RACE: "比賽中" };
-  const MODE_ICON = { fib: "🎭", hunt: "🕵️", daily: "📅", expedition: "🏝️", race: "🏆" };
+                       EXPLORE: "探索中", NAVAL: "砲戰中" };
+  const MODE_ICON = { fib: "🎭", hunt: "🕵️", daily: "📅", expedition: "🏝️", naval: "⚓" };
   let archipelago = null, signs = new Map();
 
   /** 多人場次的小島：排在主群島外圍的一圈（橢圓），從北邊開始左右交替；南邊是港口出生點，不放。 */
@@ -47,7 +47,7 @@
     group = new THREE.Group();
     group.userData.codes = codes;
     APP.world.scene.add(group);
-    rooms.filter(r => ["fib", "expedition", "race"].includes(r.mode)).slice(0, 12).forEach((r, i) => {
+    rooms.filter(r => ["fib", "expedition", "naval"].includes(r.mode)).slice(0, 12).forEach((r, i) => {
       const seed = hashCode(r.code) % 1000 + 3, exp = r.mode === "expedition";
       const isle = exp
         ? F.createIsland({ radius: 2.6, height: 1.0, hill: 1.6, seed, palms: 2, bushes: 3, rocks: 3, decor: 3, avoid: (x, z) => Math.hypot(x, z + 0.6) < 1.1 })
@@ -90,12 +90,15 @@
       return;
     }
     if (r.status !== "LOBBY" || r.members >= r.capacity) { ui.toast(r.status !== "LOBBY" ? "這個場次已經開始了。" : "這個場次已經滿了。", "error"); return; }
-    if (r.mode === "race") {
-      ui.modal(`🏆 加入寶藏競速島 ${r.code}`, ui.el("p.sub", `${r.pack_title}　目前 ${r.members}/${r.capacity} 人。各自為戰：先答對的人拿走寶箱。`),
-        [{ text: "取消", cls: "ghost" }, { text: "上船 ▸", onclick: () => APP.api.joinRoom(r.code, "A") }]);
+    const { el } = ui;
+    if (r.mode === "naval") {
+      ui.modal(`⚓ 加入海上砲戰 ${r.code}`, el("div", [
+        el("p.sub", `${r.pack_title}　目前 ${r.members}/${r.capacity} 人。兩隊各坐一艘船，答對才能開砲。選一艘船：`),
+        el("div.row", [ui.button("🟥 紅帆號", () => { APP.api.joinRoom(r.code, "A"); closeModal(); }, "orange grow"),
+                       ui.button("🟦 藍鯨號", () => { APP.api.joinRoom(r.code, "B"); closeModal(); }, "blue grow")]),
+      ]), [{ text: "取消", cls: "ghost" }]);
       return;
     }
-    const { el } = ui;
     ui.modal(`加入場次 ${r.code}`, el("div", [
       el("p.sub", `${r.pack_title}　目前 ${r.members}/${r.capacity} 人。選一隊上船：`),
       el("div.row", [ui.button("A 隊（藍）", () => { APP.api.joinRoom(r.code, "A"); closeModal(); }, "blue grow"),
@@ -143,25 +146,28 @@
     ]);
   }
 
-  function raceDialog() {
+  function navalDialog() {
     if (!(APP.store.packs || []).length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
     const { el } = ui;
     const pick = conceptPicker(true);
     pick.box.querySelectorAll("input").forEach(i => { i.checked = false; });
-    ui.modal("🏆 建立寶藏競速島（10 分鐘）", el("div", [
-      el("p.sub", "2–6 人各自為戰。島上每隔幾秒冒出寶箱，第一個答對的人拿走；答錯依信心扣分。10 分鐘後看排行榜。2 人以上就能開始。"),
+    const size = el("select", [el("option", { value: 1 }, "1 對 1"), el("option", { value: 2 }, "每艘船最多 2 人"),
+                               el("option", { value: 3, selected: true }, "每艘船最多 3 人")]);
+    ui.modal("⚓ 建立海上砲戰（8 分鐘）", el("div", [
+      el("p.sub", "兩隊各坐一艘船。船長開船，每個人答題：答對才能開砲或修船，答錯會炸膛傷到自己的船。先打沉對方獲勝。兩艘船都有人就能開始。"),
       el("label", "主題包"), pick.packSel,
       el("label", "題目範圍（不選＝整個主題包；最多 3 個概念）"), pick.box,
+      el("label", "人數"), size,
     ]), [
       { text: "取消", cls: "ghost" },
       { text: "建立", onclick: () => {
         const ids = pick.selected();
         if (ids.length > 3) { ui.toast("最多選 3 個概念（不選就是整個主題包）。", "error"); return false; }
-        APP.api.createRoom({ mode: "race", pack_id: pick.packSel.value, concept_ids: ids });
+        APP.api.createRoom({ mode: "naval", pack_id: pick.packSel.value, concept_ids: ids, team_size: Number(size.value) });
       } },
     ]);
   }
-  APP.raceDialog = raceDialog;
+  APP.navalDialog = navalDialog;
 
   function expDialog() {
     const packs = APP.store.packs || [];
@@ -223,7 +229,7 @@
     { key: "hunt", pos: [23, -33], name: "🕵️ 迷霧島", desc: "抓冒牌句・單人", act: () => APP.huntDialog() },
     { key: "daily", pos: [29, -12], name: "📅 每日燈塔", desc: "每日一橋・約 3 分鐘", act: () => APP.dailyDialog() },
     { key: "badges", pos: [26, 9], name: "🏅 獎章島", desc: "12 枚獎章", act: () => openLearning("badges") },
-    { key: "race", pos: [-26, 9], name: "🏆 寶藏島", desc: "寶藏競速・2–6 人", act: () => raceDialog() },
+    { key: "naval", pos: [-26, 9], name: "⚓ 砲戰海域", desc: "海上砲戰・2–6 人", act: () => navalDialog() },
   ];
 
   function openLearning(tab) {
@@ -279,15 +285,24 @@
       beam.position.y = h(0, 0) + 2.4;
       beam.userData.update = t => { beam.material.opacity = g.userData.due ? 0.55 + Math.sin(t * 3) * 0.25 : 0.12; };
       g.add(beam);
-    } else if (key === "race") {
-      for (const [x, z, s] of [[-0.5, 0.2, 0.42], [0.5, -0.3, 0.36], [0.1, 0.8, 0.3]]) {
+    } else if (key === "naval") {
+      for (const [x, z, s] of [[-0.4, 0.1, 0.36], [0.3, -0.35, 0.3]]) {
         const c = F.createCrate(s, Math.round(x * 10 + 20));
         c.position.set(x, h(x, z) - 0.02, z);
         g.add(c);
       }
-      const glow = F.createGlow(0xffe27a, 4.2, 0.5);
+      for (const [x, color, rot] of [[-2.6, 0x8c3b2a, 0], [2.6, 0x2d4f7a, Math.PI]]) {      // 兩艘對峙的船
+        const b = F.createBoat({ y: 0, color });
+        b.scale.setScalar(0.55);
+        const holder = new THREE.Group();
+        holder.position.set(x, 0, 1.6);
+        holder.rotation.y = rot;
+        holder.add(b);
+        g.add(holder);
+      }
+      const glow = F.createGlow(0xffb36b, 3.6, 0.45);
       glow.position.y = h(0, 0) + 0.7;
-      glow.userData.update = t => { glow.material.opacity = 0.4 + Math.sin(t * 2.6) * 0.18; };
+      glow.userData.update = t => { glow.material.opacity = 0.35 + Math.sin(t * 2.6) * 0.18; };
       g.add(glow);
       const flag = F.createFlag({ height: 1.5 });
       flag.position.set(0.9, h(0.9, 0.5) - 0.05, 0.5);
@@ -330,7 +345,7 @@
     if (it.key === "expedition") {
       const open = rooms.filter(r => r.mode === "expedition" && r.members < r.capacity).length;
       info = open ? `<span style="color:#ffd77a">外圍有 ${open} 座探險島可以登島</span>` : "點我出航，建立探險島";
-    } else if (it.key === "fib" || it.key === "race") {
+    } else if (it.key === "fib" || it.key === "naval") {
       const open = rooms.filter(r => r.mode === it.key && r.status === "LOBBY").length;
       info = open ? `<span style="color:#ffd77a">${open} 個場次等人中</span>` : "點我建立場次";
     } else if (it.key === "daily") {

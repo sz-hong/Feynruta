@@ -38,11 +38,7 @@
   function rebuild() {
     const lobby = APP.store.state.lobby;
     if (avatars) APP.world.scene.remove(avatars);
-    let teams = lobby && lobby.teams;
-    if (lobby && lobby.mode === "race") {          // 競速島不分隊：輪流站在兩座小島上
-      const all = lobby.teams.A || [];
-      teams = { A: all.filter((_, i) => i % 2 === 0), B: all.filter((_, i) => i % 2 === 1) };
-    }
+    const teams = lobby && lobby.teams;
     avatars = lobby ? APP.buildAvatars(teams, lobby.capacity / 2, APP.store.state.user) : null;
     renderPanel();
   }
@@ -53,19 +49,16 @@
     if (panel) panel.remove();
     const isCreator = lobby.creator === st.user;
     let msg;
+    const naval = lobby.mode === "naval";          // 海上砲戰：A 隊是紅帆號、B 隊是藍鯨號
     if (lobby.missing === 0) msg = "人數到齊，可以出航！";
-    else msg = `還缺 ${lobby.missing} 人才能開始`;
-    const teamCol = (team, cls) => el("div.grow", [
-      el("div", { style: { fontWeight: 700, color: team === "A" ? "#a9b6ff" : "#ffbe94", marginBottom: "4px" } }, `${team} 隊`),
+    else msg = naval ? "兩艘船都要有人才能開始" : `還缺 ${lobby.missing} 人才能開始`;
+    const NAVAL_TEAM = { A: ["🟥 紅帆號", "#ff9a8a"], B: ["🟦 藍鯨號", "#8fb8ff"] };
+    const teamCol = team => el("div.grow", [
+      el("div", { style: { fontWeight: 700, color: naval ? NAVAL_TEAM[team][1] : team === "A" ? "#a9b6ff" : "#ffbe94", marginBottom: "4px" } },
+        naval ? `${NAVAL_TEAM[team][0]}（${((lobby.teams || {})[team] || []).length}/${lobby.capacity / 2}）` : `${team} 隊`),
       ...((lobby.teams || {})[team] || []).map(u => el("div", u + (u === lobby.creator ? " ⚓" : "") + (u === st.user ? "（你）" : ""))),
     ]);
-    const race = lobby.mode === "race";            // 寶藏競速島：不分隊，列出所有人
-    const people = race
-      ? el("div", { style: { padding: "0 10px" } }, [
-          el("div", { style: { fontWeight: 700, color: "#ffd77a", marginBottom: "4px" } }, `🏆 寶藏競速島・各自為戰（${lobby.teams.A.length}/${lobby.capacity}）`),
-          el("div.row.wrap", { style: { gap: "6px 16px" } }, lobby.teams.A.map(u => el("span", u + (u === lobby.creator ? " ⚓" : "") + (u === st.user ? "（你）" : "")))),
-        ])
-      : el("div.row", { style: { alignItems: "flex-start", gap: "24px", padding: "0 10px" } }, [teamCol("A"), teamCol("B")]);
+    const people = el("div.row", { style: { alignItems: "flex-start", gap: "24px", padding: "0 10px" } }, [teamCol("A"), teamCol("B")]);
     panel = ui.mount(el("div.board.fade-in", { style: { left: "50%", bottom: "20px", transform: "translateX(-50%)", width: "min(520px, 92vw)" } }, [
       el("h2", `場次代號　${lobby.code || ""}`),
       el("div", { style: { textAlign: "center", fontSize: "20px", fontWeight: 700, color: lobby.missing ? "#ffd77a" : "#8ff0b0", marginBottom: "10px" } }, msg),

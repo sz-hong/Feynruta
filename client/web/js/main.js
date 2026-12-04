@@ -5,8 +5,18 @@
   const ui = APP.ui;
 
   APP.store = { state: {}, screen: null, conn: "disconnected", server: APP.params.get("server") || "http://127.0.0.1:8000",
-                packs: [], rooms: [], learning: {}, exp: null, race: null };
+                packs: [], rooms: [], learning: {}, exp: null, naval: null };
   let current = null;
+
+  /** 海上砲戰：把最新的船位、船員與血量記進開場資料，畫面重建時才不會回到開場的樣子。 */
+  function keep(start, ev) {
+    const p = ev.payload || {};
+    if (ev.type === "SEA_SHIP" && start.ships[p.team]) Object.assign(start.ships[p.team], { x: p.x, z: p.z, heading: p.heading });
+    else if (ev.type === "SEA_CREW") {
+      start.crews = Object.assign({}, start.crews, { [p.team]: p });
+      if (start.ships[p.team]) start.ships[p.team].captain = p.captain;
+    } else if (ev.type === "SEA_EVENT" && p.hp) for (const t of ["A", "B"]) if (start.ships[t] && p.hp[t] != null) start.ships[t].hp = p.hp[t];
+  }
 
   function switchTo(name) {
     if (current && APP.screens[current] && APP.screens[current].exit) APP.screens[current].exit();
@@ -42,7 +52,7 @@
         const prevConn = st.conn;
         st.state = ev.state || {};
         if (ev.screen !== "explore") st.exp = null;
-        if (ev.screen !== "race") st.race = null;
+        if (ev.screen !== "naval") st.naval = null;
         st.conn = ev.conn || st.conn;
         if (ev.server) st.server = ev.server;
         const changed = new Set(ev.changed || []);
@@ -80,10 +90,11 @@
         else if (ev.type === "EXP_STATE" && st.exp) st.exp.state = ev.payload;
         call("onExp", ev);
         break;
-      case "race":                     // 寶藏競速島（specs/race.md）：保留開場與結算，畫面重建時用
-        if (ev.type === "RACE_START") st.race = { start: ev.payload, end: null };
-        else if (ev.type === "RACE_END" && st.race) st.race.end = ev.payload;
-        call("onRace", ev);
+      case "naval":                    // 海上砲戰（specs/naval.md）：保留開場與結算，畫面重建時用
+        if (ev.type === "SEA_START") st.naval = { start: ev.payload, end: null, at: performance.now() };
+        else if (ev.type === "SEA_END" && st.naval) st.naval.end = ev.payload;
+        else if (st.naval && st.naval.start && (ev.type === "SEA_SHIP" || ev.type === "SEA_CREW" || ev.type === "SEA_EVENT")) keep(st.naval.start, ev);
+        call("onNaval", ev);
         break;
       case "toast":
         ui.toast(ev.text, ev.level);
