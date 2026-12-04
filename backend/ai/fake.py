@@ -20,6 +20,9 @@ def default_output(kind: str, data: dict) -> dict:
         sentences = [{"text": p["content"], "is_error": False, "misconception": None} for p in points[:2]]
         sentences.append({"text": m["wrong"], "is_error": True, "misconception": m["id"]})
         return {"sentences": sentences, "reason_choices": [m["correct"], other, "其實沒有錯"], "correct_choice": 0}
+    if kind == "fib_bluff":
+        wrongs = [m["wrong"] for m in data["misconceptions"]] or [f"{data['point']['name']}只是古人的傳說，沒有根據"]
+        return {"bluffs": [wrongs[i % len(wrongs)] for i in range(data["count"])]}
     raise FatalAIError(f"unknown kind {kind}")
 
 

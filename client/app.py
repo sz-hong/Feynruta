@@ -169,8 +169,10 @@ class MainWindow(QMainWindow):
             self.ws.send("CREATE_ROOM", {"mode": "naval", "pack_id": payload["pack_id"], "concept_ids": cids,
                                          "team_size": size}, self._lobby_reply)
             return
-        payload = {k: v for k, v in payload.items() if k in ("pack_id", "concept_ids", "team_size")}
+        payload = {k: v for k, v in payload.items() if k in ("pack_id", "concept_ids", "team_size", "ai_fill")}
         payload["mode"] = "fib"
+        if not isinstance(payload.get("ai_fill", True), bool):
+            payload.pop("ai_fill")                 # 預設空位由 AI 船長補上
         n = len(payload.get("concept_ids") or [])
         if not 1 <= n <= 3:
             self.toast("吹牛大會請選 1 到 3 個概念當話題。", "error")

@@ -81,7 +81,8 @@ def lobby_with(p: Player, n_members: int):
 
 
 def fib_room(p: Player, concept_ids=("c1",), team_size=1, **extra):
-    payload = {"mode": "fib", "pack_id": "test-pack", "concept_ids": list(concept_ids), "team_size": team_size}
+    payload = {"mode": "fib", "pack_id": "test-pack", "concept_ids": list(concept_ids), "team_size": team_size,
+               "ai_fill": False}           # 這些測試只有真人；AI 船長補位另見 test_ai_fill_*
     payload.update(extra)
     return p.w.request("CREATE_ROOM", payload)["code"]
 
@@ -221,11 +222,44 @@ def test_join_team_b_and_start_two_players(players):
         assert rnd["round"] == 1 and rnd["total"] == 3
 
 
-def test_ai_fill_is_rejected(players):
-    """v9 移除 AI 學徒補位：ai_fill 是多餘欄位。"""
+def test_ai_fill_solo_full_game(players):
+    """v11：吹牛大會 1 人就能開始，空位由 AI 船長補上；AI 船長也吹牛、也押注（interfaces §10）。"""
     alice = players("alice")
-    expect_error(alice, "CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1"], "ai_fill": True},
-                 "INVALID_MESSAGE")
+    code = alice.w.request("CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 2})["code"]
+    st = alice.w.wait(lambda m: m["type"] == "LOBBY_STATUS")["payload"]
+    assert (st["missing"], st["can_start"], st["ai_fill"], st["ai_seats"]) == (0, True, True, 3)
+    alice.w.request("START_GAME")
+    start = alice.w.wait(lambda m: m["type"] == "GAME_START")["payload"]
+    bots = start["bots"]
+    assert len(bots) == 3 and "alice" not in bots
+    assert sorted(start["teams"]["A"] + start["teams"]["B"]) == sorted(["alice", *bots])
+    for n in (1, 2, 3):
+        alice.w.step("FIB_WRITE")
+        alice.w.request("FIB_WRITE", {"round": n, "text": FAKE["alice"]})
+        alice.w.step("FIB_VOTE")
+        opts = alice.w.wait(lambda m: m["type"] == "FIB_OPTIONS" and m["payload"]["round"] == n)["payload"]["options"]
+        assert 3 <= len(opts) <= 5                                      # 真話 + 自己 + AI 船長的吹牛（相同的合併）
+        theirs = next(o for o in opts if not o["mine"])
+        alice.w.request("FIB_VOTE", {"round": n, "option_id": theirs["option_id"]})
+        res = alice.w.wait(lambda m: m["type"] == "FIB_RESULT" and m["payload"]["round"] == n)["payload"]
+        assert sum(o["votes"] for o in res["options"]) == 4             # 自己 + 3 位 AI 船長
+        for o in res["options"]:
+            assert set(o["ai_authors"]) <= set(bots) and not ({"author", "authors", "voters"} & set(o))
+        assert any(o["ai_authors"] for o in res["options"] if not o["is_truth"])
+    alice.w.step("SUMMARY")
+    score = alice.w.wait(lambda m: m["type"] == "SCORE_REPORT" and "xp" in m["payload"])["payload"]
+    assert {r["name"] for r in score["ranking"]} == {"alice", *bots}
+    assert next(r for r in score["ranking"] if r["me"])["name"] == "alice"
+    update = alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")["payload"]
+    assert "xp_awarded" in update
+
+
+def test_without_ai_fill_needs_two(players):
+    alice = players("alice")
+    fib_room(alice)
+    st = alice.w.wait(lambda m: m["type"] == "LOBBY_STATUS")["payload"]
+    assert (st["missing"], st["can_start"], st["ai_seats"]) == (1, False, 0)
+    expect_error(alice, "START_GAME", {}, "NOT_READY")
 
 
 # ======================================================================

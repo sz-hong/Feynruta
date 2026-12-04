@@ -1147,6 +1147,30 @@
         eye.position.set(s * 0.08, 1.12, 0.19);
         g.add(eye);
       }
+      if (opts.hat === "pirate") {                      // 海盜帽（三角帽）＋眼罩：吹牛大會的 AI 船長
+        const hatM = mat(0x1d1a1e), trim = mat(0xd4a640, { metalness: 0.6, roughness: 0.4 });
+        const brim = new T.Mesh(new T.CylinderGeometry(0.34, 0.36, 0.05, 3), hatM);
+        brim.position.y = 1.3;
+        brim.rotation.y = Math.PI / 6 + Math.PI;
+        g.add(brim);
+        const crown = new T.Mesh(new T.CylinderGeometry(0.17, 0.22, 0.2, 8), hatM);
+        crown.position.y = 1.42;
+        g.add(crown);
+        const band = new T.Mesh(new T.CylinderGeometry(0.225, 0.225, 0.04, 8), trim);
+        band.position.y = 1.34;
+        g.add(band);
+        const skull = new T.Mesh(new T.SphereGeometry(0.045, 6, 5), mat(0xf2eee4));
+        skull.position.set(0, 1.42, 0.2);
+        g.add(skull);
+        const patch = new T.Mesh(new T.CylinderGeometry(0.055, 0.055, 0.02, 8), mat(0x111111));
+        patch.rotation.x = Math.PI / 2;
+        patch.position.set(0.08, 1.12, 0.205);
+        g.add(patch);
+        const strap = new T.Mesh(new T.TorusGeometry(0.222, 0.012, 4, 16), mat(0x111111));
+        strap.rotation.set(0.35, 0, 0.5);
+        strap.position.y = 1.14;
+        g.add(strap);
+      }
     }
     const ring = new T.Mesh(new T.TorusGeometry(0.28, 0.035, 6, 24), new T.MeshBasicMaterial({ color: 0xffd77a, transparent: true, opacity: 0 }));
     ring.rotation.x = Math.PI / 2;
@@ -1426,6 +1450,284 @@
     return g;
   }
 
+  /** 海盜酒館的室內（吹牛大會的等候室與遊戲畫面）：木地板、木牆與屋樑、吧台與酒架、壁爐、掛燈、
+   *  兩張長桌（左桌 A、右桌 B）、畫著海景的窗、藏寶圖、骷髏旗與船舵。原點在地板中央，+z 是門口（相機那一側）。
+   *  userData.seat(team, i, n) → { x, z, ry }：長桌外側的位置與面向；userData.view：建議的相機（相對原點）。 */
+  function createTavernInterior(opts = {}) {
+    const g = new T.Group(), r = rng(opts.seed ?? 9);
+    const W = 17, D0 = -8, D1 = 9.5, H = 6;
+    const plankTex = (base, line, vertical) => {
+      const tex = makeCanvasTexture(256, 256, (c, w, h) => {
+        c.fillStyle = base; c.fillRect(0, 0, w, h);
+        for (let i = 0; i < 8; i++) {
+          const shade = 0.88 + ((i * 37) % 11) / 50;
+          c.fillStyle = `rgba(0,0,0,${(1 - shade).toFixed(2)})`;
+          if (vertical) c.fillRect(i * 32, 0, 32, h); else c.fillRect(0, i * 32, w, 32);
+          c.fillStyle = line;
+          if (vertical) c.fillRect(i * 32, 0, 3, h); else c.fillRect(0, i * 32, w, 3);
+        }
+        c.fillStyle = "rgba(40,20,10,0.35)";
+        for (let k = 0; k < 14; k++) { c.beginPath(); c.arc((k * 73) % w, (k * 131) % h, 2 + (k % 3), 0, Math.PI * 2); c.fill(); }
+      });
+      tex.wrapS = tex.wrapT = T.RepeatWrapping;
+      return tex;
+    };
+    const floorTex = plankTex("#7a4f2c", "#3b2412", false);
+    floorTex.repeat.set(4, 4);
+    const wallTex = plankTex("#8f6238", "#4a2e18", true);
+    wallTex.repeat.set(5, 1.5);
+    const floorM = new T.MeshStandardMaterial({ map: floorTex, roughness: 0.9 });
+    const wallM = new T.MeshStandardMaterial({ map: wallTex, roughness: 0.92 });
+    const dark = mat(0x4a2e18), wood = mat(0x8b5e36), stone = mat(0x6f6a63), iron = mat(0x2b2b30, { metalness: 0.6, roughness: 0.5 });
+    const gold = mat(0xe0b040, { metalness: 0.8, roughness: 0.35, emissive: 0x3a2800, emissiveIntensity: 0.5 });
+    const box = (w, h, d, m, x, y, z) => { const o = new T.Mesh(new T.BoxGeometry(w, h, d), m); o.position.set(x, y, z); g.add(o); return o; };
+
+    // 地板、天花板、四面牆
+    box(W, 0.2, D1 - D0, floorM, 0, -0.1, (D0 + D1) / 2);
+    box(W, 0.25, D1 - D0, dark, 0, H + 0.12, (D0 + D1) / 2);
+    box(W, H, 0.3, wallM, 0, H / 2, D0 - 0.15);
+    box(W, H, 0.3, wallM, 0, H / 2, D1 + 0.15);
+    for (const s of [-1, 1]) box(0.3, H, D1 - D0, wallM, s * (W / 2 + 0.15), H / 2, (D0 + D1) / 2);
+    // 屋樑與柱子、牆腳
+    for (let z = D0 + 1.5; z < D1; z += 3) box(W, 0.35, 0.3, dark, 0, H - 0.2, z);
+    for (const s of [-1, 1]) {
+      box(0.3, 0.35, D1 - D0, dark, s * (W / 2 - 0.2), H - 0.2, (D0 + D1) / 2);
+      for (let z = D0 + 0.3; z < D1; z += 3.6) box(0.3, H, 0.3, dark, s * (W / 2 - 0.15), H / 2, z);
+      box(0.12, 0.3, D1 - D0, dark, s * (W / 2 - 0.06), 0.15, (D0 + D1) / 2);
+    }
+    for (const x of [-W / 2 + 0.3, -2.6, 2.6, W / 2 - 0.3]) box(0.3, H, 0.3, dark, x, H / 2, D0 + 0.15);
+    box(W, 0.3, 0.12, dark, 0, 0.15, D0 + 0.06);
+
+    // 吧台與酒架
+    box(7.2, 1.1, 0.9, wood, 0, 0.55, D0 + 1.6);
+    box(7.5, 0.12, 1.1, dark, 0, 1.16, D0 + 1.6);
+    for (let i = -3; i <= 3; i++) box(0.08, 1.0, 0.04, dark, i * 1.05, 0.55, D0 + 2.07);
+    const bottleCols = [0x3f7a3a, 0x7a2e2a, 0x2e4f7a, 0x8a6a2a, 0x5a3a7a, 0x2f6f6a];
+    for (const y of [2.0, 2.9]) {
+      box(6.4, 0.08, 0.45, dark, 0, y, D0 + 0.3);
+      for (let i = 0; i < 13; i++) {
+        const col = bottleCols[Math.floor(r() * bottleCols.length)], h = 0.32 + r() * 0.16;
+        const glass = mat(col, { emissive: col, emissiveIntensity: 0.25, roughness: 0.25, metalness: 0.1 });
+        const b = new T.Mesh(new T.CylinderGeometry(0.09, 0.1, h, 7), glass);
+        b.position.set(-2.95 + i * 0.49 + r() * 0.08, y + 0.04 + h / 2, D0 + 0.3);
+        g.add(b);
+        const neck = new T.Mesh(new T.CylinderGeometry(0.035, 0.05, 0.13, 6), glass);
+        neck.position.set(b.position.x, y + 0.04 + h + 0.06, b.position.z);
+        g.add(neck);
+      }
+    }
+    for (let i = 0; i < 4; i++) {                          // 吧台上的酒杯
+      const m = createMug(0.22);
+      m.position.set(-2.4 + i * 1.5 + r() * 0.3, 1.22, D0 + 1.5 + r() * 0.2);
+      m.rotation.y = r() * 6;
+      g.add(m);
+    }
+    const signTex = makeCanvasTexture(512, 160, (c, w, h) => {
+      c.fillStyle = "#4a2c16"; c.fillRect(0, 0, w, h);
+      c.strokeStyle = "#e8c070"; c.lineWidth = 10; c.strokeRect(8, 8, w - 16, h - 16);
+      c.fillStyle = "#ffe2a0"; c.font = "bold 84px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
+      c.fillText(opts.sign || "吹牛酒館", w / 2, h / 2 + 4);
+    });
+    const sign = box(3.4, 1.05, 0.1, new T.MeshStandardMaterial({ map: signTex, roughness: 0.8, emissive: 0x332211, emissiveIntensity: 0.4 }), 0, 4.05, D0 + 0.12);
+    sign.castShadow = false;
+
+    // 牆上的骷髏旗、船舵、藏寶圖
+    const flagTex = makeCanvasTexture(160, 112, (c, w, h) => {
+      c.fillStyle = "#16161a"; c.fillRect(0, 0, w, h);
+      c.fillStyle = "#f2eee4"; c.beginPath(); c.arc(w / 2, h * 0.4, 22, 0, Math.PI * 2); c.fill(); c.fillRect(w / 2 - 13, h * 0.48, 26, 16);
+      c.fillStyle = "#16161a"; c.beginPath(); c.arc(w / 2 - 8, h * 0.4, 6, 0, Math.PI * 2); c.arc(w / 2 + 8, h * 0.4, 6, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = "#f2eee4"; c.lineWidth = 8; c.lineCap = "round";
+      c.beginPath(); c.moveTo(w / 2 - 40, h * 0.76); c.lineTo(w / 2 + 40, h * 0.9); c.moveTo(w / 2 + 40, h * 0.76); c.lineTo(w / 2 - 40, h * 0.9); c.stroke();
+    });
+    const flag = box(1.6, 1.12, 0.03, new T.MeshStandardMaterial({ map: flagTex, roughness: 0.95 }), -5.2, 3.6, D0 + 0.05);
+    flag.rotation.z = 0.04;
+    const wheel = new T.Group();
+    wheel.add(new T.Mesh(new T.TorusGeometry(0.62, 0.06, 6, 20), wood));
+    for (let i = 0; i < 8; i++) {
+      const sp = new T.Mesh(new T.CylinderGeometry(0.035, 0.035, 1.6, 5), wood);
+      sp.rotation.z = (i / 8) * Math.PI;
+      wheel.add(sp);
+    }
+    wheel.add(new T.Mesh(new T.CylinderGeometry(0.14, 0.14, 0.12, 8), dark).rotateX(Math.PI / 2));
+    wheel.position.set(5.2, 3.5, D0 + 0.12);
+    g.add(wheel);
+    const mapTex = makeCanvasTexture(256, 192, (c, w, h) => {
+      c.fillStyle = "#e7d3a3"; c.fillRect(0, 0, w, h);
+      c.fillStyle = "#b8955b"; c.fillRect(0, 0, w, 6); c.fillRect(0, h - 6, w, 6);
+      c.fillStyle = "#8fa86a";
+      for (const [x, y, s] of [[60, 70, 30], [170, 60, 22], [130, 140, 34]]) { c.beginPath(); c.ellipse(x, y, s, s * 0.7, 0.4, 0, Math.PI * 2); c.fill(); }
+      c.strokeStyle = "#7a2e2a"; c.lineWidth = 4; c.setLineDash([8, 6]);
+      c.beginPath(); c.moveTo(60, 70); c.quadraticCurveTo(120, 30, 170, 60); c.quadraticCurveTo(200, 120, 130, 140); c.stroke();
+      c.setLineDash([]); c.lineWidth = 6;
+      c.beginPath(); c.moveTo(120, 130); c.lineTo(140, 150); c.moveTo(140, 130); c.lineTo(120, 150); c.stroke();
+    });
+    box(0.03, 1.2, 1.6, new T.MeshStandardMaterial({ map: mapTex, roughness: 0.95 }), -W / 2 + 0.03, 2.8, 2.4);
+
+    // 窗（右牆）：外面是黃昏的海
+    const seaTex = makeCanvasTexture(256, 256, (c, w, h) => {
+      const sky = c.createLinearGradient(0, 0, 0, h * 0.62);
+      sky.addColorStop(0, "#27355e"); sky.addColorStop(0.6, "#c86a4a"); sky.addColorStop(1, "#f2b26b");
+      c.fillStyle = sky; c.fillRect(0, 0, w, h * 0.62);
+      const sea = c.createLinearGradient(0, h * 0.62, 0, h);
+      sea.addColorStop(0, "#2d5f7a"); sea.addColorStop(1, "#10324a");
+      c.fillStyle = sea; c.fillRect(0, h * 0.62, w, h);
+      c.fillStyle = "rgba(255,210,150,0.55)";
+      for (let k = 0; k < 12; k++) c.fillRect(w * 0.45 + (k % 3) * 8 - 12, h * 0.64 + k * 7, 30 - k * 2, 2);
+      c.fillStyle = "#1d2a33"; c.beginPath(); c.ellipse(w * 0.22, h * 0.62, 40, 14, 0, Math.PI, 0); c.fill();
+      c.fillStyle = "#fff2c4"; c.beginPath(); c.arc(w * 0.75, h * 0.2, 12, 0, Math.PI * 2); c.fill();
+    });
+    const paneM = new T.MeshBasicMaterial({ map: seaTex });
+    const windows = [];
+    for (const z of [-3.6, 2.6]) {
+      const pane = new T.Mesh(new T.PlaneGeometry(1.8, 1.6), paneM);
+      pane.rotation.y = -Math.PI / 2;
+      pane.position.set(W / 2 - 0.02, 2.6, z);
+      g.add(pane);
+      windows.push(pane);
+      box(0.14, 0.12, 2.0, dark, W / 2 - 0.08, 3.44, z);
+      box(0.14, 0.16, 2.0, dark, W / 2 - 0.08, 1.76, z);
+      for (const dz of [-0.95, 0, 0.95]) box(0.14, 1.7, 0.1, dark, W / 2 - 0.08, 2.6, z + dz);
+      box(0.14, 0.08, 1.9, dark, W / 2 - 0.08, 2.6, z);
+    }
+
+    // 壁爐（左牆）
+    const fx = -W / 2 + 0.6, fz = -3.2;
+    box(1.0, 2.4, 2.6, stone, fx, 1.2, fz);
+    box(1.2, 0.25, 3.0, dark, fx + 0.1, 2.45, fz);
+    box(0.9, 2.9, 1.4, stone, fx - 0.1, 4.0, fz);
+    const hole = box(0.4, 1.2, 1.5, mat(0x120a06), fx + 0.32, 0.7, fz);
+    hole.castShadow = false;
+    const flames = [];
+    for (let i = 0; i < 5; i++) {
+      const fm = new T.MeshBasicMaterial({ color: i % 2 ? 0xffb347 : 0xff6a2a, transparent: true, opacity: 0.9 });
+      const f = new T.Mesh(new T.ConeGeometry(0.16 + r() * 0.08, 0.6 + r() * 0.3, 6), fm);
+      f.position.set(fx + 0.45, 0.4, fz - 0.5 + i * 0.25);
+      g.add(f);
+      flames.push(f);
+    }
+    for (let i = 0; i < 3; i++) {
+      const log = new T.Mesh(new T.CylinderGeometry(0.08, 0.08, 1.1, 6), dark);
+      log.rotation.x = Math.PI / 2; log.rotation.z = (i - 1) * 0.3;
+      log.position.set(fx + 0.45, 0.12 + (i === 1 ? 0.1 : 0), fz);
+      g.add(log);
+    }
+    const fireGlow = createGlow(0xff8a3a, 3.2, 0.6);
+    fireGlow.position.set(fx + 0.9, 0.8, fz);
+    g.add(fireGlow);
+    const fireLight = new T.PointLight(0xff8a3a, 14, 9, 1.6);
+    fireLight.position.set(fx + 1.2, 1.0, fz);
+    g.add(fireLight);
+
+    // 兩張長桌（左 A、右 B）與長凳、桌上的酒杯、蠟燭、金幣
+    const TX = 3.1, TZ = -2.4, TL = 4.6;
+    const candles = [];
+    for (const s of [-1, 1]) {
+      const t = new T.Group();
+      const top = new T.Mesh(new T.BoxGeometry(1.3, 0.14, TL), wood);
+      top.position.y = 0.95;
+      t.add(top);
+      for (const dx of [-0.5, 0.5]) for (const dz of [-TL / 2 + 0.3, TL / 2 - 0.3]) {
+        const leg = new T.Mesh(new T.BoxGeometry(0.14, 0.9, 0.14), dark);
+        leg.position.set(dx, 0.45, dz);
+        t.add(leg);
+      }
+      const bench = new T.Mesh(new T.BoxGeometry(0.45, 0.1, TL - 0.3), dark);
+      bench.position.set(-s * 1.05, 0.5, 0);
+      t.add(bench);
+      for (let i = 0; i < 5; i++) {
+        const m = createMug(0.24);
+        m.position.set((r() - 0.5) * 0.6, 1.02, -TL / 2 + 0.5 + i * 0.9);
+        m.rotation.y = r() * 6;
+        t.add(m);
+      }
+      for (let i = 0; i < 3; i++) {                     // 金幣堆
+        const pile = new T.Group();
+        for (let k = 0; k < 4 + Math.floor(r() * 4); k++) {
+          const coin = new T.Mesh(new T.CylinderGeometry(0.09, 0.09, 0.025, 10), gold);
+          coin.position.set((r() - 0.5) * 0.05, k * 0.026, (r() - 0.5) * 0.05);
+          pile.add(coin);
+        }
+        pile.position.set(s * 0.35 * (i % 2 ? 1 : -1), 1.03, -1.4 + i * 1.3);
+        t.add(pile);
+      }
+      const candle = new T.Mesh(new T.CylinderGeometry(0.05, 0.05, 0.22, 6), mat(0xf4e8c8));
+      candle.position.set(0, 1.13, 0.2);
+      t.add(candle);
+      const cg = createGlow(0xffc070, 0.9, 0.8);
+      cg.position.set(0, 1.32, 0.2);
+      t.add(cg);
+      candles.push(cg);
+      t.position.set(s * TX, 0, TZ);
+      g.add(t);
+    }
+
+    // 掛燈：兩張長桌上方各一盞
+    const lamps = [];
+    for (const s of [-1, 1]) {
+      const lamp = new T.Group();
+      const chain = new T.Mesh(new T.CylinderGeometry(0.02, 0.02, 1.3, 4), iron);
+      chain.position.y = 0.65;
+      lamp.add(chain);
+      const brass = mat(0x9a7438, { metalness: 0.7, roughness: 0.4, emissive: 0x3a2408, emissiveIntensity: 0.6 });
+      for (const y of [0.22, -0.22]) {
+        const ring = new T.Mesh(new T.CylinderGeometry(y > 0 ? 0.14 : 0.2, y > 0 ? 0.2 : 0.16, 0.08, 6), brass);
+        ring.position.y = y;
+        lamp.add(ring);
+      }
+      for (let k = 0; k < 4; k++) {
+        const bar = new T.Mesh(new T.BoxGeometry(0.025, 0.44, 0.025), brass);
+        bar.position.set(Math.cos(k * Math.PI / 2) * 0.17, 0, Math.sin(k * Math.PI / 2) * 0.17);
+        lamp.add(bar);
+      }
+      const flame = new T.Mesh(new T.SphereGeometry(0.13, 8, 6), new T.MeshBasicMaterial({ color: 0xffd38a }));
+      lamp.add(flame);
+      const gl = createGlow(0xffb35c, 2.4, 0.7);
+      lamp.add(gl);
+      const light = new T.PointLight(0xffb35c, 16, 11, 1.5);
+      light.position.y = -0.25;
+      lamp.add(light);
+      lamp.position.set(s * TX, H - 1.5, TZ);
+      g.add(lamp);
+      lamps.push({ lamp, gl, light });
+    }
+
+    // 角落的酒桶
+    [[6.6, -6.2, 0.75, 0], [5.7, -6.3, 0.7, 0], [6.2, -6.2, 0.62, 1], [-6.7, 5.6, 0.7, 0], [6.8, 6.4, 0.7, 0], [-6.6, 6.5, 0.65, 0]]
+      .forEach(([x, z, s, stack], i) => {
+        const b = createBarrel(s, 30 + i);
+        b.position.set(x, stack ? s * 1.25 : 0, z);
+        g.add(b);
+      });
+
+    shadow(g);
+    [...windows, sign].forEach(o => { o.castShadow = false; });
+    const ph = r() * 6;
+    g.userData.update = t => {
+      flames.forEach((f, i) => {
+        const k = 1 + Math.sin(t * 9 + i * 1.7) * 0.18 + Math.sin(t * 17 + i) * 0.08;
+        f.scale.set(1, k, 1);
+        f.position.y = 0.3 + 0.3 * k * 0.5;
+      });
+      const flick = 1 + Math.sin(t * 7 + ph) * 0.08 + Math.sin(t * 13.3) * 0.05;
+      fireLight.intensity = 14 * flick;
+      fireGlow.material.opacity = 0.55 * flick;
+      lamps.forEach(({ lamp, gl, light }, i) => {
+        lamp.rotation.z = Math.sin(t * 0.9 + i * 2) * 0.03;
+        const k = 1 + Math.sin(t * 5 + i * 3 + ph) * 0.05;
+        light.intensity = 16 * k;
+        gl.material.opacity = 0.65 * k;
+      });
+      candles.forEach((c, i) => { c.material.opacity = 0.7 + Math.sin(t * 8 + i * 2) * 0.12; });
+    };
+    /** 座位：長桌外側（左桌 A、右桌 B），面向桌子、稍微轉向門口的相機。 */
+    g.userData.seat = (team, i, n) => {
+      const s = team === "A" ? -1 : 1, step = Math.min(1.6, (TL - 0.6) / Math.max(1, n));
+      return { x: s * (TX + 1.05), z: TZ + (i - (n - 1) / 2) * step, ry: s < 0 ? Math.PI / 2 - 0.45 : -Math.PI / 2 + 0.45 };
+    };
+    g.userData.view = { target: [0, 1.6, -2.9], r: 10.2, az: 0, pol: 1.24 };
+    return g;
+  }
+
   global.FEYN = {
     VERDICT_COLORS, TEAM_COLORS,
     rng, noise2, animate, createGlow,
@@ -1438,6 +1740,6 @@
     createBridgehead, createLanternPost, createArchGuide,
     createFogBank, createBoat, createSeagull, createGullFlock,
     createBurst, createAvatar, createLibraryTower, createDock, labelTexture,
-    createBarrel, createMug, createTavern,
+    createBarrel, createMug, createTavern, createTavernInterior,
   };
 })(window);

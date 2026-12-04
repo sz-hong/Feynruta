@@ -38,8 +38,8 @@
   let tavern = null, seenResults = 0;
   function buildAvatars() {
     if (avatars) APP.world.scene.remove(avatars);
-    avatars = APP.buildAvatars(S().teams || {}, 0, me());
-    if (!tavern) { tavern = APP.buildTavernScene(); APP.world.scene.add(tavern); }
+    if (!tavern) { tavern = APP.buildTavernScene(); APP.world.scene.add(tavern); APP.enterTavern(tavern); }
+    avatars = APP.buildAvatars(S().teams || {}, 0, me(), { tavern, bots: S().bots || [] });
     paintActors();
   }
   /** 揭曉時在自己的小人頭上：押中航海日誌或騙到人 → 金幣噴發；自己的牛皮沒騙到人 → 冒一陣煙。 */
@@ -162,6 +162,12 @@
       el("div.row.between", [el("b", "📜 押中航海日誌"), el("span", `${sc.truth_hits ?? 0} / ${sc.rounds ?? 0} 輪`)]),
       el("div.row.between", [el("b", "🎣 騙到船長"), el("span", `${sc.fooled ?? 0} 人次`)]),
       el("div.row.between", [el("b", "🪙 贏得金幣（分數）"), el("b", String(sc.xp ?? 0))]),
+      ...((sc.ranking || []).length > 1 ? [
+        el("label", "🏆 今晚的吹牛榜（你和 AI 船長）"),
+        ...sc.ranking.map((r, i) => el("div.row.between", { style: { padding: "2px 6px", borderRadius: "6px", background: r.me ? "rgba(255,215,122,.25)" : "transparent" } }, [
+          el("span", `${["🥇", "🥈", "🥉"][i] || "　"} ${r.bot ? "🤖 " : ""}${r.name}${r.me ? "（你）" : ""}`),
+          el("span.muted", `押中 ${r.truth_hits}・騙到 ${r.fooled}・${r.points} 枚金幣`)])),
+      ] : []),
       el("label", "老船長的航海日誌（每一輪的正確說法）"),
       ...fibRounds.map(res => el("div.item.static", { html: `${res.my_vote === res.truth_option_id ? "🎯" : "📜"} ${ui.esc(res.correction.name)}：${ui.esc(res.correction.content)}` })),
     ] : [
@@ -253,6 +259,7 @@
           { style: { animationDelay: `${i * 140 - shift}ms, ${700 + i * 140 - shift}ms`, cursor: "default", "--d": (700 + i * 140 - shift) + "ms" } }, [
             el("span", o.is_truth ? "📜" : "🍺"),
             el("div.ctext", [o.text, el("small", (o.is_truth ? "老船長的航海日誌" : o.votes ? `吹牛成功，騙到 ${o.votes} 枚金幣` : "牛皮吹破了")
+              + ((o.ai_authors || []).length ? `・🤖 ${o.ai_authors.join("、")} 吹的` : "")
               + (o.option_id === res.my_vote ? "・你押的" : ""))]),
             o.votes ? coins(o.votes, shift - 300) : el("b.muted", "0"),
             o.is_truth ? null : el("span.puffs", [0, 1, 2].map(k => el("i", { style: { animationDelay: `calc(var(--d) + ${k * 160}ms)` } }))),
@@ -363,12 +370,12 @@
       refs = {};
       concept = S().concept_id || concept;
       seenResults = Object.keys(S().fib_results || {}).length;     // 重新整理時不重播揭曉特效
-      APP.world.flyTo("game", 2200, { orbit: true });
+      if (mode() !== "fib") APP.world.flyTo("game", 2200, { orbit: true });      // 吹牛大會：buildAvatars() 會走進酒館
       fullRender();
     },
     exit() {
       if (avatars && avatars.parent) avatars.parent.remove(avatars);
-      if (tavern && tavern.parent) tavern.parent.remove(tavern);
+      if (tavern && tavern.parent) { tavern.parent.remove(tavern); APP.world.setIndoor(false); }
       avatars = null; tavern = null; concept = null; drafts = {}; seenResults = 0;
       APP.world.setMist(false);
       APP.world.setViewShift(0);

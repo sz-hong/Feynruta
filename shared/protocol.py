@@ -76,6 +76,7 @@ class CreateRoomPayload(_Strict):
     concept_ids: list[str] = Field(default_factory=list, max_length=3)
     team_size: int = Field(default=1, ge=1, le=4)       # fib、naval 每隊 1–3（由大廳檢查）；expedition 1–4
     fresh: bool = False          # expedition：清除這個主題包的存檔，開新的一局
+    ai_fill: bool = True         # fib：開始時空位由 AI 船長補上（1 人就能開始）；false 時要 2 人以上
 
 
 class JoinRoomPayload(_Strict):

@@ -238,7 +238,8 @@ def test_ws_lobby_flow(client):
     with client.websocket_connect("/ws") as wa, client.websocket_connect("/ws") as wb:
         auth(wa, ta)
         auth(wb, tb)
-        send(wa, "CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1}, req_id=2)
+        send(wa, "CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1,
+                                 "ai_fill": False}, req_id=2)
         res, seen = recv_until(wa, lambda m: m.get("req_id") == 2)
         assert res["type"] == "RESULT"
         code = res["payload"]["code"]

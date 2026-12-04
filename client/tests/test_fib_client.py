@@ -238,3 +238,40 @@ def test_fib_is_packaged_as_pirate_tavern():
     assert "function createTavern(" in models and "createTavern," in models
     # 送出的仍是原本的協定動作
     assert 'send("FIB_WRITE"' in game and 'send("FIB_VOTE"' in game
+
+
+# ======================================================================
+# v11：AI 船長補位與酒館室內
+# ======================================================================
+
+def test_create_room_passes_ai_fill(win, monkeypatch):
+    sent = []
+    monkeypatch.setattr(win.ws, "send", lambda t, p=None, cb=None: sent.append(p))
+    win.bridge.createRoom(json.dumps({"mode": "fib", "pack_id": "x", "concept_ids": ["a"], "team_size": 2, "ai_fill": False}))
+    win.bridge.createRoom(json.dumps({"mode": "fib", "pack_id": "x", "concept_ids": ["a"], "team_size": 2, "ai_fill": "yes"}))
+    assert sent[0]["ai_fill"] is False
+    assert "ai_fill" not in sent[1]                 # 不是布林值就不送，由 Server 預設補位
+
+
+def test_game_state_keeps_bots(st):
+    st.apply(msg("GAME_START", {"mode": "fib", "concepts": [], "teams": {"A": ["a1", "獨眼傑克"], "B": []},
+                                "bots": ["獨眼傑克"]}))
+    assert st.bots == ["獨眼傑克"] and st.to_dict()["bots"] == ["獨眼傑克"]
+    st.apply(msg("SESSION_SYNC", {"mode": "fib", "step": "FIB_WRITE", "teams": {"A": ["a1"], "B": []}, "bots": []}))
+    assert st.bots == []
+
+
+def test_tavern_interior_and_ai_pirates_in_web():
+    room = _read("js/screens/room.js")
+    game = _read("js/screens/game.js")
+    lobby = _read("js/screens/lobby.js")
+    models = _read("models.js")
+    world = _read("js/world.js")
+    mock = _read("js/mock.js")
+    assert "function createTavernInterior(" in models and "createTavernInterior," in models
+    assert 'hat === "pirate"' in models
+    assert "createTavernInterior(" in room and "APP.enterTavern" in room and "setIndoor" in world
+    assert "setIndoor(false)" in room and "setIndoor(false)" in game
+    assert "ai_fill" in lobby and "AI 船長" in lobby
+    assert "ai_authors" in game and "ranking" in game
+    assert "BOT_NAMES" in mock and "ai_authors" in mock

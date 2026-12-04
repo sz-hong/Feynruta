@@ -31,7 +31,12 @@ class FogOut(BaseModel):
     correct_choice: int
 
 
+class BluffOut(BaseModel):
+    bluffs: list[str]
+
+
 SCHEMAS: dict[str, type[BaseModel]] = {
     "verify_repair": RepairVerdict,
     "generate_fog": FogOut,
+    "fib_bluff": BluffOut,
 }

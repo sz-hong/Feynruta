@@ -8,6 +8,7 @@ from typing import Awaitable, Callable, Optional, Protocol
 TIMEOUTS: dict[str, float] = {
     "verify_repair": 15,
     "generate_fog": 30,
+    "fib_bluff": 20,
 }
 MAX_ATTEMPTS = 3
 
