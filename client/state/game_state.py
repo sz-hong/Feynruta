@@ -6,7 +6,7 @@ from typing import Any, Optional
 from client.rules.validate import ValidationContext
 
 _SYNC_FIELDS = (
-    "mode", "step", "concept_id", "actors", "concepts", "teams", "score", "paused",
+    "mode", "step", "concept_id", "actors", "concepts", "teams", "bots", "score", "paused",
     "daily_items", "daily_results", "fib_round", "fib_options",
 )
 
@@ -21,6 +21,7 @@ class GameState:
         self.lobby: Optional[dict] = None
         self.concepts: list[dict] = []
         self.teams: dict[str, list[str]] = {}
+        self.bots: list[str] = []                  # 吹牛大會的 AI 船長（v11）
         self.step: Optional[str] = None
         self.concept_id: Optional[str] = None
         self.actors: list[str] = []
@@ -74,9 +75,10 @@ class GameState:
         self.mode = p.get("mode")
         self.concepts = p.get("concepts", [])
         self.teams = p.get("teams", {})
+        self.bots = p.get("bots", [])
         self.ended = None
         self.score = None
-        return {"mode", "concepts", "teams"}
+        return {"mode", "concepts", "teams", "bots"}
 
     def _on_learning_update(self, p):
         self.learning_update = p

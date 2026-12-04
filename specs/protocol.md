@@ -62,7 +62,7 @@
 
 **抓冒牌句（`hunt`）——已移除（v10）**：`mode: "hunt"`、`HUNT`、`HUNT_ROUND`、`HUNT_RESULT` 與步驟 `HUNT` 不再存在，送出時協定驗證回 `INVALID_MESSAGE`。
 
-**真假大考驗（`fib`）**：`FIB_WRITE`（每位真人送 `FIB_WRITE` → 全員送出）→ `FIB_VOTE`（每位真人送 `FIB_VOTE` → 全員投完，送 `FIB_RESULT`）→ 下一輪 `FIB_WRITE`；最後一輪後 `SUMMARY`。
+**真假大考驗（`fib`）**：`FIB_WRITE`（每位真人送 `FIB_WRITE` → 全員送出；AI 船長在這一步開始時就寫好，不用等）→ `FIB_VOTE`（每位真人送 `FIB_VOTE` → 全員投完，送 `FIB_RESULT`）→ 下一輪 `FIB_WRITE`；最後一輪後 `SUMMARY`。
 
 **海上砲戰（`naval`）**：`NAVAL`（船長開船、所有人同時拿題作答；Server 每秒推進時間並自動開火，打沉一艘船或 8 分鐘到 → `SUMMARY`）。不送 `STEP`，Client 收到 `SEA_START` 就切換畫面。
 
@@ -76,7 +76,7 @@
 | --- | --- | --- | --- |
 | `AUTH` | 認證（含重連） | `token` | `{user}`；若在場次中另推送 `SESSION_SYNC` |
 | `LIST_ROOMS` | 場次清單 | — | `{rooms:[{code, pack_title, mode, members, capacity, status, current_step}]}` |
-| `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`daily`／`fib`／`naval`）、`pack_id`、`concept_ids`（`fib` 1–3 個；`naval` 0–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib`、`naval` 1–3，容量為 2 倍；`expedition` 1–4）、`fresh`（`expedition`，預設 `false`：`true` 時先清除本人這個主題包的探險存檔，開新的一局；學習紀錄與錯題本不受影響）。v10 移除 `difficulty`（只給抓冒牌句用） | `{code}`；`expedition`／`daily` 建立後立即開始 |
+| `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`daily`／`fib`／`naval`）、`pack_id`、`concept_ids`（`fib` 1–3 個；`naval` 0–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib`、`naval` 1–3，容量為 2 倍；`expedition` 1–4）、`fresh`（`expedition`，預設 `false`：`true` 時先清除本人這個主題包的探險存檔，開新的一局；學習紀錄與錯題本不受影響）、`ai_fill`（`fib`，預設 `true`：開始時空位由 AI 船長補上，1 人就能開始；`false` 時要 2 人以上，v11）。v10 移除 `difficulty`（只給抓冒牌句用） | `{code}`；`expedition`／`daily` 建立後立即開始 |
 | `JOIN_ROOM` | 加入（`fib` 選隊；`naval` 選船、只能在開始前加入；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`）、`fresh`（`expedition`，預設 `false`：登上別人的探險島時開新的一局，只清除本人的存檔） | `{room}`（含 `mode`） |
 | `LEAVE_ROOM` | 離開場次 | — | — |
 | `START_GAME` | 建立者開始 | — | — |
@@ -100,17 +100,17 @@
 | --- | --- | --- | --- |
 | `RESULT` | 請求者 | 請求成功 | `req_id`、回傳資料 |
 | `ERROR` | 請求者 | 請求失敗 | `req_id`、`code`、`message` |
-| `LOBBY_STATUS` | 場次成員 | 大廳狀態（`fib`） | `mode`、`teams:{A:[...],B:[...]}`、`capacity`、**`missing`**、`can_start` |
-| `GAME_START` | 全場 | 開始 | `mode`、`concepts:[{concept_id, title, point_count}]`、`teams` |
+| `LOBBY_STATUS` | 場次成員 | 大廳狀態（`fib`） | `mode`、`teams:{A:[...],B:[...]}`、`capacity`、**`missing`**、`can_start`；`fib` 另有 `ai_fill`、`ai_seats`（開始時會補上的 AI 船長數） |
+| `GAME_START` | 全場 | 開始 | `mode`、`concepts:[{concept_id, title, point_count}]`、`teams`（`fib` 含 AI 船長）；`fib` 另有 `bots:[名字]` |
 | `STEP` | 全場 | 目前步驟 | `concept_id`、`step`、`actors` |
 | `AI_STATUS` | 全場 | AI 處理狀態 | `request_id`、`kind`、`attempt`、`state`（`working`／`retrying`／`fallback`） |
-| `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`daily`：`xp`、`grid`；`fib`：`xp`、`rounds`、`truth_hits`、`fooled` |
+| `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`daily`：`xp`、`grid`；`fib`：`xp`、`rounds`、`truth_hits`、`fooled`、`ranking:[{name, bot, me, truth_hits, fooled, points}]`（只列本人與 AI 船長，v11） |
 | `DAILY_ITEMS` | 本人 | 每日一橋題目 | `items:[{item_id, kind:"lesson"|"concept"|"practice", concept_id, point_id, prompt}]` |
 | `RECALL_CHECK` | 本人 | 對照模式：請自評 | `item_id`、`answer:{name, content, source}` |
 | `RECALL_RESULT` | 本人 | 該題結果 | `item_id`、`verdict`、`correction`、`points` |
 | `FIB_ROUND` | 全場 | 真假大考驗的一輪題目 | `round`、`total`、`concept_id`、`point_id`、`prompt` |
 | `FIB_OPTIONS` | 每人一則 | 投票選項 | `round`、`options:[{option_id, text, mine}]`（`mine` 為本人寫的說法） |
-| `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes}]`、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
+| `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes, ai_authors}]`（`ai_authors`：吹這句的 AI 船長；不公開真人作者）、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
 | `SEA_START`／`SEA_SHIP`／`SEA_CREW`／`SEA_EVENT`／`SEA_RESULT`／`SEA_END` | 見 naval.md | 海上砲戰：開場、船位、船員狀態、命中／修船／炸膛、作答結果、結算 | 見 [naval.md §7](naval.md#7-協定) |
 | `LEARNING_UPDATE` | 本人 | 場次寫入後的學習更新 | `xp_awarded`、`new_badges`、`lesson_added`、`stage_changes` |
 | `SESSION_PAUSED` | 全場 | 有人離線 | `user`、`grace_sec` |
@@ -294,6 +294,7 @@ sequenceDiagram
 島嶼探險取代築橋對戰與速橋（expedition.md §15）。以下協定內容已從 `shared/protocol.py` 移除，Server 收到時回 `INVALID_MESSAGE`：
 
 - 模式：`bridge`、`solo`；`CREATE_ROOM.ai_fill`（AI 學徒補位）；`LOBBY_STATUS.ai_fill_slots`。
+- v11 起 `CREATE_ROOM.ai_fill` 重新加入，但意思不同：吹牛大會的 AI 船長補位（不是 v8 的 AI 學徒）。
 - v10：模式 `hunt`、步驟 `HUNT`、訊息 `HUNT`／`HUNT_ROUND`／`HUNT_RESULT`、`CREATE_ROOM.difficulty`。
 - 步驟：`BET`、`EXPLAIN`、`CHALLENGE`、`MARK`、`REPAIR`。
 - Client → Server：`BET`、`SUBMIT_STONES`、`USE_HINT`、`CHALLENGE`、`ANSWER`、`CHAT`、`SELF_MARK`、`DISPUTE`、`APPEAL`、`REPAIR`。

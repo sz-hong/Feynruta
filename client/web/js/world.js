@@ -100,6 +100,7 @@
   scene.add(env.sun.target);
   const user = { az: 0, pol: 0, r: 1, lastInput: -1e9 };
   let shakeLeft = 0, shakeDur = 1, shakeAmp = 0;
+  let indoorBase = null;
 
   function flyTo(name, ms = 1800, opts = {}) {
     const p = typeof name === "string" ? PRESETS[name] : name;
@@ -278,6 +279,17 @@
     setHomeVisible(v) {
       [islandL, islandR, boat, gulls, ...fogs].forEach(o => { o.visible = v; });
       if (skies) skies.use(v ? "sunset" : "day");
+    },
+    /** 進到室內（海盜酒館）：太陽與天光調暗，讓室內的燈火當主光；false 時恢復。 */
+    setIndoor(on) {
+      const lights = [[env.sun, 0.12], [env.hemi, 0.32], [env.rim, 0.2]].filter(([l]) => l);
+      if (on && !indoorBase) {
+        indoorBase = lights.map(([l]) => l.intensity);
+        lights.forEach(([l, k]) => { l.intensity *= k; });
+      } else if (!on && indoorBase) {
+        lights.forEach(([l], i) => { l.intensity = indoorBase[i]; });
+        indoorBase = null;
+      }
     },
     /** 太陽（與陰影範圍）跟著相機的跟隨目標移動；false 時回到原位。 */
     sunFollow(on) {

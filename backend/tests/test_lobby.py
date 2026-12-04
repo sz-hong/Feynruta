@@ -49,7 +49,9 @@ def test_create_room(lobby):
     assert room.status == "LOBBY" and room.game is None
     assert lobby.room_of("alice") is room
     p, rec = statuses(lobby, room, outs)[-1]
-    assert p["capacity"] == 4 and p["missing"] == 1 and p["can_start"] is False     # 真假大考驗 2 人就能開始
+    # 吹牛大會預設空位由 AI 船長補上：1 人就能開始（interfaces §10）
+    assert p["capacity"] == 4 and p["missing"] == 0 and p["can_start"] is True
+    assert p["ai_fill"] is True and p["ai_seats"] == 3
     assert p["teams"] == {"A": ["alice"], "B": []}
     assert p["mode"] == "fib" and "ai_fill_slots" not in p
     assert rec == {"alice"}
@@ -90,7 +92,7 @@ def test_join_errors(lobby):
 
 
 def test_start_errors_and_success(lobby):
-    room, _ = create(lobby, "alice", team_size=1)
+    room, _ = create(lobby, "alice", team_size=1, ai_fill=False)       # 不補 AI：真假大考驗要 2 人
     err(ErrorCode.NOT_READY, lobby.start_game, "alice")
     join(lobby, "bob", room.code, "B")
     err(ErrorCode.NOT_CREATOR, lobby.start_game, "bob")
@@ -122,7 +124,7 @@ def test_list_rooms(lobby):
 
 
 def test_member_leave_updates_status(lobby):
-    room, _ = create(lobby, "alice", team_size=1)
+    room, _ = create(lobby, "alice", team_size=1, ai_fill=False)
     join(lobby, "bob", room.code, "B")
     outs = lobby.leave_room("bob")
     assert lobby.room_of("bob") is None
@@ -218,3 +220,24 @@ def test_already_in_room_across_modes(lobby):
     create(lobby, "alice", concepts=(), mode="daily")
     err(ErrorCode.ALREADY_IN_ROOM, create, lobby, "alice")
     err(ErrorCode.ALREADY_IN_ROOM, create, lobby, "alice", 1, (), "test-pack", mode="expedition")
+
+
+def test_fib_ai_fill_starts_alone_and_fills_seats(lobby):
+    """吹牛大會 1 人就能開始，空位由 AI 船長補上；AI 不在場次成員裡、也不收訊息（interfaces §10）。"""
+    room, _ = create(lobby, "alice", team_size=2)
+    join(lobby, "bob", room.code, "B")
+    outs = lobby.start_game("alice")
+    game = room.game
+    assert len(game.bots) == 2 and game.humans == ["alice", "bob"]
+    assert sorted(len(m) for m in game.teams.values()) == [2, 2]
+    assert room.teams == {"A": ["alice"], "B": ["bob"]}                 # 場次只記真人
+    start = next(ob.message for ob in outs if ob.message["type"] == "GAME_START")
+    assert start["payload"]["bots"] == game.bots
+    assert all(set(game.recipients(ob)) <= {"alice", "bob"} for ob in outs)
+
+
+def test_fib_without_ai_fill_has_no_bots(lobby):
+    room, _ = create(lobby, "alice", team_size=2, ai_fill=False)
+    join(lobby, "bob", room.code, "B")
+    lobby.start_game("alice")
+    assert room.game.bots == [] and room.game.members == ["alice", "bob"]

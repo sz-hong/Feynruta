@@ -845,3 +845,88 @@ def test_take_ai_requests_empty():
     g = Fib()
     g.start()
     assert not g.m.take_ai_requests()
+
+
+# ======================================================================
+# v11：AI 船長補位（interfaces §10）
+# ======================================================================
+
+from backend.game.fib import BOT_NAMES, bluff_pool  # noqa: E402
+
+
+def ai_requests(m):
+    return [r for r in m.take_ai_requests() if r.kind == "fib_bluff"]
+
+
+def test_bluff_pool_mutates_numbers_and_swaps_and_avoids_truth():
+    d = make_pack_dict()
+    d["concepts"][0]["points"][0]["content"] = "地軸傾斜約 23.5 度，入射角越大能量越多"
+    pack = Pack.model_validate(d)
+    c = pack.concept("c1")
+    pool = bluff_pool(c, c.points[0], random.Random(0))
+    truth = c.points[0].content
+    assert truth not in pool and len(pool) == len(set(pool))
+    variants = [t for t in pool if t.startswith("地軸傾斜約")]
+    assert len(variants) == 1                                          # 換相反詞或改數字，只留一句（彼此太像的去掉）
+    assert any(k in variants[0] for k in ("越小", "越少", "33.5"))
+    assert {"錯誤一", "錯誤二"} <= set(pool)                            # 常見迷思
+
+
+def test_bots_fill_seats_write_and_vote_without_xp():
+    g = Fib(teams={"A": ["a1"], "B": []}, ai_seats=3, team_size=2)
+    g.start()
+    bots = g.m.bots
+    assert bots == list(BOT_NAMES[:3]) and g.m.humans == ["a1"]
+    assert sorted(len(v) for v in g.m.teams.values()) == [2, 2]
+    assert g.msgs("a1", "GAME_START")[0]["bots"] == bots
+    assert len(ai_requests(g.m)) == 1
+    g.act("a1", "FIB_WRITE", {"round": 1, "text": FAKES["a1"]})
+    assert g.step == "FIB_VOTE"                                        # AI 船長已經寫好，不用等
+    opts = g.options("a1")["options"]
+    assert len(opts) >= 3
+    theirs = next(o for o in opts if not o["mine"])
+    g.act("a1", "FIB_VOTE", {"round": 1, "option_id": theirs["option_id"]})
+    res = g.msgs("a1", "FIB_RESULT")[-1]
+    assert sum(o["votes"] for o in res["options"]) == 4
+    assert all(set(o["ai_authors"]) <= set(bots) for o in res["options"])
+    assert all(ob.message["type"] != "AI_STATUS" for ob, _ in g.log)
+    assert set(g.m.final_xp()) == {"a1"} and set(g.m.learning_report()) == {"a1"}
+    assert all(rec <= {"a1"} for _, rec in g.log)
+
+
+def test_ai_bluffs_replace_fallback_before_vote_and_late_results_ignored():
+    g = Fib(teams={"A": ["a1", "a2"], "B": []}, ai_seats=2, team_size=2)
+    g.start()
+    req = ai_requests(g.m)[0]
+    assert req.data["count"] == 2 and req.data["point"]["content"] == g.truth_text()
+    assert g.m.on_ai_result(req.request_id, {"bluffs": ["海盜說月亮是起司做的", "海盜說星星是船燈"]}) == []
+    g.act("a1", "FIB_WRITE", {"round": 1, "text": FAKES["a1"]})
+    g.act("a2", "FIB_WRITE", {"round": 1, "text": FAKES["a2"]})
+    texts = {o["text"] for o in g.options("a1")["options"]}
+    assert {"海盜說月亮是起司做的", "海盜說星星是船燈"} <= texts
+    # 下一輪：AI 的結果在押注開始後才回來 → 沿用備用吹牛
+    for u in ("a1", "a2"):
+        mine = next(o for o in g.options(u)["options"] if not o["mine"])
+        g.act(u, "FIB_VOTE", {"round": 1, "option_id": mine["option_id"]})
+    req2 = ai_requests(g.m)[0]
+    g.act("a1", "FIB_WRITE", {"round": 2, "text": FAKES["a1"]})
+    g.act("a2", "FIB_WRITE", {"round": 2, "text": FAKES["a2"]})
+    assert g.m.on_ai_result(req2.request_id, {"bluffs": ["太晚的吹牛"]}) == []
+    assert "太晚的吹牛" not in {o["text"] for o in g.options("a1")["options"]}
+
+
+def test_ai_failure_or_bad_bluffs_are_silent():
+    g = Fib(teams={"A": ["a1"], "B": []}, ai_seats=1, team_size=1)
+    g.start()
+    req = ai_requests(g.m)[0]
+    truth = g.truth_text()
+    assert g.m.on_ai_result(req.request_id, {"bluffs": [truth]}) == []          # 和真話一樣 → 不採用，也不通知
+    g.act("a1", "FIB_WRITE", {"round": 1, "text": FAKES["a1"]})
+    opts = g.options("a1")["options"]
+    assert sum(1 for o in opts if o["text"] == truth) == 1
+    assert all(ob.message["type"] != "AI_STATUS" for ob, _ in g.log)
+
+
+def test_bot_names_avoid_real_players():
+    g = Fib(teams={"A": [BOT_NAMES[0]], "B": []}, ai_seats=1, team_size=1)
+    assert g.m.bots == [BOT_NAMES[1]]

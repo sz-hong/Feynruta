@@ -137,18 +137,22 @@
     const { el } = ui;
     const pick = conceptPicker(true);
     const size = el("select", [el("option", { value: 2 }, "最多 4 位船長"), el("option", { value: 3 }, "最多 6 位船長")]);
+    const aiFill = el("input", { type: "checkbox", checked: true });
     ui.modal("🍺 海盜酒館吹牛大會（約 8 分鐘）", el("div", [
       el("p.sub", "每位船長編一段聽起來很對、其實是錯的冒險傳說，和老船長的航海日誌（真正的重點）混在一起。"
-        + "大家把金幣 🪙 押在自己相信的那一段：押中航海日誌 +2，每騙到一位船長 +1。2 人以上就能開始。"),
+        + "大家把金幣 🪙 押在自己相信的那一段：押中航海日誌 +2，每騙到一位船長 +1。一個人也能開始，空位由 🤖 AI 船長補上。"),
       el("label", "主題包"), pick.packSel,
       el("label", "今晚的話題（1–3 個概念）"), pick.box,
       el("label", "酒館座位"), size,
+      el("label.item", { style: { display: "flex", alignItems: "center", gap: "6px", fontWeight: 400 } },
+        [aiFill, "🤖 開始時空位由 AI 船長補上（不勾就要等到 2 人以上）"]),
     ]), [
       { text: "取消", cls: "ghost" },
       { text: "🍺 開張", onclick: () => {
         const ids = pick.selected();
         if (ids.length < 1 || ids.length > 3) { ui.toast("請選 1 到 3 個概念。", "error"); return false; }
-        APP.api.createRoom({ mode: "fib", pack_id: pick.packSel.value, concept_ids: ids, team_size: Number(size.value) });
+        APP.api.createRoom({ mode: "fib", pack_id: pick.packSel.value, concept_ids: ids, team_size: Number(size.value),
+                             ai_fill: aiFill.checked });
       } },
     ]);
   }
@@ -252,7 +256,7 @@
   // ---------------------------------------------------------------- 群島：每個模式與功能一座島
   const ISLANDS = [
     { key: "expedition", pos: [-29, -12], name: "🧭 探險港", desc: "島嶼探險・1–4 人", act: () => expDialog() },
-    { key: "fib", pos: [-23, -33], name: "🍺 海盜酒館", desc: "吹牛大會・2–6 人", act: () => fibDialog() },
+    { key: "fib", pos: [-23, -33], name: "🍺 海盜酒館", desc: "吹牛大會・1–6 人（AI 補位）", act: () => fibDialog() },
     { key: "daily", pos: [29, -12], name: "📅 每日燈塔", desc: "每日一橋・約 3 分鐘", act: () => APP.dailyDialog() },
     { key: "badges", pos: [26, 9], name: "🏅 獎章島", desc: "12 枚獎章", act: () => openLearning("badges") },
     { key: "naval", pos: [-26, 9], name: "⚓ 砲戰海域", desc: "海上砲戰・2–6 人", act: () => navalDialog() },

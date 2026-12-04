@@ -69,7 +69,7 @@ ANSWER_CARD = {
 
 def test_constants():
     assert MAX_ATTEMPTS == 3
-    assert TIMEOUTS == {"verify_repair": 15, "generate_fog": 30}
+    assert TIMEOUTS == {"verify_repair": 15, "generate_fog": 30, "fib_bluff": 20}
     for exc in (RetryableAIError, FatalAIError, AIUnavailable):
         assert issubclass(exc, Exception)
 

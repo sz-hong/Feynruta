@@ -35,7 +35,7 @@
     return {
       mode: null, step: null, concept_id: null, actors: [], concepts: [], teams: {}, score: null,
       daily_items: null, daily_results: {}, recall_checks: {},
-      fib_round: null, fib_options: null, fib_results: {},
+      fib_round: null, fib_options: null, fib_results: {}, bots: [],
       paused: false, user: user || null, connected: !!user, lobby: null, ai_status: null, learning_update: null,
       ended: null, kicked: false, pause: null, my_team: null,
     };
@@ -60,20 +60,34 @@
     const setStep = (step, actors) => { st.step = step; st.actors = actors || [st.user, opp]; push(["step", "actors"]); };
 
     // ------------------------------------------------------------------ 大廳與配對
-    function lobbyStatus(creator, teams, size) {
-      const members = teams.A.length + teams.B.length, missing = Math.max(0, 2 - members);   // 真假大考驗 2 人就能開始
-      st.lobby = { code: "F5MK", mode: "fib", creator, teams, capacity: size * 2, missing, can_start: missing === 0 };
+    function lobbyStatus(creator, teams, size, aiFill = true) {
+      // 吹牛大會：預設空位由 AI 船長補上，1 人就能開始；不補 AI 時要 2 人
+      const members = teams.A.length + teams.B.length, missing = Math.max(0, (aiFill ? 1 : 2) - members);
+      st.lobby = { code: "F5MK", mode: "fib", creator, teams, capacity: size * 2, missing, can_start: missing === 0,
+        ai_fill: aiFill, ai_seats: aiFill ? size * 2 - members : 0 };
     }
     const FIB_Q = [{ point_id: "p1", name: "地軸傾斜", content: POINTS[0].content }, { point_id: "p4", name: "距離的角色", content: POINTS[3].content }];
-    function startFib() {
-      st.mode = "fib"; st.concepts = [PACKS[0].concepts[0]]; st.teams = { A: [st.user, opp], B: [] }; screen = "game"; st._fib = 0;
+    const BOT_NAMES = ["獨眼傑克", "紅鬍子安妮", "鐵鉤老皮", "鸚鵡莉莉", "醉帆比爾", "海霧阿德"];
+    const BLUFFS = {      // AI 船長的吹牛（假伺服器用固定的幾句）
+      p1: ["地球自轉軸相對公轉軌道面傾斜約 33.5 度", "夏天比較熱是因為地球離太陽比較近", "南北半球的季節相同", "地軸每半年會左右擺動一次"],
+      p4: ["季節由日地距離決定；北半球夏天時地球離太陽最近", "南北半球的季節相同", "冬天是因為太陽變小了", "地球離太陽越遠，白天就越長"],
+    };
+    function startFib(lobby) {
+      lobby = lobby || { teams: { A: [st.user], B: [] }, capacity: 4, ai_fill: true };
+      const teams = { A: [...lobby.teams.A], B: [...lobby.teams.B] };
+      const seats = lobby.ai_fill === false ? 0 : lobby.capacity - teams.A.length - teams.B.length;
+      st.bots = BOT_NAMES.slice(0, Math.max(0, seats));
+      st.bots.forEach(b => (teams.A.length <= teams.B.length ? teams.A : teams.B).push(b));
+      st.mode = "fib"; st.concepts = [PACKS[0].concepts[0]]; st.teams = teams; screen = "game"; st._fib = 0;
+      st._humans = [...teams.A, ...teams.B].filter(u => !st.bots.includes(u));
+      st._tally = {};
       fibRound();
-      push(["screen", "mode", "concepts", "teams", "concept_id"]);
+      push(["screen", "mode", "concepts", "teams", "bots", "concept_id"]);
     }
     function fibRound() {
       const q = FIB_Q[st._fib];
       st.fib_round = { round: st._fib + 1, total: FIB_Q.length, concept_id: "seasons-cause", point_id: q.point_id, prompt: `關於「${q.name}」，哪一個說法是對的？` };
-      st.fib_options = null; st.step = "FIB_WRITE"; st.actors = [st.user, opp];
+      st.fib_options = null; st.step = "FIB_WRITE"; st.actors = [...st._humans];
       push(["step", "actors", "fib_round", "fib_options"]);
     }
     function startDaily() {
@@ -91,9 +105,15 @@
       FIB_WRITE(p) {
         st._fake = p.text;
         later(900, () => {
-          const q = FIB_Q[st._fib];
-          st._opts = [{ option_id: "o1", text: "地球離太陽比較近的時候就是夏天", mine: false }, { option_id: "o2", text: q.content, mine: false, truth: true },
-            { option_id: "o3", text: p.text, mine: true }];
+          const q = FIB_Q[st._fib], pool = BLUFFS[q.point_id];
+          const opts = [{ text: q.content, truth: true, authors: [] }, { text: p.text, authors: [st.user] }];
+          if (st._humans.includes(opp)) opts.push({ text: "地球離太陽比較近的時候就是夏天", authors: [opp] });
+          st.bots.forEach((b, i) => {
+            const text = pool[i % pool.length], same = opts.find(o => o.text === text);
+            if (same) same.authors.push(b); else opts.push({ text, authors: [b] });
+          });
+          opts.sort(() => Math.random() - 0.5);
+          st._opts = opts.map((o, i) => ({ ...o, option_id: "o" + (i + 1), mine: o.authors.includes(st.user) }));
           st.fib_options = { round: st._fib + 1, options: st._opts.map(({ option_id, text, mine }) => ({ option_id, text, mine })) };
           st.step = "FIB_VOTE"; push(["fib_options", "step"]);
         });
@@ -101,14 +121,31 @@
       FIB_VOTE(p) {
         later(900, () => {
           const q = FIB_Q[st._fib], truth = st._opts.find(o => o.truth).option_id;
-          const res = { round: st._fib + 1, truth_option_id: truth, my_vote: p.option_id, fooled: 1, points: (p.option_id === truth ? 2 : 0) + 1,
-            options: st._opts.map(o => ({ option_id: o.option_id, text: o.text, is_truth: !!o.truth, votes: o.mine ? 1 : o.option_id === p.option_id ? 1 : 0 })),
+          const votes = { [st.user]: p.option_id };
+          const voters = [...st.bots, ...st._humans.filter(u => u !== st.user)];
+          voters.forEach((v, i) => {            // AI 船長一半押真話，其餘押別人的吹牛（偏向你的）
+            const others = st._opts.filter(o => !o.authors.includes(v));
+            const mine = others.find(o => o.mine);
+            votes[v] = (i % 2 === 0 ? others.find(o => o.truth) : mine || others.find(o => !o.truth) || others[0]).option_id;
+          });
+          const tally = u => (st._tally[u] = st._tally[u] || { truth_hits: 0, fooled: 0 });
+          Object.entries(votes).forEach(([v, oid]) => {
+            const o = st._opts.find(x => x.option_id === oid);
+            if (o.truth) tally(v).truth_hits += 1; else o.authors.filter(a => a !== v).forEach(a => { tally(a).fooled += 1; });
+          });
+          const mineIds = st._opts.filter(o => o.mine).map(o => o.option_id);
+          const fooled = Object.entries(votes).filter(([v, oid]) => v !== st.user && mineIds.includes(oid)).length;
+          const res = { round: st._fib + 1, truth_option_id: truth, my_vote: p.option_id, fooled, points: (p.option_id === truth ? 2 : 0) + fooled,
+            options: st._opts.map(o => ({ option_id: o.option_id, text: o.text, is_truth: !!o.truth,
+              votes: Object.values(votes).filter(x => x === o.option_id).length, ai_authors: o.authors.filter(a => st.bots.includes(a)) })),
             correction: { name: q.name, content: q.content, source: "國中自然課本第 3 冊" } };
           st.fib_results[res.round] = res; push(["fib_results"]);
           st._fib += 1;
           if (st._fib < FIB_Q.length) fibRound();
-          else { st.score = { xp: Object.values(st.fib_results).reduce((a, r) => a + r.points, 0), rounds: FIB_Q.length,
-                   truth_hits: Object.values(st.fib_results).filter(r => r.my_vote === r.truth_option_id).length, fooled: FIB_Q.length };
+          else { const row = u => ({ name: u, bot: st.bots.includes(u), me: u === st.user, ...tally(u), points: 2 * tally(u).truth_hits + tally(u).fooled });
+                 st.score = { xp: Object.values(st.fib_results).reduce((a, r) => a + r.points, 0), rounds: FIB_Q.length,
+                   truth_hits: tally(st.user).truth_hits, fooled: tally(st.user).fooled,
+                   ranking: [st.user, ...st.bots].map(row).sort((a, b) => b.points - a.points || a.bot - b.bot) };
                  st.learning_update = { xp_awarded: [], new_badges: [], lesson_added: 0, stage_changes: [] };
                  push(["score", "learning_update"]); setStep("SUMMARY", []); }
         });
@@ -236,9 +273,10 @@
           return;
         }
         if (!(p.concept_ids || []).length) { toast("請選 1 到 3 個概念。", "error"); return; }
-        lobbyStatus(st.user, { A: [st.user], B: [] }, p.team_size || 1);
+        const aiFill = p.ai_fill !== false;
+        lobbyStatus(st.user, { A: [st.user], B: [] }, p.team_size || 1, aiFill);
         screen = "room"; push(["screen", "lobby"]);
-        later(2500, () => { if (screen !== "room") return; st.lobby.teams.B.push(opp); lobbyStatus(st.user, st.lobby.teams, p.team_size || 1); push(["lobby"]); });
+        later(2500, () => { if (screen !== "room") return; st.lobby.teams.B.push(opp); lobbyStatus(st.user, st.lobby.teams, p.team_size || 1, aiFill); push(["lobby"]); });
       },
       expedition(json) {
         const p = JSON.parse(json || "{}");
@@ -259,13 +297,13 @@
         const teams = { A: [opp], B: [] }; teams[team].push(st.user);
         lobbyStatus(opp, teams, 2);
         screen = "room"; push(["screen", "lobby"]);
-        later(3000, () => { if (screen === "room") startFib(); });
+        later(3000, () => { if (screen === "room") startFib(st.lobby); });
       },
       single(json) {
         const p = JSON.parse(json || "{}");
         later(600, () => startDaily());
       },
-      startGame() { if (st.lobby && st.lobby.mode === "naval") startNaval(); else startFib(); },
+      startGame() { if (st.lobby && st.lobby.mode === "naval") startNaval(); else startFib(st.lobby); },
       leaveRoom() { if (exp) { exp.leave(); exp = null; } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
       send,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },

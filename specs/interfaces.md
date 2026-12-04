@@ -790,3 +790,23 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `APP.world.shake(amp = 0.4, ms = 500)`：鏡頭震動（較小的震動不會蓋掉進行中的大震動）。
 - `screens/naval.js`：`SEA_EVENT` 的 `shot` 先播開火與飛行，砲彈落地才更新血量與船的狀態；被打的是自己的船時呼叫 `world.shake` 並閃紅色暈影（`.naval-hurt`）。
 
+## 10. v11：吹牛大會 AI 船長補位與酒館室內
+
+規則見 [game-rules.md §5.5](game-rules.md)，協定見 [protocol.md](protocol.md)。
+
+**Server**
+- `CreateRoomPayload.ai_fill: bool = True`（只對 `fib` 有效）；`Room.ai_fill`。`fib` 的 `missing = max(0, (1 if ai_fill else 2) − 人數)`；`LOBBY_STATUS` 多 `ai_fill`、`ai_seats`（= 容量 − 人數，未勾選為 0）。
+- `FibGame(pack, concept_ids, teams, creator, ai_seats=0, team_size=3, **kw)`：從 `BOT_NAMES` 挑沒被真人用掉的名字，放進人比較少、還沒滿的那一隊。`self.bots`（AI 船長）、`self.humans`（真人）；AI 船長在 `teams`／`members` 裡，但不在 `humans`：不收訊息、不得經驗值、沒有學習報告。
+- `GAME_START`、`snapshot_for` 多 `bots`。
+- 每輪 `_enter_write` 立刻用 `bluff_pool(concept, point, rng)` 幫 AI 船長寫好傳說（重點換相反詞或數字、迷思卡的錯誤說法、迷霧錯句；去掉等於或包含真話的、彼此太像的），同時送出 AI 請求 `fib_bluff`（`meta.round`）。結果在同一輪押注開始前回來、且通過檢查（1–80 字、不和真話或彼此太像）才換掉備案；晚到或失敗都不顯示（`_fail`、`on_ai_retry` 回傳空串列）。
+- `_enter_vote` 結尾 `_bots_vote()`：以 `BOT_TRUTH_RATE`（0.5）押真話，否則依權重押假的（偏向真人寫的）。
+- `FIB_RESULT.options[].ai_authors`：只列 AI 作者；`SCORE_REPORT.ranking`：`[{name, bot, me, truth_hits, fooled, points}]`，只含本人與 AI 船長。
+
+**AI**：`fib_bluff`（[ai.md §1](ai.md)），輸出 `BluffOut {bluffs: list[str]}`，逾時 20 秒、effort low，提示詞 `backend/ai/prompts/fib_bluff.md`。
+
+**Client**
+- `GameState.bots`（也在 `SESSION_SYNC` 同步）。`client/app.py` 建房時保留布林值的 `ai_fill`。
+- `models.js`：`FEYN.createTavernInterior()` 回傳酒館室內的 Group，`userData.update(dt)` 燈火閃動、`userData.seat(team, i, n)` 回傳座位 `{x, z, ry}`、`userData.view` 是相機視角；`createAvatar({hat: "pirate"})` 三角帽與眼罩。
+- `APP.TAVERN_AT`（室內放在高空的位置）、`APP.buildTavernScene()`、`APP.enterTavern(tavern, ms)`；`APP.buildAvatars(teams, cap, me, {tavern, bots, ghostLabel})`。
+- `APP.world.setIndoor(on)`：進室內時調暗太陽、天光、輪廓光，離開時還原。
+- `mock.js`：`lobbyStatus(..., aiFill)`、`startFib` 補 AI 船長、AI 船長的傳說與押注、`ai_authors`、`ranking`。

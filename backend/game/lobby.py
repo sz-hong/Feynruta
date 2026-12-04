@@ -30,6 +30,7 @@ class Room:
     game: Optional[BaseGame] = None
     session_id: Optional[int] = None
     mode: str = "fib"
+    ai_fill: bool = False
 
     @property
     def capacity(self) -> int:
@@ -44,8 +45,8 @@ class Room:
 
     @property
     def missing(self) -> int:
-        if self.mode == "fib":                      # 真假大考驗：2 人以上即可開始（interfaces §7.3）
-            return max(0, 2 - len(self.members()))
+        if self.mode == "fib":                      # 吹牛大會：2 人以上；空位由 AI 船長補上時 1 人就能開始（interfaces §10）
+            return max(0, (1 if self.ai_fill else 2) - len(self.members()))
         if self.mode == "naval":                    # 海上砲戰：兩艘船各至少 1 人（specs/naval.md §2）
             return sum(1 for t in ("A", "B") if not self.teams[t])
         return self.capacity - len(self.members())
@@ -111,6 +112,8 @@ class Lobby:
             "capacity": room.capacity,
             "missing": room.missing,
             "can_start": room.can_start,
+            **({"ai_fill": room.ai_fill, "ai_seats": room.capacity - len(room.members()) if room.ai_fill else 0}
+               if room.mode == "fib" else {}),
         }))
 
     # ---------------------------------------------------------------- commands
@@ -144,7 +147,7 @@ class Lobby:
             return room, []
         single = payload.mode in SINGLE_MODES
         room = Room(code, user, payload.pack_id, list(payload.concept_ids), 1 if single else payload.team_size,
-                    mode=payload.mode)
+                    mode=payload.mode, ai_fill=payload.mode == "fib" and payload.ai_fill)
         room.teams["A"].append(user)
         self.rooms[code] = room
         self.user_room[user] = code
@@ -225,7 +228,8 @@ def default_machine(pack: Pack, room: Room, judge: str = "manual", items=None, *
     if room.mode == "daily":
         return DailyGame(pack, room.creator, items or [], judge=judge, **kw)
     if room.mode == "fib":
-        return FibGame(pack, room.concept_ids, room.teams, room.creator, **kw)
+        return FibGame(pack, room.concept_ids, room.teams, room.creator, ai_seats=room.capacity - len(room.members()) if room.ai_fill else 0,
+                       team_size=room.team_size, **kw)
     if room.mode == "naval":
         return NavalGame(pack, room.concept_ids, room.teams, room.creator, grace_sec=kw.get("grace_sec", 60))
     if room.mode == "expedition":

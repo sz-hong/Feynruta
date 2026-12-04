@@ -117,7 +117,7 @@ INVALID = [
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"]}},                     # mode 必填
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "bridge"}},  # v9 移除
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "solo"}},    # v9 移除
-    {"type": "CREATE_ROOM", "payload": {"mode": "fib", "pack_id": "p", "ai_fill": True}},          # 沒有 AI 補位
+    {"type": "CREATE_ROOM", "payload": {"mode": "fib", "pack_id": "p", "ai_fill": "maybe"}},       # v11：ai_fill 是布林值
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a", "b", "c", "d"], "mode": "fib"}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "group"}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "quiz"}},   # spec: §7.1 新增 fib，未知模式仍不合法
