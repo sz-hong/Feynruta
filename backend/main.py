@@ -171,8 +171,10 @@ class Hub:
                                                       room.session_id, self.clock())
                 await self.send_to(user, server_message("LEARNING_UPDATE", update))
 
-    async def _expedition_join(self, room: Room, user: str) -> None:
-        save = await self.db.get_expedition_save(user, room.pack_id)
+    async def _expedition_join(self, room: Room, user: str, fresh: bool = False) -> None:
+        if fresh:                                      # 開新的一局：清掉這個主題包的存檔（學習紀錄保留）
+            await self.db.delete_expedition_save(user, room.pack_id)
+        save = None if fresh else await self.db.get_expedition_save(user, room.pack_id)
         if room.session_id is not None:
             await self.db.add_session_member(room.session_id, user)
         async with self._room_lock(room):
@@ -374,12 +376,11 @@ class Hub:
             await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
                 room.session_id = await self.db.create_session(
-                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode,
-                                              "difficulty": room.difficulty}, [(user, "A")])
+                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode}, [(user, "A")])
             await conn.send(result(msg.req_id, {"code": room.code}))
             await self.dispatch(room, out)
             if room.mode == "expedition":
-                await self._expedition_join(room, user)
+                await self._expedition_join(room, user, p.fresh)
         elif msg.type == "JOIN_ROOM":
             room, out = self.lobby.join_room(user, msg.payload)
             await self._harbor_out(self.harbor.leave(user))
@@ -387,7 +388,7 @@ class Hub:
                                                         "capacity": room.capacity, "mode": room.mode}}))
             await self.dispatch(room, out)
             if room.mode == "expedition":
-                await self._expedition_join(room, user)
+                await self._expedition_join(room, user, msg.payload.fresh)
         elif msg.type == "LEAVE_ROOM":
             await self.leave(user)
             await conn.send(result(msg.req_id, {}))

@@ -261,7 +261,7 @@ def test_recall_text_limits_by_protocol():
 def test_other_messages_wrong_step(pack):
     d = Daily(pack)
     d.start()
-    d.err(ErrorCode.WRONG_STEP, "HUNT", {"round": 1, "sentence_ids": [], "reason": None})
+    d.err(ErrorCode.WRONG_STEP, "FIB_VOTE", {"round": 1, "option_id": "o1"})
     d.err(ErrorCode.WRONG_STEP, "FIB_WRITE", {"round": 1, "text": "一個假說法"})
 
 

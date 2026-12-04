@@ -1,5 +1,5 @@
-/* 遊戲畫面：抓冒牌句、每日一橋（單人）與真假大考驗（多人）的卡片面板與結算。
- * 築橋對戰與速橋已在 v9 移除（specs/expedition.md §15）；島嶼探險在 screens/explore.js。
+/* 遊戲畫面：每日一橋（單人）與海盜酒館吹牛大會（真假大考驗，多人）的卡片面板與結算。
+ * 築橋對戰與速橋已在 v9 移除、抓冒牌句在 v10 移除（specs/expedition.md §15）；島嶼探險在 screens/explore.js。
  * 所有送出都經 APP.api.send → Python 合法性檢查 → Server（interfaces §6.9）。 */
 (function () {
   "use strict";
@@ -7,8 +7,7 @@
   const ui = APP.ui;
   APP.screens = APP.screens || {};
 
-  const MODE_NAMES = { hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗" };
-  const DIFF_NAMES = { easy: "簡單", normal: "普通", hard: "困難" };
+  const MODE_NAMES = { daily: "📅 每日一橋", fib: "🍺 海盜酒館吹牛大會" };
   const STAGE_NAMES = { novice: "新手", transition: "過渡", expert: "熟練" };
   const TIERS = { bronze: "銅", silver: "銀", gold: "金", single: "達成" };
   const SQUARES = { ok: "🟩", partial: "🟨", wrong: "🟥" };
@@ -35,11 +34,22 @@
     return true;
   }
 
-  // ---------------------------------------------------------------- 3D：島上的小人（真假大考驗）
+  // ---------------------------------------------------------------- 3D：酒館與船長們（吹牛大會）
+  let tavern = null, seenResults = 0;
   function buildAvatars() {
     if (avatars) APP.world.scene.remove(avatars);
     avatars = APP.buildAvatars(S().teams || {}, 0, me());
+    if (!tavern) { tavern = APP.buildTavernScene(); APP.world.scene.add(tavern); }
     paintActors();
+  }
+  /** 揭曉時在自己的小人頭上：押中航海日誌或騙到人 → 金幣噴發；自己的牛皮沒騙到人 → 冒一陣煙。 */
+  function revealFx(res) {
+    const a = avatars && avatars.userData.byName[me()];
+    if (!a || !window.FEYN) return;
+    const at = a.getWorldPosition(new THREE.Vector3());
+    const burst = (color, count, dy) => { const b = window.FEYN.createBurst(color, { count }); b.position.set(at.x, at.y + dy, at.z); APP.world.scene.add(b); };
+    if (res.points > 0) burst(0xffd27a, 30 + 12 * res.points, 2.6);
+    if (!res.fooled) burst(0x8a8a8a, 40, 2.2);
   }
   function paintActors() {
     if (!avatars) return;
@@ -52,10 +62,7 @@
     const { el, button } = ui;
     const st = S();
     let steps;
-    if (mode() === "hunt") {
-      const r = st.hunt_round || {}, total = r.total || Object.keys(st.hunt_results || {}).length;
-      steps = el("div.chip", st.step === "SUMMARY" ? "結算" : `第 ${r.round || 1} / ${total || "?"} 輪・${DIFF_NAMES[r.difficulty] || ""}`);
-    } else if (mode() === "fib") {
+    if (mode() === "fib") {
       const r = st.fib_round || {};
       steps = el("div.chip", st.step === "SUMMARY" ? "結算" : `第 ${r.round || 1} / ${r.total || "?"} 輪・${st.step === "FIB_VOTE" ? "投票" : "寫說法"}`);
     } else {
@@ -87,8 +94,8 @@
     if (st.step === "AI_PENDING") return aiText();
     if (!isActor() && st.step !== "SUMMARY") return "⏳ 等待其他人完成這一步…";
     return {
-      HUNT: "抓冒牌句：找出錯的那句，說出為什麼錯。", DAILY: "每日一橋：不看資料，每題用 1–2 句講清楚。",
-      FIB_WRITE: "真假大考驗：寫一個聽起來很對、其實錯的說法。", FIB_VOTE: "真假大考驗：在所有說法中找出真的那一個。",
+      DAILY: "每日一橋：不看資料，每題用 1–2 句講清楚。",
+      FIB_WRITE: "🍺 吹牛大會：編一段聽起來很對、其實錯的冒險傳說。", FIB_VOTE: "🪙 吹牛大會：把金幣押在你相信是老船長航海日誌的那一段。",
       SUMMARY: "結算。",
     }[st.step] || "";
   }
@@ -151,19 +158,12 @@
     const lines = learningLines();
     const fibRounds = Object.values(st.fib_results || {}).sort((a, b) => a.round - b.round);
     const body = mode() === "fib" ? [
-      el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "真假大考驗結束！"),
-      el("div.row.between", [el("b", "選中真的"), el("span", `${sc.truth_hits ?? 0} / ${sc.rounds ?? 0} 輪`)]),
-      el("div.row.between", [el("b", "騙到"), el("span", `${sc.fooled ?? 0} 人次`)]),
-      el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]),
-      el("label", "每一輪的正確說法"),
-      ...fibRounds.map(res => el("div.item.static", { html: `${res.my_vote === res.truth_option_id ? "🎯" : "・"} ${ui.esc(res.correction.name)}：${ui.esc(res.correction.content)}` })),
-    ] : mode() === "hunt" ? [
-      el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "冒牌句抓完了！"),
-      el("div.row.between", [el("b", "命中"), el("span", `${sc.hits ?? 0}（共 ${sc.rounds ?? 0} 輪）`)]),
-      el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]),
-      el("label", "每一輪"),
-      ...Object.values(st.hunt_results || {}).sort((a, b) => a.round - b.round).map(res => el("div.item.static", { html:
-        `第 ${res.round} 輪　<b>${res.points >= 0 ? "+" : ""}${res.points}</b>` + (res.corrections || []).filter(c => c.correct).map(c => `<br>✏️ ${ui.esc(c.correct)}`).join("") })),
+      el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "🍻 吹牛大會散場！"),
+      el("div.row.between", [el("b", "📜 押中航海日誌"), el("span", `${sc.truth_hits ?? 0} / ${sc.rounds ?? 0} 輪`)]),
+      el("div.row.between", [el("b", "🎣 騙到船長"), el("span", `${sc.fooled ?? 0} 人次`)]),
+      el("div.row.between", [el("b", "🪙 贏得金幣（分數）"), el("b", String(sc.xp ?? 0))]),
+      el("label", "老船長的航海日誌（每一輪的正確說法）"),
+      ...fibRounds.map(res => el("div.item.static", { html: `${res.my_vote === res.truth_option_id ? "🎯" : "📜"} ${ui.esc(res.correction.name)}：${ui.esc(res.correction.content)}` })),
     ] : [
       el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "今天的橋完成了！"),
       refs.grid = el("div", { style: { textAlign: "center", fontSize: "34px", letterSpacing: "4px" } }, sc.grid || ""),
@@ -176,80 +176,6 @@
       lines.length ? el("div.item.static", { html: lines.map(ui.esc).join("<br>") }) : null,
       el("div", { style: { height: "10px" } }), button("⚓ 回到港口", () => APP.api.leaveRoom(), "wide"),
     ]));
-  }
-
-  // ----- 抓冒牌句：（上一輪揭曉卡）→ 找出冒牌句 → 為什麼錯 → 揭曉
-  function huntRevealCard(prev) {
-    const { el } = ui;
-    const res = prev.res, errors = new Set(res.error_sentence_ids || []);
-    return {
-      key: "reveal" + prev.round, icon: res.points > 0 ? "🎉" : "🎭", tone: res.points > 0 ? "gold" : "crack", kicker: `第 ${prev.round} 輪揭曉`,
-      title: `${res.points >= 0 ? "+" : ""}${res.points} 分` + (!res.error_sentence_ids.length ? "・這段沒有冒牌句！" : ""),
-      body: () => [
-        el("div.list", (prev.sentences || []).map((s, i) => el("div.item.static.reveal-row", {
-          style: { animationDelay: (i * 160) + "ms", ...(errors.has(s.sentence_id) ? { borderColor: "#c0392b", color: "#8e2318", fontWeight: 700 } : {}) },
-        }, (errors.has(s.sentence_id) ? "🎭 冒牌：" : "✔ ") + s.text + ((prev.picked || []).includes(s.sentence_id) ? "　← 你點的" : "")))),
-        ...(res.corrections || []).filter(c => c.correct).map(c => el("div.item.static", { style: { background: "#f2fbf4" } }, "✏️ 正確說法：" + c.correct)),
-        res.correct_choice != null && (prev.choices || [])[res.correct_choice] ? el("div.muted", "原因：" + prev.choices[res.correct_choice]) : null,
-      ],
-      filled: () => true,
-    };
-  }
-  function huntPanel() {
-    const { el } = ui;
-    const st = S(), r = st.hunt_round || {}, results = st.hunt_results || {};
-    const prevRes = results[String((r.round || 1) - 1)] || results[(r.round || 1) - 1];
-    const prevDraft = drafts["huntmemo|" + ((r.round || 1) - 1)];
-    const memoKey = "huntmemo|" + r.round;
-    if (!drafts[memoKey]) drafts[memoKey] = { picked: [], choice: null, text: "", deck: {}, sentences: r.sentences, choices: r.reason_choices };
-    const v = drafts[memoKey];
-    const d = { set: () => {} };
-    const marked = r.marked_sentence_id, hard = r.difficulty === "hard", normal = r.difficulty === "normal";
-    let node = null;
-    const cards = [];
-    if (prevRes && prevDraft) cards.push(huntRevealCard({ ...prevDraft, res: prevRes, round: r.round - 1 }));
-    const help = { easy: "標紅的那句就是冒牌句。", normal: "有 1 句是冒牌的。點錯扣 1 分，不確定可以不點。",
-                   hard: "可能有 0–2 句冒牌句。點錯扣分；沒有錯句時都不點反而加分。" }[r.difficulty] || "";
-    cards.push({
-      key: "find", icon: "🕵️", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・${DIFF_NAMES[r.difficulty] || ""}`, title: marked ? "這句是冒牌的" : "哪一句是冒牌的？", hint: help,
-      body: () => [el("div.choices", (r.sentences || []).map(s => {
-        const on = v.picked.includes(s.sentence_id) || s.sentence_id === marked;
-        return el("div.choice" + (on ? ".sel" : ""), {
-          style: s.sentence_id === marked ? { borderColor: "#c0392b" } : {},
-          onclick: () => {
-            if (marked) return;
-            if (v.picked.includes(s.sentence_id)) v.picked = v.picked.filter(x => x !== s.sentence_id);
-            else if (normal) v.picked = [s.sentence_id];
-            else if (v.picked.length < 2) v.picked.push(s.sentence_id);
-            d.set(v); node.refresh();
-          },
-        }, [el("span", on ? "🚩" : "📄"), el("div.ctext", s.text)]);
-      }))],
-      nextText: () => (hard ? "🔍 揭曉" : "下一步 ▶"),
-      filled: () => !!(marked || v.picked.length),
-    });
-    if (!hard) cards.push({
-      key: "why", icon: "❓", kicker: "說出為什麼", title: "它為什麼是錯的？",
-      hint: normal ? "選一個原因，或自己寫。沒選冒牌句也可以直接揭曉。" : "選出正確的原因。",
-      body: () => {
-        const nodes = [el("div.choices", (r.reason_choices || []).map((text, i) => el("div.choice" + (v.choice === i ? ".sel" : ""), {
-          onclick: () => { v.choice = v.choice === i ? null : i; d.set(v); node.refresh(); },
-        }, [el("span", String.fromCharCode(65 + i)), el("div.ctext", text)])))];
-        if (normal) {
-          const input = el("input", { value: v.text, placeholder: "或自己寫為什麼錯", maxLength: 120 });
-          input.addEventListener("input", () => { v.text = input.value; d.set(v); });
-          nodes.push(el("label", "自己寫"), input, APP.cards.starters(["其實", "它把……搞錯了", "正確來說，"], input));
-        }
-        return nodes;
-      },
-      filled: () => v.choice != null || !!v.text.trim(),
-    });
-    node = APP.deck({
-      state: v.deck, cards, review: null, noBack: false,
-      finish: { text: "🔍 揭曉", onclick: () => send("HUNT", { round: r.round, sentence_ids: marked ? [] : v.picked,
-        reason: v.choice != null || v.text.trim() ? { choice: v.choice, text: v.text.trim() || null } : null }) },
-    });
-    deckShell("🕵️ 抓冒牌句", "先找出冒牌句，再說出為什麼錯；送出後立刻揭曉。", node);
   }
 
   // ----- 每日一橋：一題一張卡；寫完翻面看答案，結果方塊落進方格
@@ -304,18 +230,34 @@
     deckShell("📅 每日一橋", `<span style="font-size:20px;letter-spacing:3px">${grid}</span>`, node);
   }
 
-  // ----- 真假大考驗：（上一輪揭曉卡）→ 題目卡 → 寫假說法；投票時選項像發牌一樣翻開
+  // ----- 吹牛大會：（上一輪揭曉卡）→ 酒館老闆出題 → 編冒險傳說；押金幣時傳說像發牌一樣攤在桌上
+  /** 金幣：n 枚依序落下（.coin-drop），用在押注數與自己贏得的金幣。 */
+  function coins(n, shift = 0) {
+    return ui.el("span.coins", Array.from({ length: Math.min(n, 8) }, (_, i) =>
+      ui.el("span.coin-drop", { style: { animationDelay: (500 + i * 110 - shift) + "ms" } }, "🪙")));
+  }
+  const revealAt = {};
   function fibRevealCard(res) {
     const { el } = ui;
+    // 第一次畫出揭曉卡的時間；之後原地重畫時把經過的時間從動畫延遲扣掉，特效才不會被打斷或重播
+    if (!revealAt[res.round]) revealAt[res.round] = performance.now();
+    const shift = performance.now() - revealAt[res.round];
     const hit = res.my_vote === res.truth_option_id;
+    const gain = [hit ? "押中航海日誌 +2" : null, res.fooled ? `騙到 ${res.fooled} 位船長 +${res.fooled}` : null].filter(Boolean);
     return {
-      key: "reveal" + res.round, icon: hit ? "🎯" : "🎭", tone: hit ? "gold" : null, kicker: `第 ${res.round} 輪揭曉`,
-      title: `+${res.points} 分` + (hit ? "・你選中了真的！" : "") + (res.fooled ? `・騙到 ${res.fooled} 人` : ""),
+      key: "reveal" + res.round, icon: hit ? "🎯" : res.fooled ? "🎣" : "💨", tone: res.points ? "gold" : null, kicker: `第 ${res.round} 輪揭曉`,
+      title: res.points ? `贏得 ${res.points} 枚金幣` : "這一輪沒有贏到金幣",
       body: () => [
-        el("div.choices", (res.options || []).map((o, i) => el("div.choice.dealt" + (o.is_truth ? ".sel" : ""), { style: { animationDelay: (i * 140) + "ms", cursor: "default" } }, [
-          el("span", o.is_truth ? "✅" : "🎭"), el("div.ctext", [o.text, el("small", (o.option_id === res.my_vote ? "← 你的選擇　" : ""))]),
-          el("b", "🪙".repeat(Math.min(o.votes, 6)) || "0 票")]))),
-        el("div.item.static", { style: { background: "#f2fbf4" } }, [el("b", "正確說法："), res.correction.content, el("div.muted", res.correction.source || "")]),
+        res.points ? el("div.tav-gain", [coins(res.points, shift), el("span", gain.join("・"))]) : el("div.muted", "下一輪換個更像真的牛皮吧！"),
+        el("div.choices", (res.options || []).map((o, i) => el("div.choice.dealt" + (o.is_truth ? ".tav-truth" : ".tav-busted"),
+          { style: { animationDelay: `${i * 140 - shift}ms, ${700 + i * 140 - shift}ms`, cursor: "default", "--d": (700 + i * 140 - shift) + "ms" } }, [
+            el("span", o.is_truth ? "📜" : "🍺"),
+            el("div.ctext", [o.text, el("small", (o.is_truth ? "老船長的航海日誌" : o.votes ? `吹牛成功，騙到 ${o.votes} 枚金幣` : "牛皮吹破了")
+              + (o.option_id === res.my_vote ? "・你押的" : ""))]),
+            o.votes ? coins(o.votes, shift - 300) : el("b.muted", "0"),
+            o.is_truth ? null : el("span.puffs", [0, 1, 2].map(k => el("i", { style: { animationDelay: `calc(var(--d) + ${k * 160}ms)` } }))),
+          ]))),
+        el("div.item.static", { style: { background: "#f2fbf4" } }, [el("b", "📜 航海日誌原文："), res.correction.content, el("div.muted", res.correction.source || "")]),
       ],
       filled: () => true,
     };
@@ -327,19 +269,19 @@
     const prev = (st.fib_results || {})[String((r.round || 1) - 1)];
     const d = draft("fib" + r.round, { text: "", deck: {} });
     const v = d.get();
-    if (sent) { deckShell("🎭 真假大考驗", null, doneCard("🎭", "你的說法已經混進牌堆", "等其他人也寫好，就要開始找真的了。")); return; }
+    if (sent) { deckShell("🍺 海盜酒館吹牛大會", null, doneCard("🍻", "你的傳說講完了", "等其他船長也吹完牛，大家就要押金幣了。")); return; }
     const cards = [];
     if (prev) cards.push(fibRevealCard(prev));
     cards.push({
-      key: "prompt", icon: "🎴", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪`, title: ui.esc(r.prompt || ""),
-      hint: "你的任務：寫一個<b>聽起來很對、其實是錯的</b>說法，混進真的答案裡騙別人。每騙到 1 人 +1；之後找出真的 +2。",
-      body: () => [el("div.item.static", "💡 好的假說法：用對的詞、講錯的關係。例如把原因和結果顛倒，或把「主要」換成「唯一」。")],
-      filled: () => true, nextText: () => "開始寫 ▶",
+      key: "prompt", icon: "🍺", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・酒館老闆出題`, title: ui.esc(r.prompt || ""),
+      hint: "輪到你吹牛了：編一段<b>聽起來很對、其實是錯的</b>冒險傳說，混進老船長的航海日誌裡。每騙到一位船長押你的傳說 +1；之後押中航海日誌 +2。",
+      body: () => [el("div.item.static", "💡 好的牛皮：用對的詞、講錯的關係。例如把原因和結果顛倒，或把「主要」換成「唯一」。")],
+      filled: () => true, nextText: () => "開始吹牛 ▶",
     }, {
-      key: "write", icon: "✍️", kicker: "以假亂真", title: "寫你的假說法",
-      hint: "4–80 字。太接近正確答案會被擋下。",
+      key: "write", icon: "🏴‍☠️", kicker: "你的冒險傳說", title: "「我跟你們說，那一次在海上……」",
+      hint: "4–80 字。太接近航海日誌的原文，酒館老闆會退回來要你重編。",
       body: () => {
-        const area = el("textarea", { rows: 3, value: v.text, placeholder: "寫一個聽起來很對、其實錯的說法", maxLength: 80 });
+        const area = el("textarea", { rows: 3, value: v.text, placeholder: "編一段聽起來很對、其實錯的說法", maxLength: 80 });
         area.addEventListener("input", () => { v.text = area.value; d.set(v); });
         return [area, APP.cards.meter(area, 80, 4), APP.cards.starters(["其實主要是因為", "只有在……的時候", "剛好相反，", "一定會"], area)];
       },
@@ -347,51 +289,50 @@
     });
     const node = APP.deck({
       state: v.deck, cards, review: null,
-      finish: { text: "🎭 混進牌堆", onclick: async () => {
-        const ok = await send("FIB_WRITE", { round: r.round, text: v.text.trim() }, "已送出，等待其他人……");
+      finish: { text: "🍺 拍桌講出來", onclick: async () => {
+        const ok = await send("FIB_WRITE", { round: r.round, text: v.text.trim() }, "傳說講完了，等其他船長……");
         if (ok) { drafts["fibsent|" + r.round] = true; fibWritePanel(); }
         return ok;
       } },
     });
-    deckShell("🎭 真假大考驗", "每一輪：寫假說法 → 混在一起 → 找出真的。", node);
+    deckShell("🍺 海盜酒館吹牛大會", "每一輪：編冒險傳說 → 和老船長的航海日誌混在一起 → 押金幣找出真的。", node);
   }
 
   function fibVotePanel() {
-    const { el, button } = ui;
+    const { el } = ui;
     const st = S(), r = st.fib_round || {}, opts = (st.fib_options || {}).options || [], voted = drafts["fibvote|" + r.round];
     const d = draft("fibvote" + r.round, { pick: null, deck: {} });
     const v = d.get();
     if (voted) {
       const o = opts.find(x => x.option_id === voted);
-      deckShell("🎭 真假大考驗", null, doneCard("🗳", "已投票", "等其他人投完就揭曉。", o ? el("div.item.static", "你選的：" + o.text) : null));
+      deckShell("🍺 海盜酒館吹牛大會", null, doneCard("🪙", "金幣押下去了", "等大家都押完就揭曉。", o ? el("div.item.static", "你押的：" + o.text) : null));
       return;
     }
     let node = null;
     const cards = [{
-      key: "vote", icon: "🃏", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪`, title: ui.esc(r.prompt || "") ,
-      hint: "牌桌上只有一張是真的。點一張翻起來，確定後按「就是它」。不能選自己寫的。",
+      key: "vote", icon: "📜", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・押金幣`, title: ui.esc(r.prompt || ""),
+      hint: "桌上只有一段抄自老船長的航海日誌，其他都是船長們吹的牛。點一段，確定後按「押下金幣」。不能押自己的傳說。",
       body: () => [el("div.choices", opts.map((o, i) => el("div.choice.dealt" + (v.pick === o.option_id ? ".sel" : ""), {
         style: { animationDelay: (i * 120) + "ms", ...(o.mine ? { opacity: 0.5, cursor: "not-allowed" } : {}) },
-        onclick: () => { if (o.mine) { ui.toast("這張是你寫的。"); return; } v.pick = o.option_id; d.set(v); node.refresh(); },
-      }, [el("span", o.mine ? "✍" : v.pick === o.option_id ? "👉" : "🂠"), el("div.ctext", [o.text, o.mine ? el("small", "你寫的") : null])])))],
-      ready: () => (v.pick ? true : "先選一張。"),
+        onclick: () => { if (o.mine) { ui.toast("這段是你吹的牛。"); return; } v.pick = o.option_id; d.set(v); node.refresh(); },
+      }, [el("span", o.mine ? "🍺" : v.pick === o.option_id ? "🪙" : "📜"), el("div.ctext", [o.text, o.mine ? el("small", "你吹的") : null])])))],
+      ready: () => (v.pick ? true : "先選一段。"),
     }];
     node = APP.deck({
       state: v.deck, cards, review: null,
-      finish: { text: "🗳 就是它！", onclick: async () => {
-        const ok = await send("FIB_VOTE", { round: r.round, option_id: v.pick }, "已投票，等待其他人……");
+      finish: { text: "🪙 押下金幣！", onclick: async () => {
+        const ok = await send("FIB_VOTE", { round: r.round, option_id: v.pick }, "金幣押下去了，等其他船長……");
         if (ok) { drafts["fibvote|" + r.round] = v.pick; fibVotePanel(); }
         return ok;
       } },
     });
-    deckShell("🎭 哪一個是真的？", "選中真的 +2。", node);
+    deckShell("🪙 哪一段才是航海日誌？", "押中老船長的航海日誌 +2。", node);
   }
 
   // ---------------------------------------------------------------- 分派
   function renderPanel() {
     const st = S();
     if (st.step === "SUMMARY") { summaryPanel(); return; }
-    if (st.step === "HUNT") { huntPanel(); return; }
     if (st.step === "DAILY") { dailyPanel(); return; }
     if (st.step === "FIB_WRITE") { fibWritePanel(); return; }
     if (st.step === "FIB_VOTE") { fibVotePanel(); return; }
@@ -421,12 +362,14 @@
     enter() {
       refs = {};
       concept = S().concept_id || concept;
+      seenResults = Object.keys(S().fib_results || {}).length;     // 重新整理時不重播揭曉特效
       APP.world.flyTo("game", 2200, { orbit: true });
       fullRender();
     },
     exit() {
       if (avatars && avatars.parent) avatars.parent.remove(avatars);
-      avatars = null; concept = null; drafts = {};
+      if (tavern && tavern.parent) tavern.parent.remove(tavern);
+      avatars = null; tavern = null; concept = null; drafts = {}; seenResults = 0;
       APP.world.setMist(false);
       APP.world.setViewShift(0);
     },
@@ -435,13 +378,17 @@
       if (changed.has("all")) { fullRender(); return; }
       if (changed.has("mode")) renderTop();
       if (changed.has("teams") && mode() === "fib") buildAvatars();
+      if (changed.has("fib_results") && mode() === "fib") {
+        const all = Object.values(st.fib_results || {}).sort((a, b) => a.round - b.round);
+        if (all.length > seenResults) { seenResults = all.length; revealFx(all[all.length - 1]); }
+      }
       if (changed.has("step") || changed.has("actors")) {
         paintActors(); renderTop();
         status(lastStatusBase());
         APP.world.setMist(st.step === "AI_PENDING");
       }
       const panelKeys = ["step", "actors", "score", "learning_update", "ai_status",
-                         "hunt_round", "hunt_results", "daily_items", "daily_results", "recall_checks",
+                         "daily_items", "daily_results", "recall_checks",
                          "fib_round", "fib_options", "fib_results"];
       if (panelKeys.some(k => changed.has(k))) { renderPanel(); renderTop(); }
       if (changed.has("ai_status")) status(lastStatusBase());

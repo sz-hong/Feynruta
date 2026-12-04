@@ -48,7 +48,6 @@ class Step(str, Enum):
     # 築橋對戰／速橋的 BET、EXPLAIN、CHALLENGE、MARK、REPAIR 已移除（v9，specs/expedition.md §15）
     AI_PENDING = "AI_PENDING"
     SUMMARY = "SUMMARY"
-    HUNT = "HUNT"
     DAILY = "DAILY"
     FIB_WRITE = "FIB_WRITE"
     FIB_VOTE = "FIB_VOTE"
@@ -72,27 +71,17 @@ class EmptyPayload(_Strict):
 
 
 class CreateRoomPayload(_Strict):
-    mode: Literal["expedition", "hunt", "daily", "fib", "naval"]
+    mode: Literal["expedition", "daily", "fib", "naval"]          # 抓冒牌句（hunt）已移除（v10）
     pack_id: str
     concept_ids: list[str] = Field(default_factory=list, max_length=3)
     team_size: int = Field(default=1, ge=1, le=4)       # fib、naval 每隊 1–3（由大廳檢查）；expedition 1–4
-    difficulty: Literal["easy", "normal", "hard"] = "normal"
+    fresh: bool = False          # expedition：清除這個主題包的存檔，開新的一局
 
 
 class JoinRoomPayload(_Strict):
     code: str
     team: Literal["A", "B"]
-
-
-class HuntReason(_Strict):
-    choice: Optional[int] = None
-    text: Optional[str] = None
-
-
-class HuntPayload(_Strict):
-    round: int = Field(ge=1)
-    sentence_ids: list[str] = Field(default_factory=list, max_length=2)
-    reason: Optional[HuntReason] = None
+    fresh: bool = False          # 登上探險島時開新的一局
 
 
 class RecallPayload(_Strict):
@@ -255,7 +244,6 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "LEAVE_ROOM": EmptyPayload,
     "START_GAME": EmptyPayload,
     "ADVANCE": EmptyPayload,
-    "HUNT": HuntPayload,
     "RECALL": RecallPayload,
     "RECALL_MARK": RecallMarkPayload,
     "FIB_WRITE": FibWritePayload,
@@ -292,7 +280,7 @@ HARBOR_TYPES = {"HARBOR_ENTER", "HARBOR_LEAVE", "BOAT_MOVE"}   # 港口（大廳
 
 SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "STEP", "AI_STATUS", "LEARNING_UPDATE", "SCORE_REPORT",
-    "HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
+    "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW",

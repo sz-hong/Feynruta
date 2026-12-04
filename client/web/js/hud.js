@@ -11,7 +11,7 @@
     if (attrs && (typeof attrs !== "object" || Array.isArray(attrs) || attrs instanceof Node)) { children = attrs; attrs = null; }
     for (const [k, v] of Object.entries(attrs || {})) {
       if (v === undefined || v === null || v === false) continue;
-      if (k === "style" && typeof v === "object") Object.assign(node.style, v);
+      if (k === "style" && typeof v === "object") Object.entries(v).forEach(([sk, sv]) => { if (sk.startsWith("--")) node.style.setProperty(sk, sv); else node.style[sk] = sv; });
       else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
       else if (k === "html") node.innerHTML = v;
       else if (k in node && k !== "list") node[k] = v;

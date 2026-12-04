@@ -273,7 +273,7 @@ def test_ws_lobby_flow(client):
             st, _ = recv_until(ws, lambda m: m["type"] == "STEP")
             assert st["payload"]["step"] == "FIB_WRITE"
 
-        send(wa, "HUNT", {"round": 1, "sentence_ids": [], "reason": None}, req_id=9)
+        send(wa, "RECALL", {"item_id": "d1", "text": "x"}, req_id=9)
         m, _ = recv_until(wa, lambda m: m.get("req_id") == 9)
         assert m["type"] == "ERROR" and m["payload"]["code"] == "WRONG_STEP"
 

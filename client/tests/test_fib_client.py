@@ -45,7 +45,7 @@ def test_fib_actions_wrong_step_cross():
     assert validate("FIB_WRITE", dict(FIB_VALID["FIB_WRITE"]), fctx("FIB_VOTE")) == "WRONG_STEP"
 
 
-@pytest.mark.parametrize("step", ["HUNT", "DAILY", "SUMMARY", "AI_PENDING"])
+@pytest.mark.parametrize("step", ["DAILY", "SUMMARY", "AI_PENDING"])
 @pytest.mark.parametrize("action", ["FIB_WRITE", "FIB_VOTE"])
 def test_fib_actions_wrong_in_other_steps(step, action):
     assert validate(action, dict(FIB_VALID[action]), fctx(step)) == "WRONG_STEP"
@@ -185,11 +185,11 @@ def win(qtbot):
 def test_rules_has_fib_card(win):
     text = win.bridge.rules()
     assert isinstance(text, str)
-    assert "真假大考驗" in text
-    for want in ("島嶼探險", "抓冒牌句", "每日一橋"):
+    assert "真假大考驗" in text and "海盜酒館吹牛大會" in text
+    for want in ("島嶼探險", "每日一橋"):
         assert want in text, want
-    # game-rules v8 §1 真假大考驗的關鍵句
-    assert "選中真的" in text and "+2" in text
+    # game-rules §5.5 真假大考驗的關鍵句（v10 換成海盜酒館的包裝，計分不變）
+    assert "押中航海日誌" in text and "+2" in text
     assert "騙到" in text
     assert "出處" in text
 
@@ -224,3 +224,17 @@ def test_mock_supports_fib():
     src = _read("js/mock.js")
     assert "fib" in src
     assert "fib_round" in src or "FIB_ROUND" in src
+
+
+def test_fib_is_packaged_as_pirate_tavern():
+    """v10：真假大考驗換成「海盜酒館吹牛大會」的包裝（規則與計分不變，game-rules §5.5）。"""
+    web = Path(__file__).resolve().parents[1] / "web"
+    lobby = (web / "js" / "screens" / "lobby.js").read_text(encoding="utf-8")
+    game = (web / "js" / "screens" / "game.js").read_text(encoding="utf-8")
+    models = (web / "models.js").read_text(encoding="utf-8")
+    assert "🍺 海盜酒館" in lobby and "假面島" not in lobby and "F.createTavern(" in lobby
+    for want in ("航海日誌", "押下金幣", "冒險傳說", "tav-truth", "tav-busted", "coin-drop"):
+        assert want in game, want
+    assert "function createTavern(" in models and "createTavern," in models
+    # 送出的仍是原本的協定動作
+    assert 'send("FIB_WRITE"' in game and 'send("FIB_VOTE"' in game

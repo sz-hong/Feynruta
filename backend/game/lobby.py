@@ -13,10 +13,9 @@ from .base import ALL, BaseGame, Outbound
 from .daily import DailyGame
 from .expedition import ExpeditionGame
 from .fib import FibGame
-from .hunt import HuntGame
 from .naval import MAX_TEAM as NAVAL_TEAM, NavalGame
 
-SINGLE_MODES = {"hunt", "daily"}
+SINGLE_MODES = {"daily"}
 
 
 @dataclass
@@ -31,11 +30,10 @@ class Room:
     game: Optional[BaseGame] = None
     session_id: Optional[int] = None
     mode: str = "fib"
-    difficulty: str = "normal"
 
     @property
     def capacity(self) -> int:
-        if self.mode in ("hunt", "daily"):
+        if self.mode in SINGLE_MODES:
             return 1
         if self.mode == "expedition":               # 探險：1–4 人，不分隊（specs/expedition.md §2）
             return self.team_size
@@ -86,6 +84,7 @@ class Lobby:
             out.append({
                 "code": r.code,
                 "mode": r.mode,
+                "pack_id": r.pack_id,
                 "pack_title": self.packs[r.pack_id].title,
                 "members": len(r.members()),
                 "capacity": r.capacity,
@@ -126,7 +125,7 @@ class Lobby:
         if any(cid not in known for cid in payload.concept_ids) or len(set(payload.concept_ids)) != len(payload.concept_ids):
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown or duplicate concept")
         n = len(payload.concept_ids)
-        if payload.mode in ("hunt", "fib") and not 1 <= n <= 3:
+        if payload.mode == "fib" and not 1 <= n <= 3:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "this mode takes 1-3 concepts")
         if payload.mode in ("fib", "naval") and payload.team_size > NAVAL_TEAM:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "at most 3 players per team")
@@ -145,7 +144,7 @@ class Lobby:
             return room, []
         single = payload.mode in SINGLE_MODES
         room = Room(code, user, payload.pack_id, list(payload.concept_ids), 1 if single else payload.team_size,
-                    mode=payload.mode, difficulty=payload.difficulty)
+                    mode=payload.mode)
         room.teams["A"].append(user)
         self.rooms[code] = room
         self.user_room[user] = code
@@ -223,8 +222,6 @@ class Lobby:
 
 def default_machine(pack: Pack, room: Room, judge: str = "manual", items=None, **kw) -> BaseGame:
     """依場次模式建立狀態機（interfaces §6.7）。築橋對戰與速橋已移除（specs/expedition.md §15）。"""
-    if room.mode == "hunt":
-        return HuntGame(pack, room.concept_ids, room.creator, room.difficulty, **kw)
     if room.mode == "daily":
         return DailyGame(pack, room.creator, items or [], judge=judge, **kw)
     if room.mode == "fib":

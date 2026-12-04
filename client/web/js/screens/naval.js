@@ -11,6 +11,7 @@
   const ui = APP.ui, F = window.FEYN, T = THREE;
   APP.screens = APP.screens || {};
 
+  const GUN_X = [-0.55, -0.05, 0.45], GUN_Y = 0.48;
   const MAX_SPEED = 8, REVERSE = 3, ACCEL = 4.5, DRAG = 2.2, TURN = 0.8, SEND_MS = 100, SHIP_GAP = 8, SHIP_SCALE = 3.2;
   const CAM = { r: 44, az: 0, pol: 0.95 };
   const TEAM = {
@@ -46,7 +47,7 @@
 
   let info = null, myTeam = "A", ships = {}, crews = { A: null, B: null }, keys = new Set(), decor = [];
   let unframe = null, lastT = 0, lastSent = 0, sentAt = null, active = false, open = null, final = null;
-  let endAt = 0, hud = {}, pending = [], shots = [], readyAt = 0, myStatus = "ready", myLoaded = null;
+  let endAt = 0, hud = {}, pending = [], fx = null, readyAt = 0, myStatus = "ready", myLoaded = null;
 
   const myName = () => (info && info.me) || (APP.store.state || {}).user;
   const other = t => (t === "A" ? "B" : "A");
@@ -79,21 +80,18 @@
     body.add(boat);
     const iron = mat(0x2a2a2e, { metalness: 0.6, roughness: 0.4 });
     for (const side of [1, -1]) {
-      for (const x of [-0.55, -0.05, 0.45]) {
+      for (const x of GUN_X) {
         const gun = new T.Mesh(new T.CylinderGeometry(0.07, 0.09, 0.42, 8), iron);
         gun.rotation.x = Math.PI / 2;
-        gun.position.set(x * SHIP_SCALE, 0.48 * SHIP_SCALE, side * 0.34 * SHIP_SCALE);
+        gun.position.set(x * SHIP_SCALE, GUN_Y * SHIP_SCALE, side * 0.34 * SHIP_SCALE);
         body.add(gun);
       }
     }
     const flag = new T.Mesh(new T.PlaneGeometry(1.4, 0.8), mat(t.flag, { side: T.DoubleSide }));
     flag.position.set(0.1 * SHIP_SCALE + 0.7, 2.45 * SHIP_SCALE, 0);
     body.add(flag);
-    const smoke = F.createGlow(0x9a9a9a, 6, 0.0);
-    smoke.position.set(0, 2.2 * SHIP_SCALE * 0.5, 0);
-    body.add(smoke);
     holder.add(body);
-    holder.userData = { body, flag, smoke };
+    holder.userData = { body, flag };
     APP.world.scene.add(holder);
     return holder;
   }
@@ -146,9 +144,10 @@
     APP.world.setHomeVisible(false);
     APP.world.sunFollow(true);
     buildDecor();
+    if (!fx && APP.createNavalFx) fx = APP.createNavalFx(APP.world.scene);
     for (const t of ["A", "B"]) {
       const d = p.ships[t], obj = shipModel(t);
-      const s = { team: t, obj, data: d, x: d.x, z: d.z, h: d.heading, tx: d.x, tz: d.z, th: d.heading, speed: 0, shake: 0, sink: 0, steer: 0 };
+      const s = { team: t, obj, data: d, x: d.x, z: d.z, h: d.heading, tx: d.x, tz: d.z, th: d.heading, speed: 0, recoil: 0, hit: 0, sink: 0, steer: 0 };
       if (t !== myTeam) {                             // 我方的船永遠在畫面中央，只標敵船
         s.label = ui.label3d(obj, "", { offset: 10 });
         s.label.node.classList.add("exp-label", "naval-label");
@@ -172,8 +171,7 @@
     ships = {};
     decor.forEach(o => APP.world.scene.remove(o));
     decor = [];
-    shots.forEach(s => APP.world.scene.remove(s.obj));
-    shots = [];
+    if (fx) fx.clear();
     info = null;
   }
 
@@ -189,42 +187,81 @@
       + `<div class="naval-hpbar"><i style="width:${Math.round(pct * 100)}%;background:${t.css}"></i></div>`;
   }
 
-  // ================================================================== 特效
+  // ================================================================== 特效（js/naval_fx.js）
   function burstAt(x, y, z, color, count = 40) {
     const b = F.createBurst(color, { count });
     b.position.set(x, y, z);
     APP.world.scene.add(b);
   }
 
-  function sidePoint(s, toward) {
-    // 和船頭 (cos h, −sin h) 垂直的一側是 (sin h, cos h)；side 表示目標在哪一舷
-    const side = Math.sign((toward.x - s.x) * Math.sin(s.h) + (toward.z - s.z) * Math.cos(s.h)) || 1;
-    return { x: s.x + Math.sin(s.h) * 1.2 * side, z: s.z + Math.cos(s.h) * 1.2 * side };
+  /** 船身座標 (lx, ly, lz) 轉成世界座標（船頭是 +x，右舷是 +z）。 */
+  function toWorld(s, lx, ly, lz) {
+    const c = Math.cos(s.h), n = Math.sin(s.h);
+    return { x: s.x + lx * c + lz * n, y: ly + (s.obj.userData.body.position.y || 0), z: s.z - lx * n + lz * c };
+  }
+  /** 目標在哪一舷：+1 是 (sin h, cos h) 那一側。 */
+  function sideToward(s, t) {
+    return Math.sign((t.x - s.x) * Math.sin(s.h) + (t.z - s.z) * Math.cos(s.h)) || 1;
   }
 
-  function fireShot(team, amount, volley) {
+  /** 開火：砲口火光與硝煙、船身後座，砲彈飛到敵船，落點才扣血與爆炸。 */
+  function fireShot(team, p) {
     const s = ships[team], e = ships[other(team)];
-    if (!s || !e) return;
-    const from = sidePoint(s, e), y0 = 1.6;
-    burstAt(from.x, y0, from.z, 0xffb347, 24);
-    const ball = new T.Mesh(new T.SphereGeometry(volley ? 0.45 : 0.32, 10, 8), mat(0x1c1c1c, { metalness: 0.5 }));
-    ball.position.set(from.x, y0, from.z);
-    APP.world.scene.add(ball);
-    const d = Math.hypot(e.x - from.x, e.z - from.z);
-    shots.push({ obj: ball, x0: from.x, z0: from.z, x1: e.x, z1: e.z, t: 0, dur: 0.5 + d / 40, h: 2 + d * 0.18, target: e, volley, amount });
+    if (!s || !e || !fx) { applyHp(p.hp); return; }
+    const side = sideToward(s, e), dir = { x: Math.sin(s.h) * side, z: Math.cos(s.h) * side };
+    const guns = p.volley ? [0, 1, 2] : [Math.floor(Math.random() * 3)];
+    guns.forEach((g, i) => later(i * 110, () => {
+      if (!fx || !ships[team]) return;
+      const at = toWorld(s, GUN_X[g] * SHIP_SCALE, GUN_Y * SHIP_SCALE, side * 0.52 * SHIP_SCALE);
+      fx.muzzle(at, dir, { volley: p.volley });
+      s.recoil = Math.min(1, (s.recoil || 0) + 0.7);
+      s.recoilSide = side;
+      if (team === myTeam) APP.world.shake(0.12, 260);          // 自己開砲：小小的後座
+      const last = i === guns.length - 1;
+      const hitAt = { x: e.x + (s.x - e.x) * 0.06 + (Math.random() - 0.5) * 1.6, y: 1.3,
+                      z: e.z + (s.z - e.z) * 0.06 + (Math.random() - 0.5) * 1.6 };
+      fx.ball(at, hitAt, { volley: p.volley }, () => {
+        if (!fx || !ships[e.team]) return;
+        const d = Math.hypot(e.x - s.x, e.z - s.z) || 1, away = { x: (e.x - s.x) / d, z: (e.z - s.z) / d };
+        fx.impact({ x: hitAt.x, y: hitAt.y + (e.obj.userData.body.position.y || 0), z: hitAt.z }, away, { volley: p.volley, amount: p.amount });
+        e.hit = Math.min(1.4, (e.hit || 0) + (p.volley ? 1.2 : 0.6 + 0.15 * p.amount));
+        e.hitDir = sideToward(e, s);
+        if (last) applyHp(p.hp);
+        if (e.team === myTeam) hurt(p.volley ? 1 : 0.45 + 0.15 * p.amount);
+      });
+    }));
   }
 
-  function updateShots(dt) {
-    shots = shots.filter(s => {
-      s.t += dt;
-      const k = Math.min(1, s.t / s.dur);
-      s.obj.position.set(s.x0 + (s.x1 - s.x0) * k, 1.6 + Math.sin(Math.PI * k) * s.h - k * 0.6, s.z0 + (s.z1 - s.z0) * k);
-      if (k < 1) return true;
-      APP.world.scene.remove(s.obj);
-      burstAt(s.x1, 1.4, s.z1, s.volley ? 0xffe27a : 0xff7b39, s.volley ? 80 : 50);
-      burstAt(s.x1, 0.3, s.z1, 0xcfe9ff, 30);
-      s.target.shake = 0.6;
-      return false;
+  /** 我方的船受傷：畫面震動＋紅色暈影。 */
+  function hurt(k) {
+    APP.world.shake(0.35 + 0.45 * k, 420 + 380 * k);
+    if (!hud.hurt) return;
+    hud.hurt.style.transition = "none";
+    hud.hurt.style.opacity = String(Math.min(0.85, 0.35 + 0.4 * k));
+    void hud.hurt.offsetWidth;
+    hud.hurt.style.transition = "opacity .9s ease-out";
+    hud.hurt.style.opacity = "0";
+  }
+
+  function applyHp(hp) {
+    if (!hp || final) return;
+    for (const t of ["A", "B"]) if (ships[t] && hp[t] != null) ships[t].data.hp = hp[t];
+    paintShips();
+  }
+
+  /** 受損的船持續冒煙、起火：甲板上的兩個點，血量越低越大。 */
+  function burnShips(dt) {
+    Object.values(ships).forEach(s => {
+      const pct = s.data.max_hp ? s.data.hp / s.data.max_hp : 1;
+      if (s.sink > 0.85 || pct >= 0.7) return;
+      const intensity = Math.min(1, (0.7 - pct) / 0.6);
+      s.fires = s.fires || [{ lx: -0.5, lz: 0.15 }, { lx: 0.35, lz: -0.12 }];
+      s.fires.forEach((f, i) => {
+        if (i === 1 && intensity < 0.5) return;
+        const w = toWorld(s, f.lx * SHIP_SCALE, 0.45 * SHIP_SCALE, f.lz * SHIP_SCALE);
+        f.x = w.x; f.y = w.y; f.z = w.z;
+        fx.burn(f, intensity, dt);
+      });
     });
   }
 
@@ -242,11 +279,15 @@
       }
       place(s);
       const body = s.obj.userData.body, pct = s.data.max_hp ? s.data.hp / s.data.max_hp : 1;
-      s.shake = Math.max(0, s.shake - dt);
-      body.position.y = Math.sin(t * 1.3 + (s.team === "A" ? 0 : 2)) * 0.18 - s.sink * 6;
-      body.rotation.x = Math.sin(t * 0.9) * 0.04 + (1 - pct) * 0.12 + s.sink * 0.5 + Math.sin(t * 40) * s.shake * 0.05;
-      body.rotation.z = Math.sin(t * 1.1 + 1) * 0.03 + (s === mine && amCaptain() ? -s.steer * 0.06 : 0);
-      s.obj.userData.smoke.material.opacity = pct < 0.5 ? 0.25 + Math.sin(t * 3) * 0.08 : 0;
+      // 搖晃：海浪、受損的傾斜、開砲的後座（往反方向傾）、中彈的劇烈搖晃（阻尼振盪）
+      s.recoil = Math.max(0, (s.recoil || 0) - dt * 2.2);
+      s.hit = Math.max(0, (s.hit || 0) - dt * 0.9);
+      const hitRoll = s.hit > 0 ? Math.sin(s.hit * 18) * s.hit * 0.16 * (s.hitDir || 1) : 0;
+      body.position.y = Math.sin(t * 1.3 + (s.team === "A" ? 0 : 2)) * 0.18 - s.sink * 6 - s.hit * 0.15;
+      body.rotation.x = Math.sin(t * 0.9) * 0.04 + (1 - pct) * 0.12 + s.sink * 0.5
+        - s.recoil * 0.12 * (s.recoilSide || 1) + hitRoll;
+      body.rotation.z = Math.sin(t * 1.1 + 1) * 0.03 + (s === mine && amCaptain() ? -s.steer * 0.06 : 0) + s.sink * 0.35
+        + (s.hit > 0 ? Math.cos(s.hit * 13) * s.hit * 0.05 : 0);
       s.obj.userData.flag.rotation.y = Math.sin(t * 4 + s.x) * 0.25;
       if (final && final.winner && s.team !== final.winner && final.reason === "sunk") s.sink = Math.min(1, s.sink + dt * 0.25);
       if (s.label) s.label.node.style.opacity = s.sink > 0.6 ? "0" : "1";
@@ -262,7 +303,7 @@
         if (hud.aim._t !== text) { hud.aim.textContent = text; hud.aim._t = text; hud.aim.classList.toggle("hot", hot); }
       }
     }
-    updateShots(dt);
+    if (fx) { burnShips(dt); fx.update(dt); }
     paintTimer();
     paintReload(now);
     if (open && hud.left && open.phase === "question") {
@@ -582,22 +623,27 @@
 
   // ================================================================== 事件
   function onEvent(p) {
-    if (p.hp) for (const t of ["A", "B"]) if (ships[t] && p.hp[t] != null) ships[t].data.hp = p.hp[t];
+    if (p.kind !== "shot") applyHp(p.hp);                   // 開砲的血量等砲彈落下才扣
     const who = p.user === myName() ? "你" : p.user, t = TEAM[p.team];
     if (p.kind === "shot") {
-      fireShot(p.team, p.amount, p.volley);
+      fireShot(p.team, p);
       if (p.volley) banner("齊射！", `${t.icon} ${t.name}全員開火，最後一發 +2`, 1800);
       else if (p.team !== myTeam) ui.toast(`💥 ${t.name}的 ${p.user} 開砲命中，我方 −${p.amount}`);
     } else if (p.kind === "misfire") {
       const s = ships[p.team];
-      if (s) { burstAt(s.x, 2, s.z, 0x777777, 50); s.shake = 0.5; }
+      if (s && fx) {                                          // 炸膛：自己的甲板上爆炸
+        const g = Math.floor(Math.random() * 3), side = Math.random() < 0.5 ? 1 : -1;
+        fx.blast(toWorld(s, GUN_X[g] * SHIP_SCALE, GUN_Y * SHIP_SCALE, side * 0.3 * SHIP_SCALE), { amount: p.amount });
+        s.hit = Math.min(1.4, (s.hit || 0) + 0.4 + 0.15 * p.amount); s.hitDir = side;
+        if (p.team === myTeam && p.amount) hurt(0.3 + 0.15 * p.amount);
+      }
       if (p.user !== myName()) ui.toast(`💥 ${t.name}的 ${who} 炸膛了${p.amount ? `（−${p.amount}）` : ""}`);
     } else if (p.kind === "repair") {
       const s = ships[p.team];
-      if (s) burstAt(s.x, 2.5, s.z, 0x8affb4, 36);
+      if (s && fx) fx.repair({ x: s.x, y: 1.6, z: s.z });
       if (p.user !== myName() && p.team === myTeam) ui.toast(`🔧 ${p.user} 修好了船 +${p.amount}`);
     }
-    paintShips();
+    if (p.kind !== "shot") paintShips();
   }
 
   function showEnd(p) {
@@ -696,6 +742,7 @@
       button("離開", confirmLeave, "small ghost"),
     ]));
     hud.help = ui.mount(el("div.chip.exp-help"));
+    hud.hurt = ui.mount(el("div.naval-hurt"));             // 我方中彈時的紅色暈影
   }
 
   function showRules() {
@@ -733,6 +780,7 @@
       keys.clear();
       open = null; final = null; sentAt = null; hud = {}; crews = { A: null, B: null }; myLoaded = null; myStatus = "ready";
       teardown();
+      if (fx) { fx.dispose(); fx = null; }
       APP.world.follow(null);
       APP.world.sunFollow(false);
       APP.world.setHomeVisible(true);

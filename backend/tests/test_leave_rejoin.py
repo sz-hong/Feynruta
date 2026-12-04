@@ -49,20 +49,21 @@ def _types_after(p, start):
     return [m["type"] for m in p.w.all[start:]]
 
 
-HUNT = {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"]}
+DAILY = {"mode": "daily", "pack_id": "test-pack"}
 
 
 def test_leave_single_player_mid_game_sends_nothing_room_scoped_to_leaver(players):
     alice = players("alice")
-    alice.w.request("CREATE_ROOM", HUNT)
-    alice.w.step("HUNT")
+    alice.w.request("CREATE_ROOM", DAILY)
+    alice.w.step("DAILY")
     start = len(alice.w.all)
     alice.w.request("LEAVE_ROOM", {})
     alice.w.request("LIST_ROOMS", {})
     assert not ROOM_SCOPED & set(_types_after(alice, start))
     # 可以馬上開新的一場
-    alice.w.request("CREATE_ROOM", HUNT)
-    alice.w.step("HUNT")
+    alice.w.mark_all_used()
+    alice.w.request("CREATE_ROOM", DAILY)
+    alice.w.step("DAILY")
 
 
 def test_leave_multiplayer_does_not_pause_others(players):

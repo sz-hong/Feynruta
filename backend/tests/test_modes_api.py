@@ -60,47 +60,6 @@ def public_score(p: Player):
 # one full game per mode
 # ======================================================================
 
-def test_hunt_full_game(players):
-    alice = players("alice")
-    alice.w.request("CREATE_ROOM", {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"],
-                                    "difficulty": "easy"})
-    gs = alice.w.wait(lambda m: m["type"] == "GAME_START")["payload"]
-    assert gs["mode"] == "hunt"
-    alice.w.step("HUNT")
-    total = None
-    for n in range(1, 10):
-        rnd = alice.w.wait(lambda m: m["type"] == "HUNT_ROUND")["payload"]
-        assert rnd["round"] == n
-        total = rnd["total"]
-        assert rnd["marked_sentence_id"]
-        res = alice.w.request("HUNT", {"round": n, "sentence_ids": [rnd["marked_sentence_id"]],
-                                       "reason": {"choice": 0, "text": None}})
-        assert res["points"] == 2 and res["round"] == n
-        hr = alice.w.wait(lambda m: m["type"] == "HUNT_RESULT")["payload"]
-        assert hr["error_sentence_ids"] == [rnd["marked_sentence_id"]]
-        if n == total:
-            break
-    assert total == 2
-    alice.w.step("SUMMARY")
-    sc = personal_score(alice)
-    assert sc["xp"] == 4 and sc["hits"] == 2
-    up = alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")["payload"]
-    assert {"xp_awarded", "new_badges", "lesson_added", "stage_changes"} <= set(up)
-
-
-def test_hunt_errors_over_ws(players):
-    alice = players("alice")
-    alice.w.request("CREATE_ROOM", {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1", "c2"],
-                                    "difficulty": "normal"})
-    rnd = alice.w.wait(lambda m: m["type"] == "HUNT_ROUND")["payload"]
-    assert rnd["total"] == 4 and rnd["marked_sentence_id"] is None
-    ids = [s["sentence_id"] for s in rnd["sentences"]]
-    expect_error(alice, "HUNT", {"round": 2, "sentence_ids": [], "reason": None}, "WRONG_STEP")
-    expect_error(alice, "HUNT", {"round": 1, "sentence_ids": ids[:2], "reason": None}, "INVALID_MESSAGE")
-    expect_error(alice, "HUNT", {"round": 1, "sentence_ids": ["nope"], "reason": None}, "INVALID_MESSAGE")
-    expect_error(alice, "RECALL", {"item_id": "d1", "text": "x"}, "WRONG_STEP")
-
-
 def test_daily_full_game_manual(players):
     alice = players("alice")
     alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
@@ -144,8 +103,7 @@ def test_daily_errors_over_ws(players):
 
 def test_next_game_after_leaving(players):
     alice = players("alice")
-    alice.w.request("CREATE_ROOM", {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"],
-                                    "difficulty": "hard"})
+    alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
     expect_error(alice, "CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"}, "ALREADY_IN_ROOM")
     alice.w.raw_request("LEAVE_ROOM")
     alice.w.mark_all_used()
@@ -161,28 +119,19 @@ def test_next_game_after_leaving(players):
     {"mode": "bridge", "pack_id": "test-pack", "concept_ids": ["c1"]},      # v9 移除
     {"mode": "solo", "pack_id": "test-pack", "concept_ids": ["c1"]},        # v9 移除
     {"pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1},         # mode 必填
-    {"mode": "hunt", "pack_id": "test-pack", "concept_ids": []},
-    {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1", "c2", "c3", "c1"]},
-    {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["zz"]},
+    {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"]},         # v10 移除
+    {"mode": "fib", "pack_id": "test-pack", "concept_ids": []},
+    {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1", "c2", "c3", "c1"]},
     {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["zz"]},
     {"mode": "daily", "pack_id": "no-such-pack"},
     {"mode": "expedition", "pack_id": "no-such-pack"},
-    {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"], "difficulty": "extreme"},
     {"mode": "group", "pack_id": "test-pack", "concept_ids": ["c1"]},
 ], ids=lambda p: f"{p.get('mode', 'default')}-{len(p.get('concept_ids', []))}")
 def test_create_room_validation(players, payload):
     alice = players("alice")
     expect_error(alice, "CREATE_ROOM", payload, "INVALID_MESSAGE")
     # 失敗後仍可建立場次
-    alice.w.request("CREATE_ROOM", {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"]})
-
-
-def test_join_single_player_room_is_team_full(players):
-    bob, carol = players("bob"), players("carol")
-    codes = [carol.w.request("CREATE_ROOM", {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"]})["code"]]
-    for code in codes:
-        for team in ("A", "B"):
-            expect_error(bob, "JOIN_ROOM", {"code": code, "team": team}, "TEAM_FULL")
+    alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
 
 
 def test_join_daily_room_is_team_full(players):
@@ -197,11 +146,10 @@ def test_list_rooms_and_lobby_status_include_mode(players):
     st = alice.w.wait(lambda m: m["type"] == "LOBBY_STATUS")["payload"]
     assert st["mode"] == "fib"
     assert {"teams", "capacity", "missing", "can_start"} <= set(st)
-    h_code = carol.w.request("CREATE_ROOM", {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"],
-                                             "difficulty": "easy"})["code"]
+    h_code = carol.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})["code"]
     rooms = {r["code"]: r for r in bob.w.request("LIST_ROOMS")["rooms"]}
     assert rooms[b_code]["mode"] == "fib" and rooms[b_code]["status"] == "LOBBY"
     for r in rooms.values():
         assert {"code", "pack_title", "mode", "members", "capacity", "status", "current_step"} <= set(r)
     if h_code in rooms:   # spec 未規定單人場次是否列在清單中；若列出，mode 必須正確
-        assert rooms[h_code]["mode"] == "hunt" and rooms[h_code]["status"] == "PLAYING"
+        assert rooms[h_code]["mode"] == "daily" and rooms[h_code]["status"] == "PLAYING"

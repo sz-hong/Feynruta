@@ -58,9 +58,9 @@
 
 ## 4. 步驟與可動作者
 
-每場有一個 `mode`：`expedition`（島嶼探險，步驟 `EXPLORE`，見 expedition.md §11）、`hunt`（抓冒牌句）、`daily`（每日一橋）、`fib`（真假大考驗）、`naval`（海上砲戰，步驟 `NAVAL`，見 [naval.md §7](naval.md#7-協定)）。`hunt`、`fib` 可選 1–3 個概念作為題源，`naval` 可選 0–3 個（不選＝全部概念）。
+每場有一個 `mode`：`expedition`（島嶼探險，步驟 `EXPLORE`，見 expedition.md §11）、`daily`（每日一橋）、`fib`（真假大考驗，畫面包裝為「海盜酒館吹牛大會」）、`naval`（海上砲戰，步驟 `NAVAL`，見 [naval.md §7](naval.md#7-協定)）。`fib` 可選 1–3 個概念作為題源，`naval` 可選 0–3 個（不選＝全部概念）。
 
-**抓冒牌句（`hunt`）**：`HUNT`（玩家送 `HUNT`，每輪一次，所有輪結束 → `SUMMARY`）。
+**抓冒牌句（`hunt`）——已移除（v10）**：`mode: "hunt"`、`HUNT`、`HUNT_ROUND`、`HUNT_RESULT` 與步驟 `HUNT` 不再存在，送出時協定驗證回 `INVALID_MESSAGE`。
 
 **真假大考驗（`fib`）**：`FIB_WRITE`（每位真人送 `FIB_WRITE` → 全員送出）→ `FIB_VOTE`（每位真人送 `FIB_VOTE` → 全員投完，送 `FIB_RESULT`）→ 下一輪 `FIB_WRITE`；最後一輪後 `SUMMARY`。
 
@@ -76,16 +76,15 @@
 | --- | --- | --- | --- |
 | `AUTH` | 認證（含重連） | `token` | `{user}`；若在場次中另推送 `SESSION_SYNC` |
 | `LIST_ROOMS` | 場次清單 | — | `{rooms:[{code, pack_title, mode, members, capacity, status, current_step}]}` |
-| `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`hunt`／`daily`／`fib`／`naval`）、`pack_id`、`concept_ids`（`hunt`／`fib` 1–3 個；`naval` 0–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib`、`naval` 1–3，容量為 2 倍；`expedition` 1–4）、`difficulty`（`easy`／`normal`／`hard`，`hunt`） | `{code}`；`expedition`／`hunt`／`daily` 建立後立即開始 |
-| `JOIN_ROOM` | 加入（`fib` 選隊；`naval` 選船、只能在開始前加入；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`） | `{room}`（含 `mode`） |
+| `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`daily`／`fib`／`naval`）、`pack_id`、`concept_ids`（`fib` 1–3 個；`naval` 0–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib`、`naval` 1–3，容量為 2 倍；`expedition` 1–4）、`fresh`（`expedition`，預設 `false`：`true` 時先清除本人這個主題包的探險存檔，開新的一局；學習紀錄與錯題本不受影響）。v10 移除 `difficulty`（只給抓冒牌句用） | `{code}`；`expedition`／`daily` 建立後立即開始 |
+| `JOIN_ROOM` | 加入（`fib` 選隊；`naval` 選船、只能在開始前加入；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`）、`fresh`（`expedition`，預設 `false`：登上別人的探險島時開新的一局，只清除本人的存檔） | `{room}`（含 `mode`） |
 | `LEAVE_ROOM` | 離開場次 | — | — |
 | `START_GAME` | 建立者開始 | — | — |
 | `ADVANCE` | 建立者強制推進 | — | — |
-| `HUNT` | 抓冒牌句作答 | `round`、`sentence_ids:[...]`（0–2 句）、`reason:{choice|null, text|null}`（或 null） | 該輪結果（同 `HUNT_RESULT`） |
 | `RECALL` | 每日一橋作答 | `item_id`、`text`（1–160 字） | — |
 | `RECALL_MARK` | 每日一橋自評（對照模式） | `item_id`、`verdict`（`ok`／`partial`／`wrong`） | — |
-| `FIB_WRITE` | 真假大考驗：寫假說法 | `round`、`text`（4–80 字） | — |
-| `FIB_VOTE` | 真假大考驗：投票 | `round`、`option_id` | — |
+| `FIB_WRITE` | 真假大考驗：寫假說法（畫面上是「編冒險傳說」） | `round`、`text`（4–80 字） | — |
+| `FIB_VOTE` | 真假大考驗：投票（畫面上是「押金幣」） | `round`、`option_id` | — |
 | `SEA_STEER`／`SEA_HELM`／`SEA_DRAW`／`SEA_ANSWER`／`SEA_CANCEL` | 海上砲戰：船長開船（不回覆）、接手／放開舵、拿題（開砲或修船）、作答、放棄 | 見 [naval.md §7](naval.md#7-協定) | `SEA_DRAW`：題目 |
 | `HARBOR_ENTER` | 進入港口（大廳），出現自己的船；在場次中時回 `WRONG_STEP` | — | `{me:{user, x, z, heading}, boats:[{user, x, z, heading}]}`（含自己） |
 | `HARBOR_LEAVE` | 離開港口（船消失） | — | —（可不帶 `req_id`） |
@@ -105,9 +104,7 @@
 | `GAME_START` | 全場 | 開始 | `mode`、`concepts:[{concept_id, title, point_count}]`、`teams` |
 | `STEP` | 全場 | 目前步驟 | `concept_id`、`step`、`actors` |
 | `AI_STATUS` | 全場 | AI 處理狀態 | `request_id`、`kind`、`attempt`、`state`（`working`／`retrying`／`fallback`） |
-| `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`hunt`：`xp`、`rounds`、`hits`；`daily`：`xp`、`grid` |
-| `HUNT_ROUND` | 本人 | 抓冒牌句的一輪 | `round`、`total`、`concept_id`、`difficulty`、`sentences:[{sentence_id, text}]`、`marked_sentence_id`（簡單）、`reason_choices`（簡單、普通） |
-| `HUNT_RESULT` | 本人 | 該輪結果 | `round`、`error_sentence_ids`、`corrections:[{sentence_id, correct}]`、`correct_choice`、`points` |
+| `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`daily`：`xp`、`grid`；`fib`：`xp`、`rounds`、`truth_hits`、`fooled` |
 | `DAILY_ITEMS` | 本人 | 每日一橋題目 | `items:[{item_id, kind:"lesson"|"concept"|"practice", concept_id, point_id, prompt}]` |
 | `RECALL_CHECK` | 本人 | 對照模式：請自評 | `item_id`、`answer:{name, content, source}` |
 | `RECALL_RESULT` | 本人 | 該題結果 | `item_id`、`verdict`、`correction`、`points` |
@@ -278,19 +275,12 @@ sequenceDiagram
     S-->>N: RESULT + SESSION_SYNC（若在場次中）
 ```
 
-### 8.8 抓冒牌句與每日一橋（單人）
+### 8.8 每日一橋（單人）
 
 ```mermaid
 sequenceDiagram
     participant C as Client
     participant S as Server
-    C->>S: CREATE_ROOM {mode: "hunt", difficulty: "normal"}
-    S-->>C: RESULT {code} + GAME_START + STEP {HUNT}
-    S-->>C: HUNT_ROUND {round: 1}
-    C->>S: HUNT {round: 1, sentence_ids, reason}
-    S-->>C: RESULT + HUNT_RESULT {round: 1}
-    S-->>C: HUNT_ROUND {round: 2}
-    Note over C,S: 最後一輪之後：STEP {SUMMARY} + SCORE_REPORT + LEARNING_UPDATE
     C->>S: CREATE_ROOM {mode: "daily"}
     S-->>C: GAME_START + STEP {DAILY} + DAILY_ITEMS
     C->>S: RECALL {item_id, text}
@@ -304,6 +294,7 @@ sequenceDiagram
 島嶼探險取代築橋對戰與速橋（expedition.md §15）。以下協定內容已從 `shared/protocol.py` 移除，Server 收到時回 `INVALID_MESSAGE`：
 
 - 模式：`bridge`、`solo`；`CREATE_ROOM.ai_fill`（AI 學徒補位）；`LOBBY_STATUS.ai_fill_slots`。
+- v10：模式 `hunt`、步驟 `HUNT`、訊息 `HUNT`／`HUNT_ROUND`／`HUNT_RESULT`、`CREATE_ROOM.difficulty`。
 - 步驟：`BET`、`EXPLAIN`、`CHALLENGE`、`MARK`、`REPAIR`。
 - Client → Server：`BET`、`SUBMIT_STONES`、`USE_HINT`、`CHALLENGE`、`ANSWER`、`CHAT`、`SELF_MARK`、`DISPUTE`、`APPEAL`、`REPAIR`。
 - Server → Client：`ASSIGNMENT`、`STONES_REVEALED`、`QUESTION_POSTED`、`ANSWER_POSTED`、`CHAT`、`MARK_REQUEST`、`REVEAL`、`REPAIR_TODO`。

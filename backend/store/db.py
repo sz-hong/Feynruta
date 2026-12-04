@@ -407,6 +407,12 @@ class Database:
             c.commit()
         await self._run(run)
 
+    async def list_expedition_saves(self, username: str) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT pack_id, state, updated_at FROM expedition_saves WHERE username=? ORDER BY updated_at DESC",
+            (username,)).fetchall())
+        return [{"pack_id": r["pack_id"], "state": json.loads(r["state"]), "updated_at": r["updated_at"]} for r in rows]
+
     async def delete_expedition_save(self, username: str, pack_id: str) -> None:
         def run(c):
             c.execute("DELETE FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id))

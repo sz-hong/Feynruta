@@ -1267,6 +1267,165 @@
     return pts;
   }
 
+  // ------------------------------------------------------------------ 海盜酒館（吹牛大會，specs/game-rules.md §5.5）
+  /** 酒桶：箍著兩圈鐵環的木桶。 */
+  function createBarrel(size = 0.5, seed = 1) {
+    const g = new T.Group(), r = rng(seed);
+    const wood = new T.Color(0x9a6a3c).offsetHSL((r() - 0.5) * 0.03, 0, (r() - 0.5) * 0.08);
+    const body = new T.Mesh(new T.CylinderGeometry(size * 0.42, size * 0.42, size, 10), mat(wood));
+    body.position.y = size / 2;
+    g.add(body);
+    const bulge = new T.Mesh(new T.CylinderGeometry(size * 0.5, size * 0.5, size * 0.5, 10), mat(wood));
+    bulge.position.y = size / 2;
+    g.add(bulge);
+    const iron = mat(0x34383e, { metalness: 0.6, roughness: 0.5 });
+    for (const y of [0.18, 0.82]) {
+      const hoop = new T.Mesh(new T.CylinderGeometry(size * 0.46, size * 0.46, size * 0.06, 10), iron);
+      hoop.position.y = y * size;
+      g.add(hoop);
+    }
+    return shadow(g);
+  }
+
+  /** 啤酒杯：木杯身、白色泡沫。 */
+  function createMug(size = 0.18) {
+    const g = new T.Group();
+    const cup = new T.Mesh(new T.CylinderGeometry(size * 0.45, size * 0.4, size, 8), mat(0x8a5a30));
+    cup.position.y = size / 2;
+    g.add(cup);
+    const foam = new T.Mesh(new T.CylinderGeometry(size * 0.48, size * 0.48, size * 0.22, 8), mat(0xfff4dc));
+    foam.position.y = size * 1.02;
+    g.add(foam);
+    const handle = new T.Mesh(new T.TorusGeometry(size * 0.22, size * 0.06, 4, 8, Math.PI), mat(0x6e4a2a));
+    handle.rotation.z = -Math.PI / 2;
+    handle.position.set(size * 0.45, size * 0.5, 0);
+    g.add(handle);
+    return shadow(g);
+  }
+
+  /** 海盜酒館：木屋、斜屋頂、亮著暖光的窗、門口掛著招牌與骷髏旗，旁邊堆著酒桶。
+   *  opts.sign：招牌文字（預設「吹牛酒館」）。屋前（+z）是門。高約 3.2。 */
+  function createTavern(opts = {}) {
+    const g = new T.Group(), r = rng(opts.seed ?? 5);
+    const W = 3.2, D = 2.4, H = 1.7;
+    const plank = mat(0x8b5a33), dark = mat(0x5a3820), roofM = mat(0x6b2f24), stone = mat(0x7d7a74);
+    const base = new T.Mesh(new T.BoxGeometry(W + 0.3, 0.3, D + 0.3), stone);
+    base.position.y = 0.15;
+    g.add(base);
+    const walls = new T.Mesh(new T.BoxGeometry(W, H, D), plank);
+    walls.position.y = 0.3 + H / 2;
+    g.add(walls);
+    for (let i = 0; i < 6; i++) {                       // 木板的橫紋
+      const band = new T.Mesh(new T.BoxGeometry(W + 0.02, 0.04, D + 0.02), dark);
+      band.position.y = 0.45 + i * 0.28;
+      g.add(band);
+    }
+    for (const x of [-1, 1]) for (const z of [-1, 1]) {  // 四角的柱子
+      const post = new T.Mesh(new T.BoxGeometry(0.16, H + 0.1, 0.16), dark);
+      post.position.set(x * (W / 2), 0.3 + H / 2, z * (D / 2));
+      g.add(post);
+    }
+    // 斜屋頂（兩片）＋屋脊
+    for (const s of [-1, 1]) {
+      const roof = new T.Mesh(new T.BoxGeometry(W + 0.5, 0.12, D / 2 + 0.45), roofM);
+      roof.rotation.x = s * 0.62;
+      roof.position.set(0, 0.3 + H + 0.42, s * (D / 4 + 0.05));
+      g.add(roof);
+    }
+    const ridge = new T.Mesh(new T.BoxGeometry(W + 0.6, 0.12, 0.16), dark);
+    ridge.position.y = 0.3 + H + 0.78;
+    g.add(ridge);
+    const gable = new T.Shape();                         // 山牆（三角形）
+    gable.moveTo(-D / 2, 0); gable.lineTo(D / 2, 0); gable.lineTo(0, 0.72); gable.lineTo(-D / 2, 0);
+    for (const s of [-1, 1]) {
+      const gm = new T.Mesh(new T.ShapeGeometry(gable), plank);
+      gm.rotation.y = s * Math.PI / 2;
+      gm.position.set(s * (W / 2 + 0.001), 0.3 + H, 0);
+      g.add(gm);
+    }
+    const chimney = new T.Mesh(new T.BoxGeometry(0.34, 0.9, 0.34), stone);
+    chimney.position.set(W * 0.3, 0.3 + H + 0.75, -D * 0.2);
+    g.add(chimney);
+    // 門與亮著的窗
+    const door = new T.Mesh(new T.BoxGeometry(0.62, 1.05, 0.06), dark);
+    door.position.set(0, 0.3 + 0.52, D / 2 + 0.03);
+    g.add(door);
+    const warm = mat(0xffcf7a, { emissive: 0xffa94d, emissiveIntensity: 1.3 });
+    const glows = [];
+    for (const x of [-0.95, 0.95]) {
+      const win = new T.Mesh(new T.BoxGeometry(0.55, 0.45, 0.05), warm);
+      win.position.set(x, 0.3 + 1.05, D / 2 + 0.03);
+      g.add(win);
+      const bar = new T.Mesh(new T.BoxGeometry(0.06, 0.48, 0.07), dark);
+      bar.position.copy(win.position);
+      g.add(bar);
+      const gl = createGlow(0xffb35c, 1.4, 0.55);
+      gl.position.set(x, 0.3 + 1.05, D / 2 + 0.25);
+      g.add(gl);
+      glows.push(gl);
+    }
+    // 招牌：從屋簷伸出的橫桿吊著
+    const arm = new T.Mesh(new T.BoxGeometry(0.06, 0.06, 0.9), dark);
+    arm.position.set(-W / 2 + 0.25, 0.3 + H - 0.05, D / 2 + 0.4);
+    g.add(arm);
+    const signTex = makeCanvasTexture(256, 128, (c, w, h) => {
+      c.fillStyle = "#5a3820"; c.fillRect(0, 0, w, h);
+      c.strokeStyle = "#e8c070"; c.lineWidth = 8; c.strokeRect(6, 6, w - 12, h - 12);
+      c.fillStyle = "#ffe2a0"; c.font = "bold 46px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
+      c.fillText(opts.sign || "吹牛酒館", w / 2, h / 2 + 2);
+    });
+    const sign = new T.Mesh(new T.BoxGeometry(0.9, 0.45, 0.05), [dark, dark, dark, dark,
+      new T.MeshStandardMaterial({ map: signTex, roughness: 0.8 }), new T.MeshStandardMaterial({ map: signTex, roughness: 0.8 })]);
+    const signPivot = new T.Group();
+    signPivot.position.set(-W / 2 + 0.25, 0.3 + H - 0.08, D / 2 + 0.75);
+    sign.position.y = -0.3;
+    signPivot.add(sign);
+    signPivot.rotation.y = Math.PI / 2;
+    g.add(signPivot);
+    // 屋頂的骷髏旗
+    const pole = new T.Mesh(new T.CylinderGeometry(0.03, 0.03, 1.2, 5), dark);
+    pole.position.set(-W * 0.32, 0.3 + H + 1.1, 0);
+    g.add(pole);
+    const flagTex = makeCanvasTexture(128, 96, (c, w, h) => {
+      c.fillStyle = "#16161a"; c.fillRect(0, 0, w, h);
+      c.fillStyle = "#f2eee4";
+      c.beginPath(); c.arc(w / 2, h * 0.42, 18, 0, Math.PI * 2); c.fill();
+      c.fillRect(w / 2 - 11, h * 0.5, 22, 14);
+      c.fillStyle = "#16161a";
+      c.beginPath(); c.arc(w / 2 - 7, h * 0.42, 5, 0, Math.PI * 2); c.arc(w / 2 + 7, h * 0.42, 5, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = "#f2eee4"; c.lineWidth = 7; c.lineCap = "round";
+      c.beginPath(); c.moveTo(w / 2 - 34, h * 0.78); c.lineTo(w / 2 + 34, h * 0.9); c.moveTo(w / 2 + 34, h * 0.78); c.lineTo(w / 2 - 34, h * 0.9); c.stroke();
+    });
+    const flagGeo = new T.PlaneGeometry(0.75, 0.52, 6, 1);
+    const flag = new T.Mesh(flagGeo, new T.MeshStandardMaterial({ map: flagTex, side: T.DoubleSide, roughness: 0.9 }));
+    flag.position.set(-W * 0.32 + 0.39, 0.3 + H + 1.48, 0);
+    g.add(flag);
+    const fpos = flagGeo.attributes.position, fx0 = Array.from({ length: fpos.count }, (_, i) => fpos.getX(i));
+    // 門口的酒桶與燈
+    const barrels = [[W / 2 + 0.35, D / 2 - 0.1, 0.55], [W / 2 + 0.38, D / 2 - 0.7, 0.5], [W / 2 + 0.36, D / 2 - 0.4, 0.45]];
+    barrels.forEach(([x, z, s], i) => {
+      const b = createBarrel(s, 11 + i);
+      b.position.set(x, i === 2 ? 0.5 : 0, z);
+      if (i === 2) b.rotation.z = Math.PI / 2;
+      g.add(b);
+    });
+    const lamp = createLanternPost({ height: 1.2 });
+    lamp.position.set(W / 2 - 0.1, 0, D / 2 + 0.6);
+    g.add(lamp);
+    shadow(g);
+    const ph = r() * 6;
+    g.userData.update = t => {
+      glows.forEach((gl, i) => { gl.material.opacity = 0.5 + Math.sin(t * 6 + ph + i) * 0.06 + Math.sin(t * 11 + i) * 0.04; });
+      signPivot.rotation.z = Math.sin(t * 1.3 + ph) * 0.06;
+      for (let i = 0; i < fpos.count; i++) {
+        const x = fx0[i] + 0.375;
+        fpos.setZ(i, Math.sin(t * 4 + x * 6) * 0.06 * x);
+      }
+      fpos.needsUpdate = true;
+    };
+    return g;
+  }
+
   global.FEYN = {
     VERDICT_COLORS, TEAM_COLORS,
     rng, noise2, animate, createGlow,
@@ -1279,5 +1438,6 @@
     createBridgehead, createLanternPost, createArchGuide,
     createFogBank, createBoat, createSeagull, createGullFlock,
     createBurst, createAvatar, createLibraryTower, createDock, labelTexture,
+    createBarrel, createMug, createTavern,
   };
 })(window);

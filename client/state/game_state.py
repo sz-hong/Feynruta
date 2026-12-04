@@ -7,7 +7,7 @@ from client.rules.validate import ValidationContext
 
 _SYNC_FIELDS = (
     "mode", "step", "concept_id", "actors", "concepts", "teams", "score", "paused",
-    "hunt_round", "hunt_results", "daily_items", "daily_results", "fib_round", "fib_options",
+    "daily_items", "daily_results", "fib_round", "fib_options",
 )
 
 
@@ -25,8 +25,6 @@ class GameState:
         self.concept_id: Optional[str] = None
         self.actors: list[str] = []
         self.mode: Optional[str] = None
-        self.hunt_round: Optional[dict] = None
-        self.hunt_results: dict[int, dict] = {}
         self.daily_items: Optional[list[dict]] = None
         self.daily_results: dict[str, dict] = {}
         self.recall_checks: dict[str, dict] = {}
@@ -98,14 +96,6 @@ class GameState:
         self.ai_status = p
         return {"ai_status"}
 
-    def _on_hunt_round(self, p):
-        self.hunt_round = p
-        return {"hunt_round"}
-
-    def _on_hunt_result(self, p):
-        self.hunt_results[p.get("round")] = p
-        return {"hunt_results"}
-
     def _on_fib_round(self, p):
         self.fib_round = p
         self.fib_options = None
@@ -159,10 +149,8 @@ class GameState:
         for key in _SYNC_FIELDS:
             if key in p:
                 value = p[key]
-                if key in ("hunt_results", "daily_results") and value is None:
+                if key == "daily_results" and value is None:
                     value = {}
-                if key == "hunt_results":
-                    value = {int(k): v for k, v in value.items()}
                 setattr(self, key, value)
                 changed.add(key)
         return changed
@@ -183,7 +171,7 @@ class GameState:
             user=self.user, connected=self.connected, lobby=self.lobby, ai_status=self.ai_status,
             learning_update=self.learning_update, ended=self.ended, kicked=self.kicked, pause=self.pause,
             my_team=self.my_team,
-            hunt_results={str(k): v for k, v in self.hunt_results.items()}, recall_checks=self.recall_checks,
+            recall_checks=self.recall_checks,
             fib_results={str(k): v for k, v in self.fib_results.items()},
         )
         return d

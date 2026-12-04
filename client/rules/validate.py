@@ -8,7 +8,6 @@ from shared.protocol import ErrorCode
 
 # 各步驟可以送出的動作（築橋對戰與速橋的 BET、SUBMIT_STONES、CHALLENGE 等已在 v9 移除）
 STEP_ACTIONS: dict[str, set[str]] = {
-    "HUNT": {"HUNT"},
     "DAILY": {"RECALL", "RECALL_MARK"},
     "FIB_WRITE": {"FIB_WRITE"},
     "FIB_VOTE": {"FIB_VOTE"},
@@ -27,7 +26,7 @@ class ValidationContext:
 
 
 def validate(action: str, payload: dict, ctx: ValidationContext) -> Optional[str]:
-    """抓冒牌句、每日一橋、真假大考驗的步驟檢查；回傳 ErrorCode 的值或 None。內容格式由協定驗證。"""
+    """每日一橋、真假大考驗的步驟檢查；回傳 ErrorCode 的值或 None。內容格式由協定驗證。"""
     if not ctx.connected or ctx.paused:
         return ErrorCode.SESSION_PAUSED.value
     if ctx.step is None or action not in STEP_ACTIONS.get(ctx.step, set()):

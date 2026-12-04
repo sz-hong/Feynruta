@@ -292,25 +292,6 @@ def test_expedition_talk_judged_by_ai(qapp, ai_server):
     w.ws.close()
 
 
-def test_hunt_mode(qapp, server):
-    """抓冒牌句：每輪送出後立即揭曉，最後結算並寫入學習紀錄。"""
-    until, send = _helpers(qapp)
-    w = _login(until, server, ("fay",))["fay"]
-    w.start_single({"pack_id": "jh-science-seasons", "concept_ids": ["seasons-cause"], "mode": "hunt", "difficulty": "normal"})
-    until(lambda: w.state.step == "HUNT" and w.state.hunt_round is not None)
-    assert w.state.mode == "hunt"
-    total = w.state.hunt_round["total"]
-    for r in range(1, total + 1):
-        until(lambda: w.state.hunt_round["round"] == r or w.state.step == "SUMMARY")
-        first = w.state.hunt_round["sentences"][0]["sentence_id"]
-        send(w, "HUNT", {"round": r, "sentence_ids": [first], "reason": {"choice": 0, "text": None}})
-        until(lambda: r in w.state.hunt_results)
-    until(lambda: w.state.step == "SUMMARY" and w.state.score and "hits" in w.state.score)
-    assert w.state.score["rounds"] == total
-    until(lambda: w.state.learning_update is not None)
-    w.ws.close()
-
-
 def test_daily_mode(qapp, server):
     """每日一橋（沒有 AI）：作答 → 對照答案卡自評 → 方塊成績。"""
     until, send = _helpers(qapp)

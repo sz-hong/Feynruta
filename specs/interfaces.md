@@ -628,7 +628,9 @@ GameMachine(pack, concept_ids: list[str],            # 恰 1 個概念
   `bet`：`per_point` 為該重點的押注；`single` 時抽查重點為那一個押注、其他 `None`。`deep_questions`：本人提出、被回答的 `why` 卡，且（沒有 AI 判定，或 AI 判定 `targeted` 且 `deep`）。
 - `replay_data()`：同 §5.6（只有一個概念）。
 
-### 6.5 抓冒牌句：`backend/game/hunt.py` 的 `HuntGame`
+### 6.5 抓冒牌句：`backend/game/hunt.py` 的 `HuntGame`（已移除，v10）
+
+> v10：`backend/game/hunt.py`、`HuntGame`、`HuntPayload`、`Step.HUNT`、`HUNT_ROUND`／`HUNT_RESULT` 與 `CreateRoomPayload.difficulty` 都已刪除；舊的 `hunt` 學習紀錄仍可在學習歷程看到（重播走通用格式）。以下保留原設計供參考。
 
 ```python
 HuntGame(pack, concept_ids: list[str], player: str, difficulty="easy"|"normal"|"hard", rng=None, grace_sec=60)
@@ -756,3 +758,35 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `MainWindow.naval`：最近一次的 `SEA_START`／`SEA_END`；收到 `SEA_START` 時切到 `naval` 畫面；`push_all()` 重送。所有 `SEA_*` 以事件 `{"kind": "naval", "type", "payload"}` 轉給網頁；動作的回覆以 `{"kind": "reply", "action", "ok", "payload"}` 轉給網頁。
 - `GameBridge.seaSteer(x, z, heading)`：砲戰中才以 `ws.fire` 送出 `SEA_STEER`。
 - 網頁：`screens/naval.js`（砲戰畫面）、`mock_naval.js`（瀏覽器預覽的假砲戰）；大廳的 ⚓ 砲戰海域與建立對話框（`lobby.js`）、兩艘船的等候室（`room.js`）、學習歷程的砲戰紀錄（`learning.js`）。
+
+## 9. v10：繼續或新的一局、抓冒牌句移除、吹牛大會包裝、砲戰特效
+
+### 9.1 抓冒牌句移除
+
+- `shared/protocol.py`：`mode: Literal["expedition", "daily", "fib", "naval"]`；刪除 `Step.HUNT`、`HuntPayload`、`HuntReason`、Client 訊息 `HUNT`、Server 訊息 `HUNT_ROUND`／`HUNT_RESULT`、`CreateRoomPayload.difficulty`。
+- `backend/game/lobby.py`：`SINGLE_MODES = {"daily"}`（建立後立即開始、容量 1）；`default_machine` 不再有 `hunt`。
+- `backend/learning/service.py`：`replay()` 對 `daily` 回傳 `replay_data`；舊的 `hunt` 紀錄照通用格式。獎章「迷霧獵人」的 `fog_hits` 由吹牛大會（押中真的）累積，舊的抓冒牌句紀錄照算。
+- Client：`validate.STEP_ACTIONS` 沒有 `HUNT`；`GameState` 刪除 `hunt_round`、`hunt_results`；`MainWindow.start_single` 只接受 `daily`。網頁刪除迷霧島、`huntDialog`、`huntPanel`、假 Server 的抓冒牌句。
+
+### 9.2 島嶼探險：繼續或新的一局（expedition §10）
+
+- `CreateRoomPayload.fresh: bool = False`、`JoinRoomPayload.fresh: bool = False`：只對 `expedition` 有效；`true` 時 Hub 在登島前呼叫 `db.delete_expedition_save(user, pack_id)`。
+- `Database.list_expedition_saves(username) -> list[{pack_id, state, updated_at}]`（新到舊）、`delete_expedition_save(username, pack_id)`。
+- `GET /me/profile` 新增 `expedition_saves: [{pack_id, updated_at, lights, peak, bosses, cleared}]`。
+- 網頁：出航與加入探險島的對話框依 `expedition_saves` 顯示「▶ 繼續上次進度／🆕 開新的一局」；新的一局先確認。
+- 移動依視角：`APP.world.viewAzimuth()` 回傳相機相對於目標的方位角；探險畫面把 `W` `A` `S` `D` 的輸入向量依這個角度旋轉後再移動。
+
+### 9.3 海盜酒館吹牛大會（`fib` 的包裝，game-rules §5.5）
+
+- 協定、`FibGame`、計分都不變；只改畫面文字與場景。
+- `models.js`：`FEYN.createTavern({sign, seed})`（木屋、招牌、骷髏旗、酒桶、燈籠柱；`userData.update(t)` 讓招牌搖晃、旗子飄動）、`FEYN.createBarrel(size, seed)`、`FEYN.createMug(size)`。
+- `room.js`：`APP.buildTavernScene()` 回傳酒館、長桌、酒杯與酒桶的群組；`fib` 的等候室與遊戲畫面把它放在主群島後方。
+- `game.js`：揭曉卡 `tav-truth`（金光）／`tav-busted`（黑煙）與落下的金幣；動畫延遲依 `revealAt[round]` 經過的時間平移，重畫時不重播；得分時在自己頭上爆金色火花、被拆穿時冒灰煙。
+- `hud.js`：`ui.el` 的 `style` 支援 CSS 自訂屬性（`--d` 等，以 `setProperty` 設定）。
+
+### 9.4 海上砲戰特效（naval §8）
+
+- `client/web/js/naval_fx.js`：`APP.createNavalFx(scene)` 回傳 `{muzzle(at, dir, o), ball(from, to, o, onHit), impact(at, away, o), blast(at, o), repair(at), burn(at, intensity, dt), update(dt), clear(), dispose(), count()}`，粒子共用幾何與材質。
+- `APP.world.shake(amp = 0.4, ms = 500)`：鏡頭震動（較小的震動不會蓋掉進行中的大震動）。
+- `screens/naval.js`：`SEA_EVENT` 的 `shot` 先播開火與飛行，砲彈落地才更新血量與船的狀態；被打的是自己的船時呼叫 `world.shake` 並閃紅色暈影（`.naval-hurt`）。
+

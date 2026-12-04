@@ -21,13 +21,13 @@ def test_late_pause_after_leaving_is_ignored():
 def test_game_start_clears_stale_pause():
     st = GameState()
     st.paused, st.pause = True, {"user": "alice", "grace_sec": 60}
-    st.apply(msg("GAME_START", {"mode": "hunt", "concepts": [], "teams": {"A": ["alice"], "B": []}}))
+    st.apply(msg("GAME_START", {"mode": "daily", "concepts": [], "teams": {"A": ["alice"], "B": []}}))
     assert st.paused is False and st.pause is None
 
 
 def test_pause_still_applies_inside_a_game():
     st = GameState()
     st.left_room = True
-    st.apply(msg("GAME_START", {"mode": "hunt", "concepts": [], "teams": {"A": ["alice"], "B": []}}))
+    st.apply(msg("GAME_START", {"mode": "daily", "concepts": [], "teams": {"A": ["alice"], "B": []}}))
     st.apply(msg("SESSION_PAUSED", {"user": "bob", "grace_sec": 60}))
     assert st.paused is True
