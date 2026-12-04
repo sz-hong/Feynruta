@@ -142,9 +142,9 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
     raise ValueError(f"unknown question type: {qtype}")
 
 
-def boss_question(pack: Pack, concept_ids: list[str], round_no: int, last_type: Optional[str],
-                  rng: random.Random) -> tuple[str, dict, dict]:
-    """關主戰：題型輪流（不連續兩題同類型），概念從 concept_ids 輪流。"""
+def boss_round_type(pack: Pack, concept_ids: list[str], round_no: int, last_type: Optional[str],
+                    rng: random.Random) -> tuple[str, str]:
+    """關主戰這一回合的（概念、題型）：題型輪流（不連續兩題同類型），概念從 concept_ids 輪流。"""
     cid = concept_ids[round_no % len(concept_ids)]
     c = pack.concept(cid)
     types = [t for t in BOSS_TYPES if t != last_type]
@@ -152,11 +152,24 @@ def boss_question(pack: Pack, concept_ids: list[str], round_no: int, last_type: 
         types = [t for t in types if t != "chain"]
     if not c.scenarios:
         types = [t for t in types if t != "scenario"]
-    qtype = types[(round_no + rng.randrange(len(types))) % len(types)]
+    return cid, types[(round_no + rng.randrange(len(types))) % len(types)]
+
+
+def boss_round_question(pack: Pack, cid: str, qtype: str, round_no: int, rng: random.Random,
+                        offset: int = 0) -> tuple[dict, dict]:
+    """關主戰的一題；合作戰同一回合每個人用同一種題型，offset 讓每個人拿到不同題目。"""
+    c = pack.concept(cid)
     ref: dict = {}
     if qtype == "talk":
-        ref = {"point_id": c.points[(round_no + rng.randrange(len(c.points))) % len(c.points)].point_id}
-    public, key = make_question(pack, qtype, cid, ref, round_no + rng.randrange(7), rng)
+        ref = {"point_id": c.points[(round_no + offset + rng.randrange(len(c.points))) % len(c.points)].point_id}
+    return make_question(pack, qtype, cid, ref, round_no + offset + rng.randrange(7), rng)
+
+
+def boss_question(pack: Pack, concept_ids: list[str], round_no: int, last_type: Optional[str],
+                  rng: random.Random) -> tuple[str, dict, dict]:
+    """關主戰（單人）的一題。"""
+    cid, qtype = boss_round_type(pack, concept_ids, round_no, last_type, rng)
+    public, key = boss_round_question(pack, cid, qtype, round_no, rng)
     return qtype, public, key
 
 

@@ -43,7 +43,7 @@
 | 修（錯誤修正） | 老學者：把答錯的題目重講一次 |
 | 回（複盤、間隔複習） | 通關後的航海日誌；答錯的進錯題本，之後出現在每日一橋 |
 
-**規則卡**（玩家需要記住的只有這 6 條，符合 specs/README 原則 3）：
+**規則卡**（玩家需要記住的只有這 7 條，符合 specs/README 原則 3）：
 
 1. 每一區打倒關主，才能進下一區；打倒守塔者就通關。
 2. 走到村民、怪物、遺跡、奇花、寶箱旁邊按 Enter，就會出題。
@@ -51,6 +51,7 @@
 4. 體力歸零回到這一區的入口，拿到的東西都還在。
 5. 答錯的題目可以找老學者重講，答對補體力。
 6. 遇到隊友可以互相出題、互相評分。
+7. 島上 2 人以上時：關主要所有人到齊一起打（每回合每人各答一題），遺跡要 2–4 人一起拼；打開的關卡全隊共用。
 
 ## 2. 從港口到探險島
 
@@ -64,8 +65,9 @@
 
 - 區域數 = 主題包的概念數（1–4）。依章節順序排列，最後一區之後是山頂。
 - 每區有 8 個固定的事件點，其中 6–8 個放了遭遇；另外有 1 位老學者（只在第一區的村莊）、1 位區域關主，以及通往下一區的**關卡**（木門、斷橋、石階等）。
-- **挑戰關主的條件**：這一區至少完成 3 個遭遇，或區內燈火 ≥ 6。關主前方的看板會顯示還差多少。
+- **挑戰關主的條件**（全隊合計）：島上所有人在這一區完成的遭遇合計至少 3 個（同一個遭遇只算一次），或全隊在這一區拿到的燈火合計 ≥ 6。關主前方的看板會顯示還差多少。
 - **打倒關主**：播放過場，打開通往下一區的關卡。已打倒的關主不會再出現。
+- **關卡全隊共用**（v0.9）：關卡是這座島的狀態。關主一被打倒，關卡就對島上所有人打開，之後才登島的人也能直接通過。登島的人存檔裡已經打倒過的區域關主，也會替全島打開對應的關卡（守塔者除外：要在這座島上再打一次才算通關）。
 - **山頂**：所有區域關主打倒後才能上去。最終關主「守塔者」的題目混合全島的概念。
 - **每開一座新島就抽一張地圖**（Server 抽一個亂數種子，種子決定地圖範本與事件）：
   - **地圖範本**（5 張）：🌙 新月灣、💧 雙湖島、🐍 蛇行島、🪷 沼澤島、⛰ 台地島。每張地圖有自己的道路彎法、海岸線、湖泊與山丘、村莊位置，以及第 2 區之後的風景順序（森林、峽谷、霧嶺輪流排）；第一區一定是海灘村莊。
@@ -101,7 +103,20 @@
 
 - 遺跡的遭遇 id 與 `kind` 仍是 `cliff`（例如 `z0-cliff-0`），名稱改了但協定不變。修過遺跡的區域記在存檔的 `ruin_zones`（換島也保留）；舊存檔沒有這個欄位時，由已完成的遺跡推算。
 - **奇花、怪物、寶箱**完成後就消失，計入探索度；**村民**完成委託後頭上的「！」變成「✓」。
-- 一個遭遇同一時間只能有一位玩家進行，其他人看到「某某正在跟村民說話」。
+- 一個遭遇同一時間只能有一位玩家進行，其他人看到「某某正在跟村民說話」。合作的關主戰（§6.1）與拼圖遺跡（§4.1）例外。
+
+### 4.1 拼圖遺跡（島上 2 人以上）
+
+拼圖法（Aronson, 1978）與正向相互依賴（Johnson & Johnson, 2009）：每個人手上只有一部分線索，要一起才排得出完整的因果鏈。
+
+- 島上在線 2 人以上時，遺跡要 **2 人以上**一起修；島上只有自己在線時，照 §4 一個人排。
+- **集合**：第一個人在遺跡旁按 Enter 開始集合，附近（距離 ≤ 6）的人按 Enter 加入；最多 4 人。到齊 2 人後任何一位可以按「開始」；島上所有在線的人都到齊時自動開始。集合中不能移動，按「離開」退出。
+- **分石塊**：因果鏈的步驟卡（石塊）打亂後輪流分給每個人。每個人只看得到自己手上的石塊。
+- **排順序**：石門前有一排空位，數量等於石塊數。每個人只能把**自己的**石塊放上空位或拿下來；放上去的石塊大家都看得到。用聊天討論順序。
+- **同意**：空位全部放滿後，每個人各自選信心（1–3）按「同意」。有人再移動石塊，所有人的同意都取消。全部同意就判定。
+- **判定**：照 §4 的因果鏈判定，每個人的結果一樣；燈火與體力照各自的信心算（§5）。修好時，每位參與者都算完成這座遺跡，拿遺跡的獎勵；沒修好時遺跡維持倒塌，可以再集合一次（石塊重新分）。
+- 已經修好這座遺跡的人也可以來幫忙：燈火照算，但不重複拿遺跡的獎勵。
+- 有人中途離開或離線：他手上還沒放上去的石塊平均分給留下的人；留下的人少於 2 人時拼圖取消，不計分。
 
 ## 5. 信心、燈火、體力與道具
 
@@ -133,6 +148,21 @@
 - **答對**：關主扣 1 格血；押 3 答對扣 2 格。**部分正確**：關主扣 0 格，也不扣你的體力。**答錯**：依信心扣你的體力（§5）。
 - 關主血歸零就勝利；你的體力歸零就退回區域入口，關主回滿血，可以再挑戰。
 - 最多 8 回合。8 回合內沒打倒關主，視同撤退（不扣體力），可以再挑戰。
+
+### 6.1 合作關主戰（v0.9）
+
+島上在線 2 人以上時，關主要**全隊一起打**（團體目標加上個人責任：Slavin, 1996；每個人都要答自己的題，不能只靠一個人）。
+
+- **集合**：第一個人在關主旁按 Enter 開始集合，島上所有人收到「某某在巨蟹守衛前集合」，探險地圖標出關主的位置。其他人走到關主附近（距離 ≤ 6）按 Enter 加入。集合中不能移動，按「離開」退出集合。
+- **所有在線的人都到齊才開打**。正在遭遇或互問中的人，完成後再過去；集合期間有人離線或離開島，就不用等他；有人新登島，就要等他也到。
+- **血量**：關主的血 = 3 × 人數（守塔者 4 × 人數）。一個人時就是 3 格，和以前一樣。
+- **回合**：每回合每位在場的人各拿一題（同一種題型、不同題目），各自押信心作答。所有人都答完才結算；畫面顯示誰已經答完。
+  - 每個人答對扣關主 1 格，押 3 答對扣 2 格，全隊加總。答錯照 §5 扣自己的燈火與體力。
+  - 體力歸零的人退回區域入口、退出這場戰鬥，隊友繼續打。全員退出就撤退，關主回滿血。
+  - 中途按「離開」或離線，視同退出這場戰鬥（不扣體力）。
+  - 最多 8 回合，沒打倒就撤退。
+- **勝利**：關卡對島上所有人打開（§3）。參戰的人（含中途體力歸零的人，不含自己離開的人）存檔都記一筆打倒這位關主；打倒守塔者時，參戰的人都通關。
+- 單人時（島上只有自己在線）按 Enter 直接開打，等於 1 人的合作戰。
 
 ## 7. 多人：其他玩家
 
@@ -236,15 +266,18 @@
 | 類型 | 用途 | payload | 回覆 |
 | --- | --- | --- | --- |
 | `EXP_MOVE` | 自己的位置與方向 | `x`、`z`、`heading` | **不回覆**（同港口的 `BOAT_MOVE`）；Server 每人每 0.05 秒最多處理一次、限制在島的範圍內，並擋在還沒打開的關卡前；遭遇進行中不能移動 |
-| `EXP_INTERACT` | 開始遭遇 | `encounter_id` | `{encounter}`：遭遇資訊、`line`（對白）、`question`（不含答案）；關主另有 `battle`（血量、回合）。錯誤：`TOO_FAR`（距離 > 3.5）、`LOCKED`（區域或關主未解鎖）、`BUSY`（別人正在用，或自己在別的遭遇中）、`ALREADY_SUBMITTED`（已完成） |
+| `EXP_INTERACT` | 開始遭遇 | `encounter_id` | `{encounter}`：遭遇資訊、`line`（對白）、`question`（不含答案）；關主另有 `battle`（血量、回合、`members`）。合作關主戰、拼圖遺跡（§6.1、§4.1）還沒到齊時回 `{rally}`（同 `EXP_RALLY`），到齊後以 `EXP_BATTLE`／`EXP_JIGSAW` 推送；合作關主戰已經開打時回 `BUSY`。錯誤：`TOO_FAR`（距離 > 3.5）、`LOCKED`（區域或關主未解鎖）、`BUSY`（別人正在用，或自己在別的遭遇中）、`ALREADY_SUBMITTED`（已完成） |
 | `EXP_ANSWER` | 作答 | `encounter_id`、`level`（1–3）、`answer`（talk＝文字 1–160 字；fog＝`{sentence_id, choice}`；chain＝卡片 id 的順序；quiz／scenario＝選項索引）、`use_charm`（選填） | 封閉式題型：`{result}`。talk：有 AI 時 `{pending: "ai"}`，結果之後以 `EXP_RESULT` 推送；沒有 AI 時 `{check: 答案卡}`，等 `EXP_SELF_MARK` |
 | `EXP_SELF_MARK` | 沒有 AI（或 AI 失敗）時的自評 | `encounter_id`、`verdict`（`ok`／`partial`／`wrong`） | `{result}` |
-| `EXP_LEAVE_ENCOUNTER` | 離開遭遇（未作答；關主戰視同撤退） | — | — |
+| `EXP_LEAVE_ENCOUNTER` | 離開遭遇（未作答；關主戰視同撤退）；也用來退出集合、合作關主戰、拼圖遺跡 | — | — |
 | `EXP_USE_ITEM` | 使用道具 | `item`（`hint`：遭遇中才能用，每題一次；`honey`；`map`） | `hint` → `{hint}`；`map` → `{revealed: [遭遇 id]}` |
 | `EXP_CHAT` | 島上聊天（§7） | `text`（1–100 字） | `{}`；訊息另以 `EXP_CHAT` 廣播給所有人。`BUSY`：傳太快（每人至少隔 0.8 秒）；`INVALID_MESSAGE`：只有空白 |
+| `EXP_RALLY_START` | 拼圖遺跡集合到 2 人以上時開始（§4.1） | `encounter_id` | `{}`。`WRONG_STEP`：不在這個集合裡，或人數不足 |
+| `EXP_JIGSAW_PLACE` | 拼圖遺跡：把自己的石塊放上空位或拿下來 | `encounter_id`、`card_id`、`slot`（0 起算；−1＝拿下來） | `{}`。`INVALID_MESSAGE`：不是自己的石塊；`BUSY`：空位已經有別人的石塊 |
+| `EXP_JIGSAW_AGREE` | 拼圖遺跡：空位放滿後選信心同意 | `encounter_id`、`level`（1–3） | `{}`。`WRONG_STEP`：還有空位 |
 | `EXP_LOG` | 打開航海日誌（§9） | — | `{log, mistakes, lights, level, exploration, cleared, stars, visit, feedback}`：`feedback` 是回饋句（§9.1）；`log` 是最近 200 題（`kind`、`qtype`、`encounter_id`、`concept_id`、`point_id`、`prompt`、`answer`、`level`、`verdict`、`lights`、`hp_loss`、`correction`、`source`）；`mistakes` 是還沒修正的錯題；`stars` 只在通關後有值；`visit` 是這一趟的 `answers` 與 `lights` |
 
-`result` 的內容：`encounter_id`、`verdict`、`detail`（封閉式題型的正解，例如錯句 id、正確順序）、`lights`、`hp_loss`、`charm_used`、`correction`、`source`、`reward`（`{item}` 或 `{heal}`）、`completed`；另外視情況有 `level_up`、`knocked_out`（回到的位置）、`battle`（`hp`、`hp_max`、`round`、`max_rounds`、`won`／`retreat`）、`next_question`（關主戰的下一題）、`gate_opened`。
+`result` 的內容：`encounter_id`、`verdict`、`detail`（封閉式題型的正解，例如錯句 id、正確順序）、`lights`、`hp_loss`、`charm_used`、`correction`、`source`、`reward`（`{item}` 或 `{heal}`）、`completed`；另外視情況有 `level_up`、`knocked_out`（回到的位置）、`battle`（`hp`、`hp_max`、`round`、`max_rounds`、`members`、`waiting`、`last`、`won`／`retreat`）、`next_question`（關主戰的下一題）、`gate_opened`。合作關主戰還有隊友沒答完時，`battle.waiting` 列出還沒答的人，沒有 `next_question`；最後一位答完時才結算，結果另以 `EXP_BATTLE` 推送給其他人。
 
 新增的 Server → Client 訊息：
 
@@ -252,12 +285,15 @@
 | --- | --- | --- |
 | `EXP_WORLD` | 本人（登島、重連時） | 島的配置：`bounds`、`map`（地圖範本：`map_id`、`name`、`seed`、`path` 道路參數、`coast` 海岸參數、`village`、`lakes`（`x`、`z`、`r`）、`hills`（`x`、`z`、`r`、`h`））、`zones`（多了 `theme`：風景 0 沙灘、1 森林、2 峽谷、3 霧嶺）、`summit`、`encounters`（位置、類型、區域、`variant` 模型樣式）、`me`（自己的位置）、`players`（其他人）、`busy`（正被占用的遭遇）、`first_visit`、`chat`（最近 30 則聊天：`user`、`text`）、`shared`（全島燈火：`total`、`goals`、`reached`、`next`，§7.1） |
 | `EXP_CHAT` | 島上所有在線的玩家（含送出的人） | 一則聊天：`user`、`text` |
-| `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（已打開的區域數）、`exploration`（`done`／`total`）、`done`、`bosses`、`boss_ready`、`mistakes_open`、`cleared` |
+| `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（這座島已打開的區域數，全隊共用）、`exploration`（`done`／`total`）、`done`、`bosses`（這座島已打倒的關主）、`boss_ready`、`mistakes_open`、`cleared` |
 | `EXP_PLAYERS` | 島上其他人 | 某人的位置（`user`、`x`、`z`、`heading`；剛登島時多 `joined: true`） |
 | `EXP_PLAYER_LEFT` | 島上其他人 | 某人離開或離線（`user`） |
 | `EXP_ENCOUNTER_UPDATE` | 島上所有人／本人 | 遭遇被占用或釋放（`busy_by`，所有人）；本人完成了某個遭遇（`completed: true`） |
 | `EXP_RESULT` | 本人 | AI 判定的結果（同 `result`），或 AI 失敗時的 `check`（答案卡，請自評） |
 | `EXP_CLEAR` | 本人 | 通關：`stars`、`exploration`、`lights`、`level`、`log`（航海日誌）、`mistakes`（還沒修正的錯題）、`feedback`（回饋句，§9.1） |
+| `EXP_RALLY` | 島上所有在線的玩家 | 集合有變化（§6.1、§4.1）：`encounter_id`、`kind`（`boss`／`cliff`）、`by`（發起人）、`ready`（已到的人）、`need`（關主：要到齊的所有在線玩家；遺跡：空）、`min`（遺跡 2）、`max`（遺跡 4）；開打或取消時多 `closed: true` |
+| `EXP_BATTLE` | 參戰的人 | 合作關主戰：`encounter_id`、`battle`（`hp`、`hp_max`、`round`、`max_rounds`、`members:[{user, alive, answered}]`、`waiting`、`last:[{user, verdict, level, damage}]`（上一回合）、`won`／`retreat`）。剛開打時多 `start: true` 與 `encounter`（同 `EXP_INTERACT` 的回覆）；進入下一回合時多 `next_question`（自己的題目）；勝利時多 `gate_opened` |
+| `EXP_JIGSAW` | 參與拼圖的人 | 拼圖遺跡（§4.1），「這個人看到的整個拼圖」：`encounter_id`、`prompt`、`slots:[{card_id, text, owner} 或 null]`、`hand:[{card_id, text}]`（自己手上還沒放的石塊）、`members`、`agreed`（已同意的人）、`full`（空位是否放滿）；判定後多 `result`（同 `result`）；取消時 `cancelled: true` |
 | `EXP_SHARED` | 島上所有在線的玩家 | 全島燈火有變化（§7.1）：`total`、`goals`、`reached`、`next`；剛達成一個目標時多 `milestone`（20／50／100）與 `reward: {item: "hint"}` |
 
 互問（§7）的訊息：

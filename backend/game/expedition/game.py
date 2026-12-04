@@ -18,8 +18,9 @@ from shared.protocol import ErrorCode, ProtocolError, Step, server_message
 from ...packs.schema import Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
+from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .peer import PeerMixin
-from .questions import LINES, boss_question, grade, make_question
+from .questions import LINES, grade, make_question
 from .world import World, build_world, new_seed
 
 START_HP = 10
@@ -33,7 +34,6 @@ REACH = 3.5                 # 互動距離（規格 2.5，留一點延遲的餘�
 MOVE_INTERVAL = 0.05
 BOSS_MIN_DONE = 3
 BOSS_MIN_LIGHTS = 6
-BOSS_MAX_ROUNDS = 8
 FLOWER_HEAL = 2
 SCHOLAR_HEAL = 3
 HONEY_HEAL = 3
@@ -171,11 +171,12 @@ class Player:
             self.done, self.attempts, self.island = set(), {}, seed
 
 
-class ExpeditionGame(PeerMixin, BaseGame):
+class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
-                              "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT"}}
+                              "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT", "EXP_RALLY_START", "EXP_JIGSAW_PLACE",
+                              "EXP_JIGSAW_AGREE"}}
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
@@ -194,6 +195,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
         self.shared_reached = 0
         self._last_chat: dict[str, float] = {}
         self._peer_init()
+        self._coop_init()
 
     # ------------------------------------------------------------------ 成員（可以隨時加入、離開）
 
@@ -202,6 +204,8 @@ class ExpeditionGame(PeerMixin, BaseGame):
             return self._welcome(user)
         p = Player.load(user, save) if save else Player(user)
         p.move_to_island(self.world.seed)
+        # 關卡全隊共用（§3）：帶著存檔裡打倒過的區域關主登島，這座島的那些關卡也為大家打開（山頂不算）
+        self.opened |= {b for b in p.bosses if b in self.world.encounters and b != "summit-boss"}
         z0 = self.world.zones[min(self.frontier(p), len(self.world.zones) - 1)]
         p.x, p.z = z0.entrance if not save or self.frontier(p) < len(self.world.zones) else (0.0, z0.north - 3)
         if p.hp <= 0:
@@ -213,7 +217,11 @@ class ExpeditionGame(PeerMixin, BaseGame):
         self.team_of[user] = "A"
         self.active.add(user)
         self.xp_items[user] = []
-        return self._welcome(user) + [self._broadcast_pos(p, joined=True)]
+        return self._welcome(user) + [self._broadcast_pos(p, joined=True)] + self._coop_recheck() + self._states_others(user)
+
+    def _states_others(self, user: str) -> list[Outbound]:
+        """有人登島或離開：關主準備度是全隊一起算的，其他人的狀態也要更新。"""
+        return [self._state_msg(self.players[u]) for u in self.online() if u != user]
 
     def remove_player(self, user: str) -> list[Outbound]:
         """離開島（主動離開或斷線寬限期滿）：存檔、交出這一趟的學習紀錄；最後一個人離開時場次結束。"""
@@ -221,7 +229,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
             return []
         peer_out = self._peer_cancel_for(user)          # 先通知對方（之後這個人就不在島上了）
         p = self.players.pop(user)
-        self._release(p)
+        rel = self._release(p)
         self._saves.append((user, p.save()))
         if p.visit:                                   # 沒有作答的一趟不寫學習紀錄（不出現在歷史）
             self._reports.append((user, self._visit_report(p)))
@@ -232,7 +240,8 @@ class ExpeditionGame(PeerMixin, BaseGame):
         self.disconnected.discard(user)
         if not self.players:
             self.finished = True
-        return peer_out + [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
+        return (peer_out + rel + [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
+                + self._coop_recheck() + self._states_others(user))
 
     def on_disconnect(self, user: str) -> list[Outbound]:
         """探險不暫停：離線的人先從畫面上消失，寬限期滿再正式離開（存檔）。"""
@@ -241,15 +250,17 @@ class ExpeditionGame(PeerMixin, BaseGame):
             return []
         peer_out = self._peer_cancel_for(user)
         self.disconnected.add(user)
-        self._release(p)
+        rel = self._release(p)
         self._saves.append((user, p.save()))
-        return peer_out + [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
+        return (peer_out + rel + [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
+                + self._coop_recheck() + self._states_others(user))
 
     def on_reconnect(self, user: str) -> list[Outbound]:
         if user not in self.players:
             return []
         self.disconnected.discard(user)
-        return self._welcome(user) + [self._broadcast_pos(self.players[user], joined=True)]
+        return (self._welcome(user) + [self._broadcast_pos(self.players[user], joined=True)]
+                + self._coop_recheck() + self._states_others(user))
 
     def on_grace_expired(self, user: str) -> list[Outbound]:
         if user not in self.disconnected:
@@ -276,11 +287,11 @@ class ExpeditionGame(PeerMixin, BaseGame):
 
     # ------------------------------------------------------------------ 進度
 
-    def frontier(self, p: Player) -> int:
-        """已依序打倒的區域關主數（= 可以進入的最北區域）。"""
+    def frontier(self, p: Optional[Player] = None) -> int:
+        """這座島上已依序打倒的區域關主數（= 可以進入的最北區域）。關卡全隊共用（§3），和是誰無關。"""
         n = 0
         for zn in self.world.zones:
-            if f"z{zn.index}-boss" in p.bosses:
+            if f"z{zn.index}-boss" in self.opened:
                 n += 1
             else:
                 break
@@ -295,7 +306,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
         zone = self.world.zone_of_z(p.z)
         return {"hp": p.hp, "hp_max": p.hp_max, "lights": p.lights, "level": p.level, "items": dict(p.items),
                 "zone": zone, "frontier": self.frontier(p), "exploration": self.exploration(p),
-                "done": sorted(p.done), "bosses": sorted(p.bosses), "cleared": p.cleared,
+                "done": sorted(p.done), "bosses": sorted(self.opened), "cleared": p.cleared,
                 "mistakes_open": sum(1 for m in p.mistakes if not m.get("repaired")),
                 "boss_ready": {z.index: self._boss_ready(p, z.index) for z in self.world.zones}}
 
@@ -308,7 +319,7 @@ class ExpeditionGame(PeerMixin, BaseGame):
                   for q in self.players.values() if q.user != user and q.user not in self.disconnected]
         world = {**self.world.public(), "me": {"user": user, "x": round(p.x, 2), "z": round(p.z, 2), "heading": round(p.heading, 3)},
                  "players": others, "busy": dict(self.busy), "first_visit": not p.log and not p.done,
-                 "chat": list(self.chat), "shared": self.shared_public()}
+                 "chat": list(self.chat), "shared": self.shared_public(), "rallies": self.rallies_public()}
         return [Outbound(to_user(user), server_message("EXP_WORLD", world)), self._state_msg(p)]
 
     def _broadcast_pos(self, p: Player, joined: bool = False) -> Outbound:
@@ -348,8 +359,11 @@ class ExpeditionGame(PeerMixin, BaseGame):
         return {}, [self._broadcast_pos(p)]
 
     def _boss_ready(self, p: Player, zone: int) -> bool:
-        done = sum(1 for e in self.world.zone_encounters(zone) if e.encounter_id in p.done and e.kind != "scholar")
-        return done >= BOSS_MIN_DONE or p.zone_lights.get(zone, 0) >= BOSS_MIN_LIGHTS
+        """全隊一起算（§3）：島上在線的人在這一區完成的遭遇（聯集）≥ 3，或在這一區拿到的燈火合計 ≥ 6。"""
+        team = [self.players[u] for u in self.online()] or [p]
+        done = {e.encounter_id for e in self.world.zone_encounters(zone) if e.kind != "scholar"
+                and any(e.encounter_id in q.done for q in team)}
+        return len(done) >= BOSS_MIN_DONE or sum(q.zone_lights.get(zone, 0) for q in team) >= BOSS_MIN_LIGHTS
 
     def _unlocked(self, p: Player, enc) -> bool:
         fr = self.frontier(p)
@@ -366,33 +380,24 @@ class ExpeditionGame(PeerMixin, BaseGame):
             raise ProtocolError(ErrorCode.BUSY, "in a peer session")
         if p.current is not None:
             if p.current["encounter_id"] == enc.encounter_id:
-                return {"encounter": p.current["public"]}, []
+                return self._coop_reply(user), []
             raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
         if not self._unlocked(p, enc):
             raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
+        if enc.kind == "boss":                          # 關主一定是合作戰（只有一個人時就是 1 人的合作戰，§6.1）
+            return self._boss_interact(p, enc)
+        if enc.kind == "cliff" and (self.coop_active() or enc.encounter_id in self.rallies):   # 拼圖遺跡（§4.1）
+            return self._ruin_interact(p, enc)
         if math.hypot(p.x - enc.x, p.z - enc.z) > REACH:
             raise ProtocolError(ErrorCode.TOO_FAR)
         holder = self.busy.get(enc.encounter_id)
         if holder is not None and holder != user and enc.kind not in ("scholar",):
             raise ProtocolError(ErrorCode.BUSY, f"{holder} is using it")
-        if enc.encounter_id in p.done or enc.encounter_id in p.bosses:
+        if enc.encounter_id in p.done:
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already completed")
         cur = {"encounter_id": enc.encounter_id, "kind": enc.kind, "hint_used": False}
         public = {**enc.public(), "line": "", "question": None}
-        if enc.kind == "boss":
-            zone = enc.zone
-            if zone >= 0 and not self._boss_ready(p, zone):
-                raise ProtocolError(ErrorCode.LOCKED, f"complete {BOSS_MIN_DONE} encounters or earn {BOSS_MIN_LIGHTS} lights in this zone first")
-            concept_ids = enc.ref.get("concept_ids") or [enc.concept_id]
-            hp = enc.ref.get("hp", 3)
-            cur["battle"] = {"hp": hp, "hp_max": hp, "round": 0, "last_type": None, "concept_ids": concept_ids}
-            name = self.world.zones[zone].boss_name if zone >= 0 else "守塔者"
-            public["line"] = LINES["boss"].format(boss=name)
-            public["boss_name"] = name
-            self._next_boss_question(p, cur)
-            public["question"] = cur["question"]
-            public["battle"] = {"hp": hp, "hp_max": hp, "round": 1, "max_rounds": BOSS_MAX_ROUNDS}
-        elif enc.kind == "scholar":
+        if enc.kind == "scholar":
             open_m = [m for m in p.mistakes if not m.get("repaired")]
             public["line"] = LINES["scholar"]
             if not open_m:
@@ -417,14 +422,6 @@ class ExpeditionGame(PeerMixin, BaseGame):
         return {"encounter": public}, [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {
             "encounter_id": enc.encounter_id, "busy_by": user}))]
 
-    def _next_boss_question(self, p: Player, cur: dict) -> None:
-        b = cur["battle"]
-        qtype, q, key = boss_question(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng)
-        b["last_type"] = qtype
-        cur.update(qtype=qtype, key=key, awaiting=None)
-        cur.setdefault("public", {})
-        cur["question"] = q
-
     def _current(self, p: Player, encounter_id: str) -> dict:
         cur = p.current
         if cur is None or cur["encounter_id"] != encounter_id:
@@ -436,8 +433,10 @@ class ExpeditionGame(PeerMixin, BaseGame):
         cur = self._current(p, pl.encounter_id)
         if cur.get("awaiting"):
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
-        if "qtype" not in cur:
+        if "qtype" not in cur or "jigsaw" in cur:
             raise ProtocolError(ErrorCode.WRONG_STEP, "nothing to answer here")
+        if "battle" in cur and user in cur["battle"]["answered"]:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for teammates")
         if pl.use_charm and p.items["charm"] <= 0:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
         qtype, answer = cur["qtype"], pl.answer
@@ -546,6 +545,8 @@ class ExpeditionGame(PeerMixin, BaseGame):
 
     def _release(self, p: Player) -> list[Outbound]:
         cur, p.current = p.current, None
+        if self.is_coop(cur):                           # 集合、合作關主戰、拼圖遺跡：由 coop 處理（含 busy）
+            return self._coop_detach(p.user, cur)
         if cur and self.busy.get(cur["encounter_id"]) == p.user:
             del self.busy[cur["encounter_id"]]
             return [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": cur["encounter_id"], "busy_by": None}))]
@@ -670,6 +671,8 @@ class ExpeditionGame(PeerMixin, BaseGame):
                 self._count(p, "points_first_ok")
         elif enc.kind == "monster" and first_try:
             self._count(p, "flag_hits")
+        elif enc.kind == "cliff" and cur.get("helper"):   # 幫忙修已經修好過的遺跡：有燈火，沒有遺跡獎勵（§4.1）
+            pass
         elif enc.kind == "cliff":
             if enc.zone not in p.ruin_zones:            # 這一區第一次修好遺跡：上限 +1，新的一格直接補滿
                 p.ruin_zones.add(enc.zone)
@@ -692,35 +695,6 @@ class ExpeditionGame(PeerMixin, BaseGame):
         out.append(Outbound(to_user(p.user), server_message("EXP_ENCOUNTER_UPDATE", {
             "encounter_id": enc.encounter_id, "completed": True})))
         return out
-
-    def _battle_round(self, p, cur, verdict, level, result) -> list[Outbound]:
-        b = cur["battle"]
-        if level == 3:
-            p.counts.setdefault("boss_bet3", [])
-            p.counts["boss_bet3"].append(verdict == "ok")
-        if verdict == "ok":
-            b["hp"] = max(0, b["hp"] - (2 if level == 3 else 1))
-        b["round"] += 1
-        result["battle"] = {"hp": b["hp"], "hp_max": b["hp_max"], "round": b["round"] + 1, "max_rounds": BOSS_MAX_ROUNDS}
-        if b["hp"] <= 0:
-            enc_id = cur["encounter_id"]
-            p.bosses.add(enc_id)
-            result["completed"] = True
-            result["battle"]["won"] = True
-            out = self._release(p)
-            out.append(Outbound(to_user(p.user), server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": enc_id, "completed": True})))
-            if enc_id == "summit-boss":
-                out += self._clear(p)
-            else:
-                zone = self.world.encounters[enc_id].zone
-                result["gate_opened"] = self.world.zones[zone].gate
-            return out
-        if b["round"] >= BOSS_MAX_ROUNDS or p.hp <= 0:
-            result["battle"]["retreat"] = True
-            return self._release(p)
-        self._next_boss_question(p, cur)
-        result["next_question"] = cur["question"]
-        return []
 
     def _knock_out(self, p: Player, result: dict) -> list[Outbound]:
         """體力歸零：回到這一區的入口，體力回滿；拿到的東西都保留。"""

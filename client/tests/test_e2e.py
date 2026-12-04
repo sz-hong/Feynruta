@@ -229,6 +229,53 @@ def test_two_players_ask_each_other(qapp, server):
         w.ws.close()
 
 
+def test_two_players_repair_a_ruin_together(qapp, server):
+    """拼圖遺跡（expedition §4.1）：兩個 Client 同島 → 都到遺跡集合 → 各自放自己的石塊 → 都同意 → 兩人各自拿到結果。"""
+    until, send = _helpers(qapp)
+    wins = _login(until, server, ("gina", "hugo"))
+    a, b = wins["gina"], wins["hugo"]
+    a.start_expedition({"pack_id": PACK, "team_size": 2})
+    until(lambda: a.screen == "explore" and "EXP_STATE" in a.exp)
+    b._refresh_rooms()
+    until(lambda: any(r.get("mode") == "expedition" for r in getattr(b, "rooms", [])))
+    b._join_room(next(r["code"] for r in b.rooms if r["mode"] == "expedition"), "A")
+    until(lambda: b.screen == "explore" and "EXP_STATE" in b.exp)
+    ruin = next(e for e in a.exp["EXP_WORLD"]["encounters"] if e["kind"] == "cliff" and e["zone"] == 0)
+    eid = ruin["encounter_id"]
+    for w in (a, b):
+        time.sleep(0.06)
+        w.exp_move(ruin["x"], ruin["z"] + 1, 0.0)
+    send(a, "EXP_INTERACT", {"encounter_id": eid})
+    until(lambda: _replies(a, "EXP_INTERACT"))
+    assert _replies(a, "EXP_INTERACT")[-1]["payload"]["rally"]["need"] == ["gina", "hugo"]
+    until(lambda: any(r["encounter_id"] == eid and not r.get("closed") for r in _exp_events(b, "EXP_RALLY")))
+    send(b, "EXP_INTERACT", {"encounter_id": eid})
+    until(lambda: _replies(b, "EXP_INTERACT") and any(v.get("start") for v in _exp_events(a, "EXP_JIGSAW")))
+    views = {"gina": [v for v in _exp_events(a, "EXP_JIGSAW") if v.get("start")][-1],
+             "hugo": _replies(b, "EXP_INTERACT")[-1]["payload"]["jigsaw"]}
+    n = len(views["gina"]["slots"])
+    assert len(views["gina"]["hand"]) + len(views["hugo"]["hand"]) == n
+    slot = 0
+    for w, name in ((a, "gina"), (b, "hugo")):         # 不知道正確順序：照手上的順序放滿就好
+        for c in views[name]["hand"]:
+            k = len(_replies(w, "EXP_JIGSAW_PLACE"))
+            send(w, "EXP_JIGSAW_PLACE", {"encounter_id": eid, "card_id": c["card_id"], "slot": slot})
+            until(lambda w=w, k=k: len(_replies(w, "EXP_JIGSAW_PLACE")) > k)
+            assert _replies(w, "EXP_JIGSAW_PLACE")[-1]["ok"]
+            slot += 1
+    assert _replies(b, "EXP_JIGSAW_PLACE")[-1]["payload"]["jigsaw"]["full"]
+    send(a, "EXP_JIGSAW_AGREE", {"encounter_id": eid, "level": 1})
+    until(lambda: _replies(a, "EXP_JIGSAW_AGREE"))
+    send(b, "EXP_JIGSAW_AGREE", {"encounter_id": eid, "level": 1})
+    until(lambda: _replies(b, "EXP_JIGSAW_AGREE"))
+    mine = _replies(b, "EXP_JIGSAW_AGREE")[-1]["payload"]["jigsaw"]["result"]
+    until(lambda: any(v.get("result") for v in _exp_events(a, "EXP_JIGSAW")))
+    hers = [v for v in _exp_events(a, "EXP_JIGSAW") if v.get("result")][-1]["result"]
+    assert mine["verdict"] == hers["verdict"] and mine["encounter_id"] == hers["encounter_id"] == eid
+    for w in (a, b):
+        w.ws.close()
+
+
 def test_expedition_talk_judged_by_ai(qapp, ai_server):
     """有 AI：村民的「講」送出後等待判定，結果以 EXP_RESULT 回來（不需要自評）。"""
     until, send = _helpers(qapp)
