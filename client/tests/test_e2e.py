@@ -329,55 +329,51 @@ def test_daily_mode(qapp, server):
     w.ws.close()
 
 
-def _race_events(w, t):
-    return [e["payload"] for e in w.bridge.sent if e["kind"] == "race" and e["type"] == t]
+def _naval_events(w, t):
+    return [e["payload"] for e in w.bridge.sent if e["kind"] == "naval" and e["type"] == t]
 
 
-def test_two_players_treasure_race(qapp, server):
-    """寶藏競速島：建立 → 另一人加入 → 開始 → 兩人都進競速畫面 → 走到寶箱旁打開作答 → 雙方看到分數。"""
-    import math
-
+def test_two_players_naval_battle(qapp, server):
+    """海上砲戰：建立 → 另一人選藍鯨號加入 → 開始 → 船長開船，對方看到船移動 → 拿一題修船作答 → 雙方看到結果。"""
     until, send = _helpers(qapp)
     wins = _login(until, server, ("cara", "dino"))
     a, b = wins["cara"], wins["dino"]
-    a.create_room({"mode": "race", "pack_id": PACK})
+    a.create_room({"mode": "naval", "pack_id": PACK, "team_size": 1})
     until(lambda: a.screen == "room")
     b._refresh_rooms()
-    until(lambda: any(r.get("mode") == "race" for r in getattr(b, "rooms", [])))
-    b._join_room(next(r["code"] for r in b.rooms if r["mode"] == "race"), "A")
-    until(lambda: b.screen == "room")
+    until(lambda: any(r.get("mode") == "naval" for r in getattr(b, "rooms", [])))
+    b._join_room(next(r["code"] for r in b.rooms if r["mode"] == "naval"), "B")
+    until(lambda: b.screen == "room" and a.state.lobby and a.state.lobby.get("can_start"))
     a.bridge.startGame()
-    until(lambda: a.screen == "race" and b.screen == "race")
-    start = a.race["RACE_START"]
-    assert start["me"] == "cara" and {p["user"] for p in start["players"]} == {"cara", "dino"}
-    assert start["chests"] and start["remaining"] > 0
-    # cara 一步步走到最近的寶箱（Server 會限制速度與移動頻率）
-    me = next(p for p in start["players"] if p["user"] == "cara")
-    x, z = me["x"], me["z"]
-    chest = min(start["chests"], key=lambda c: math.hypot(c["x"] - x, c["z"] - z))
-    while math.hypot(chest["x"] - x, chest["z"] - z) > 1.5:
-        d = math.hypot(chest["x"] - x, chest["z"] - z)
-        step = min(0.4, d)
-        x += (chest["x"] - x) / d * step
-        z += (chest["z"] - z) / d * step
-        end = time.time() + 0.07                      # 讓 Qt 事件迴圈把移動送出去（Server 的移動節流 0.05 秒）
+    until(lambda: a.screen == "naval" and b.screen == "naval")
+    start = a.naval["SEA_START"]
+    assert start["me"] == "cara" and start["team"] == "A" and b.naval["SEA_START"]["team"] == "B"
+    ship = start["ships"]["A"]
+    assert ship["captain"] == "cara" and ship["hp"] == ship["max_hp"] == 10
+    # cara 是船長：一點一點往前開（Server 會限制速度與移動頻率）
+    x, z = ship["x"], ship["z"]
+    for _ in range(6):
+        x += 0.3
+        end = time.time() + 0.07                      # 讓 Qt 事件迴圈把船位送出去（Server 的節流 0.05 秒）
         while time.time() < end:
             qapp.processEvents()
             time.sleep(0.01)
-        a.race_move(x, z, 0.0)
-    until(lambda: any(p["user"] == "cara" and math.hypot(p["x"] - chest["x"], p["z"] - chest["z"]) < 3
-                      for p in _race_events(b, "RACE_POS")))
-    send(a, "RACE_OPEN", {"chest_id": chest["chest_id"]})
-    until(lambda: _replies(a, "RACE_OPEN"))
-    r = _replies(a, "RACE_OPEN")[-1]
+        a.sea_steer(x, z, 0.0)
+    until(lambda: any(p["team"] == "A" and p["x"] > ship["x"] + 0.5 for p in _naval_events(b, "SEA_SHIP")))
+    # 修船：拿題目 → 作答（信心 1，答錯也不會炸膛）
+    send(a, "SEA_DRAW", {"action": "repair"})
+    until(lambda: _replies(a, "SEA_DRAW"))
+    r = _replies(a, "SEA_DRAW")[-1]
     assert r["ok"], r
     q = r["payload"]["question"]
     answer = {"sentence_id": q["sentences"][0]["sentence_id"], "choice": 0} if q["type"] == "fog" else \
         ([c["card_id"] for c in q["cards"]] if q["type"] == "chain" else 0)
-    send(a, "RACE_ANSWER", {"chest_id": chest["chest_id"], "level": 1, "answer": answer})
-    until(lambda: _replies(a, "RACE_ANSWER"))
-    assert _replies(a, "RACE_ANSWER")[-1]["ok"]
-    until(lambda: _race_events(a, "RACE_RESULT") and _race_events(b, "RACE_SCORES"))
-    assert _race_events(a, "RACE_RESULT")[-1]["verdict"] in ("ok", "partial", "wrong")
+    send(a, "SEA_ANSWER", {"qid": r["payload"]["qid"], "level": 1, "answer": answer})
+    until(lambda: _replies(a, "SEA_ANSWER") and _naval_events(a, "SEA_RESULT"))
+    assert _replies(a, "SEA_ANSWER")[-1]["ok"]
+    assert _naval_events(a, "SEA_RESULT")[-1]["effect"] in ("repaired", "misfire", "dud")
+    until(lambda: any(c["team"] == "A" for c in _naval_events(b, "SEA_CREW")))
     a._leave_room()
     until(lambda: a.screen == "lobby")
+    until(lambda: _naval_events(b, "SEA_END"))             # 紅帆號沒人了：藍鯨號獲勝
+    assert _naval_events(b, "SEA_END")[-1]["winner"] == "B"

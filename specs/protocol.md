@@ -58,13 +58,13 @@
 
 ## 4. 步驟與可動作者
 
-每場有一個 `mode`：`expedition`（島嶼探險，步驟 `EXPLORE`，見 expedition.md §11）、`hunt`（抓冒牌句）、`daily`（每日一橋）、`fib`（真假大考驗）、`race`（寶藏競速島，步驟 `RACE`，見 [race.md §7](race.md#7-協定)）。`hunt`、`fib` 可選 1–3 個概念作為題源，`race` 可選 0–3 個（不選＝全部概念）。
+每場有一個 `mode`：`expedition`（島嶼探險，步驟 `EXPLORE`，見 expedition.md §11）、`hunt`（抓冒牌句）、`daily`（每日一橋）、`fib`（真假大考驗）、`naval`（海上砲戰，步驟 `NAVAL`，見 [naval.md §7](naval.md#7-協定)）。`hunt`、`fib` 可選 1–3 個概念作為題源，`naval` 可選 0–3 個（不選＝全部概念）。
 
 **抓冒牌句（`hunt`）**：`HUNT`（玩家送 `HUNT`，每輪一次，所有輪結束 → `SUMMARY`）。
 
 **真假大考驗（`fib`）**：`FIB_WRITE`（每位真人送 `FIB_WRITE` → 全員送出）→ `FIB_VOTE`（每位真人送 `FIB_VOTE` → 全員投完，送 `FIB_RESULT`）→ 下一輪 `FIB_WRITE`；最後一輪後 `SUMMARY`。
 
-**寶藏競速島（`race`）**：`RACE`（所有人同時移動、開寶箱、作答；Server 每秒推進時間，10 分鐘到 → `SUMMARY`）。不送 `STEP`，Client 收到 `RACE_START` 就切換畫面。
+**海上砲戰（`naval`）**：`NAVAL`（船長開船、所有人同時拿題作答；Server 每秒推進時間並自動開火，打沉一艘船或 8 分鐘到 → `SUMMARY`）。不送 `STEP`，Client 收到 `SEA_START` 就切換畫面。
 
 **每日一橋（`daily`）**：`DAILY`（玩家送 `RECALL`；對照模式時另送 `RECALL_MARK`；全部題目有結果 → `SUMMARY`）。
 
@@ -76,8 +76,8 @@
 | --- | --- | --- | --- |
 | `AUTH` | 認證（含重連） | `token` | `{user}`；若在場次中另推送 `SESSION_SYNC` |
 | `LIST_ROOMS` | 場次清單 | — | `{rooms:[{code, pack_title, mode, members, capacity, status, current_step}]}` |
-| `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`hunt`／`daily`／`fib`／`race`）、`pack_id`、`concept_ids`（`hunt`／`fib` 1–3 個；`race` 0–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib` 1–3，容量為 2 倍；`expedition` 1–4）、`difficulty`（`easy`／`normal`／`hard`，`hunt`） | `{code}`；`expedition`／`hunt`／`daily` 建立後立即開始 |
-| `JOIN_ROOM` | 加入（`fib` 選隊；`race` 不分隊、2–6 人、只能在開始前加入；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`） | `{room}`（含 `mode`） |
+| `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`hunt`／`daily`／`fib`／`naval`）、`pack_id`、`concept_ids`（`hunt`／`fib` 1–3 個；`naval` 0–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib`、`naval` 1–3，容量為 2 倍；`expedition` 1–4）、`difficulty`（`easy`／`normal`／`hard`，`hunt`） | `{code}`；`expedition`／`hunt`／`daily` 建立後立即開始 |
+| `JOIN_ROOM` | 加入（`fib` 選隊；`naval` 選船、只能在開始前加入；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`） | `{room}`（含 `mode`） |
 | `LEAVE_ROOM` | 離開場次 | — | — |
 | `START_GAME` | 建立者開始 | — | — |
 | `ADVANCE` | 建立者強制推進 | — | — |
@@ -86,7 +86,7 @@
 | `RECALL_MARK` | 每日一橋自評（對照模式） | `item_id`、`verdict`（`ok`／`partial`／`wrong`） | — |
 | `FIB_WRITE` | 真假大考驗：寫假說法 | `round`、`text`（4–80 字） | — |
 | `FIB_VOTE` | 真假大考驗：投票 | `round`、`option_id` | — |
-| `RACE_MOVE`／`RACE_OPEN`／`RACE_ANSWER`／`RACE_CLOSE` | 寶藏競速島：移動（不回覆）、打開寶箱、作答、放棄 | 見 [race.md §7](race.md#7-協定) | `RACE_OPEN`：題目 |
+| `SEA_STEER`／`SEA_HELM`／`SEA_DRAW`／`SEA_ANSWER`／`SEA_CANCEL` | 海上砲戰：船長開船（不回覆）、接手／放開舵、拿題（開砲或修船）、作答、放棄 | 見 [naval.md §7](naval.md#7-協定) | `SEA_DRAW`：題目 |
 | `HARBOR_ENTER` | 進入港口（大廳），出現自己的船；在場次中時回 `WRONG_STEP` | — | `{me:{user, x, z, heading}, boats:[{user, x, z, heading}]}`（含自己） |
 | `HARBOR_LEAVE` | 離開港口（船消失） | — | —（可不帶 `req_id`） |
 | `BOAT_MOVE` | 自己船的位置與船頭方向（弧度） | `x`、`z`、`heading` | **不回覆**、不帶 `req_id`；Server 把座標限制在海面範圍（x −50～50、z −50～24），每人每 0.05 秒最多處理一次 |
@@ -114,7 +114,7 @@
 | `FIB_ROUND` | 全場 | 真假大考驗的一輪題目 | `round`、`total`、`concept_id`、`point_id`、`prompt` |
 | `FIB_OPTIONS` | 每人一則 | 投票選項 | `round`、`options:[{option_id, text, mine}]`（`mine` 為本人寫的說法） |
 | `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes}]`、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
-| `RACE_START`／`RACE_POS`／`RACE_CHEST`／`RACE_CHEST_GONE`／`RACE_RESULT`／`RACE_SCORES`／`RACE_END` | 見 race.md | 寶藏競速島：開場、位置、寶箱出現與消失、作答結果、即時分數、排行榜 | 見 [race.md §7](race.md#7-協定) |
+| `SEA_START`／`SEA_SHIP`／`SEA_CREW`／`SEA_EVENT`／`SEA_RESULT`／`SEA_END` | 見 naval.md | 海上砲戰：開場、船位、船員狀態、命中／修船／炸膛、作答結果、結算 | 見 [naval.md §7](naval.md#7-協定) |
 | `LEARNING_UPDATE` | 本人 | 場次寫入後的學習更新 | `xp_awarded`、`new_badges`、`lesson_added`、`stage_changes` |
 | `SESSION_PAUSED` | 全場 | 有人離線 | `user`、`grace_sec` |
 | `SESSION_RESUMED` | 全場 | 恢復 | — |

@@ -53,7 +53,7 @@ class Step(str, Enum):
     FIB_WRITE = "FIB_WRITE"
     FIB_VOTE = "FIB_VOTE"
     EXPLORE = "EXPLORE"          # 島嶼探險（specs/expedition.md）
-    RACE = "RACE"                # 寶藏競速島（specs/race.md）
+    NAVAL = "NAVAL"              # 海上砲戰（specs/naval.md）
 
 
 class _Strict(BaseModel):
@@ -72,10 +72,10 @@ class EmptyPayload(_Strict):
 
 
 class CreateRoomPayload(_Strict):
-    mode: Literal["expedition", "hunt", "daily", "fib", "race"]
+    mode: Literal["expedition", "hunt", "daily", "fib", "naval"]
     pack_id: str
     concept_ids: list[str] = Field(default_factory=list, max_length=3)
-    team_size: int = Field(default=1, ge=1, le=4)       # fib 1–3（由大廳檢查）；expedition 1–4；race 不用（2–6 人）
+    team_size: int = Field(default=1, ge=1, le=4)       # fib、naval 每隊 1–3（由大廳檢查）；expedition 1–4
     difficulty: Literal["easy", "normal", "hard"] = "normal"
 
 
@@ -210,20 +210,28 @@ class ExpJigsawAgreePayload(_Strict):
     level: int = Field(ge=1, le=3)
 
 
-# 寶藏競速島（specs/race.md）
-class RaceMovePayload(_Strict):
+# 海上砲戰（specs/naval.md）
+class SeaSteerPayload(_Strict):
     x: float = Field(ge=-1000, le=1000)
     z: float = Field(ge=-1000, le=1000)
     heading: float = Field(ge=-1000, le=1000)
 
 
-class RaceChestPayload(_Strict):
-    chest_id: str = Field(min_length=1, max_length=40)
+class SeaHelmPayload(_Strict):
+    take: bool
 
 
-class RaceAnswerPayload(_Strict):
+class SeaDrawPayload(_Strict):
+    action: Literal["fire", "repair"]
+
+
+class SeaQidPayload(_Strict):
+    qid: str = Field(min_length=1, max_length=40)
+
+
+class SeaAnswerPayload(_Strict):
     """答案依題型：fog＝{sentence_id, choice}；chain＝卡片 id 的順序；quiz／scenario＝選項索引。"""
-    chest_id: str = Field(min_length=1, max_length=40)
+    qid: str = Field(min_length=1, max_length=40)
     level: int = Field(ge=1, le=3)
     answer: ExpFogAnswer | list[str] | int
 
@@ -269,10 +277,11 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_RALLY_START": ExpEncounterPayload,
     "EXP_JIGSAW_PLACE": ExpJigsawPlacePayload,
     "EXP_JIGSAW_AGREE": ExpJigsawAgreePayload,
-    "RACE_MOVE": RaceMovePayload,
-    "RACE_OPEN": RaceChestPayload,
-    "RACE_ANSWER": RaceAnswerPayload,
-    "RACE_CLOSE": RaceChestPayload,
+    "SEA_STEER": SeaSteerPayload,
+    "SEA_HELM": SeaHelmPayload,
+    "SEA_DRAW": SeaDrawPayload,
+    "SEA_ANSWER": SeaAnswerPayload,
+    "SEA_CANCEL": SeaQidPayload,
     "HARBOR_ENTER": EmptyPayload,
     "HARBOR_LEAVE": EmptyPayload,
     "BOAT_MOVE": BoatMovePayload,
@@ -287,7 +296,7 @@ SERVER_TYPES = {
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW",
-    "RACE_START", "RACE_POS", "RACE_CHEST", "RACE_CHEST_GONE", "RACE_RESULT", "RACE_SCORES", "RACE_END",
+    "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
 }

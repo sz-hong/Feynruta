@@ -32,7 +32,7 @@ def test_steps_v9():
     assert {s.value for s in Step} == {"AI_PENDING", "SUMMARY", "HUNT", "DAILY",
                                        "FIB_WRITE", "FIB_VOTE",   # spec: interfaces §7.1
                                        "EXPLORE",                 # spec: expedition §11
-                                       "RACE"}                    # spec: race §7
+                                       "NAVAL"}                   # spec: naval §7
 
 
 BRIDGE_CLIENT = ["BET", "SUBMIT_STONES", "USE_HINT", "CHALLENGE", "ANSWER", "CHAT", "SELF_MARK", "DISPUTE", "APPEAL", "REPAIR"]
@@ -58,13 +58,15 @@ VALID = [
     {"type": "CREATE_ROOM", "payload": {"mode": "expedition", "pack_id": "p", "team_size": 4}},
     {"type": "CREATE_ROOM", "payload": {"mode": "fib", "pack_id": "p", "concept_ids": ["a"], "team_size": 3}},
     {"type": "CREATE_ROOM", "payload": {"mode": "daily", "pack_id": "p"}},
-    {"type": "CREATE_ROOM", "payload": {"mode": "race", "pack_id": "p"}},
-    {"type": "RACE_MOVE", "payload": {"x": 1.5, "z": -3, "heading": 0.2}},
-    {"type": "RACE_OPEN", "payload": {"chest_id": "k1"}},
-    {"type": "RACE_ANSWER", "payload": {"chest_id": "k1", "level": 2, "answer": 1}},
-    {"type": "RACE_ANSWER", "payload": {"chest_id": "k1", "level": 3, "answer": ["c1", "c0"]}},
-    {"type": "RACE_ANSWER", "payload": {"chest_id": "k1", "level": 1, "answer": {"sentence_id": "s2", "choice": 0}}},
-    {"type": "RACE_CLOSE", "payload": {"chest_id": "k1"}},
+    {"type": "CREATE_ROOM", "payload": {"mode": "naval", "pack_id": "p", "team_size": 3}},
+    {"type": "SEA_STEER", "payload": {"x": 1.5, "z": -3, "heading": 0.2}},
+    {"type": "SEA_HELM", "payload": {"take": True}},
+    {"type": "SEA_DRAW", "payload": {"action": "fire"}},
+    {"type": "SEA_DRAW", "payload": {"action": "repair"}},
+    {"type": "SEA_ANSWER", "payload": {"qid": "q1", "level": 2, "answer": 1}},
+    {"type": "SEA_ANSWER", "payload": {"qid": "q1", "level": 3, "answer": ["c1", "c0"]}},
+    {"type": "SEA_ANSWER", "payload": {"qid": "q1", "level": 1, "answer": {"sentence_id": "s2", "choice": 0}}},
+    {"type": "SEA_CANCEL", "payload": {"qid": "q1"}},
     {"type": "CREATE_ROOM", "payload": {"mode": "hunt", "pack_id": "p", "concept_ids": ["a", "b", "c"],
                                         "difficulty": "hard"}},
     {"type": "HUNT", "payload": {"round": 1, "sentence_ids": [], "reason": None}},
@@ -93,8 +95,11 @@ def test_create_room_defaults():
 INVALID = [
     None,
     [],
-    {"type": "RACE_ANSWER", "payload": {"chest_id": "k1", "level": 0, "answer": 1}},
-    {"type": "RACE_ANSWER", "payload": {"chest_id": "k1", "level": 2, "answer": "文字題不在競速島"}},
+    {"type": "SEA_ANSWER", "payload": {"qid": "q1", "level": 0, "answer": 1}},
+    {"type": "SEA_ANSWER", "payload": {"qid": "q1", "level": 2, "answer": "文字題不在砲戰"}},
+    {"type": "SEA_DRAW", "payload": {"action": "shoot"}},
+    {"type": "SEA_HELM", "payload": {}},
+    {"type": "CREATE_ROOM", "payload": {"mode": "race", "pack_id": "p"}},
     {"type": "RACE_OPEN", "payload": {"chest_id": ""}},
     {"type": "NOPE", "payload": {}},
     {"type": "AUTH", "payload": {}},
