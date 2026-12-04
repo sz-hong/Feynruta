@@ -18,15 +18,24 @@ from .base import ALL, BaseGame, Outbound, to_user
 
 DEFAULT_ROUNDS = 3
 SIMILAR = 0.8
+ALIKE = 0.6                   # AI 船長的吹牛彼此要差多少（interfaces §10）
 BOT_NAMES = ("獨眼傑克", "紅鬍子安妮", "鐵鉤老皮", "鸚鵡莉莉", "醉帆比爾", "海霧阿德")
 BOT_TRUTH_RATE = 0.5          # AI 船長押中真話的機率；其餘押在別人的吹牛上（偏向真人寫的）
 BLUFF_MAX = 80
-# 把重點改成「似是而非」的說法：一次只換一組相反詞（specs/interfaces.md §10.2）
+BLUFF_EXTRA = 2               # 請 AI 多寫幾句，再挑最像真話的（interfaces §10）
+# 把重點改成「似是而非」的說法用的相反詞（specs/interfaces.md §10）。
+# 不放「北半球／南半球」「白天／晚上」這類單換一個字可能反而變成真話的組合。
 SWAPS = (("越大", "越小"), ("越多", "越少"), ("越高", "越低"), ("越強", "越弱"), ("越快", "越慢"),
          ("越長", "越短"), ("增加", "減少"), ("上升", "下降"), ("升高", "降低"), ("較遠", "較近"),
          ("變長", "變短"), ("變大", "變小"), ("保持不變", "不斷改變"), ("固定", "會改變"), ("相同", "相反"),
          ("吸收", "放出"), ("直射", "斜射"), ("正比", "反比"), ("關係不大", "關係很大"), ("無關", "有關"),
-         ("較多", "較少"), ("較高", "較低"), ("較大", "較小"), ("北半球", "南半球"), ("白天", "晚上"))
+         ("較多", "較少"), ("較高", "較低"), ("較大", "較小"), ("最大", "最小"), ("最長", "最短"),
+         ("最多", "最少"), ("夏至", "冬至"), ("夏季", "冬季"), ("夏天", "冬天"), ("永晝", "極夜"))
+# 一看就假的字眼與接在前文後面的開頭（迷霧錯句常以「所以」開頭），會讓吹牛露餡
+TELLS = ("一定", "永遠", "完全", "絕對", "從來", "從不", "全部", "所有", "每個地方", "都一樣", "不管什麼")
+LEADS = ("所以", "因此", "因為", "而且", "但是", "不過", "於是", "那麼", "也就是說", "然而", "可是", "但")
+_CLAUSE = re.compile(r"[，；、,;]")
+_END = "。．.！!？?"
 
 
 def _normalize(text: str) -> str:
@@ -41,45 +50,129 @@ def too_close(fake: str, truth: str) -> bool:
     return a == b or b in a or difflib.SequenceMatcher(None, a, b).ratio() >= SIMILAR
 
 
-def _mutations(truth: str) -> list[str]:
+def alike(a: str, b: str) -> bool:
+    """兩句吹牛意思太像（換句話說、字一樣只是順序不同）：兩位 AI 船長講同一件事，等於告訴大家這兩句都是假的。"""
+    x, y = _normalize(a), _normalize(b)
+    return too_close(a, b) or sorted(x) == sorted(y) or difflib.SequenceMatcher(None, x, y).ratio() >= ALIKE
+
+
+def match_style(text: str, truth: str) -> str:
+    """讓說法的句尾和真話一樣（有沒有句號），標點不會洩漏哪一句是課本原文。"""
+    text = text.strip().strip("「」『』\"'")
+    body = text.rstrip(_END)
+    return body + truth[-1] if truth and truth[-1] in _END else body
+
+
+def _clean(text: str, truth: str) -> str:
+    text = text.strip()
+    for lead in LEADS:
+        if text.startswith(lead) and len(text) > len(lead) + 4:
+            text = text[len(lead):].lstrip("，, ")
+            break
+    return match_style(text, truth)[:BLUFF_MAX]
+
+
+def _swap_all(text: str, a: str, b: str) -> str:
+    return text.replace(a, "\0").replace(b, a).replace("\0", b)
+
+
+def _flip_clause(clause: str) -> str:
+    """換一個分句的方向：括號外只換最後一個相反詞（同一分句換兩個會變回真話），括號裡的補充說明跟著一起換。"""
+    m = re.search(r"（[^）]*）|\([^)]*\)", clause)
+    head, paren, tail = (clause[:m.start()], m.group(), clause[m.end():]) if m else (clause, "", "")
+    outside = head + "\0" + tail if m else head
+    last = max(((outside.rfind(w), a, b) for a, b in SWAPS for w in (a, b) if w in outside), default=None)
+    if last is None:
+        return clause
+    pos, a, b = last
+    word = a if outside.startswith(a, pos) else b
+    outside = outside[:pos] + (b if word == a else a) + outside[pos + len(word):]
+    if paren:
+        for x, y in SWAPS:
+            if x in paren or y in paren:
+                paren = _swap_all(paren, x, y)
+        outside = outside.replace("\0", paren)
+    return outside
+
+
+def _flip_group(clauses: list[str], seps: list[str], idx: list[int]) -> str:
+    out = [(_flip_clause(c) if i in idx else c) for i, c in enumerate(clauses)]
+    return "".join(c + s for c, s in zip(out, seps + [""]))
+
+
+def _flips(truth: str) -> list[str]:
+    """把重點改錯、但句子本身說得通：
+    - 同一句裡對比的兩邊（夏至…冬至…、直射…斜射…）整組對調；
+    - 「條件」那一段或「結果」那幾段的相反詞一起換（只換一邊，因果就錯了；兩邊都換會變回真話）。"""
     out = []
     for a, b in SWAPS:
-        if a in truth and b not in truth:
-            out.append(truth.replace(a, b, 1))
-        elif b in truth and a not in truth:
-            out.append(truth.replace(b, a, 1))
-    m = re.search(r"\d+(?:\.\d+)?", truth)
+        if a in truth and b in truth:
+            out.append(_swap_all(truth, a, b))
+    clauses, seps = _CLAUSE.split(truth), _CLAUSE.findall(truth)
+    has = [i for i, c in enumerate(clauses) if any(a in c or b in c for a, b in SWAPS)]
+    if len(has) >= 2:
+        out.append(_flip_group(clauses, seps, has[:1]))
+        out.append(_flip_group(clauses, seps, has[1:]))
+    elif len(has) == 1:
+        out.append(_flip_group(clauses, seps, has))
+    m = re.search(r"(\d+(?:\.\d+)?)\s*度", truth) or re.search(r"\d+(?:\.\d+)?", truth)
     if m:
-        n = float(m.group())
-        alt = n * 2 if n < 10 else n + 10 if n < 60 else n / 2
-        txt = f"{alt:g}"
-        out.append(truth[:m.start()] + txt + truth[m.end():])
-    return out
+        n = float(m.group(1) if m.lastindex else m.group())
+        alt = 90 - n if "度" in m.group() and 0 < n < 90 else n * 2 if n < 10 else n + 10 if n < 60 else n / 2
+        span = m.span(1) if m.lastindex else m.span()
+        out.append(truth[:span[0]] + f"{alt:g}" + truth[span[1]:])
+    return [t for t in out if _normalize(t) != _normalize(truth)]
 
 
-def _relevance(text: str, point) -> int:
-    return len(set(_normalize(text)) & set(_normalize(point.name + point.content)))
+def _twin(truth: str) -> Optional[str]:
+    """一句「只差一點」的說法（傾斜約 66.5 度、夏季正午高度角比冬季小）。和真話很像，
+    但只有懂了才分得出來；比起大家都知道是錯的迷思，更能騙到人。每輪最多一句，免得真話被一群雙胞胎圍住。"""
+    flips = _flips(truth)
+    nums = [f for f in flips if re.sub(r"[\d.]", "", f) == re.sub(r"[\d.]", "", truth)]
+    near = [f for f in flips if too_close(f, truth) and not _loosen(f, truth)]
+    pick = (nums or near or [None])[0]
+    return re.sub(r"（[^）]*）|\([^)]*\)", "", pick) if pick and not nums else pick
+
+
+def _loosen(text: str, truth: str) -> Optional[str]:
+    """改錯的句子如果和真話太像（像雙胞胎，反而讓人一眼認出哪兩句是一對），去掉括號與後面的分句再試。"""
+    text = re.sub(r"（[^）]*）|\([^)]*\)", "", text)
+    while too_close(text, truth):
+        parts = _CLAUSE.split(text)
+        if len(parts) < 3:
+            return None
+        cut = text.rfind(_CLAUSE.findall(text)[-1])
+        text = text[:cut]
+    return text
+
+
+def disguise(text: str, truth: str, point) -> float:
+    """這句吹牛「像不像真話」：和這個重點的用字越接近、長度越接近、沒有一看就假的字眼，分數越高。"""
+    t, ref = set(_normalize(text)), set(_normalize(point.name + point.content))
+    topic = len(t & ref) / max(1, len(set(_normalize(truth))))
+    fit = 1 - min(1.0, abs(len(text) - len(truth)) / max(1, len(truth)))
+    tell = 0.6 if any(w in text for w in TELLS) else 0.0
+    return topic + 0.5 * fit - tell
 
 
 def bluff_pool(concept, point, rng: random.Random) -> list[str]:
-    """AI 船長的備用吹牛（沒有 AI 或 AI 失敗時）：重點換一組相反詞或數字、這個概念的常見迷思與迷霧錯句。
-
-    依和這個重點的相關程度排序；去掉和真話太像（相同或包含真話）以及彼此重複的。"""
+    """AI 船長的備用吹牛（沒有 AI 或 AI 失敗時），越像真話的排越前面：
+    把重點的因果、方向或數值改錯（再拉開和真話的距離），加上這個概念的常見迷思與迷霧錯句。
+    句尾和真話一樣；去掉和真話太像以及彼此重複的。"""
     truth = point.content
-    muts = _mutations(truth)
-    rng.shuffle(muts)
+    flips = [t for t in (_loosen(f, truth) for f in _flips(truth)) if t]
+    twin = _twin(truth)
     others = [m.wrong for m in concept.misconceptions]
     others += [s.text for f in concept.fog for s in f.sentences if s.is_error]
-    rng.shuffle(others)
-    others.sort(key=lambda t: -_relevance(t, point))
-    out: list[str] = []
-    for text in muts[:1] + others + muts[1:]:
-        text = text.strip()[:BLUFF_MAX]
-        a, b = _normalize(text), _normalize(truth)
-        if not a or a == b or b in a:
+    cands = [(disguise(t, truth, point) + 0.3, rng.random(), _clean(t, truth)) for t in flips]
+    cands += [(disguise(c, truth, point), rng.random(), c) for c in (_clean(t, truth) for t in others)]
+    cands.sort(key=lambda x: (-round(x[0], 2), x[1]))
+    out: list[str] = [_clean(twin, truth)] if twin else []
+    for _, _, text in cands:
+        if not _normalize(text) or too_close(text, truth) or any(alike(text, o) for o in out):
             continue
-        if any(too_close(text, o) for o in out):
-            continue
+        if alike(text, truth) and any(alike(o, truth) for o in out):
+            continue                                    # 和真話很像的最多一句
         out.append(text)
     return out
 
@@ -163,6 +256,9 @@ class FibGame(BaseGame):
         concept = self.pack.concept(cid)
         pool = bluff_pool(concept, point, self.rng)
         if pool:
+            best = pool[:len(self.bots) + 1]                # 最像真話的幾句裡挑，每場不完全一樣
+            self.rng.shuffle(best)
+            pool = best + pool[len(best):]
             for i, bot in enumerate(self.bots):
                 self.fakes[bot] = pool[i % len(pool)]
         self._bluff_rid = self._request("fib_bluff", {
@@ -170,7 +266,7 @@ class FibGame(BaseGame):
                             "points": [{"name": p.name, "content": p.content} for p in concept.points]},
             "point": {"name": point.name, "content": point.content},
             "misconceptions": [{"wrong": m.wrong, "correct": m.correct} for m in concept.misconceptions],
-            "count": len(self.bots),
+            "count": min(6, len(self.bots) + BLUFF_EXTRA),
         }, {"round": self.current})
 
     def _apply_ai(self, rid, kind, meta, result):
@@ -178,14 +274,17 @@ class FibGame(BaseGame):
             return None
         if meta.get("round") != self.current or self.step != Step.FIB_WRITE:
             return []                                   # 太晚回來：這一輪已經在押注了，沿用備用吹牛
-        truth = self.questions[self.current][1].content
+        point = self.questions[self.current][1]
+        truth = point.content
         bluffs: list[str] = []
-        for text in result["bluffs"]:
-            text = str(text).strip()
-            if 1 <= len(text) <= BLUFF_MAX and not too_close(text, truth) and not any(too_close(text, b) for b in bluffs):
+        for raw in result["bluffs"]:
+            text = _clean(str(raw), truth)
+            if 1 <= len(text) <= BLUFF_MAX and not too_close(text, truth) and not any(alike(text, b) for b in bluffs):
                 bluffs.append(text)
         if not bluffs:
             return None
+        rank = {t: disguise(t, truth, point) - 0.05 * i for i, t in enumerate(bluffs)}   # AI 自己排的順序也算一點
+        bluffs.sort(key=lambda t: -rank[t])                     # 多寫的幾句裡，挑最像真話的
         for i, bot in enumerate(self.bots):
             self.fakes[bot] = bluffs[i % len(bluffs)]
         return []
@@ -225,7 +324,7 @@ class FibGame(BaseGame):
         point = self.questions[self.current][1]
         merged: dict[str, list[str]] = {}
         for user, text in self.fakes.items():
-            merged.setdefault(text, []).append(user)
+            merged.setdefault(match_style(text, point.content), []).append(user)
         options = [{"text": t, "is_truth": False, "authors": a} for t, a in merged.items()]
         options.append({"text": point.content, "is_truth": True, "authors": []})
         self.rng.shuffle(options)

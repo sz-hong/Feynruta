@@ -851,25 +851,62 @@ def test_take_ai_requests_empty():
 # v11：AI 船長補位（interfaces §10）
 # ======================================================================
 
-from backend.game.fib import BOT_NAMES, bluff_pool  # noqa: E402
+from backend.game.fib import BOT_NAMES, alike, bluff_pool, disguise, match_style  # noqa: E402
 
 
 def ai_requests(m):
     return [r for r in m.take_ai_requests() if r.kind == "fib_bluff"]
 
 
-def test_bluff_pool_mutates_numbers_and_swaps_and_avoids_truth():
+def _pool(truth, wrongs=None, seed=0):
     d = make_pack_dict()
-    d["concepts"][0]["points"][0]["content"] = "地軸傾斜約 23.5 度，入射角越大能量越多"
+    d["concepts"][0]["points"][0]["content"] = truth
+    if wrongs is not None:
+        d["concepts"][0]["misconceptions"] = [{"id": f"m{i}", "wrong": w, "correct": "對的說法", "why": "因為"} for i, w in enumerate(wrongs)]
     pack = Pack.model_validate(d)
     c = pack.concept("c1")
-    pool = bluff_pool(c, c.points[0], random.Random(0))
-    truth = c.points[0].content
-    assert truth not in pool and len(pool) == len(set(pool))
-    variants = [t for t in pool if t.startswith("地軸傾斜約")]
-    assert len(variants) == 1                                          # 換相反詞或改數字，只留一句（彼此太像的去掉）
-    assert any(k in variants[0] for k in ("越小", "越少", "33.5"))
-    assert {"錯誤一", "錯誤二"} <= set(pool)                            # 常見迷思
+    return bluff_pool(c, c.points[0], random.Random(seed)), c.points[0]
+
+
+def test_bluff_pool_number_twin_and_avoids_truth():
+    pool, _ = _pool("地軸傾斜約 23.5 度")
+    assert "地軸傾斜約 23.5 度" not in pool and len(pool) == len(set(pool))
+    assert pool[0] == "地軸傾斜約 66.5 度"                               # 角度改成餘角：最常搞混的數字
+    assert "錯誤一" in pool and "錯誤二" not in pool                    # 常見迷思；意思太像的兩句只留一句
+    assert sum(1 for t in pool if alike(t, "地軸傾斜約 23.5 度")) == 1       # 和真話很像的最多一句
+
+
+def test_bluff_pool_flips_cause_or_effect_but_never_both():
+    truth = "陽光入射角越大（越直射），單位面積接收的能量越多，溫度越高"
+    pool, _ = _pool(truth, wrongs=[])
+    assert pool and all(not too_close(t, truth) or "越小" in t or "越少" in t for t in pool)
+    # 條件那段換方向時括號一起換（不會出現「越小（越直射）」），結果那段整組一起換
+    assert not any("越小（越直射）" in t or "越大（越斜射）" in t for t in pool)
+    assert not any("越小" in t and "越少" in t for t in pool)            # 兩邊都換 → 又變成真話，不能用
+
+
+def test_bluff_pool_swaps_contrast_pairs_consistently():
+    pool, _ = _pool("北半球夏至時北極圈內永晝，冬至時北極圈內極夜", wrongs=[])
+    flipped = [t for t in pool if "北極圈內" in t]
+    assert flipped
+    for t in flipped:                                                  # 不會出現兩邊都是「極夜」這種自相矛盾或又變回真話的句子
+        assert not ("夏至" in t and t.index("夏至") < t.index("永晝") < t.index("冬至") < t.index("極夜"))
+        assert t.count("永晝") <= 1 and t.count("極夜") <= 1
+
+
+def test_bluff_pool_cleans_tells_and_matches_truth_style():
+    truth = "高度角越大，單位面積接收的太陽能量越多"
+    pool, point = _pool(truth, wrongs=["所以高度角越小，同一面積得到的陽光能量就越多。", "太陽一定永遠在正上方。"])
+    assert all(not t.startswith("所以") and not t.endswith("。") for t in pool)   # 接續詞與句號會露餡
+    assert pool.index("太陽一定永遠在正上方") > 0                         # 一看就假的字眼排後面
+    assert disguise("高度角越小，同一面積得到的陽光能量越多", truth, point) > disguise("太陽一定永遠在正上方", truth, point)
+
+
+def test_alike_and_match_style():
+    assert alike("北半球冬至白天最長、夏至白天最短", "北半球夏至白天最短、冬至白天最長")   # 字一樣、只是順序不同
+    assert not alike("地球離太陽比較近", "高度角越小陽光越強")
+    assert match_style("「這是一句話。」", "真話沒有句號") == "這是一句話"
+    assert match_style("這是一句話", "真話有句號。") == "這是一句話。"
 
 
 def test_bots_fill_seats_write_and_vote_without_xp():
@@ -898,7 +935,7 @@ def test_ai_bluffs_replace_fallback_before_vote_and_late_results_ignored():
     g = Fib(teams={"A": ["a1", "a2"], "B": []}, ai_seats=2, team_size=2)
     g.start()
     req = ai_requests(g.m)[0]
-    assert req.data["count"] == 2 and req.data["point"]["content"] == g.truth_text()
+    assert req.data["count"] == 4 and req.data["point"]["content"] == g.truth_text()   # 多寫 2 句再挑
     assert g.m.on_ai_result(req.request_id, {"bluffs": ["海盜說月亮是起司做的", "海盜說星星是船燈"]}) == []
     g.act("a1", "FIB_WRITE", {"round": 1, "text": FAKES["a1"]})
     g.act("a2", "FIB_WRITE", {"round": 1, "text": FAKES["a2"]})
@@ -930,3 +967,26 @@ def test_ai_failure_or_bad_bluffs_are_silent():
 def test_bot_names_avoid_real_players():
     g = Fib(teams={"A": [BOT_NAMES[0]], "B": []}, ai_seats=1, team_size=1)
     assert g.m.bots == [BOT_NAMES[1]]
+
+
+def test_ai_bluffs_drop_alike_and_tells_and_pick_most_convincing():
+    g = Fib(teams={"A": ["a1"], "B": []}, ai_seats=2, team_size=2)
+    g.start()
+    req = ai_requests(g.m)[0]
+    truth = g.truth_text()
+    bluffs = ["所以海盜說月亮是起司做的。", "海盜說月亮是起司做成的", "海盜一定永遠都說星星是船燈", truth[:-1] + "相反"]
+    assert g.m.on_ai_result(req.request_id, {"bluffs": bluffs}) == []
+    texts = {g.m.fakes[b] for b in g.m.bots}
+    assert "海盜說月亮是起司做的" + ("。" if truth.endswith("。") else "") in texts or "海盜說月亮是起司做的" in texts
+    assert "海盜說月亮是起司做成的" not in texts                         # 和前一句意思一樣 → 不用
+    assert not any(t.startswith("所以") for t in texts)
+
+
+def test_fake_endings_match_truth_so_punctuation_is_no_tell():
+    g = Fib(teams={"A": ["a1", "a2"], "B": []})
+    g.start()
+    truth = g.truth_text()
+    g.act("a1", "FIB_WRITE", {"round": 1, "text": "這是一段很長的假說法。"})
+    g.act("a2", "FIB_WRITE", {"round": 1, "text": "這是另一段假的說法"})
+    ends = {o["text"][-1] == "。" for o in g.options("a1")["options"]}
+    assert ends == {truth.endswith("。")}
