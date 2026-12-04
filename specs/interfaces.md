@@ -798,7 +798,13 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `CreateRoomPayload.ai_fill: bool = True`（只對 `fib` 有效）；`Room.ai_fill`。`fib` 的 `missing = max(0, (1 if ai_fill else 2) − 人數)`；`LOBBY_STATUS` 多 `ai_fill`、`ai_seats`（= 容量 − 人數，未勾選為 0）。
 - `FibGame(pack, concept_ids, teams, creator, ai_seats=0, team_size=3, **kw)`：從 `BOT_NAMES` 挑沒被真人用掉的名字，放進人比較少、還沒滿的那一隊。`self.bots`（AI 船長）、`self.humans`（真人）；AI 船長在 `teams`／`members` 裡，但不在 `humans`：不收訊息、不得經驗值、沒有學習報告。
 - `GAME_START`、`snapshot_for` 多 `bots`。
-- 每輪 `_enter_write` 立刻用 `bluff_pool(concept, point, rng)` 幫 AI 船長寫好傳說（重點換相反詞或數字、迷思卡的錯誤說法、迷霧錯句；去掉等於或包含真話的、彼此太像的），同時送出 AI 請求 `fib_bluff`（`meta.round`）。結果在同一輪押注開始前回來、且通過檢查（1–80 字、不和真話或彼此太像）才換掉備案；晚到或失敗都不顯示（`_fail`、`on_ai_retry` 回傳空串列）。
+- 每輪 `_enter_write` 立刻用 `bluff_pool(concept, point, rng)` 幫 AI 船長寫好傳說，同時送出 AI 請求 `fib_bluff`（`meta.round`，`count` = AI 船長人數 + 2）。結果在同一輪押注開始前回來、且通過檢查才換掉備案；晚到或失敗都不顯示（`_fail`、`on_ai_retry` 回傳空串列）。
+- 讓吹牛不容易被看穿（v11.1）：
+  - `bluff_pool` 把重點改錯但句子說得通：同一句裡對比的兩邊整組對調（夏至…冬至…）；「條件」那段或「結果」那幾段只換一邊（每個分句只換一個相反詞，括號裡的補充跟著換；兩邊都換會變回真話，不用）；角度改成餘角、其他數字改大改小。改完和真話太像的去掉括號與最後的分句再試。
+  - 和真話很像的（只差數字或方向）每輪最多一句，免得真話被一群雙胞胎圍住。
+  - `alike(a, b)`：相似度 ≥ `ALIKE`（0.6）或字一樣只是順序不同，就算同一句；AI 船長的吹牛彼此不能 `alike`（兩句講同一件事，等於告訴大家這兩句都是假的）。
+  - `disguise(text, truth, point)`：和重點用字的重疊、長度接近程度，減去「一定、永遠、所有……」這類一看就假的字眼；備案與 AI 多寫的句子都依這個分數挑（AI 自己排的順序也算一點）。
+  - `_clean`：去掉「所以、因此……」這類接在前文的開頭；`match_style`：所有假說法（真人寫的也一樣）的句尾跟真話一致，標點不會洩漏哪一句是原文。
 - `_enter_vote` 結尾 `_bots_vote()`：以 `BOT_TRUTH_RATE`（0.5）押真話，否則依權重押假的（偏向真人寫的）。
 - `FIB_RESULT.options[].ai_authors`：只列 AI 作者；`SCORE_REPORT.ranking`：`[{name, bot, me, truth_hits, fooled, points}]`，只含本人與 AI 船長。
 
