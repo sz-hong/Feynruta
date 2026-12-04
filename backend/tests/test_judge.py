@@ -1,9 +1,9 @@
-"""講給村民聽的自動判定（沒有 AI 或 AI 失敗時；backend/game/expedition/judge.py）。"""
+"""「用自己的話講」的自動判定（沒有 AI 或 AI 失敗時；backend/game/judge.py）。"""
 from __future__ import annotations
 
 import pytest
 
-from backend.game.expedition.judge import judge_talk
+from backend.game.judge import judge_talk
 
 TILT = {"name": "地軸傾斜", "content": "地球自轉軸相對公轉軌道面傾斜約 23.5 度"}
 ANGLE = {"name": "入射角與能量", "content": "陽光入射角越大（越直射），單位面積接收的能量越多，溫度越高"}

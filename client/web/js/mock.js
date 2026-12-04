@@ -8,7 +8,7 @@
  *   &mode=naval               直接開始海上砲戰（&duration=60：比賽縮短成 60 秒）
  *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者；&preset=shared：全島燈火快到第一個里程碑）
  *   &screen=lobby|room|learning
- *   &judge=manual             模擬沒有 AI（講給村民聽改用自動比對），預設為 AI 判定
+ *   &judge=manual             模擬沒有 AI（講給村民聽、每日一橋改用自動比對），預設為 AI 判定
  */
 (function () {
   "use strict";
@@ -34,7 +34,7 @@
   function blank(user) {
     return {
       mode: null, step: null, concept_id: null, actors: [], concepts: [], teams: {}, score: null,
-      daily_items: null, daily_results: {}, recall_checks: {},
+      daily_items: null, daily_results: {},
       fib_round: null, fib_options: null, fib_results: {}, bots: [],
       paused: false, user: user || null, connected: !!user, lobby: null, ai_status: null, learning_update: null,
       ended: null, kicked: false, pause: null, my_team: null,
@@ -153,23 +153,27 @@
         });
       },
       RECALL(p) {
-        later(500, () => { st.recall_checks[p.item_id] = { name: "重點", content: POINTS.find(x => x.point_id === st.daily_items.find(i => i.item_id === p.item_id).point_id).content, source: "國中自然課本第 3 冊" };
-          push(["recall_checks"]); });
+        // 假伺服器：用字數粗估。judge=manual 模擬沒有 AI（自動比對），否則模擬 AI 判定；不讓玩家自評
+        const text = String(p.text || "").trim(), v = text.length >= 14 ? "ok" : text.length >= 6 ? "partial" : "wrong";
+        const content = POINTS.find(x => x.point_id === st.daily_items.find(i => i.item_id === p.item_id).point_id).content;
+        later(judge === "manual" ? 300 : 1200, () => {
+          st.daily_results[p.item_id] = { item_id: p.item_id, verdict: v, correction: v === "ok" ? null : content,
+            points: { ok: 2, partial: 1, wrong: 0 }[v], judge: judge === "manual" ? "auto" : "ai",
+            ...(judge === "manual" ? { feedback: { ok: "講到重點了。", partial: "講到一部分，還少了關鍵的地方。", wrong: "說得太少了，還沒講到重點。" }[v] } : {}) };
+          push(["daily_results"]);
+          finishDaily();
+        });
       },
-      RECALL_MARK(p) {
-        st.daily_results[p.item_id] = { item_id: p.item_id, verdict: p.verdict, correction: p.verdict === "ok" ? null : st.recall_checks[p.item_id].content,
-          points: { ok: 2, partial: 1, wrong: 0 }[p.verdict] };
-        delete st.recall_checks[p.item_id];
-        push(["daily_results", "recall_checks"]);
+    };
+    function finishDaily() {
         if (Object.keys(st.daily_results).length === st.daily_items.length) later(700, () => {
           const sq = { ok: "🟩", partial: "🟨", wrong: "🟥" };
           st.score = { xp: Object.values(st.daily_results).reduce((a, r) => a + r.points, 0), grid: st.daily_items.map(i => sq[st.daily_results[i.item_id].verdict]).join("") };
           st.learning_update = { xp_awarded: [{ reason: "review", amount: 4 }], new_badges: [], lesson_added: 0, stage_changes: [] };
           push(["score", "learning_update"]); setStep("SUMMARY", []);
         });
-      },
-    };
-    const ALLOWED = { DAILY: ["RECALL", "RECALL_MARK"], FIB_WRITE: ["FIB_WRITE"], FIB_VOTE: ["FIB_VOTE"] };
+    }
+    const ALLOWED = { DAILY: ["RECALL"], FIB_WRITE: ["FIB_WRITE"], FIB_VOTE: ["FIB_VOTE"] };
 
     function startNaval() {
       naval = APP.createMockNaval(emit, { later });

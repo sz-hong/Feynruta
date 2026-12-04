@@ -187,7 +187,7 @@
   // ----- 每日一橋：一題一張卡；寫完翻面看答案，結果方塊落進方格
   function dailyPanel() {
     const { el, button } = ui;
-    const st = S(), items = st.daily_items || [], results = st.daily_results || {}, checks = st.recall_checks || {};
+    const st = S(), items = st.daily_items || [], results = st.daily_results || {};
     const d = draft("daily", { answers: {}, sent: {}, deck: {} });
     const v = d.get();
     const KIND = { lesson: ["🔁", "錯題再挑戰"], concept: ["📅", "到期複習"], practice: ["🌱", "練習"] };
@@ -195,31 +195,24 @@
     if (!items.length) { deckShell("📅 每日一橋", null, doneCard("🌤", "今天沒有題目", "今天沒有到期的複習，明天再來。")); return; }
     let node = null;
     const cards = items.map((it, i) => {
-      const res = results[it.item_id], check = checks[it.item_id], sent = !!v.sent[it.item_id];
+      const res = results[it.item_id], sent = !!v.sent[it.item_id];
       const [icon, kind] = KIND[it.kind] || ["📝", it.kind];
       return {
         key: it.item_id, icon, kicker: `第 ${i + 1} / ${items.length} 題・${kind}`, title: ui.esc(it.prompt), tone: res ? (res.verdict === "ok" ? "gold" : res.verdict === "wrong" ? "crack" : null) : null,
-        hint: res || check ? null : "不看資料，用 1–2 句講清楚。",
+        hint: res ? null : "不看資料，用 1–2 句講清楚。",
         body: () => {
           if (res) return [
             el("div", { style: { textAlign: "center", fontSize: "44px" } }, [el("span.pop", SQUARES[res.verdict] || "")]),
             el("div", { style: { textAlign: "center", fontWeight: 700 } }, `${VERDICT_NAMES[res.verdict] || res.verdict}　+${res.points}`),
             v.answers[it.item_id] ? el("div.item.static", "你寫的：" + v.answers[it.item_id]) : null,
+            // 不讓玩家自評：由 AI 判定，AI 連不上時由 Server 自動比對（v11.3）
+            res.judge ? el("div.muted", { style: { textAlign: "center" } }, res.judge === "ai" ? "🤖 AI 判定" : `🔎 自動比對${res.feedback ? "：" + res.feedback : ""}`) : null,
             res.correction ? el("div.item.static", { style: { background: "#f2fbf4" } }, "✏️ " + res.correction) : null,
-          ];
-          if (check) return [
-            el("div.flip.on", [el("div.flipinner", [
-              el("div.flipface.front", [el("div.kicker", "你寫的"), el("div", v.answers[it.item_id] || "")]),
-              el("div.flipface.back", [el("div.kicker", "答案卡：" + (check.name || "")), el("div", check.content), el("div.muted", check.source || "")]),
-            ])]),
-            el("label", "和答案卡比，你寫得怎麼樣？"),
-            el("div.choices", ["ok", "partial", "wrong"].map(k => el("div.choice", { onclick: () => send("RECALL_MARK", { item_id: it.item_id, verdict: k }) },
-              [el("span", SQUARES[k]), el("div.ctext", [el("b", VERDICT_NAMES[k]), el("small", { ok: "意思都對", partial: "對一半，漏了關鍵", wrong: "講錯或講不出來" }[k])])]))),
           ];
           if (sent) return [el("div.item.static", "你寫的：" + (v.answers[it.item_id] || "")), el("p.sub", "🌫 判定中……")];
           const area = el("textarea", { rows: 3, value: v.answers[it.item_id] || "", placeholder: "用自己的話講", maxLength: 160 });
           area.addEventListener("input", () => { v.answers[it.item_id] = area.value; d.set(v); });
-          const go = button("📝 寫好了，翻面看答案", async () => {
+          const go = button("📝 寫好了，送出", async () => {
             const text = area.value.trim();
             if (!text) { ui.toast("先寫一點，講不出來也可以寫「不知道」。", "error"); return; }
             go.disabled = true;
@@ -395,7 +388,7 @@
         APP.world.setMist(st.step === "AI_PENDING");
       }
       const panelKeys = ["step", "actors", "score", "learning_update", "ai_status",
-                         "daily_items", "daily_results", "recall_checks",
+                         "daily_items", "daily_results",
                          "fib_round", "fib_options", "fib_results"];
       if (panelKeys.some(k => changed.has(k))) { renderPanel(); renderTop(); }
       if (changed.has("ai_status")) status(lastStatusBase());

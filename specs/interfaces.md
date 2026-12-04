@@ -653,8 +653,8 @@ DailyGame(pack, player: str, items: list[dict], judge="manual"|"ai", rng=None, g
 ```
 
 - `start()`：`GAME_START`（`mode="daily"`）、`STEP {DAILY}`、`DAILY_ITEMS`（user，每題 `prompt` 為「用 1–2 句講清楚「{重點名稱}」。」）。題目為 0 題時直接結算。
-- `RECALL`：未知 `item_id` → `INVALID_MESSAGE`；同一題第二次 → `ALREADY_SUBMITTED`。`judge="ai"`：送 `verify_repair`（`items` 一筆：`key=item_id`、`concept_id`、`point_id`、`chain=false`、`text`、`why_wrong=null`、`original=null`、`point_content`），結果 `verdict` 為 `ok`／`partial` 直接採用，其他視為 `wrong`；AI 失敗 → 改送 `RECALL_CHECK`。`judge="manual"`：立即送 `RECALL_CHECK {item_id, answer:{name, content, source}}`。
-- `RECALL_MARK`：該題沒有待自評 → `WRONG_STEP`。
+- `RECALL`：未知 `item_id` → `INVALID_MESSAGE`；同一題第二次 → `ALREADY_SUBMITTED`。`judge="ai"`：送 `verify_repair`（`items` 一筆：`key=item_id`、`concept_id`、`point_id`、`chain=false`、`text`、`why_wrong=null`、`original=null`、`point_content`），結果 `verdict` 為 `ok`／`partial` 直接採用，其他視為 `wrong`；AI 失敗 → 自動比對。`judge="manual"`：立即自動比對（v11.3，§12；原本的 `RECALL_CHECK` 自評已移除）。
+- `RECALL_MARK`：v11.3 移除，送出 → `INVALID_MESSAGE`。
 - 每題有結果時送 `RECALL_RESULT {item_id, verdict, correction（非 ok 時為重點 content，否則 null）, points}`；`ok` +2、`partial` +1、`wrong` 0。全部有結果 → `STEP {SUMMARY}`、`SCORE_REPORT`（user：`xp`、`grid`，依題目順序 🟩／🟨／🟥）。
 - `learning_report()`：`{"mode": "daily", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "counts": {"recall_ok": n}, "daily": {"items": [{item_id, kind, concept_id, point_id, lesson_id, verdict}], "grid"}}`。
 
@@ -819,7 +819,7 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 
 ## 11. v11.2：講給村民聽不再自評
 
-- 島嶼探險的 talk（村民、老學者、關主戰裡的講）由 AI 判定；沒有 AI（`judge="manual"`）或 AI 失敗時，Server 用 `judge_talk(text, answer_card, misconceptions) -> (verdict, reason)`（`backend/game/expedition/judge.py`）自動比對。依序：
+- 島嶼探險的 talk（村民、老學者、關主戰裡的講）由 AI 判定；沒有 AI（`judge="manual"`）或 AI 失敗時，Server 用 `judge_talk(text, answer_card, misconceptions) -> (verdict, reason)`（`backend/game/judge.py`；v11.3 起每日一橋共用）自動比對。依序：
   1. 太短 → `wrong`。
   2. 和某條迷思的相似度 ≥ 0.6 且比和重點更像（或包含迷思原句）→ `wrong`。
   3. 重點的方向詞（`fib.SWAPS`）講成相反詞的組數是奇數 → `wrong`；偶數表示整句反過來說，仍然是對的。
@@ -829,3 +829,11 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - 移除 `EXP_SELF_MARK`（協定、Server、`client/rules/validate.py`、`client/app.py`、web 畫面與假伺服器），也不再回傳或推送 `check`（答案卡）。
 - 假伺服器 `judge=manual` 改為模擬自動比對。
 
+## 12. v11.3：每日一橋不再自評
+
+- `judge_talk` 從 `backend/game/expedition/judge.py` 移到 `backend/game/judge.py`，島嶼探險與每日一橋共用（測試：`backend/tests/test_judge.py`）。
+- `DailyGame`：`RECALL` 在 `judge="manual"` 時立即呼叫 `_auto(item_id)`：以該題重點 `{name, content}` 與概念的迷思（`misconceptions[].wrong`）跑 `judge_talk`，回 `RECALL_RESULT`；`judge="ai"` 送 `verify_repair`，AI 失敗（`_ai_fallback`）也改用 `_auto`。步驟 `DAILY` 只允許 `RECALL`。
+- `RECALL_RESULT` 新增 `judge`（`"ai"`／`"auto"`）；`auto` 另有 `feedback`（一句原因）。
+- 移除 `RECALL_MARK`（協定 `RecallMarkPayload`、Server、`client/rules/validate.py`）與 `RECALL_CHECK`（Server 不再送；`GameState.recall_checks` 移除）。
+- web `dailyPanel`：只有「📝 寫好了，送出」，沒有翻面答案卡與 🟩／🟨／🟥 自評按鈕；結果卡標出「🤖 AI 判定」或「🔎 自動比對：原因」。
+- 假伺服器：`RECALL` 依字數模擬判定，`&judge=manual` 時結果標為自動比對。

@@ -19,7 +19,7 @@ from ...packs.schema import Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
-from .judge import judge_talk
+from ..judge import judge_talk
 from .peer import PeerMixin
 from .questions import LINES, grade, make_question
 from .world import World, build_world, new_seed

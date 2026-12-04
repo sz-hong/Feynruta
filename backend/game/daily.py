@@ -1,7 +1,7 @@
 """每日一橋（單人；specs/interfaces.md §6.6；規則 v8 §6、§7.4）。
 
 題目由 learning.service.daily_items 產生：到期的錯題、到期的概念、不足時補練習題。
-每題閉卷寫 1–2 句；有 AI 時由 AI 判定，否則顯示答案卡讓玩家自評。
+每題閉卷寫 1–2 句；有 AI 時由 AI 判定，沒有 AI 或 AI 失敗時由 Server 自動比對（judge.py），不讓玩家自評（v11.3）。
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from shared.protocol import ErrorCode, ProtocolError, Step, server_message
 
 from ..packs.schema import Pack
 from .base import ALL, BaseGame, Outbound, to_user
+from .judge import judge_talk
 
 POINTS = {"ok": 2, "partial": 1, "wrong": 0}
 SQUARES = {"ok": "🟩", "partial": "🟨", "wrong": "🟥"}
@@ -20,7 +21,7 @@ RECALL = "verify_repair"
 
 class DailyGame(BaseGame):
     mode = "daily"
-    ALLOWED = {Step.DAILY: {"RECALL", "RECALL_MARK"}}
+    ALLOWED = {Step.DAILY: {"RECALL"}}
 
     def __init__(self, pack: Pack, player: str, items: list[dict],
                  judge: Literal["manual", "ai"] = "manual", rng: Optional[random.Random] = None,
@@ -31,7 +32,6 @@ class DailyGame(BaseGame):
         self.items = [dict(it) for it in items]
         self.by_id = {it["item_id"]: it for it in self.items}
         self.answers: dict[str, str] = {}
-        self.pending_check: set[str] = set()
         self.results: dict[str, dict] = {}
         self.step = Step.DAILY
 
@@ -57,11 +57,14 @@ class DailyGame(BaseGame):
                  "point_id": it["point_id"], "prompt": f"用 1–2 句講清楚「{self._point(it).name}」。"}
                 for it in self.items]
 
-    def _check_msg(self, item_id: str) -> Outbound:
-        pt = self._point(self.by_id[item_id])
-        self.pending_check.add(item_id)
-        return Outbound(to_user(self.player), server_message("RECALL_CHECK", {
-            "item_id": item_id, "answer": {"name": pt.name, "content": pt.content, "source": pt.source}}))
+    def _auto(self, item_id: str) -> list[Outbound]:
+        """沒有 AI 或 AI 失敗：自動比對答案卡（不讓玩家自評）。"""
+        item = self.by_id[item_id]
+        pt = self._point(item)
+        concept = self.pack.concept(item["concept_id"])
+        verdict, reason = judge_talk(self.answers.get(item_id, ""), {"name": pt.name, "content": pt.content},
+                                     [m.wrong for m in concept.misconceptions])
+        return self._result(item_id, verdict, "auto", reason)
 
     def _on_recall(self, user, p) -> tuple[dict, list[Outbound]]:
         item = self.by_id.get(p.item_id)
@@ -77,20 +80,15 @@ class DailyGame(BaseGame):
                 "text": p.text, "why_wrong": None, "original": None, "point_content": pt.content}]},
                 {"item_id": p.item_id})
             return {}, []
-        return {}, [self._check_msg(p.item_id)]
+        return {}, self._auto(p.item_id)
 
-    def _on_recall_mark(self, user, p) -> tuple[dict, list[Outbound]]:
-        if p.item_id not in self.pending_check:
-            raise ProtocolError(ErrorCode.WRONG_STEP, "no self-check pending for this item")
-        self.pending_check.discard(p.item_id)
-        return {}, self._result(p.item_id, p.verdict)
-
-    def _result(self, item_id: str, verdict: str) -> list[Outbound]:
+    def _result(self, item_id: str, verdict: str, judge: str = "ai", feedback: Optional[str] = None) -> list[Outbound]:
         item = self.by_id[item_id]
         points = POINTS[verdict]
         self._xp(self.player, "daily", points)
         payload = {"item_id": item_id, "verdict": verdict,
-                   "correction": None if verdict == "ok" else self._point(item).content, "points": points}
+                   "correction": None if verdict == "ok" else self._point(item).content, "points": points,
+                   "judge": judge, **({"feedback": feedback} if feedback else {})}
         self.results[item_id] = payload
         out = [Outbound(to_user(self.player), server_message("RECALL_RESULT", payload))]
         if len(self.results) == len(self.items):
@@ -104,13 +102,13 @@ class DailyGame(BaseGame):
         verdict = verdict if verdict in ("ok", "partial") else "wrong"
         if item_id in self.results:
             return []
-        return self._result(item_id, verdict)
+        return self._result(item_id, verdict, "ai")
 
     def _ai_fallback(self, rid, kind, meta):
         item_id = meta.get("item_id")
         if item_id is None or item_id in self.results:
             return []
-        return [self._check_msg(item_id)]
+        return self._auto(item_id)
 
     def grid(self) -> str:
         return "".join(SQUARES[self.results[it["item_id"]]["verdict"]] for it in self.items

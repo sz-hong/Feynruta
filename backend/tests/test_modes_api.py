@@ -37,6 +37,12 @@ def players(client):
         p.close()
 
 
+def say(it: dict, verdict: str) -> str:
+    """test-pack 裡，沒有 AI 時自動比對會判成 verdict 的一句話（不讓玩家自評，v11.3）。"""
+    n = "一二三"[int(it["concept_id"][1:]) - 1]
+    return {"ok": f"概念{n}的第 {it['point_id'][1:]} 條重點內容", "partial": "概念的重點", "wrong": "不知道"}[verdict]
+
+
 def expect_error(p: Player, mtype, payload, code):
     m = p.w.raw_request(mtype, payload)
     assert m["type"] == "ERROR", m
@@ -74,12 +80,9 @@ def test_daily_full_game_manual(players):
         assert i["prompt"].startswith("用 1–2 句講清楚「") and i["prompt"].endswith("」。")
     verdicts = ["ok", "partial", "wrong"]
     for it, v in zip(items, verdicts):
-        alice.w.request("RECALL", {"item_id": it["item_id"], "text": "我記得是這樣的"})
-        chk = alice.w.wait(lambda m: m["type"] == "RECALL_CHECK" and m["payload"]["item_id"] == it["item_id"])
-        assert {"name", "content", "source"} <= set(chk["payload"]["answer"])
-        alice.w.request("RECALL_MARK", {"item_id": it["item_id"], "verdict": v})
+        alice.w.request("RECALL", {"item_id": it["item_id"], "text": say(it, v)})      # 沒有 AI：自動比對
         r = alice.w.wait(lambda m: m["type"] == "RECALL_RESULT" and m["payload"]["item_id"] == it["item_id"])
-        assert r["payload"]["verdict"] == v
+        assert r["payload"]["verdict"] == v and r["payload"]["judge"] == "auto"
     alice.w.step("SUMMARY")
     sc = personal_score(alice)
     assert sc["xp"] == 3
@@ -95,7 +98,7 @@ def test_daily_errors_over_ws(players):
     alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
     alice.w.wait(lambda m: m["type"] == "DAILY_ITEMS")
     expect_error(alice, "RECALL", {"item_id": "zz", "text": "x"}, "INVALID_MESSAGE")
-    expect_error(alice, "RECALL_MARK", {"item_id": "d1", "verdict": "ok"}, "WRONG_STEP")
+    expect_error(alice, "RECALL_MARK", {"item_id": "d1", "verdict": "ok"}, "INVALID_MESSAGE")   # 自評已移除
     alice.w.request("RECALL", {"item_id": "d1", "text": "x"})
     expect_error(alice, "RECALL", {"item_id": "d1", "text": "x"}, "ALREADY_SUBMITTED")
     expect_error(alice, "RECALL", {"item_id": "d2", "text": "x" * 161}, "INVALID_MESSAGE")

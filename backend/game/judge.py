@@ -1,4 +1,4 @@
-"""講給村民聽（talk）的自動判定：沒有 AI、或 AI 失敗時用（specs/expedition.md §5.1、interfaces §11）。
+"""「用自己的話講」的自動判定：島嶼探險的講給村民聽與每日一橋，沒有 AI、或 AI 失敗時用（interfaces §11、§12）。
 
 不再讓玩家看答案卡自評。依序檢查：
 1. 太短或沒內容 → wrong。
@@ -13,7 +13,7 @@ import difflib
 import re
 import unicodedata
 
-from ..fib import SWAPS
+from .fib import SWAPS
 
 MIN_CHARS = 4
 OK_SCORE = 0.6

@@ -9,7 +9,7 @@ from client.rules.validate import STEP_ACTIONS, ValidationContext, validate
 ME = "a1"
 
 EXPECTED_STEPS = {
-    "DAILY": {"RECALL", "RECALL_MARK"},
+    "DAILY": {"RECALL"},
     "FIB_WRITE": {"FIB_WRITE"},
     "FIB_VOTE": {"FIB_VOTE"},
     "SUMMARY": set(),
@@ -18,11 +18,11 @@ EXPECTED_STEPS = {
 ALL_ACTIONS = sorted(set().union(*EXPECTED_STEPS.values()))
 REMOVED_ACTIONS = ["ASK", "PLACE_FLAGS", "INTERLEAVE_ANSWER", "COMPARE",                    # v7
                    "BET", "SUBMIT_STONES", "USE_HINT", "CHALLENGE", "ANSWER", "CHAT",       # v9
-                   "SELF_MARK", "DISPUTE", "APPEAL", "REPAIR", "HUNT"]                     # v10
+                   "SELF_MARK", "DISPUTE", "APPEAL", "REPAIR", "HUNT",                     # v10
+                   "RECALL_MARK"]                                                           # v11.3
 
 VALID = {
     "RECALL": {"item_id": "d1", "text": "地軸傾斜造成季節。"},
-    "RECALL_MARK": {"item_id": "d1", "verdict": "ok"},
     "FIB_WRITE": {"round": 1, "text": "地球離太陽近就是夏天"},
     "FIB_VOTE": {"round": 1, "option_id": "o2"},
 }

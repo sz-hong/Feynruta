@@ -28,7 +28,6 @@ class GameState:
         self.mode: Optional[str] = None
         self.daily_items: Optional[list[dict]] = None
         self.daily_results: dict[str, dict] = {}
-        self.recall_checks: dict[str, dict] = {}
         self.fib_round: Optional[dict] = None
         self.fib_options: Optional[dict] = None
         self.fib_results: dict[int, dict] = {}
@@ -115,14 +114,9 @@ class GameState:
         self.daily_items = p.get("items", [])
         return {"daily_items"}
 
-    def _on_recall_check(self, p):
-        self.recall_checks[p.get("item_id")] = p.get("answer")
-        return {"recall_checks"}
-
     def _on_recall_result(self, p):
         self.daily_results[p.get("item_id")] = p
-        self.recall_checks.pop(p.get("item_id"), None)
-        return {"daily_results", "recall_checks"}
+        return {"daily_results"}
 
     def _on_score_report(self, p):
         self.score = {**(self.score or {}), **p}
@@ -173,7 +167,6 @@ class GameState:
             user=self.user, connected=self.connected, lobby=self.lobby, ai_status=self.ai_status,
             learning_update=self.learning_update, ended=self.ended, kicked=self.kicked, pause=self.pause,
             my_team=self.my_team,
-            recall_checks=self.recall_checks,
             fib_results={str(k): v for k, v in self.fib_results.items()},
         )
         return d
