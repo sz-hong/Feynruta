@@ -173,14 +173,14 @@ class MainWindow(QMainWindow):
         payload["mode"] = "fib"
         n = len(payload.get("concept_ids") or [])
         if not 1 <= n <= 3:
-            self.toast("真假大考驗請選 1 到 3 個概念。", "error")
+            self.toast("吹牛大會請選 1 到 3 個概念當話題。", "error")
             return
         self.ws.send("CREATE_ROOM", payload, self._lobby_reply)
 
     def start_single(self, payload: dict) -> None:
-        """單人模式：抓冒牌句（hunt）、每日一橋（daily），建立後立即開始（interfaces §6.9）。"""
+        """單人模式：每日一橋（daily），建立後立即開始（interfaces §6.9）。抓冒牌句已移除。"""
         mode = payload.get("mode")
-        if mode not in ("hunt", "daily"):
+        if mode != "daily":
             self.toast("沒有這個模式。", "error")
             return
         payload = {**payload, "team_size": 1, "mode": mode}
@@ -192,7 +192,13 @@ class MainWindow(QMainWindow):
         self.ws.send("CREATE_ROOM", payload, reply)
 
     def start_expedition(self, payload: dict) -> None:
-        """島嶼探險（specs/expedition.md §2）：建立後立即登島；畫面在收到 EXP_WORLD 時切換。"""
+        """島嶼探險（specs/expedition.md §2）：建立後立即登島；畫面在收到 EXP_WORLD 時切換。
+
+        `fresh: true` 開新的一局（清除這個主題包的存檔）；有 `code` 時是登上別人的探險島。"""
+        fresh = payload.get("fresh") is True
+        if isinstance(payload.get("code"), str) and payload["code"]:
+            self.ws.send("JOIN_ROOM", {"code": payload["code"], "team": "A", "fresh": fresh}, self._exp_reply)
+            return
         try:
             size = max(1, min(4, int(payload.get("team_size", 1))))
         except (TypeError, ValueError):
@@ -200,7 +206,8 @@ class MainWindow(QMainWindow):
         if not payload.get("pack_id"):
             self.toast("請先選一個主題包。", "error")
             return
-        self.ws.send("CREATE_ROOM", {"mode": "expedition", "pack_id": payload["pack_id"], "team_size": size}, self._exp_reply)
+        self.ws.send("CREATE_ROOM", {"mode": "expedition", "pack_id": payload["pack_id"], "team_size": size, "fresh": fresh},
+                     self._exp_reply)
 
     def _exp_reply(self, msg: dict) -> None:
         if msg["type"] == "ERROR":

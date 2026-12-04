@@ -263,7 +263,16 @@ async def profile(db, user: str, now: datetime) -> dict:
         "stages": await db.stages(user),
         "due_reviews": sum(1 for e in rv["lessons"] if e["due"] != "waiting") + len(rv["concepts_due"]),
         "learner_model": await learner_model(db, user, now),
+        "expedition_saves": [_save_summary(r) for r in await db.list_expedition_saves(user)],
     }
+
+
+def _save_summary(row: dict) -> dict:
+    """探險存檔的摘要（大廳出航時選「繼續上次進度」或「開新的一局」用；specs/expedition.md §10）。"""
+    st = row["state"] or {}
+    return {"pack_id": row["pack_id"], "updated_at": row["updated_at"], "bosses": len(st.get("bosses") or []),
+            "lights": int(st.get("lights", 0)), "peak": int(st.get("peak", st.get("lights", 0))),
+            "cleared": bool(st.get("cleared", False))}
 
 
 async def review(db, user: str, now: datetime) -> dict:
@@ -299,7 +308,7 @@ async def replay(db, session_id: int, user: str) -> dict:
     if user not in members:
         raise PermissionError(session_id)
     team = members[user]
-    if data.get("mode") in ("hunt", "daily"):
+    if data.get("mode") == "daily":
         return data
     for c in data.get("concepts", []):
         for t, stones in c.get("bridges", {}).items():

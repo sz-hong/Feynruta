@@ -250,6 +250,9 @@
       if (keys.has("a") || keys.has("arrowleft")) dx -= 1;
       if (keys.has("d") || keys.has("arrowright")) dx += 1;
       if (dx || dz) {
+        // 移動方向跟著視角：W 是畫面的前方、D 是畫面的右邊（轉動視角後方向也跟著轉）
+        const az = APP.world.viewAzimuth(), c = Math.cos(az), s = Math.sin(az);
+        [dx, dz] = [dx * c + dz * s, -dx * s + dz * c];
         const len = Math.hypot(dx, dz), step = SPEED * dt;
         const nx = me.x + dx / len * step, nz = me.z + dz / len * step;
         if (!blocked(nx, nz)) { me.x = nx; me.z = nz; }

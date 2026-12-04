@@ -29,7 +29,7 @@ def test_error_codes_cover_protocol_table():
 
 
 def test_steps_v9():
-    assert {s.value for s in Step} == {"AI_PENDING", "SUMMARY", "HUNT", "DAILY",
+    assert {s.value for s in Step} == {"AI_PENDING", "SUMMARY", "DAILY",
                                        "FIB_WRITE", "FIB_VOTE",   # spec: interfaces §7.1
                                        "EXPLORE",                 # spec: expedition §11
                                        "NAVAL"}                   # spec: naval §7
@@ -67,11 +67,7 @@ VALID = [
     {"type": "SEA_ANSWER", "payload": {"qid": "q1", "level": 3, "answer": ["c1", "c0"]}},
     {"type": "SEA_ANSWER", "payload": {"qid": "q1", "level": 1, "answer": {"sentence_id": "s2", "choice": 0}}},
     {"type": "SEA_CANCEL", "payload": {"qid": "q1"}},
-    {"type": "CREATE_ROOM", "payload": {"mode": "hunt", "pack_id": "p", "concept_ids": ["a", "b", "c"],
-                                        "difficulty": "hard"}},
-    {"type": "HUNT", "payload": {"round": 1, "sentence_ids": [], "reason": None}},
-    {"type": "HUNT", "payload": {"round": 2, "sentence_ids": ["s1", "s2"], "reason": {"choice": 1, "text": None}}},
-    {"type": "HUNT", "payload": {"round": 1, "sentence_ids": ["s1"], "reason": {"choice": None, "text": "因為"}}},
+    {"type": "CREATE_ROOM", "payload": {"mode": "fib", "pack_id": "p", "concept_ids": ["a", "b", "c"]}},
     {"type": "RECALL", "payload": {"item_id": "d1", "text": "x"}},
     {"type": "RECALL", "payload": {"item_id": "d1", "text": "x" * 160}},
     {"type": "RECALL_MARK", "payload": {"item_id": "d1", "verdict": "ok"}},
@@ -87,9 +83,9 @@ def test_parse_valid_v9(raw):
 
 
 def test_create_room_defaults():
-    p = parse_client_message({"type": "CREATE_ROOM", "payload": {"mode": "hunt", "pack_id": "p"}}).payload
+    p = parse_client_message({"type": "CREATE_ROOM", "payload": {"mode": "daily", "pack_id": "p"}}).payload
     assert list(p.concept_ids) == []
-    assert p.team_size == 1 and p.difficulty == "normal"
+    assert p.team_size == 1 and p.fresh is False
 
 
 INVALID = [
@@ -122,15 +118,13 @@ INVALID = [
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "bridge"}},  # v9 移除
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "solo"}},    # v9 移除
     {"type": "CREATE_ROOM", "payload": {"mode": "fib", "pack_id": "p", "ai_fill": True}},          # 沒有 AI 補位
-    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a", "b", "c", "d"], "mode": "hunt"}},
+    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a", "b", "c", "d"], "mode": "fib"}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "group"}},
     {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "quiz"}},   # spec: §7.1 新增 fib，未知模式仍不合法
-    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "hunt", "difficulty": "nightmare"}},
+    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "hunt"}},          # v10 移除抓冒牌句
+    {"type": "CREATE_ROOM", "payload": {"pack_id": "p", "concept_ids": ["a"], "mode": "fib", "difficulty": "hard"}},
     {"type": "JOIN_ROOM", "payload": {"code": "X", "team": "C"}},
-    # HUNT
-    {"type": "HUNT", "payload": {"round": 0, "sentence_ids": [], "reason": None}},
-    {"type": "HUNT", "payload": {"round": 1, "sentence_ids": ["a", "b", "c"], "reason": None}},
-    {"type": "HUNT", "payload": {"sentence_ids": [], "reason": None}},
+    {"type": "HUNT", "payload": {"round": 1, "sentence_ids": [], "reason": None}},                  # v10 移除
     # RECALL / RECALL_MARK
     {"type": "RECALL", "payload": {"item_id": "d1", "text": ""}},
     {"type": "RECALL", "payload": {"item_id": "d1", "text": "x" * 161}},
@@ -156,8 +150,8 @@ def test_builders():
     assert m == {"type": "RECALL", "req_id": 3, "payload": {"item_id": "d1", "text": "hi"}}
     with pytest.raises(ValueError):
         client_message("NOPE")
-    s = server_message("STEP", {"step": "HUNT"})
-    assert s == {"type": "STEP", "req_id": None, "payload": {"step": "HUNT"}}
+    s = server_message("STEP", {"step": "DAILY"})
+    assert s == {"type": "STEP", "req_id": None, "payload": {"step": "DAILY"}}
     with pytest.raises(ValueError):
         server_message("NOPE")
     assert result(5, {"a": 1}) == {"type": "RESULT", "req_id": 5, "payload": {"a": 1}}
@@ -167,7 +161,6 @@ def test_builders():
 
 
 @pytest.mark.parametrize("t,payload", [
-    ("HUNT", {"round": 1, "sentence_ids": [], "reason": None}),
     ("RECALL", {"item_id": "d1", "text": "x"}),
     ("RECALL_MARK", {"item_id": "d1", "verdict": "ok"}),
     ("EXP_ANSWER", {"encounter_id": "z0-flower-0", "level": 2, "answer": 1}),
@@ -176,20 +169,20 @@ def test_client_builder_new_types(t, payload):
     assert client_message(t, payload)["type"] == t
 
 
-@pytest.mark.parametrize("t", ["ASK", "PLACE_FLAGS", "INTERLEAVE_ANSWER", "COMPARE"] + BRIDGE_CLIENT)
+@pytest.mark.parametrize("t", ["ASK", "PLACE_FLAGS", "INTERLEAVE_ANSWER", "COMPARE", "HUNT"] + BRIDGE_CLIENT)
 def test_client_builder_removed_types(t):
     with pytest.raises(ValueError):
         client_message(t, {})
 
 
-@pytest.mark.parametrize("t", ["HUNT_ROUND", "HUNT_RESULT", "DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
+@pytest.mark.parametrize("t", ["DAILY_ITEMS", "RECALL_CHECK", "RECALL_RESULT",
                                "SCORE_REPORT", "LEARNING_UPDATE", "AI_STATUS", "LOBBY_STATUS", "STEP", "GAME_START",
                                "EXP_WORLD", "EXP_RESULT"])
 def test_server_types_v9(t):
     assert server_message(t, {})["type"] == t
 
 
-@pytest.mark.parametrize("t", ["FOG", "FLAGS_LOCKED", "INTERLEAVE_ITEM"] + BRIDGE_SERVER)
+@pytest.mark.parametrize("t", ["FOG", "FLAGS_LOCKED", "INTERLEAVE_ITEM", "HUNT_ROUND", "HUNT_RESULT"] + BRIDGE_SERVER)
 def test_server_types_removed(t):
     with pytest.raises(ValueError):
         server_message(t, {})

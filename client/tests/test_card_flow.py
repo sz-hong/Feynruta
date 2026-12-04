@@ -34,12 +34,12 @@ def test_cards_api():
         assert helper in CARDS
 
 
-@pytest.mark.parametrize("panel", ["huntPanel", "dailyPanel", "fibWritePanel", "fibVotePanel"])
+@pytest.mark.parametrize("panel", ["dailyPanel", "fibWritePanel", "fibVotePanel"])
 def test_steps_use_cards(panel):
     assert "APP.deck(" in _function(GAME, panel)
 
 
-@pytest.mark.parametrize("panel,action", [("huntPanel", '"HUNT"'), ("dailyPanel", '"RECALL"'),
+@pytest.mark.parametrize("panel,action", [("dailyPanel", '"RECALL"'),
                                           ("dailyPanel", '"RECALL_MARK"'), ("fibWritePanel", '"FIB_WRITE"'), ("fibVotePanel", '"FIB_VOTE"')])
 def test_cards_still_send_protocol_actions(panel, action):
     body = _function(GAME, panel)

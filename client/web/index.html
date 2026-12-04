@@ -253,6 +253,31 @@
   .choice.dealt { animation: deal .45s cubic-bezier(.2,.9,.3,1.25) both; }
   @keyframes deal { from { opacity: 0; transform: translate(-80px, -30px) rotateY(80deg) rotate(-10deg); } }
   .reveal-row { animation: cardIn .4s ease-out both; }
+  /* 吹牛大會揭曉（specs/game-rules.md §5.5）：航海日誌發光、牛皮冒煙、金幣落下 */
+  .cardx .choice.dealt.tav-truth { position: relative; background: linear-gradient(180deg, #fff6cf, #ffe39a); border-color: #b8860b;
+    animation: deal .45s cubic-bezier(.2,.9,.3,1.25) both, tavGlow 1.8s ease-in-out var(--d, .7s) infinite; }
+  @keyframes tavGlow { 0%, 100% { box-shadow: 0 0 0 2px rgba(255,210,90,.55), 0 0 12px rgba(255,200,60,.45); }
+                       50% { box-shadow: 0 0 0 4px rgba(255,220,110,.85), 0 0 26px rgba(255,190,40,.8); } }
+  .cardx .choice.dealt.tav-busted { position: relative; overflow: visible;
+    animation: deal .45s cubic-bezier(.2,.9,.3,1.25) both, tavSoot .9s ease-out var(--d, .7s) both; }
+  @keyframes tavSoot { to { background: #ece6df; border-color: #a99a8a; filter: saturate(.6); } }
+  .choice.tav-busted .ctext { animation: tavFade .9s ease-out var(--d, .7s) both; }
+  @keyframes tavFade { to { opacity: .62; } }
+  .puffs { position: absolute; inset: 0; pointer-events: none; }
+  .puffs i { position: absolute; left: 10%; top: 10%; width: 64px; height: 64px; border-radius: 50%; opacity: 0;
+    background: radial-gradient(circle, rgba(80,76,72,.95), rgba(80,76,72,.45) 40%, rgba(80,76,72,0) 70%); filter: blur(1.5px);
+    animation: tavSmoke 1.7s ease-out both; }
+  .puffs i:nth-child(2) { left: 42%; top: 0; width: 80px; height: 80px; }
+  .puffs i:nth-child(3) { left: 72%; }
+  @keyframes tavSmoke { 0% { opacity: 0; transform: translateY(6px) scale(.4); } 25% { opacity: .9; }
+                        100% { opacity: 0; transform: translateY(-46px) scale(1.9); } }
+  .coins { display: inline-flex; gap: 1px; flex: none; }
+  .coin-drop { display: inline-block; animation: coinDrop .55s cubic-bezier(.3,1.5,.5,1) both; }
+  @keyframes coinDrop { from { opacity: 0; transform: translateY(-26px) rotateY(180deg); } }
+  .tav-gain { display: flex; align-items: center; gap: 10px; font-weight: 700; color: #7a5410; margin-bottom: 8px;
+    padding: 8px 12px; border-radius: 10px; background: rgba(255,214,120,.35); }
+  .tav-gain .coins { font-size: 22px; }
+  /* 揭曉卡原地重畫時，動畫延遲已扣掉經過的時間（負值），所以會接著播而不是重播 */
   .pop { display: inline-block; animation: starPop .5s cubic-bezier(.3,1.6,.5,1) both; }
   .bigstars { text-align: center; font-size: 46px; color: #d49a1c; text-shadow: 0 2px 0 #6b4510; letter-spacing: 8px; }
   .bigstars span { display: inline-block; animation: starPop .5s cubic-bezier(.3,1.6,.5,1) both; }
@@ -364,6 +389,8 @@
   .naval-actions { display: flex; gap: 10px; margin: 12px 0 6px; }
   .naval-actions button { flex: 1; font-size: 17px; padding: 12px 8px; }
   .naval-actions button:disabled { opacity: .45; cursor: not-allowed; }
+  .naval-hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; z-index: 30;
+    background: radial-gradient(ellipse at center, transparent 45%, rgba(200,20,10,.75)); }
   .naval-loaded { margin: 8px 0; padding: 7px 10px; border-radius: 10px; background: rgba(255,170,60,.25); font-weight: 600; }
   .naval-reload { min-height: 1.4em; text-align: center; }
   .naval-final { margin: 8px 0 12px; display: flex; flex-direction: column; gap: 4px; }
@@ -508,6 +535,7 @@
 <script src="js/screens/game.js"></script>
 <script src="js/screens/learning.js"></script>
 <script src="js/screens/explore.js"></script>
+<script src="js/naval_fx.js"></script>
 <script src="js/screens/naval.js"></script>
 <script src="js/main.js"></script>
 </body>

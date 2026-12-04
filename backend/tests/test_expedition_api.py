@@ -107,6 +107,25 @@ def test_play_an_encounter_and_resume_from_save(client, players):
     state = alice.w.wait(lambda m: m["type"] == "EXP_STATE")["payload"]
     assert res["verdict"] == "ok" and state["done"] == [] and state["lights"] >= 1
     assert w2["first_visit"] is False and w2["map"]["seed"] != w["map"]["seed"]
+    # 大廳看得到存檔摘要（出航時選「繼續上次進度」或「開新的一局」）
+    alice.w.request("LEAVE_ROOM", {})
+    saves = client.get("/me/profile", headers={"Authorization": f"Bearer {alice.token}"}).json()["expedition_saves"]
+    assert [s["pack_id"] for s in saves] == ["test-pack"] and saves[0]["lights"] >= 1 and saves[0]["bosses"] == 0
+    # 開新的一局：存檔清除，燈火歸零、像第一次登島（學習紀錄保留）
+    alice.w.mark_all_used()
+    alice.w.request("CREATE_ROOM", {"mode": "expedition", "pack_id": "test-pack", "team_size": 1, "fresh": True})
+    w3 = world(alice)
+    state = alice.w.wait(lambda m: m["type"] == "EXP_STATE")["payload"]
+    assert w3["first_visit"] is True and state["lights"] == 0 and state["done"] == []
+
+
+def test_join_island_fresh(players):
+    """以「開新的一局」登上別人的探險島：只清除自己的存檔。"""
+    alice, bob = players("alice"), players("bob")
+    code = create(alice)
+    world(alice)
+    bob.w.request("JOIN_ROOM", {"code": code, "team": "A", "fresh": True})
+    assert world(bob)["first_visit"] is True
 
 
 def test_too_far_and_locked_errors(players):

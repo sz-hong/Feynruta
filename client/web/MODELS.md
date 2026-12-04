@@ -35,6 +35,7 @@ python -m http.server 8765 --directory client/web
 | 橋的藍圖 | `createArchGuide(t => Vector3, color)` | 虛線拱 |
 | 揭曉特效 | `createBurst(color)` | 光點爆發，播完自動移除 |
 | 環境 | `createEnvironment(scene)` | 天空（含星星與夕陽）、波浪海面、光源、霧、陰影設定 |
+| 海盜酒館（吹牛大會） | `createTavern({ sign, seed })`、`createBarrel(size, seed)`、`createMug(size)` | 木屋、會搖的招牌、飄動的骷髏旗、酒桶與燈籠柱；`userData.update(t)` 每幀呼叫 |
 | 點綴 | `createPalm`、`createBush`、`createRock`、`createBoat`、`createSeagull`、`createGullFlock` | |
 
 判定顏色 `FEYN.VERDICT_COLORS` 與遊戲畫面的圖例一致：`ok` 綠、`partial` 黃、`wrong` 紅、`pending` 灰、`irrelevant` 淡藍。

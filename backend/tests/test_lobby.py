@@ -159,7 +159,7 @@ def test_default_code_factory_unique(packs):
 # 各模式（§6.7；expedition §2）
 # ======================================================================
 
-@pytest.mark.parametrize("mode,concepts", [("fib", ()), ("fib", ("c1", "c2", "c3", "c4")), ("hunt", ())])
+@pytest.mark.parametrize("mode,concepts", [("fib", ()), ("fib", ("c1", "c2", "c3", "c4"))])
 def test_concept_count_per_mode(lobby, mode, concepts):
     if len(concepts) > 3:
         with pytest.raises(Exception):         # 超過 3 個概念由協定擋下
@@ -169,21 +169,24 @@ def test_concept_count_per_mode(lobby, mode, concepts):
     assert lobby.room_of("alice") is None
 
 
-@pytest.mark.parametrize("mode", ["fib", "hunt"])
+@pytest.mark.parametrize("mode", ["fib", "daily"])
 def test_unknown_concept_per_mode(lobby, mode):
     err(ErrorCode.INVALID_MESSAGE, create, lobby, "alice", 1, ("zz",), "test-pack", mode=mode)
 
 
-@pytest.mark.parametrize("concepts", [("c1",), ("c1", "c2", "c3")])
-def test_hunt_starts_immediately(lobby, concepts):
-    room, outs = create(lobby, "alice", concepts=concepts, mode="hunt", difficulty="hard")
-    assert room.mode == "hunt" and room.difficulty == "hard"
-    assert room.status == "PLAYING" and room.game is not None
-    assert Step(room.game.step) == Step.HUNT
-    types = [ob.message["type"] for ob in outs]
-    assert {"GAME_START", "STEP", "HUNT_ROUND"} <= set(types)
+def test_daily_starts_immediately(lobby):
+    room, outs = create(lobby, "alice", concepts=(), mode="daily")
+    assert room.mode == "daily" and room.status == "PLAYING" and room.game is not None
+    assert Step(room.game.step) in (Step.DAILY, Step.SUMMARY)       # 沒有到期題目時直接結算
     for ob in outs:
         assert lobby.recipients(room, ob) <= {"alice"}
+
+
+def test_hunt_mode_removed(lobby):
+    """抓冒牌句已移除（v10）：協定不接受 mode=hunt。"""
+    with pytest.raises(Exception):
+        create(lobby, "alice", mode="hunt")
+    assert lobby.room_of("alice") is None
 
 
 def test_expedition_starts_immediately_and_joins_anytime(lobby):
@@ -196,22 +199,22 @@ def test_expedition_starts_immediately_and_joins_anytime(lobby):
 
 
 def test_join_single_player_room_team_full(lobby):
-    hunt_room, _ = create(lobby, "carol", mode="hunt")
+    daily_room, _ = create(lobby, "carol", concepts=(), mode="daily")
     for team in ("A", "B"):
-        err(ErrorCode.TEAM_FULL, join, lobby, "bob", hunt_room.code, team)
+        err(ErrorCode.TEAM_FULL, join, lobby, "bob", daily_room.code, team)
     assert lobby.room_of("bob") is None
 
 
 def test_list_rooms_includes_mode(lobby):
     f, _ = create(lobby, "alice")
-    h, _ = create(lobby, "carol", mode="hunt")
+    h, _ = create(lobby, "carol", concepts=(), mode="daily")
     e, _ = create(lobby, "dave", concepts=(), mode="expedition")
     rooms = {r["code"]: r for r in lobby.list_rooms()}
-    assert (rooms[f.code]["mode"], rooms[h.code]["mode"], rooms[e.code]["mode"]) == ("fib", "hunt", "expedition")
+    assert (rooms[f.code]["mode"], rooms[h.code]["mode"], rooms[e.code]["mode"]) == ("fib", "daily", "expedition")
     assert rooms[h.code]["status"] == "PLAYING" and rooms[e.code]["current_step"] == "EXPLORE"
 
 
 def test_already_in_room_across_modes(lobby):
-    create(lobby, "alice", mode="hunt")
+    create(lobby, "alice", concepts=(), mode="daily")
     err(ErrorCode.ALREADY_IN_ROOM, create, lobby, "alice")
     err(ErrorCode.ALREADY_IN_ROOM, create, lobby, "alice", 1, (), "test-pack", mode="expedition")

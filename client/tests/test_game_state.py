@@ -55,9 +55,9 @@ def test_game_start(st):
 
 
 def test_step(st):
-    changed = st.apply(msg("STEP", {"step": "HUNT", "concept_id": "c1", "actors": ["alice"]}))
+    changed = st.apply(msg("STEP", {"step": "DAILY", "concept_id": "c1", "actors": ["alice"]}))
     assert {"step", "concept_id", "actors"} <= changed
-    assert st.step == "HUNT" and st.concept_id == "c1" and st.actors == ["alice"]
+    assert st.step == "DAILY" and st.concept_id == "c1" and st.actors == ["alice"]
 
 
 def test_score_report_merges(st):
@@ -101,13 +101,11 @@ def test_to_validation_context(st):
 
 
 # ======================================================================
-# interfaces §6.9：mode、hunt、daily
+# interfaces §6.9：mode、daily（抓冒牌句在 v10 移除）
 # ======================================================================
 
 def test_v8_initial_fields(st):
     assert st.mode is None
-    assert st.hunt_round is None
-    assert st.hunt_results == {}
     assert not st.daily_items
     assert st.daily_results == {}
     assert st.recall_checks == {}
@@ -116,42 +114,18 @@ def test_v8_initial_fields(st):
 def test_removed_fields(st):
     for name in ("fog", "interleave_item", "asked_own", "must_asked", "flags_moved",       # v7
                  "bridges", "questions", "chat", "answer_card", "reveal", "repair_todo",    # v9
-                 "assignment", "assignment_meta", "challenged", "hints_left", "submitted_steps"):
+                 "assignment", "assignment_meta", "challenged", "hints_left", "submitted_steps",
+                 "hunt_round", "hunt_results"):                                          # v10
         assert not hasattr(st, name), name
 
 
-@pytest.mark.parametrize("mode", ["fib", "hunt", "daily"])
+@pytest.mark.parametrize("mode", ["fib", "daily"])
 def test_mode_from_game_start(st, mode):
     changed = st.apply(msg("GAME_START", {"mode": mode, "concepts": [{"concept_id": "c1", "title": "一",
                                                                      "point_count": 3}],
                                           "teams": {"A": ["alice"], "B": []}}))
     assert "mode" in changed
     assert st.mode == mode
-
-
-HUNT_ROUND = {"round": 1, "total": 3, "concept_id": "c1", "difficulty": "easy",
-              "sentences": [{"sentence_id": "s1", "text": "對"}, {"sentence_id": "s2", "text": "錯"}],
-              "marked_sentence_id": "s2", "reason_choices": ["甲", "乙", "丙"]}
-
-
-def test_hunt_round_and_results(st):
-    st.apply(msg("GAME_START", {"mode": "hunt", "concepts": [{"concept_id": "c1", "title": "一", "point_count": 3}],
-                                "teams": {"A": ["alice"], "B": []}}))
-    st.apply(msg("STEP", {"step": "HUNT", "concept_id": "c1", "actors": ["alice"]}))
-    changed = st.apply(msg("HUNT_ROUND", HUNT_ROUND))
-    assert "hunt_round" in changed
-    assert st.hunt_round == HUNT_ROUND
-    res1 = {"round": 1, "error_sentence_ids": ["s2"], "corrections": [{"sentence_id": "s2", "correct": "正確"}],
-            "correct_choice": 0, "points": 2}
-    changed = st.apply(msg("HUNT_RESULT", res1))
-    assert "hunt_results" in changed
-    assert st.hunt_results == {1: res1}
-    r2 = dict(HUNT_ROUND, round=2, concept_id="c2", marked_sentence_id=None)
-    st.apply(msg("HUNT_ROUND", r2))
-    assert st.hunt_round["round"] == 2
-    res2 = dict(res1, round=2, points=0)
-    st.apply(msg("HUNT_RESULT", res2))
-    assert st.hunt_results == {1: res1, 2: res2}       # 保留前面各輪的結果
 
 
 DAILY_ITEMS = {"items": [
@@ -185,15 +159,13 @@ def test_daily_items_checks_and_results(st):
 
 
 def test_to_dict_has_fields_and_is_json(st):
-    st.apply(msg("GAME_START", {"mode": "hunt", "concepts": [{"concept_id": "c1", "title": "一", "point_count": 3}],
+    st.apply(msg("GAME_START", {"mode": "daily", "concepts": [{"concept_id": "c1", "title": "一", "point_count": 3}],
                                 "teams": {"A": ["alice"], "B": []}}))
-    st.apply(msg("HUNT_ROUND", HUNT_ROUND))
-    st.apply(msg("HUNT_RESULT", {"round": 1, "error_sentence_ids": ["s2"], "corrections": [],
-                                 "correct_choice": 0, "points": 2}))
+    st.apply(msg("DAILY_ITEMS", DAILY_ITEMS))
     d = st.to_dict()
     json.dumps(d, ensure_ascii=False)
-    for key in ("mode", "hunt_round", "hunt_results", "daily_items", "daily_results", "recall_checks"):
+    for key in ("mode", "daily_items", "daily_results", "recall_checks"):
         assert key in d, key
-    assert d["mode"] == "hunt" and d["hunt_round"]["round"] == 1
-    for key in ("asked_own", "must_asked", "flags_moved", "fog", "interleave_item", "bridges", "challenged", "meta"):
+    assert d["mode"] == "daily" and d["daily_items"]
+    for key in ("hunt_round", "hunt_results", "asked_own", "must_asked", "flags_moved", "fog", "interleave_item", "bridges", "challenged", "meta"):
         assert key not in d, key

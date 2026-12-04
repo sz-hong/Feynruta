@@ -70,17 +70,6 @@ def _sent(win, monkeypatch):
 
 
 MODE_FLOW = {
-    "hunt": [
-        ("GAME_START", {"mode": "hunt", "concepts": [{"concept_id": "c1", "title": "季節", "point_count": 3}],
-                        "teams": {"A": ["alice"], "B": []}}),
-        ("STEP", {"concept_id": "c1", "step": "HUNT", "actors": ["alice"]}),
-        ("HUNT_ROUND", {"round": 1, "total": 2, "concept_id": "c1", "difficulty": "normal",
-                        "sentences": [{"sentence_id": "s1", "text": "對"}, {"sentence_id": "s2", "text": "錯"}],
-                        "marked_sentence_id": None, "reason_choices": ["甲", "乙", "丙"]}),
-        ("HUNT_RESULT", {"round": 1, "error_sentence_ids": ["s2"],
-                         "corrections": [{"sentence_id": "s2", "correct": "正確"}], "correct_choice": 1,
-                         "points": 2}),
-    ],
     "daily": [
         ("GAME_START", {"mode": "daily", "concepts": [], "teams": {"A": ["alice"], "B": []}}),
         ("STEP", {"concept_id": None, "step": "DAILY", "actors": ["alice"]}),
@@ -104,9 +93,6 @@ def test_game_screen_state_for_each_mode(win, mode):
     st = full["state"]
     assert st["mode"] == mode
     json.dumps(st, ensure_ascii=False)
-    if mode == "hunt":
-        assert st["hunt_round"]["round"] == 1
-        assert len(st["hunt_results"]) == 1
     if mode == "daily":
         items = st["daily_items"]["items"] if isinstance(st["daily_items"], dict) else st["daily_items"]
         assert [it["item_id"] for it in items] == ["d1"]
@@ -116,28 +102,22 @@ def test_game_screen_state_for_each_mode(win, mode):
     assert "challenged" not in st and "bridges" not in st
 
 
-def test_hunt_and_recall_actions_go_to_websocket(win, monkeypatch):
+def test_recall_actions_go_to_websocket(win, monkeypatch):
     sent = _sent(win, monkeypatch)
-    for t, p in MODE_FLOW["hunt"][:3]:
-        win._on_message(_msg(t, p))
-    hunt = {"round": 1, "sentence_ids": ["s2"], "reason": {"choice": 1, "text": None}}
-    assert win.bridge.send("HUNT", json.dumps(hunt)) == ""
-    assert sent[-1] == ("HUNT", hunt)
-    # 每日一橋
     for t, p in MODE_FLOW["daily"][:3]:
         win._on_message(_msg(t, p))
     rec = {"item_id": "d1", "text": "地軸傾斜造成季節。"}
     assert win.bridge.send("RECALL", json.dumps(rec)) == ""
     assert sent[-1] == ("RECALL", rec)
-    # 不在 HUNT 步驟 → 白話錯誤，不送出
+    # 抓冒牌句已移除（v10）→ 白話錯誤，不送出
     n = len(sent)
-    assert win.bridge.send("HUNT", json.dumps(hunt))
+    assert win.bridge.send("HUNT", json.dumps({"round": 1, "sentence_ids": ["s2"], "reason": None}))
     assert len(sent) == n
 
 
 def test_removed_bridge_actions_are_blocked(win, monkeypatch):
     sent = _sent(win, monkeypatch)
-    for t, p in MODE_FLOW["hunt"][:3]:
+    for t, p in MODE_FLOW["daily"][:3]:
         win._on_message(_msg(t, p))
     ch = {"concept_id": "c1", "target_stone_id": "sb1", "card": "why", "text": "為什麼這句是對的呢？"}
     assert win.bridge.send("CHALLENGE", json.dumps(ch))     # v9 移除：白話錯誤，不送出
@@ -145,7 +125,6 @@ def test_removed_bridge_actions_are_blocked(win, monkeypatch):
 
 
 @pytest.mark.parametrize("payload", [
-    {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1", "c2"], "difficulty": "hard"},
     {"mode": "daily", "pack_id": "test-pack"},
 ])
 def test_start_single_accepts_single_player_modes(win, monkeypatch, payload):
@@ -154,12 +133,15 @@ def test_start_single_accepts_single_player_modes(win, monkeypatch, payload):
     assert [t for t, _ in sent] == ["CREATE_ROOM"]
     out = sent[0][1]
     assert out["mode"] == payload["mode"] and out["pack_id"] == "test-pack"
-    if payload["mode"] == "hunt":
-        assert out["difficulty"] == "hard" and out["concept_ids"] == ["c1", "c2"]
+
+
+def test_start_single_rejects_removed_hunt(win, monkeypatch):
+    sent = _sent(win, monkeypatch)
+    win.start_single({"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"]})
+    assert sent == []
 
 
 @pytest.mark.parametrize("payload", [
-    {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"], "difficulty": "easy"},
     {"mode": "daily", "pack_id": "test-pack"},
 ])
 def test_bridge_single_slot_accepts_single_player_modes(win, monkeypatch, payload):
@@ -172,8 +154,9 @@ def test_bridge_single_slot_accepts_single_player_modes(win, monkeypatch, payloa
 def test_rules_has_three_mode_cards(win):
     text = win.bridge.rules()
     assert isinstance(text, str)
-    for want in ("島嶼探險", "抓冒牌句", "真假大考驗", "每日一橋"):
+    for want in ("島嶼探險", "海盜酒館吹牛大會", "真假大考驗", "每日一橋", "海上砲戰"):
         assert want in text, want
+    assert "抓冒牌句" not in text                         # v10 移除
     assert "關主" in text and "信心 1–3" in text and "🟩" in text
     assert "築橋" not in text and "速橋" not in text
 

@@ -446,7 +446,7 @@ def test_write_errors():
     g.write("a1")
     g.err(ErrorCode.ALREADY_SUBMITTED, "a1", "FIB_WRITE", {"round": 1, "text": "另一個不同的假說法"})
     g.err(ErrorCode.NOT_YOUR_TURN, "zz", "FIB_WRITE", {"round": 1, "text": "陌生人的假說法"})
-    g.err(ErrorCode.WRONG_STEP, "a2", "HUNT", {"round": 1, "sentence_ids": [], "reason": None})
+    g.err(ErrorCode.WRONG_STEP, "a2", "RECALL", {"item_id": "d1", "text": "x"})
 
 
 def test_too_close_is_not_submitted_and_can_rewrite():

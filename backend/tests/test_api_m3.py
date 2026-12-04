@@ -265,14 +265,11 @@ def test_daily_after_lesson_uses_due_items(client, players, clock):
 
 def test_replay_permissions(client, players):
     alice, carol = players("alice"), players("carol")
-    alice.w.request("CREATE_ROOM", {"mode": "hunt", "pack_id": "test-pack", "concept_ids": ["c1"], "difficulty": "easy"})
-    while True:
-        rnd = alice.w.wait(lambda m: m["type"] == "HUNT_ROUND")["payload"]
-        alice.w.request("HUNT", {"round": rnd["round"], "sentence_ids": [rnd["marked_sentence_id"]],
-                                 "reason": {"choice": 0, "text": None}})
-        alice.w.wait(lambda m: m["type"] == "HUNT_RESULT")
-        if rnd["round"] == rnd["total"]:
-            break
+    alice.w.request("CREATE_ROOM", {"mode": "daily", "pack_id": "test-pack"})
+    items = alice.w.wait(lambda m: m["type"] == "DAILY_ITEMS")["payload"]["items"]
+    for it in items:
+        alice.w.request("RECALL", {"item_id": it["item_id"], "text": "我記得"})
+        alice.w.request("RECALL_MARK", {"item_id": it["item_id"], "verdict": "ok"})
     alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")
     sid = client.get("/me/history", headers=hdr(alice.token)).json()[0]["session_id"]
     assert client.get(f"/sessions/{sid}/replay").status_code == 401
@@ -280,4 +277,4 @@ def test_replay_permissions(client, players):
     assert r.status_code == 403 and r.json()["code"] == "NOT_YOUR_TURN"
     r = client.get(f"/sessions/{sid + 999}/replay", headers=hdr(alice.token))
     assert r.status_code == 404 and r.json()["code"] == "ROOM_NOT_FOUND"
-    assert client.get(f"/sessions/{sid}/replay", headers=hdr(alice.token)).json()["mode"] == "hunt"
+    assert client.get(f"/sessions/{sid}/replay", headers=hdr(alice.token)).json()["mode"] == "daily"

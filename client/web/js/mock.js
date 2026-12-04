@@ -4,7 +4,7 @@
  * 網址參數：
  *   ?mock                     使用假伺服器
  *   &user=小明                 自動登入
- *   &mode=hunt|daily|fib      直接開始抓冒牌句、每日一橋或真假大考驗
+ *   &mode=daily|fib           直接開始每日一橋或真假大考驗（海盜酒館吹牛大會）
  *   &mode=naval               直接開始海上砲戰（&duration=60：比賽縮短成 60 秒）
  *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者；&preset=shared：全島燈火快到第一個里程碑）
  *   &screen=lobby|room|learning
@@ -31,19 +31,10 @@
   ];
   const RULES = "<h3>島嶼探險</h3><ol><li>每一區打倒關主，才能進下一區</li><li>走到遭遇旁邊按 Enter 出題</li><li>每題都要選信心 1–3</li></ol>"
     + "<p>（預覽模式的規則卡；實際內容由 Python 提供）</p>";
-  const FOG = [
-    { sentences: [{ sentence_id: "s1", text: "地球的自轉軸傾斜約 23.5 度。" }, { sentence_id: "s2", text: "夏天比較熱，主要是因為地球離太陽比較近。" },
-      { sentence_id: "s3", text: "陽光越直射，同一面積得到的能量越多。" }], errors: ["s2"], correct: "距離不是主因，陽光入射角度才是。",
-      reason_choices: ["距離不是主因，陽光入射角度才是", "地球的自轉軸其實沒有傾斜", "陽光越斜射才越熱"], correct_choice: 0 },
-    { sentences: [{ sentence_id: "s1", text: "公轉時地軸的方向保持不變。" }, { sentence_id: "s2", text: "所以南北半球會輪流比較直接受到陽光照射。" },
-      { sentence_id: "s3", text: "因此南北半球同時是夏天、同時是冬天。" }], errors: ["s3"], correct: "南北半球的季節相反。",
-      reason_choices: ["地軸方向其實會一直改變", "南北半球的季節相反", "南北半球都沒有季節"], correct_choice: 1 },
-  ];
-
   function blank(user) {
     return {
       mode: null, step: null, concept_id: null, actors: [], concepts: [], teams: {}, score: null,
-      hunt_round: null, hunt_results: {}, daily_items: null, daily_results: {}, recall_checks: {},
+      daily_items: null, daily_results: {}, recall_checks: {},
       fib_round: null, fib_options: null, fib_results: {},
       paused: false, user: user || null, connected: !!user, lobby: null, ai_status: null, learning_update: null,
       ended: null, kicked: false, pause: null, my_team: null,
@@ -73,18 +64,6 @@
       const members = teams.A.length + teams.B.length, missing = Math.max(0, 2 - members);   // 真假大考驗 2 人就能開始
       st.lobby = { code: "F5MK", mode: "fib", creator, teams, capacity: size * 2, missing, can_start: missing === 0 };
     }
-    function startHunt(difficulty) {
-      st.mode = "hunt"; st.concepts = [PACKS[0].concepts[0]]; st.teams = { A: [st.user], B: [] };
-      st.concept_id = "seasons-cause"; screen = "game"; st._hunt = 0; st._difficulty = difficulty || "normal";
-      st.step = "HUNT"; st.actors = [st.user];
-      huntRound();
-      push(["screen", "mode", "concepts", "teams", "step", "actors", "concept_id", "hunt_round"]);
-    }
-    function huntRound() {
-      const f = FOG[st._hunt];
-      st.hunt_round = { round: st._hunt + 1, total: FOG.length, concept_id: st.concept_id, difficulty: st._difficulty, sentences: f.sentences,
-        marked_sentence_id: st._difficulty === "easy" ? f.errors[0] : null, reason_choices: st._difficulty === "hard" ? [] : f.reason_choices };
-    }
     const FIB_Q = [{ point_id: "p1", name: "地軸傾斜", content: POINTS[0].content }, { point_id: "p4", name: "距離的角色", content: POINTS[3].content }];
     function startFib() {
       st.mode = "fib"; st.concepts = [PACKS[0].concepts[0]]; st.teams = { A: [st.user, opp], B: [] }; screen = "game"; st._fib = 0;
@@ -109,22 +88,6 @@
 
     // ------------------------------------------------------------------ 遊戲動作
     const handlers = {
-      HUNT(p) {
-        const f = FOG[st._hunt], picked = p.sentence_ids || [];
-        const ok = st._difficulty === "easy" ? (p.reason || {}).choice === f.correct_choice : picked.some(x => f.errors.includes(x));
-        const res = { round: st._hunt + 1, error_sentence_ids: f.errors, corrections: f.errors.map(sid => ({ sentence_id: sid, correct: f.correct })),
-          correct_choice: f.correct_choice, points: ok ? 2 : picked.length ? -1 : 0 };
-        st.hunt_results[res.round] = res; st._hits = (st._hits || 0) + (ok ? 1 : 0);
-        push(["hunt_results"]);
-        later(1200, () => {
-          st._hunt += 1;
-          if (st._hunt < FOG.length) { huntRound(); push(["hunt_round"]); }
-          else { st.score = { xp: Math.max(0, Object.values(st.hunt_results).reduce((a, r) => a + r.points, 0)), rounds: FOG.length, hits: st._hits };
-                 st.learning_update = { xp_awarded: [], new_badges: [], lesson_added: 0, stage_changes: [] };
-                 push(["score", "learning_update"]); setStep("SUMMARY", []); }
-        });
-        return res;
-      },
       FIB_WRITE(p) {
         st._fake = p.text;
         later(900, () => {
@@ -167,7 +130,7 @@
         });
       },
     };
-    const ALLOWED = { HUNT: ["HUNT"], DAILY: ["RECALL", "RECALL_MARK"], FIB_WRITE: ["FIB_WRITE"], FIB_VOTE: ["FIB_VOTE"] };
+    const ALLOWED = { DAILY: ["RECALL", "RECALL_MARK"], FIB_WRITE: ["FIB_WRITE"], FIB_VOTE: ["FIB_VOTE"] };
 
     function startNaval() {
       naval = APP.createMockNaval(emit, { later });
@@ -195,6 +158,7 @@
         { session_id: 12, ended_at: "2026-11-30T14:20:00", mode: "expedition", pack_id: "jh-science-seasons", stars: 2, xp: 14 },
         { session_id: 9, ended_at: "2026-11-28T10:05:00", mode: "bridge", pack_id: "jh-science-seasons", stars: 3, xp: 18 }] });
       emit({ kind: "learning", profile: {
+        expedition_saves: [{ pack_id: "jh-science-seasons", updated_at: "2026-12-02T19:40:00", bosses: 1, lights: 9, peak: 11, cleared: false }],
         total_xp: 72, due_reviews: 2, mode_counts: { expedition: 2, daily: 1, fib: 1, hunt: 1, bridge: 1 },
         calibration_curve: [{ session_id: 9, average: 0.6 }, { session_id: 12, average: 1.2 }, { session_id: 18, average: 1.9 }],
         xp_by_reason: { expedition: 35, point_ok: 10, chain: 4, flag: 4, hunt: 6, daily: 5, fib_truth: 2, fib_fool: 2, review: 4 },
@@ -299,7 +263,7 @@
       },
       single(json) {
         const p = JSON.parse(json || "{}");
-        later(600, () => (p.mode === "hunt" ? startHunt(p.difficulty) : startDaily()));
+        later(600, () => startDaily());
       },
       startGame() { if (st.lobby && st.lobby.mode === "naval") startNaval(); else startFib(); },
       leaveRoom() { if (exp) { exp.leave(); exp = null; } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
@@ -331,7 +295,7 @@
       st = blank(user); conn = "connected"; screen = "lobby";
       emit({ kind: "packs", packs: PACKS });
       const scr = params.get("screen"), m = params.get("mode");
-      if (m === "hunt") startHunt(params.get("difficulty")); else if (m === "daily") startDaily(); else if (m === "fib") startFib();
+      if (m === "daily") startDaily(); else if (m === "fib") startFib();
       if (m === "explore") { fast = false; api.expedition("{}"); return; }
       if (m === "naval") { fast = false; startNaval(); return; }
       if (scr === "room") api.createRoom(JSON.stringify({ mode: "fib", pack_id: "jh-science-seasons", concept_ids: ["seasons-cause"], team_size: 1 }));

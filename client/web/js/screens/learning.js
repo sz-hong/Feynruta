@@ -8,11 +8,11 @@
 
   const TIERS = { bronze: ["銅", "#c98a4b"], silver: ["銀", "#c7ced6"], gold: ["金", "#f0c24a"], single: ["達成", "#8ff0b0"] };
   const STAGE_NAMES = { novice: "新手", transition: "新手", expert: "熟練" };
-  const MODE_NAMES = { expedition: "🏝️ 島嶼探險", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋", fib: "🎭 真假大考驗", naval: "⚓ 海上砲戰", race: "🏆 寶藏競速（舊）",
+  const MODE_NAMES = { expedition: "🏝️ 島嶼探險", hunt: "🕵️ 抓冒牌句（舊）", daily: "📅 每日一橋", fib: "🍺 海盜酒館吹牛大會", naval: "⚓ 海上砲戰", race: "🏆 寶藏競速（舊）",
                        bridge: "🌉 築橋對戰（舊）", solo: "🧭 速橋（舊）", group: "🌉 讀書會（舊）" };
   // 分數來源：現行的模式各一行；築橋時代（v9 前）的各種來源合成一行「舊紀錄」
-  const REASONS = { expedition: "🏮 島嶼探險的燈火", hunt: "🕵️ 抓冒牌句", daily: "📅 每日一橋",
-    fib_truth: "🎭 真假大考驗：選中真的", fib_fool: "🎭 真假大考驗：騙到別人", naval: "⚓ 海上砲戰：命中＋修船", naval_win: "⚓ 海上砲戰獲勝",
+  const REASONS = { expedition: "🏮 島嶼探險的燈火", hunt: "🕵️ 抓冒牌句（舊）", daily: "📅 每日一橋",
+    fib_truth: "🍺 吹牛大會：押中航海日誌", fib_fool: "🍺 吹牛大會：騙到別的船長", naval: "⚓ 海上砲戰：命中＋修船", naval_win: "⚓ 海上砲戰獲勝",
     race: "🏆 寶藏競速的分數（舊）", race_win: "🏆 寶藏競速第一名（舊）",
     review: "📚 複習加給", floor: "整場最低為 0" };
   const LEGACY = "🌉 築橋時代的分數（舊紀錄）";
@@ -21,7 +21,7 @@
   const BADGE_HINTS = {
     sharpshooter: "信心選得準：最近幾題的信心校準平均 ≥ 1.5", architect: "村民的委託一次就答對", causal: "遺跡一次就修好（因果順序排對）",
     digger: "互問時出「為什麼」題，而且對方答對", hawkeye: "一次就驅散迷霧怪（指出錯句）", flag_accuracy: "關主戰選信心 3 的題目答對率",
-    rebuilder: "在老學者那裡修正錯題", fog_hunter: "抓冒牌句命中、真假大考驗選中真的", daily: "完成每日一橋的天數（同一天只算一次）",
+    rebuilder: "在老學者那裡修正錯題", fog_hunter: "吹牛大會押中老船長的航海日誌（含舊的抓冒牌句命中）", daily: "完成每日一橋的天數（同一天只算一次）",
     guardian: "概念的複習間隔拉長到 14 天", flipper: "錯題第 7 天再挑戰仍然正確", all_lit: "三星通關一座島" };
   const SQUARES = { ok: "🟩", partial: "🟨", wrong: "🟥" };
   APP.REASON_NAMES = REASONS;
@@ -290,7 +290,7 @@
     APP.world.setViewShift(Math.min(440, window.innerWidth * 0.46) / 2 + 9);
   }
 
-  /** 抓冒牌句與每日一橋沒有橋，顯示各輪或各題的結果。 */
+  /** 每日一橋、海上砲戰與舊的抓冒牌句、寶藏競速沒有橋，顯示各輪或各題的結果。 */
   function showSoloRecord(data) {
     const { el, button } = ui;
     replay = { data, index: 0 };
@@ -312,7 +312,7 @@
       lines = (data.leaderboard || []).map(r => el("div.item.static", `${medal(r.rank)} ${r.user}　${r.score} 分・📦 ${r.chests}・答對 ${r.correct}/${r.answers}`));
       (data.chests || []).filter(c => c.by).forEach(c => lines.push(el("div.item.static", { html:
         `📦 <small>${ui.esc(c.by)} 拿到</small> ${ui.esc(c.prompt || "")}${c.correction ? `<br>✏️ ${ui.esc(c.correction)}` : ""}` })));
-    } else if (data.mode === "hunt") {
+    } else if (data.mode === "hunt") {                // 舊紀錄（v10 移除這個模式）
       lines = (data.rounds || []).map(r => el("div.item.static", { html: `<b>第 ${r.round} 輪</b>　${r.points >= 0 ? "+" : ""}${r.points}<br>` +
         r.sentences.map(s => `${s.is_error ? "🎭" : "・"} ${ui.esc(s.text)}${(r.picked || []).includes(s.sentence_id) ? " 🚩" : ""}`).join("<br>") }));
     } else {

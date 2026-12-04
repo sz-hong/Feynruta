@@ -104,9 +104,21 @@ def test_start_expedition_sends_create_room_without_room_screen(win):
     win.ws = FakeWs()
     win.bridge.expedition(json.dumps({"pack_id": "jh-science-seasons", "team_size": 9}))
     t, payload, cb = win.ws.sent[-1]
-    assert t == "CREATE_ROOM" and payload == {"mode": "expedition", "pack_id": "jh-science-seasons", "team_size": 4}
+    assert t == "CREATE_ROOM" and payload == {"mode": "expedition", "pack_id": "jh-science-seasons", "team_size": 4,
+                                              "fresh": False}
     cb({"type": "RESULT", "payload": {"code": "AB12"}})
     assert win.screen != "room"
+
+
+def test_start_expedition_fresh_and_join_by_code(win):
+    """開新的一局（清除存檔）；有 code 時以開新或接續的方式登上別人的探險島。"""
+    win.ws = FakeWs()
+    win.bridge.expedition(json.dumps({"pack_id": "jh-science-seasons", "team_size": 1, "fresh": True}))
+    assert win.ws.sent[-1][1]["fresh"] is True
+    win.bridge.expedition(json.dumps({"code": "AB12", "fresh": True}))
+    assert win.ws.sent[-1][:2] == ("JOIN_ROOM", {"code": "AB12", "team": "A", "fresh": True})
+    win.bridge.expedition(json.dumps({"code": "AB12", "fresh": "yes"}))      # 不是布林：當作接續
+    assert win.ws.sent[-1][1]["fresh"] is False
 
 
 def test_join_expedition_room_from_list_uses_team_a(win):

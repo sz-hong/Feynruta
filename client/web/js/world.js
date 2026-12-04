@@ -99,6 +99,7 @@
   let tween = null, orbitEnabled = false, idleSway = true, follow = null, lastNow = 0, sunAt = false;
   scene.add(env.sun.target);
   const user = { az: 0, pol: 0, r: 1, lastInput: -1e9 };
+  let shakeLeft = 0, shakeDur = 1, shakeAmp = 0;
 
   function flyTo(name, ms = 1800, opts = {}) {
     const p = typeof name === "string" ? PRESETS[name] : name;
@@ -228,6 +229,14 @@
     camera.position.set(rig.target.x + r * sp * Math.sin(az), rig.target.y + r * Math.cos(pol), rig.target.z + r * sp * Math.cos(az));
     camera.position.y = Math.max(camera.position.y, 0.8);
     camera.lookAt(rig.target);
+    if (shakeLeft > 0) {                           // 畫面震動（受到攻擊）：位置與角度小幅抖動，越來越小
+      shakeLeft = Math.max(0, shakeLeft - dt * 1000);
+      const k = shakeAmp * (shakeLeft / shakeDur) ** 1.5, ph = now * 0.06;
+      camera.position.x += (Math.sin(ph * 1.7) + (Math.random() - 0.5)) * k;
+      camera.position.y += (Math.cos(ph * 2.3) + (Math.random() - 0.5)) * k * 0.7;
+      camera.position.z += (Math.sin(ph * 1.3 + 1) + (Math.random() - 0.5)) * k;
+      camera.rotateZ((Math.random() - 0.5) * k * 0.04);
+    }
 
     if (Math.abs(viewShift - viewShiftNow) > 0.5) { viewShiftNow += (viewShift - viewShiftNow) * 0.08; applyView(); }
     mist.children.forEach(s => { s.material.opacity += (mistTarget - s.material.opacity) * 0.02; });
@@ -258,6 +267,13 @@
     setViewShift(px) { viewShift = px; },
     /** 相機跟隨：fn() 回傳 THREE.Vector3（或 null 表示暫時不跟），傳 null 取消。 */
     follow(fn) { follow = fn || null; },
+    /** 畫面震動：amp 是最大位移（世界單位），ms 是持續時間；震動中再震取較大者。 */
+    shake(amp = 0.4, ms = 500) {
+      if (shakeLeft > 0 && shakeAmp * (shakeLeft / shakeDur) > amp) return;
+      shakeAmp = amp; shakeDur = ms; shakeLeft = ms;
+    },
+    /** 相機的水平方位角：相機在目標的 (sin az, cos az) 方向；畫面「往前」是 (−sin az, −cos az)。 */
+    viewAzimuth() { return Math.atan2(camera.position.x - rig.target.x, camera.position.z - rig.target.z); },
     /** 探險島（specs/expedition.md §14）佔用整片海面：把群島的固定場景藏起來。 */
     setHomeVisible(v) {
       [islandL, islandR, boat, gulls, ...fogs].forEach(o => { o.visible = v; });

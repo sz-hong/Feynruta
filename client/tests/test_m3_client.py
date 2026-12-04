@@ -59,11 +59,11 @@ def test_lobby_has_expedition_and_learning_entries():
     assert "APP.api.expedition(" in code and "APP.api.single(" in code and 'showScreen("learning")' in code
 
 
-def test_lobby_has_hunt_and_daily_entries():
-    # interfaces §6.9：大廳加入「抓冒牌句」「每日一橋」的入口（經 GameBridge.single(json) 以 mode 建立）
+def test_lobby_has_daily_entry_and_no_hunt():
+    # interfaces §6.9：大廳有「每日一橋」的入口（經 GameBridge.single(json) 以 mode 建立）；抓冒牌句在 v10 移除
     code = (WEB / "js" / "screens" / "lobby.js").read_text(encoding="utf-8")
-    assert "抓冒牌句" in code and "每日一橋" in code
-    assert '"hunt"' in code and '"daily"' in code
+    assert "每日一橋" in code and '"daily"' in code
+    assert "抓冒牌句" not in code and "迷霧島" not in code and "huntDialog" not in code
 
 
 def _all_js():
@@ -73,8 +73,10 @@ def _all_js():
 
 def test_game_screen_handles_v8_modes():
     code = _all_js()
-    for want in ('"hunt"', '"daily"', '"HUNT"', '"RECALL"', '"RECALL_MARK"'):
+    for want in ('"daily"', '"RECALL"', '"RECALL_MARK"'):
         assert want in code, want
+    for gone in ('"HUNT"', "huntPanel", "HUNT_ROUND"):
+        assert gone not in code, gone
 
 
 def test_learning_screen_shows_mode_names():
