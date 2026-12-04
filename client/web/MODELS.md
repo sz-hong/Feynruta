@@ -30,7 +30,7 @@ python -m http.server 8765 --directory client/web
 | 燈塔（提示） | `createLighthouse({ speed })` | 旋轉光束＋點光源 |
 | 迷霧講法 | `createFogBank({ spread, size, opacity })` | 飄動的霧團 |
 | 隊伍 | `createTeamBanner("A" \| "B")` | A 藍、B 橘 |
-| 群島 | `createIsland({ radius, seed, palms, bushes, rocks, avoid })` | `userData.heightAt(x,z)` 查地面高度；`avoid(x,z)` 回傳 true 的位置不放植物 |
+| 群島 | `createIsland({ radius, seed, palms, bushes, rocks, avoid, realTrees })` | `userData.heightAt(x,z)` 查地面高度；`avoid(x,z)` 回傳 true 的位置不放植物 |
 | 橋頭 | `createBridgehead({ depth })`、`createLanternPost()` | 石砌橋墩與燈柱 |
 | 橋的藍圖 | `createArchGuide(t => Vector3, color)` | 虛線拱 |
 | 揭曉特效 | `createBurst(color)` | 光點爆發，播完自動移除 |
@@ -63,7 +63,7 @@ renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFi
 
 ## 寫實環境（`env_realistic.js`）
 
-天空、海面、地面改用真實素材，探險島的樹、岩石、灌木、蕨類、野花、寶箱、木桶也換成 Poly Haven 的模型（來源與授權見 `assets/CREDITS.md`）。人物、房子仍是低多邊形；Poly Haven 沒有椰子樹，海灣改種闊葉樹與藍花楹。
+天空、海面、地面改用真實素材，探險島的樹、岩石、灌木、蕨類、野花、寶箱、木桶也換成 Poly Haven 的模型（來源與授權見 `assets/CREDITS.md`）。登入畫面與港口各島（`createIsland`）的椰子樹也換成闊葉樹與藍花楹（`opts.realTrees: false` 可保留椰子樹）。人物、房子仍是低多邊形；Poly Haven 沒有椰子樹，海灣改種闊葉樹與藍花楹。
 
 | 項目 | 做法 |
 | --- | --- |
@@ -78,7 +78,7 @@ renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFi
 - HDRI 用 `XMLHttpRequest` 讀取（`file://` 底下 `fetch` 不能用；QtWebEngine 已開 `LocalContentCanAccessFileUrls`）。
 - 沒載入 `env_realistic.js`、HDRI 讀取失敗或瀏覽器不支援 WebGL2 時，自動退回原本的程式天空、波浪海面與低多邊形地面。
 - 改地面材質：下載 Poly Haven 1K JPG（diff、nor_gl、rough）後執行 `python client/tools/build_terrain_atlas.py <材質資料夾> client/web/assets/textures`；格子順序要與 `env_realistic.js` 的 `TERRAIN` 一致。
-- 效能：海面反射每幀多畫一次場景（512×512）。岩石、植物、道具每個 1,400～6,600 面；樹每棵約 3.4 萬面（冷杉 3 款共 5.2 萬）。20 個模型共 20 MB。畫質「高」整座探險島約 230 萬面（低多邊形約 14 萬）。學校電腦太慢時，可在 `createRealWater` 把 `resolution` 降到 256。
+- 效能：海面反射每幀多畫一次場景（512×512）。岩石、植物、道具每個 1,400～6,600 面；樹每棵約 3.4 萬面（冷杉 3 款共 5.2 萬）。20 個模型共 20 MB。畫質「高」整座探險島約 230 萬面（低多邊形約 14 萬）；登入畫面約 29 萬面，港口約 84 萬面。學校電腦太慢時，可在 `createRealWater` 把 `resolution` 降到 256。
 
 ## Kenney Nature Kit（CC0）
 
