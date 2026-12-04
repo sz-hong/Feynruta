@@ -372,6 +372,7 @@ GitHub Actions 設定在 `.github/workflows/`：
 **下載 Client（免安裝 Python）**
 
 - 開發版：到 GitHub 的 Actions → CD → 最新一次執行，下方 Artifacts 有 `Feynruta-windows-x64`、`Feynruta-macos-arm64`（保留 30 天，需登入 GitHub）。
+  GitHub 的 macOS runner 有時排不到，macOS 版會被取消但不影響 CD 結果；需要時在該次執行按「Re-run failed jobs」即可。正式發布（`v*` tag）時兩個平台都必須成功。
 - 正式版：Releases 頁面。發布方式：
 
 ```bash

@@ -40,6 +40,9 @@ jobs:
             os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # GitHub 的 macOS arm64 runner 常因容量不足排不到（排隊 15 分鐘後被取消）。
+    # 平常 main 的 macOS 打包失敗不讓整個 CD 變紅；v* tag 正式發布時仍必須成功。
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') && !startsWith(github.ref, 'refs/tags/') }}
     steps:
       - uses: actions/checkout@v4
 
