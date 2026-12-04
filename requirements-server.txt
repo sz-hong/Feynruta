@@ -1,5 +1,7 @@
 # Server 執行所需（Docker image 只裝這些）
 fastapi>=0.110
+# opentelemetry-api 1.46.0 改了 get_logger() 的參數，FastAPI 0.165.1 尚未相容（2026-12-04）；FastAPI 修正後可移除
+opentelemetry-api<1.46
 uvicorn[standard]>=0.29
 pydantic>=2.6
 anthropic>=2.14       # M2 AI 功能（可選；未設定金鑰時不使用）
