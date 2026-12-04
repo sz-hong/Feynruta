@@ -75,15 +75,16 @@ def enter(p: Player, payload=None) -> dict:
 
 
 def talk(p: Player, world: dict, eid: str, level: int, verdict: str) -> dict:
-    """走到村民旁邊、用自己的話解釋（沒有 AI：對照答案卡自評）。"""
+    """走到村民旁邊、用自己的話解釋（沒有 AI：自動比對）。verdict 決定講對（ok）或講錯（wrong）。"""
     e = next(x for x in world["encounters"] if x["encounter_id"] == eid)
     time.sleep(0.06)                   # 移動有節流
     send(p.w.ws, "EXP_MOVE", {"x": e["x"], "z": e["z"] + 1, "heading": 0})
     q = p.w.request("EXP_INTERACT", {"encounter_id": eid})["encounter"]["question"]
     assert q["type"] == "talk" and q["point_id"] == "p1"
-    check = p.w.request("EXP_ANSWER", {"encounter_id": eid, "level": level, "answer": "地軸是傾斜的，所以有季節"})
-    assert "check" in check
-    return p.w.request("EXP_SELF_MARK", {"encounter_id": eid, "verdict": verdict})["result"]
+    text = {"ok": "概念一的第 1 條重點內容", "wrong": "不知道"}[verdict]     # test-pack 的 p1
+    res = p.w.request("EXP_ANSWER", {"encounter_id": eid, "level": level, "answer": text})["result"]
+    assert res["verdict"] == verdict and res["detail"]["judge"] == "auto"
+    return res
 
 
 def leave(p: Player) -> dict:

@@ -66,9 +66,7 @@ def fight(g, user, boss):
     p = g.players[user]
     while p.current is not None:
         cur = p.current
-        data, _ = send(g, user, "EXP_ANSWER", {"encounter_id": boss, "level": 3, "answer": right_answer(cur)})
-        if "check" in data:
-            send(g, user, "EXP_SELF_MARK", {"encounter_id": boss, "verdict": "ok"})
+        send(g, user, "EXP_ANSWER", {"encounter_id": boss, "level": 3, "answer": right_answer(cur)})
 
 
 def test_full_island_playthrough_clears_with_three_stars_and_badges(seasons):  # noqa: F811

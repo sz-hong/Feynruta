@@ -202,10 +202,10 @@
 | 題型 | 判定方式 |
 | --- | --- |
 | 拆、快問快答、因果鏈、應用 | Server 依主題包直接判定，不需要 AI |
-| 講（村民）、修（老學者）、關主戰裡的講 | 有 AI：用現有的驗橋判定（`verify_repair`，specs/ai.md），對照該重點；沒有 AI：顯示答案卡讓玩家自評 |
+| 講（村民）、修（老學者）、關主戰裡的講 | **不讓玩家自評**（v11.2）。有 AI：用現有的驗橋判定（`verify_repair`，specs/ai.md），對照該重點；沒有 AI：自動比對（`backend/game/expedition/judge.py`：太短、講成常見迷思、方向講反、數字不對 → 不對；否則依講到重點內容與名稱的程度判 ✔／◐／✖，並附一句原因） |
 | 互問 | 出題的人評分（§7） |
 
-- AI 判定失敗或逾時，自動改為答案卡自評，遊戲不會卡住。
+- AI 判定失敗或逾時，自動改用同一套自動比對，遊戲不會卡住；結果卡標出是「🤖 AI 判定」還是「🔎 自動比對」。
 - AI 只判定答案對不對，**不產生題目或劇情**。題目、怪物的台詞、選項全部來自主題包，避免幻覺。
 
 ## 9. 通關、探索度與複盤
@@ -268,8 +268,7 @@
 | --- | --- | --- | --- |
 | `EXP_MOVE` | 自己的位置與方向 | `x`、`z`、`heading` | **不回覆**（同港口的 `BOAT_MOVE`）；Server 每人每 0.05 秒最多處理一次、限制在島的範圍內，並擋在還沒打開的關卡前；遭遇進行中不能移動 |
 | `EXP_INTERACT` | 開始遭遇 | `encounter_id` | `{encounter}`：遭遇資訊、`line`（對白）、`question`（不含答案）；關主另有 `battle`（血量、回合、`members`）。合作關主戰、拼圖遺跡（§6.1、§4.1）還沒到齊時回 `{rally}`（同 `EXP_RALLY`），到齊後以 `EXP_BATTLE`／`EXP_JIGSAW` 推送；合作關主戰已經開打時回 `BUSY`。錯誤：`TOO_FAR`（距離 > 3.5）、`LOCKED`（區域或關主未解鎖）、`BUSY`（別人正在用，或自己在別的遭遇中）、`ALREADY_SUBMITTED`（已完成） |
-| `EXP_ANSWER` | 作答 | `encounter_id`、`level`（1–3）、`answer`（talk＝文字 1–160 字；fog＝`{sentence_id, choice}`；chain＝卡片 id 的順序；quiz／scenario＝選項索引）、`use_charm`（選填） | 封閉式題型：`{result}`。talk：有 AI 時 `{pending: "ai"}`，結果之後以 `EXP_RESULT` 推送；沒有 AI 時 `{check: 答案卡}`，等 `EXP_SELF_MARK` |
-| `EXP_SELF_MARK` | 沒有 AI（或 AI 失敗）時的自評 | `encounter_id`、`verdict`（`ok`／`partial`／`wrong`） | `{result}` |
+| `EXP_ANSWER` | 作答 | `encounter_id`、`level`（1–3）、`answer`（talk＝文字 1–160 字；fog＝`{sentence_id, choice}`；chain＝卡片 id 的順序；quiz／scenario＝選項索引）、`use_charm`（選填） | 封閉式題型：`{result}`。talk：有 AI 時 `{pending: "ai"}`，結果之後以 `EXP_RESULT` 推送；沒有 AI 時直接 `{result}`（自動比對）。talk 的 `result.detail` 是 `{judge: "ai"}` 或 `{judge: "auto", feedback: 一句原因}` |
 | `EXP_LEAVE_ENCOUNTER` | 離開遭遇（未作答；關主戰視同撤退）；也用來退出集合、合作關主戰、拼圖遺跡 | — | — |
 | `EXP_USE_ITEM` | 使用道具 | `item`（`hint`：遭遇中才能用，每題一次；`honey`；`map`） | `hint` → `{hint}`；`map` → `{revealed: [遭遇 id]}` |
 | `EXP_CHAT` | 島上聊天（§7） | `text`（1–100 字） | `{}`；訊息另以 `EXP_CHAT` 廣播給所有人。`BUSY`：傳太快（每人至少隔 0.8 秒）；`INVALID_MESSAGE`：只有空白 |
@@ -290,7 +289,7 @@
 | `EXP_PLAYERS` | 島上其他人 | 某人的位置（`user`、`x`、`z`、`heading`；剛登島時多 `joined: true`） |
 | `EXP_PLAYER_LEFT` | 島上其他人 | 某人離開或離線（`user`） |
 | `EXP_ENCOUNTER_UPDATE` | 島上所有人／本人 | 遭遇被占用或釋放（`busy_by`，所有人）；本人完成了某個遭遇（`completed: true`） |
-| `EXP_RESULT` | 本人 | AI 判定的結果（同 `result`），或 AI 失敗時的 `check`（答案卡，請自評） |
+| `EXP_RESULT` | 本人 | AI 判定的結果（同 `result`）；AI 失敗時是自動比對的結果。`EXP_SELF_MARK`（答案卡自評）已移除（v11.2） |
 | `EXP_CLEAR` | 本人 | 通關：`stars`、`exploration`、`lights`、`level`、`log`（航海日誌）、`mistakes`（還沒修正的錯題）、`feedback`（回饋句，§9.1） |
 | `EXP_RALLY` | 島上所有在線的玩家 | 集合有變化（§6.1、§4.1）：`encounter_id`、`kind`（`boss`／`cliff`）、`by`（發起人）、`ready`（已到的人）、`need`（關主：要到齊的所有在線玩家；遺跡：空）、`min`（遺跡 2）、`max`（遺跡 4）；開打或取消時多 `closed: true` |
 | `EXP_BATTLE` | 參戰的人 | 合作關主戰：`encounter_id`、`battle`（`hp`、`hp_max`、`round`、`max_rounds`、`members:[{user, alive, answered}]`、`waiting`、`last:[{user, verdict, level, damage}]`（上一回合）、`won`／`retreat`）。剛開打時多 `start: true` 與 `encounter`（同 `EXP_INTERACT` 的回覆）；進入下一回合時多 `next_question`（自己的題目）；勝利時多 `gate_opened` |

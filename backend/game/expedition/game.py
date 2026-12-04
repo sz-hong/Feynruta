@@ -19,6 +19,7 @@ from ...packs.schema import Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
+from .judge import judge_talk
 from .peer import PeerMixin
 from .questions import LINES, grade, make_question
 from .world import World, build_world, new_seed
@@ -173,7 +174,7 @@ class Player:
 
 class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
-    ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_SELF_MARK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
+    ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
                               "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT", "EXP_RALLY_START", "EXP_JIGSAW_PLACE",
                               "EXP_JIGSAW_AGREE"}}
@@ -454,8 +455,8 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
                                                   "point_content": key["answer_card"]["content"]}]},
                               {"user": user, "encounter_id": cur["encounter_id"]})
                 return {"pending": "ai"}, []
-            cur["awaiting"] = "self"
-            return {"check": key["answer_card"]}, []
+            result, out = self._judge_auto(p, cur)          # 沒有 AI：自動比對（不讓玩家自評）
+            return {"result": result}, out
         try:
             plain = answer.model_dump() if hasattr(answer, "model_dump") else answer
             verdict, detail = grade(qtype, cur["key"], plain)
@@ -465,13 +466,12 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         result, out = self._apply(p, cur, verdict, detail)
         return {"result": result}, out
 
-    def _on_exp_self_mark(self, user, pl) -> tuple[dict, list[Outbound]]:
-        p = self._player(user)
-        cur = self._current(p, pl.encounter_id)
-        if cur.get("awaiting") != "self":
-            raise ProtocolError(ErrorCode.WRONG_STEP, "no self-check pending")
-        result, out = self._apply(p, cur, pl.verdict, {})
-        return {"result": result}, out
+    def _judge_auto(self, p: Player, cur: dict) -> tuple[dict, list[Outbound]]:
+        """講給村民聽的自動判定（沒有 AI 或 AI 失敗時；judge.py）。"""
+        key = cur["key"]
+        concept = self.pack.concept(key["concept_id"])
+        verdict, reason = judge_talk(cur.get("text", ""), key["answer_card"], [m.wrong for m in concept.misconceptions])
+        return self._apply(p, cur, verdict, {"judge": "auto", "feedback": reason})
 
     def _on_exp_leave_encounter(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
@@ -530,16 +530,15 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         entry = next(it for it in result["items"] if it.get("key") == meta["encounter_id"])
         verdict = entry.get("verdict")
         verdict = verdict if verdict in ("ok", "partial") else "wrong"
-        res, out = self._apply(p, p.current, verdict, {})
+        res, out = self._apply(p, p.current, verdict, {"judge": "ai"})
         return out + [Outbound(to_user(p.user), server_message("EXP_RESULT", res))]
 
     def _ai_fallback(self, rid, kind, meta):
         p = self.players.get(meta.get("user"))
         if p is None or p.current is None or p.current["encounter_id"] != meta.get("encounter_id"):
             return []
-        p.current["awaiting"] = "self"
-        return [Outbound(to_user(p.user), server_message("EXP_RESULT", {
-            "encounter_id": p.current["encounter_id"], "check": p.current["key"]["answer_card"]}))]
+        res, out = self._judge_auto(p, p.current)      # AI 連不上：改用自動比對，不讓玩家自評
+        return out + [Outbound(to_user(p.user), server_message("EXP_RESULT", res))]
 
     # ------------------------------------------------------------------ 計分與結果
 

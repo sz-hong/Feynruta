@@ -8,7 +8,7 @@
  *   &mode=naval               直接開始海上砲戰（&duration=60：比賽縮短成 60 秒）
  *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者；&preset=shared：全島燈火快到第一個里程碑）
  *   &screen=lobby|room|learning
- *   &judge=manual             使用對照模式（自評），預設為 AI 判定
+ *   &judge=manual             模擬沒有 AI（講給村民聽改用自動比對），預設為 AI 判定
  */
 (function () {
   "use strict";
