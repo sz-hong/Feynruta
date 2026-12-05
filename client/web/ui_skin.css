@@ -150,3 +150,9 @@
 .flipface.back { background: linear-gradient(155deg, rgba(255,255,255,.5), rgba(160,230,180,.35)), var(--tex-card) 0 0 / 200px; border-color: #6fae86; }
 .qcard.sel { background: #5a3410; }
 .cardx .choice.dealt.tav-truth { background: linear-gradient(180deg, rgba(255,246,207,.85), rgba(255,227,154,.85)), var(--tex-card) 0 0 / 200px; }
+
+/* ── 不要圓角：木板、紙、卡片、按鈕、標籤一律直角；只有本來就是圓形的東西（釘子、圖釘、徽章、燈籠、進度點、煙霧）保留 ── */
+*, *::before, *::after { border-radius: 0 !important; }
+.lantern, .dot, .puffs i, .exp-slot .n, .exp-bet b, .exp-spinner, .cardicon, .seamap::after,
+[style*="border-radius: 50%"] { border-radius: 50% !important; }
+.lm-isle { border-radius: 50% 50% 46% 46% / 60% 60% 40% 40% !important; }

@@ -89,7 +89,7 @@
 
 ### 1.4 介面材質：木板、紙張、卡片（`ui_skin.css`）
 
-所有 HTML 介面都套上實體材質，`index.html` 在內嵌樣式之後載入 `ui_skin.css`（只改外觀，不動版面與互動）。材質由 `client/tools/build_ui_textures.py` 產生，放在 `assets/textures/ui/`。
+所有 HTML 介面都套上實體材質，`index.html` 在內嵌樣式之後載入 `ui_skin.css`（只改外觀，不動版面與互動）。**一律直角、不用圓角**（木板、紙、卡片、按鈕、標籤都是方的）；只有本來就是圓形的東西保留，例如圖釘、釘子、徽章、燈籠、進度點、卡片上的圓章。材質由 `client/tools/build_ui_textures.py` 產生，放在 `assets/textures/ui/`。
 
 | 介面 | 材質 |
 | --- | --- |

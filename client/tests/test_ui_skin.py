@@ -25,3 +25,11 @@ def test_skin_covers_boards_maps_and_cards():
     css = CSS.read_text(encoding="utf-8")
     for sel in (".board", ".scroll", ".seamap", ".cardx", ".ghostcard", ".mini", ".choice", ".label3d"):
         assert re.search(re.escape(sel) + r"[\s,{:.]", css), sel
+
+
+def test_no_rounded_corners():
+    """不要圓角：最後一條規則把所有圓角清成 0，只把圓形的東西加回 50%。"""
+    css = CSS.read_text(encoding="utf-8")
+    assert re.search(r"\*,\s*\*::before,\s*\*::after\s*\{\s*border-radius:\s*0\s*!important;", css)
+    tail = css[css.index("border-radius: 0 !important"):]
+    assert not re.search(r"border-radius:\s*(?!0\b|50%)[\d.]+px", tail)
