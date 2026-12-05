@@ -35,11 +35,13 @@
 <script src="assets/vendor/three_examples.js"></script>
 <script src="assets/vendor/three_gltf.js"></script>
 <script src="env_realistic.js"></script>
+<script src="models_hq.js"></script>
+<script src="models_bosses.js"></script>
 <script>
 "use strict";
 const F = window.FEYN;
 const host = document.getElementById("scene");
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
 renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;

@@ -1,4 +1,4 @@
-/* 畫質與光影（不換模型，只改光線、水面與後製）。
+/* 畫質與光影（光線、水面與後製；中／高畫質的寫實模型由 env_realistic.js、models_hq.js、models_bosses.js 換）。
  *
  *   APP.gfx.setup(renderer, scene, env)   world.js 建好場景後呼叫一次
  *   APP.gfx.render(scene, camera)          取代 renderer.render
@@ -23,7 +23,7 @@
   const SPECS = {
     low:    { ratio: 1,    shadow: 1024, soft: false, post: false, env: false, grass: 0,    samples: 0 },
     medium: { ratio: 1.25, shadow: 2048, soft: true,  post: true,  env: true,  grass: 0.45, samples: 2 },
-    high:   { ratio: 2,    shadow: 2048, soft: true,  post: true,  env: true,  grass: 1,    samples: 4 },
+    high:   { ratio: 2,    shadow: 4096, soft: true,  post: true,  env: true,  grass: 1,    samples: 4 },
   };
   const KEY = "feyn.gfx";
 

@@ -1,6 +1,6 @@
 # 3D 模型庫（`models.js`）
 
-拱心群島的 3D 模型全部以程式建模（Three.js r160），**不需要外部模型檔、不連網**，可在 `file://` 下由 QtWebEngine 直接載入。風格為低多邊形（flatShading）＋黃昏光線。
+拱心群島的 3D 模型全部以程式建模（Three.js r160），**不需要外部模型檔、不連網**，可在 `file://` 下由 QtWebEngine 直接載入。畫質「低」是低多邊形（flatShading）＋黃昏光線；中／高畫質由 `env_realistic.js`、`models_hq.js`、`models_bosses.js` 換成寫實模型。
 
 ## 檔案
 
@@ -8,6 +8,8 @@
 | --- | --- |
 | `models.js` | 模型庫，載入後提供全域 `FEYN` |
 | `env_realistic.js` | 寫實天空、海面、地面（見下方「寫實環境」） |
+| `models_hq.js` | 寫實模型庫（中／高畫質）：同名換掉 `FEYN.create*`，見下方「寫實模型庫」 |
+| `models_bosses.js` | 探險島的寫實 Boss 與遭遇點（`FEYN.hq.boss` 等） |
 | `assets/` | HDRI、地面貼圖、three.js 範例程式；出處見 `assets/CREDITS.md` |
 | `index.html`、`js/` | 整個遊戲畫面（登入、大廳、配對、8 步、揭曉、結算、學習歷程），見 specs/interfaces.md §3.3。網址加 `?mock` 用假資料預覽 |
 | `gallery.html` | 模型展示頁，逐一檢視每個模型與它在遊戲中的意義 |
@@ -64,7 +66,7 @@ renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFi
 
 ## 寫實環境（`env_realistic.js`）
 
-天空、海面、地面改用真實素材，探險島的樹、岩石、灌木、蕨類、野花、寶箱、木桶也換成 Poly Haven 的模型（來源與授權見 `assets/CREDITS.md`）。登入畫面與港口各島（`createIsland`）的椰子樹也換成闊葉樹與藍花楹（`opts.realTrees: false` 可保留椰子樹）。人物、房子仍是低多邊形；Poly Haven 沒有椰子樹，海灣改種闊葉樹與藍花楹。
+天空、海面、地面改用真實素材，探險島的樹、岩石、灌木、蕨類、野花、寶箱、木桶也換成 Poly Haven 的模型（來源與授權見 `assets/CREDITS.md`）。登入畫面與港口各島（`createIsland`）的椰子樹也換成闊葉樹與藍花楹（`opts.realTrees: false` 可保留椰子樹）。Poly Haven 沒有椰子樹，海灣改種闊葉樹與藍花楹，另一半是 `models_hq.js` 程式建模的椰子樹。人物、房子等見下方「寫實模型庫」。
 
 | 項目 | 做法 |
 | --- | --- |
@@ -79,7 +81,26 @@ renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFi
 - HDRI 用 `XMLHttpRequest` 讀取（`file://` 底下 `fetch` 不能用；QtWebEngine 已開 `LocalContentCanAccessFileUrls`）。
 - 沒載入 `env_realistic.js`、HDRI 讀取失敗或瀏覽器不支援 WebGL2 時，自動退回原本的程式天空、波浪海面與低多邊形地面。
 - 改地面材質：下載 Poly Haven 1K JPG（diff、nor_gl、rough）後執行 `python client/tools/build_terrain_atlas.py <材質資料夾> client/web/assets/textures`；格子順序要與 `env_realistic.js` 的 `TERRAIN` 一致。
-- 效能：海面反射每幀多畫一次場景（512×512）。岩石、植物、道具每個 1,400～6,600 面；樹每棵約 3.4 萬面（冷杉 3 款共 5.2 萬）。20 個模型共 20 MB。畫質「高」整座探險島約 230 萬面（低多邊形約 14 萬）；登入畫面約 29 萬面，港口約 84 萬面。學校電腦太慢時，可在 `createRealWater` 把 `resolution` 降到 256。
+- 一個模型換失敗（例如程式錯誤）不會拖累其他位置：`loadModels` 逐一換、錯誤只記在主控台。
+- 效能：海面反射每幀多畫一次場景（512×512）。岩石、植物、道具每個 1,400～6,600 面；樹每棵約 3.4 萬面（冷杉 3 款共 5.2 萬）。42 個模型共 39 MB，建築與衣服的 PBR 材質另外 12 MB。畫質「高」整座探險島約 230 萬面（低多邊形約 14 萬）；登入畫面約 29 萬面，港口約 84 萬面。學校電腦太慢時，可在 `createRealWater` 把 `resolution` 降到 256。
+
+## 寫實模型庫（`models_hq.js`、`models_bosses.js`）
+
+畫質中／高時，`models_hq.js` 用同名函式換掉 `FEYN.create*`（畫質低時自動呼叫原本的版本），所以遊戲程式不用改。換掉的有：`createAvatar`、`createBoat`、`createDock`、`createLanternPost`、`createCrate`、`createCrateStack`、`createBarrel`、`createMug`、`createFlag`、`createTeamBanner`、`createSeagull`、`createGullFlock`、`createRock`、`createBush`、`createPalm`、`createLighthouse`、`createLibraryTower`、`createTavern`、`createTavernInterior`。其他寫實版放在 `FEYN.hq`：
+
+| 函式 | 用在 |
+| --- | --- |
+| `FEYN.hq.warship({ sail, flag, scale, gunX, gunY })` → `{ obj, flag }` | 海上砲戰的戰艦（`js/screens/naval.js`） |
+| `FEYN.hq.human(...)` | 人物（玩家、村民、學者、酒館的海盜） |
+| `FEYN.hq.boss(zone, theme)` | 探險島 Boss：`zone < 0` 是群島守護者，其他依 `theme % 4` 是巨蟹守衛、貓頭鷹賢者、符文石像、霜狼。正面朝 +z、原點在腳下，有 `userData.update(t)`、`userData.hit()` |
+| `villager`、`house`、`scholar`、`monster`、`ruin`、`flower`、`chest`、`gate` | 探險島的遭遇點（`js/explore/island.js` 的 `hq(...)`），互動部位和低多邊形版相同 |
+| `brazier`、`reeds`、`lilyPad`、`campfire`、`logStack` | 登島處的火盆、湖邊的香蒲與睡蓮、港口的營火與柴堆 |
+| `FEYN.hq.wanted()` | 現在要不要用寫實模型（畫質不是「低」） |
+
+- 缺的素材都用 three.js 程式建模：皮膚（`MeshPhysicalMaterial` 的次表面散射近似）、頭髮、眼睛、布料（sheen＋會飄的 `cloth`）、繩索、火焰；木頭、磚、石、瓦、布、皮、金屬用 Poly Haven 的 PBR 材質（`assets/textures/pbr/`，由 `client/tools/fetch_textures.py` 下載）。
+- Boss 共用 `finishBoss`：符文法陣、光柱、粒子、光暈、點光源、被打中的閃光與晃動（每隻 Boss 有自己的材質副本）。霜狼的毛是 16 層殼（每層往法線推一點、alpha 門檻越來越高）。
+- 預覽：`gallery.html` 會用目前畫質顯示；要看單一模型可在主控台呼叫，例如 `FEYN.hq.boss(-1, 0)`。
+- 效能：以畫面為優先，不為效能減面。寫實版每個人物約 3 萬面；Boss 1.3～5 萬面（霜狼因為毛髮殼約 23 萬面）；戰艦約 11 萬面、酒館外觀約 3 萬面。電腦跑不動時把畫質切到「低」。
 
 ## Kenney Nature Kit（CC0）
 

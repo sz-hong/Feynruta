@@ -265,6 +265,7 @@
       const box = new T.Box3().setFromObject(g), h = box.max.y - box.min.y;
       if (h > 0) g.scale.setScalar(opts.height / h);
     }
+    g.name = "kenney:" + name;
     return shadow(g);
   }
   /** 讓樹木隨風擺動（以底部為支點）。 */
@@ -528,13 +529,29 @@
         const tree = realTrees ? FX.realSlot(() => FX.realModel(name, { height: h * k }), palm) : palm;
         return spin(swaying(tree, realTrees ? 0.02 : 0.035));
       });
-      scatter(opts.bushes ?? 6, 0.15, 0.8, () => spin(kenney(pick(KENNEY_SETS.bushes), { height: 0.45 + r() * 0.35 })));
-      scatter(opts.decor ?? 12, 0.1, 0.8, () => spin(kenney(pick(KENNEY_SETS.ground), { height: 0.22 + r() * 0.18 })));
-      scatter(opts.rocks ?? 6, 0.82, 1.05, () => spin(kenney(pick(KENNEY_SETS.rocks), { height: 0.3 + r() * 0.45 })));
+      // 中／高畫質（models_hq.js）：灌木、地被、石頭也換成寫實的；亂數照樣抽，島上的配置不變
+      const hqOn = !!(FX.hq && FX.hq.wanted());
+      const GROUND = [["fern_02", 1.6], ["flower_gazania", 1.4], ["shrub_03", 1.5], ["nettle_plant", 1.8]];
+      scatter(opts.bushes ?? 6, 0.15, 0.8, i => {
+        const name = pick(KENNEY_SETS.bushes), h = 0.45 + r() * 0.35;
+        return spin(hqOn ? FX.createBush(seed * 17 + i) : kenney(name, { height: h }));
+      });
+      scatter(opts.decor ?? 12, 0.1, 0.8, i => {
+        const name = pick(KENNEY_SETS.ground), h = 0.22 + r() * 0.18;
+        if (!hqOn) return spin(kenney(name, { height: h }));
+        const [real, k] = GROUND[i % GROUND.length];
+        const fb = FX.createBush(seed * 19 + i);
+        return spin(FX.realSlot ? FX.realSlot(() => FX.realModel(real, { variant: i, height: h * k }), fb) : fb);
+      });
+      scatter(opts.rocks ?? 6, 0.82, 1.05, i => {
+        const name = pick(KENNEY_SETS.rocks), h = 0.3 + r() * 0.45;
+        return spin(hqOn ? FX.createRock(h * 0.6, seed * 13 + i) : kenney(name, { height: h }));
+      });
     } else {
-      scatter(opts.palms ?? 4, 0.35, 0.82, i => createPalm({ seed: seed * 31 + i, height: 1.8 + r() * 0.9 }));
-      scatter(opts.bushes ?? 6, 0.15, 0.8, i => createBush(seed * 17 + i));
-      scatter(opts.rocks ?? 6, 0.82, 1.05, i => { const k = createRock(0.22 + r() * 0.35, seed * 13 + i); k.rotation.y = r() * 6; return k; });
+      const FX = global.FEYN || {};   // 經過 FEYN 呼叫：models_hq.js 換掉的寫實版本也會用到
+      scatter(opts.palms ?? 4, 0.35, 0.82, i => (FX.createPalm || createPalm)({ seed: seed * 31 + i, height: 1.8 + r() * 0.9 }));
+      scatter(opts.bushes ?? 6, 0.15, 0.8, i => (FX.createBush || createBush)(seed * 17 + i));
+      scatter(opts.rocks ?? 6, 0.82, 1.05, i => { const k = (FX.createRock || createRock)(0.22 + r() * 0.35, seed * 13 + i); k.rotation.y = r() * 6; return k; });
     }
 
     g.userData.heightAt = heightAt;
@@ -949,7 +966,7 @@
     g.add(slab);
     shadow(g);
     for (const s of [-1, 1]) {
-      const post = createLanternPost();
+      const post = ((global.FEYN && global.FEYN.createLanternPost) || createLanternPost)();
       post.position.set(0, rows * bh + 0.1, s * (depth / 2 - 0.25));
       g.add(post);
     }

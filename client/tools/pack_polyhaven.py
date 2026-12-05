@@ -32,7 +32,14 @@ TARGETS = {  # 名稱: 目標三角形數（整個檔案）
     "fern_02": 3000, "shrub_02": 4000, "shrub_03": 3000, "flower_gazania": 3000, "nettle_plant": 3000,
     "tree_stump_01": 2500, "dead_tree_trunk": 3000, "quiver_tree_02": 5000,
     "treasure_chest": 3000, "wooden_barrels_01": 4000, "wooden_crate_01": 6576,
+    # v12：把剩下的低多邊形換成寫實模型（船、碼頭、燈籠、酒館家具、雕像、城門、武器、港口雜物）
+    "dutch_ship_medium": 40000, "dutch_ship_large_01": 60000, "cannon_01": 9000, "wooden_lantern_01": 4000, "Lantern_01": 6000, "lantern_chandelier_01": 5971,
+    "bar_chair_round_01": 5000, "wooden_stool_01": 4000, "wine_barrel_01": 6000,
+    "wine_bottles_01": 6000, "brass_goblets": 4000, "jug_01": 3000, "wooden_bookshelf_worn": 6000,
+    "wooden_bucket_01": 3000, "lion_head": 10000, "ornate_war_hammer": 5192, "kite_shield": 6000, "antique_estoc": 5000,
+    "fishermans_hat": 4000, "wicker_basket_01": 5000, "spinning_wheel_01": 10000, "book_encyclopedia_set_01": 8000,
 }
+BIG_TEX = {"dutch_ship_medium", "dutch_ship_large_01", "kite_shield", "ornate_war_hammer"}   # 近看的主角：貼圖留 1024
 TREES = {  # 名稱: (保留葉片數, 樹幹樹枝三角形數, 放大係數, 是否針葉樹)；每棵約 3.4 萬面
     "island_tree_01": (12000, 10000, 1.0, False), "island_tree_02": (12000, 10000, 1.0, False),
     "tree_small_02": (12000, 10000, 1.0, False), "jacaranda_tree": (12000, 10000, 0.9, False),
@@ -68,12 +75,12 @@ def download(name, dst):
         (dst / "alpha" / os.path.basename(u)).write_bytes(get(u).read())
 
 
-def prepare(dst):
+def prepare(dst, size=TEX_SIZE):
     """縮貼圖、合併 alpha，回傳 .gltf 路徑與原始三角形數。"""
     for p in glob.glob(str(dst / "textures" / "*")):
         im = Image.open(p)
-        if max(im.size) > TEX_SIZE:
-            im = im.resize((TEX_SIZE, TEX_SIZE * im.size[1] // im.size[0]), Image.LANCZOS)
+        if max(im.size) > size:
+            im = im.resize((size, size * im.size[1] // im.size[0]), Image.LANCZOS)
         im.convert("RGB").save(p, quality=85, optimize=True)
     gltf = glob.glob(str(dst / "*.gltf"))[0]
     j = json.load(open(gltf))
@@ -115,7 +122,7 @@ def main(names):
                 gltf, tris = prepare(red)
                 args, target = ["-si", "1"], tris
             else:
-                gltf, tris = prepare(dst)
+                gltf, tris = prepare(dst, 1024 if name in BIG_TEX else TEX_SIZE)
                 target = TARGETS[name]
                 args = ["-sa", "-si", f"{min(1.0, target / tris):.5f}"]
             out = OUT / f"{name}.glb"

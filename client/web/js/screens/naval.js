@@ -70,6 +70,14 @@
 
   function shipModel(team) {
     const t = TEAM[team], holder = new T.Group(), body = new T.Group();
+    if (F.hq && F.hq.wanted()) {     // 中/高畫質：寫實的三桅戰船（Poly Haven 模型＋真的砲管）
+      const ship = F.hq.warship({ sail: t.sail, flag: t.flag, scale: SHIP_SCALE, gunX: GUN_X, gunY: GUN_Y });
+      body.add(ship.obj);
+      holder.add(body);
+      holder.userData = { body, flag: ship.flag };
+      APP.world.scene.add(holder);
+      return holder;
+    }
     const boat = F.createBoat({ y: 0, color: t.hull });
     boat.traverse(o => {      // 帆換成隊伍的顏色
       if (o.isMesh && o.material && o.material.side === T.DoubleSide && o.material.color && o.material.color.getHex() !== 0xd8282a) {
