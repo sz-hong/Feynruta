@@ -950,27 +950,55 @@
   }
 
   /** 小地圖的底圖：每單位 3 像素的俯視圖。 */
+  /** 小地圖：像畫在羊皮紙上的古地圖——淡淡的水彩、墨線海岸、海岸外兩圈波紋線（v13）。 */
   function renderMap(world, terr) {
     const { X0, X1, Z0, Z1 } = terr.extent, S = 3;
     const w = Math.round((X1 - X0) * S), h = Math.round((Z1 - Z0) * S);
     const c = document.createElement("canvas");
     c.width = w; c.height = h;
     const ctx = c.getContext("2d"), img = ctx.createImageData(w, h), col = new T.Color();
+    const PAPER = new T.Color(0xeadcb6), SEA_DEEP = new T.Color(0x8fb0ad), SEA_SHALLOW = new T.Color(0xbfcfb8);
+    const land = new Uint8Array(w * h);
     for (let py = 0; py < h; py++) {
       for (let px = 0; px < w; px++) {
-        const x = X0 + px / S, z = Z0 + py / S, y = terr.height(x, z);
-        if (terr.lakeAt(x, z)) col.setHex(0x3a9ab0);
-        else if (y < 0.05) col.setHex(0x1f5f7c).lerp(new T.Color(0x2a7c96), Math.max(0, Math.min(1, y + 1.8)) / 1.8);
+        const x = X0 + px / S, z = Z0 + py / S, y = terr.height(x, z), k = py * w + px;
+        if (terr.lakeAt(x, z)) col.copy(SEA_DEEP).lerp(PAPER, 0.25);
+        else if (y < 0.05) col.copy(SEA_DEEP).lerp(SEA_SHALLOW, Math.max(0, Math.min(1, y + 1.8)) / 1.8);
         else {
+          land[k] = 1;
           const zi = terr.zoneAt(z), th = terr.theme(zi);
-          if (y < 0.5 && zi === 0) col.setHex(0xe7d095);
-          else if (Math.abs(x - terr.path(z)) < 1.0) col.setHex(th.dirt);
-          else col.setHex(th.grass[0]);
-          col.offsetHSL(0, 0, (y - 2) * 0.015 + terr.hillAt(x, z) * 0.06);   // 山丘亮一點
+          if (y < 0.5 && zi === 0) col.setHex(0xead7a4);
+          else if (Math.abs(x - terr.path(z)) < 1.0) col.setHex(0xc4a274);
+          else col.copy(PAPER).lerp(new T.Color(th.grass[0]), 0.3);
+          col.offsetHSL(0, 0, (y - 2) * 0.012 + terr.hillAt(x, z) * 0.05);   // 山丘亮一點
         }
-        const i = (py * w + px) * 4;
+        const i = k * 4;
         img.data[i] = col.r * 255; img.data[i + 1] = col.g * 255; img.data[i + 2] = col.b * 255; img.data[i + 3] = 255;
       }
+    }
+    // 到陸地的距離（海上，最多 9 格）：畫墨線海岸與兩圈波紋
+    const dist = new Uint8Array(w * h).fill(255);
+    let front = [];
+    for (let k = 0; k < w * h; k++) if (land[k]) { dist[k] = 0; front.push(k); }
+    for (let d = 1; d <= 9 && front.length; d++) {
+      const next = [];
+      for (const k of front) {
+        const x = k % w, y = (k / w) | 0;
+        for (const n of [x > 0 ? k - 1 : -1, x < w - 1 ? k + 1 : -1, y > 0 ? k - w : -1, y < h - 1 ? k + w : -1]) {
+          if (n >= 0 && dist[n] === 255) { dist[n] = d; next.push(n); }
+        }
+      }
+      front = next;
+    }
+    const ink = (k, r, g, b, a) => {
+      const i = k * 4;
+      img.data[i] = img.data[i] * (1 - a) + r * a; img.data[i + 1] = img.data[i + 1] * (1 - a) + g * a; img.data[i + 2] = img.data[i + 2] * (1 - a) + b * a;
+    };
+    for (let k = 0; k < w * h; k++) {
+      const d = dist[k];
+      if (d === 1) ink(k, 70, 46, 22, 0.9);                       // 海岸墨線
+      else if (d === 2) ink(k, 70, 46, 22, 0.35);
+      else if (d === 5 || d === 9) ink(k, 70, 90, 88, 0.35);      // 波紋線
     }
     ctx.putImageData(img, 0, 0);
     return { canvas: c, X0, Z0, S };

@@ -166,49 +166,76 @@
     return { node: APP.ui.mount(node), canvas, ctx: canvas.getContext("2d") };
   }
 
+  /** 航海地圖：畫在羊皮紙上的海圖——水彩的海、墨線畫的島與海岸波紋、經緯線、羅盤（v13）。 */
   function drawMap() {
     if (!map) return;
     const c = map.ctx;
     c.setTransform(2, 0, 0, 2, 0, 0);
-    const g = c.createLinearGradient(0, 0, 0, MAP_H);
-    g.addColorStop(0, "#1b4f6e"); g.addColorStop(1, "#246f8c");
+    const g = c.createRadialGradient(MAP_W / 2, MAP_H / 2, 10, MAP_W / 2, MAP_H / 2, MAP_W * 0.75);
+    g.addColorStop(0, "#c9d6c2"); g.addColorStop(1, "#a9bfb6");
     c.fillStyle = g;
     c.fillRect(0, 0, MAP_W, MAP_H);
-    c.strokeStyle = "rgba(255,255,255,.08)";
-    c.lineWidth = 1;
+    // 經緯線（褐色細墨）
+    c.strokeStyle = "rgba(90,60,30,.22)";
+    c.lineWidth = 0.8;
     for (let x = -40; x <= 40; x += 20) { const [px] = toMap(x, 0); c.beginPath(); c.moveTo(px, 0); c.lineTo(px, MAP_H); c.stroke(); }
     for (let z = -40; z <= 20; z += 20) { const [, py] = toMap(0, z); c.beginPath(); c.moveTo(0, py); c.lineTo(MAP_W, py); c.stroke(); }
+    // 幾道浪花記號（位置固定）
+    c.strokeStyle = "rgba(60,80,78,.35)"; c.lineWidth = 0.9;
+    for (let i = 0; i < 14; i++) {
+      const wx = (i * 73.13 % 1) * MAP_W, wy = (i * 41.71 % 1) * MAP_H;
+      c.beginPath(); c.moveTo(wx - 5, wy); c.quadraticCurveTo(wx - 2.5, wy - 3, wx, wy); c.quadraticCurveTo(wx + 2.5, wy - 3, wx + 5, wy); c.stroke();
+    }
     const scale = MAP_W / (SEA.x1 - SEA.x0);
     const obs = opts && opts.obstacles ? opts.obstacles() : [];
     c.textAlign = "center"; c.textBaseline = "middle";
     obs.forEach(o => {
       const [px, py] = toMap(o.x, o.z), r = Math.max(3, o.r * scale);
       const room = o.name && o.name.startsWith("場次");
-      c.fillStyle = room ? "#e9c46a" : "#d8c48f";
-      c.strokeStyle = room ? "#fff2b0" : "#7a9a52";
-      c.lineWidth = room ? 1.5 : 2;
+      // 海岸外的兩圈波紋線
+      c.strokeStyle = "rgba(60,80,78,.4)"; c.lineWidth = 0.7;
+      for (const d of [3, 6]) { c.beginPath(); c.arc(px, py, r + d, 0, Math.PI * 2); c.stroke(); }
+      c.fillStyle = room ? "#e8c766" : "#e6d6a6";
+      c.strokeStyle = "#3a2410";
+      c.lineWidth = room ? 1.6 : 1.2;
       c.beginPath(); c.arc(px, py, r, 0, Math.PI * 2); c.fill(); c.stroke();
-      if (!room) { c.font = `${Math.max(9, r * 1.2)}px sans-serif`; c.fillText(iconOf(o.name), px, py + 0.5); }
+      if (!room) { c.fillStyle = "#3a2410"; c.font = `${Math.max(9, r * 1.2)}px sans-serif`; c.fillText(iconOf(o.name), px, py + 0.5); }
     });
     if (near) {
       const [px, py] = toMap(near.x, near.z);
-      c.strokeStyle = "#ffd77a"; c.lineWidth = 2;
+      c.strokeStyle = "#b0302a"; c.lineWidth = 1.6; c.setLineDash([3, 2]);
       c.beginPath(); c.arc(px, py, near.r * scale + 4, 0, Math.PI * 2); c.stroke();
+      c.setLineDash([]);
     }
+    // 羅盤（左下角）
+    c.save();
+    c.translate(18, MAP_H - 18);
+    c.strokeStyle = "rgba(58,36,16,.7)"; c.lineWidth = 0.8;
+    c.beginPath(); c.arc(0, 0, 11, 0, Math.PI * 2); c.stroke();
+    for (let i = 0; i < 4; i++) {
+      c.rotate(Math.PI / 2);
+      c.fillStyle = i % 2 ? "rgba(58,36,16,.75)" : "rgba(176,48,42,.8)";
+      c.beginPath(); c.moveTo(0, -13); c.lineTo(3, 0); c.lineTo(-3, 0); c.closePath(); c.fill();
+    }
+    c.restore();
+    c.fillStyle = "#3a2410"; c.font = "bold 8px serif"; c.fillText("N", 18, MAP_H - 35);
     const arrow = (b, color, size) => {
       const [px, py] = toMap(b.x, b.z);
       c.save();
       c.translate(px, py);
       c.rotate(-b.h);                       // 地圖 +x 向右、+y 向南；船頭方向 (cos h, -sin h)
-      c.fillStyle = color; c.strokeStyle = "rgba(0,0,0,.6)"; c.lineWidth = 1;
+      c.fillStyle = color; c.strokeStyle = "#2a1808"; c.lineWidth = 1;
       c.beginPath(); c.moveTo(size, 0); c.lineTo(-size * 0.7, size * 0.6); c.lineTo(-size * 0.35, 0); c.lineTo(-size * 0.7, -size * 0.6); c.closePath();
       c.fill(); c.stroke();
       c.restore();
     };
-    others.forEach(b => arrow(b, "#e8eef5", 4.5));
-    if (me) arrow(me, "#ffb627", 6.5);
-    c.strokeStyle = "rgba(255,215,122,.5)"; c.lineWidth = 2;
-    c.strokeRect(1, 1, MAP_W - 2, MAP_H - 2);
+    others.forEach(b => arrow(b, "#f6eedc", 4.5));
+    if (me) arrow(me, "#d8392b", 6.5);
+    // 古地圖的雙線框
+    c.strokeStyle = "rgba(58,36,16,.85)"; c.lineWidth = 1.5;
+    c.strokeRect(1.5, 1.5, MAP_W - 3, MAP_H - 3);
+    c.strokeStyle = "rgba(58,36,16,.45)"; c.lineWidth = 0.8;
+    c.strokeRect(4.5, 4.5, MAP_W - 9, MAP_H - 9);
   }
 
   APP.harbor = {

@@ -164,7 +164,7 @@
       el("div.row.between", [el("b", "🪙 贏得金幣（分數）"), el("b", String(sc.xp ?? 0))]),
       ...((sc.ranking || []).length > 1 ? [
         el("label", "🏆 今晚的吹牛榜（你和 AI 船長）"),
-        ...sc.ranking.map((r, i) => el("div.row.between", { style: { padding: "2px 6px", borderRadius: "6px", background: r.me ? "rgba(255,215,122,.25)" : "transparent" } }, [
+        ...sc.ranking.map((r, i) => el("div.row.between", { style: { padding: "2px 6px", background: r.me ? "rgba(255,215,122,.25)" : "transparent" } }, [
           el("span", `${["🥇", "🥈", "🥉"][i] || "　"} ${r.bot ? "🤖 " : ""}${r.name}${r.me ? "（你）" : ""}`),
           el("span.muted", `押中 ${r.truth_hits}・騙到 ${r.fooled}・${r.points} 枚金幣`)])),
       ] : []),
