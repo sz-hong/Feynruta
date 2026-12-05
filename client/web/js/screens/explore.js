@@ -1415,20 +1415,20 @@
     const x0 = cx - MAP.span / 2, z0 = cz - H / 2;
     const toMap = (x, z) => [(x - x0) * k, (z - z0) * k];
     c.setTransform(2, 0, 0, 2, 0, 0);
-    c.fillStyle = "#1f5f7c";
+    c.fillStyle = "#9db8b2";        // 畫面外的海：和紙上的海同色（v13：地圖畫在紙上）
     c.fillRect(0, 0, MAP.w, MAP.h);
     c.imageSmoothingEnabled = true;
     c.drawImage(img.canvas, (x0 - img.X0) * img.S, (z0 - img.Z0) * img.S, MAP.span * img.S, H * img.S, 0, 0, MAP.w, MAP.h);
     // 關卡
     world.zones.forEach((zn, i) => {
       const [, py] = toMap(0, zn.north);
-      c.strokeStyle = i < (st ? st.frontier : 0) ? "rgba(159,224,176,.9)" : "rgba(224,85,85,.9)";
-      c.lineWidth = 2;
+      c.strokeStyle = i < (st ? st.frontier : 0) ? "rgba(40,110,60,.85)" : "rgba(160,40,30,.85)";
+      c.lineWidth = 1.6;
       c.setLineDash([4, 3]);
       c.beginPath(); c.moveTo(0, py); c.lineTo(MAP.w, py); c.stroke();
       c.setLineDash([]);
-      c.fillStyle = "rgba(0,0,0,.55)";
-      c.font = "10px sans-serif"; c.textAlign = "left"; c.textBaseline = "bottom";
+      c.fillStyle = "#3a2410";
+      c.font = "bold 10px 'Noto Serif TC', serif"; c.textAlign = "left"; c.textBaseline = "bottom";
       const label = i + 1 < world.zones.length ? world.zones[i + 1].name : "山頂";
       c.fillText(`▲ ${label}`, 4, py - 2);
     });
@@ -1442,8 +1442,8 @@
       c.arc(px, py, boss ? 5 : 3.2, 0, Math.PI * 2);
       c.fillStyle = isDone ? "rgba(200,200,200,.6)" : boss ? "#ff7a5a" : e.data.kind === "scholar" ? "#c9a0ff" : "#ffd77a";
       c.fill();
-      c.strokeStyle = "rgba(0,0,0,.6)"; c.lineWidth = 1; c.stroke();
-      if (revealed.has(id) && !isDone) { c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.beginPath(); c.arc(px, py, 6.5, 0, Math.PI * 2); c.stroke(); }
+      c.strokeStyle = "#3a2410"; c.lineWidth = 1; c.stroke();
+      if (revealed.has(id) && !isDone) { c.strokeStyle = "#3a2410"; c.lineWidth = 1.5; c.beginPath(); c.arc(px, py, 6.5, 0, Math.PI * 2); c.stroke(); }
     });
     // 正在集合的地方（合作關主戰、拼圖遺跡）：一閃一閃的青色圈
     const pulse = 7 + 2 * Math.sin(performance.now() / 250);
@@ -1451,9 +1451,9 @@
       const e = isle.encounters.get(id);
       if (!e) return;
       const [px, py] = toMap(e.data.x, e.data.z);
-      c.strokeStyle = "#7fe3ff"; c.lineWidth = 2;
+      c.strokeStyle = "#1f8a9c"; c.lineWidth = 2;
       c.beginPath(); c.arc(px, py, pulse, 0, Math.PI * 2); c.stroke();
-      c.fillStyle = "#7fe3ff"; c.font = "bold 10px sans-serif"; c.textAlign = "center"; c.textBaseline = "bottom";
+      c.fillStyle = "#14606e"; c.font = "bold 10px sans-serif"; c.textAlign = "center"; c.textBaseline = "bottom";
       c.fillText(`🚩${r.ready.length}/${r.need.length}`, px, py - pulse - 1);
     });
     const arrow = (p, color, size) => {
@@ -1463,10 +1463,13 @@
       c.beginPath(); c.moveTo(0, -size); c.lineTo(size * 0.6, size * 0.7); c.lineTo(0, size * 0.35); c.lineTo(-size * 0.6, size * 0.7); c.closePath();
       c.fill(); c.stroke(); c.restore();
     };
-    others.forEach(o => arrow(o, "#e8eef5", 5));
-    arrow(me, "#ffb627", 7);
-    c.strokeStyle = "rgba(255,215,122,.5)"; c.lineWidth = 2;
-    c.strokeRect(1, 1, MAP.w - 2, MAP.h - 2);
+    others.forEach(o => arrow(o, "#f6eedc", 5));
+    arrow(me, "#d8392b", 7);
+    // 古地圖的雙線框
+    c.strokeStyle = "rgba(58,36,16,.85)"; c.lineWidth = 1.5;
+    c.strokeRect(1.5, 1.5, MAP.w - 3, MAP.h - 3);
+    c.strokeStyle = "rgba(58,36,16,.45)"; c.lineWidth = 0.8;
+    c.strokeRect(4.5, 4.5, MAP.w - 9, MAP.h - 9);
   }
 
   // ================================================================== Server 事件

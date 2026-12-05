@@ -1,0 +1,152 @@
+/* 介面材質（v13）：面板與標籤是釘在一起的木板、地圖畫在撕下來的紙上、遊戲卡片是真的卡片。
+ * 放在 index.html 的 <style> 之後，同名的規則以這裡為準。材質由 client/tools/build_ui_textures.py 產生。 */
+:root {
+  --tex-wood: url("assets/textures/ui/wood.jpg");
+  --tex-wood-dark: url("assets/textures/ui/wood_dark.jpg");
+  --tex-paper: url("assets/textures/ui/paper.jpg");
+  --tex-card: url("assets/textures/ui/card.jpg");
+  --mask-torn: url("assets/textures/ui/torn.png");
+  /* 木板：木紋照片＋上亮下暗（光從上面來）＋邊緣壓暗 */
+  --wood-bg: linear-gradient(180deg, rgba(255,214,150,.16), rgba(0,0,0,0) 35%, rgba(0,0,0,.28)), var(--tex-wood) 0 0 / 340px;
+  --wood-edge: inset 0 0 0 1px rgba(255,220,170,.22), inset 0 2px 0 rgba(255,226,180,.28), inset 0 -3px 0 rgba(0,0,0,.45),
+               inset 0 0 18px rgba(0,0,0,.45);
+  /* 釘子：四個角各一根 */
+  --nail: radial-gradient(circle at 40% 35%, #f2e3b8 0 1px, #b89a5c 1.8px, #5e4a26 3.2px, rgba(0,0,0,.55) 3.9px, transparent 4.6px);
+  --ink: #2b1d0e;
+  --card-corner-tl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30'%3E%3Cg fill='none' stroke='%23a5793a' stroke-width='1.3' stroke-linecap='round'%3E%3Cpath d='M3 27V9Q3 3 9 3H27'/%3E%3Cpath d='M8 21Q8 8 21 8'/%3E%3Cpath d='M12 16Q12 12 16 12'/%3E%3C/g%3E%3Cpath d='M14 11l3 3-3 3-3-3z' fill='%23b8863c'/%3E%3C/svg%3E");
+  --card-corner-tr: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30'%3E%3Cg transform='matrix(-1 0 0 1 30 0)'%3E%3Cg fill='none' stroke='%23a5793a' stroke-width='1.3' stroke-linecap='round'%3E%3Cpath d='M3 27V9Q3 3 9 3H27'/%3E%3Cpath d='M8 21Q8 8 21 8'/%3E%3Cpath d='M12 16Q12 12 16 12'/%3E%3C/g%3E%3Cpath d='M14 11l3 3-3 3-3-3z' fill='%23b8863c'/%3E%3C/g%3E%3C/svg%3E");
+  --card-corner-bl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30'%3E%3Cg transform='matrix(1 0 0 -1 0 30)'%3E%3Cg fill='none' stroke='%23a5793a' stroke-width='1.3' stroke-linecap='round'%3E%3Cpath d='M3 27V9Q3 3 9 3H27'/%3E%3Cpath d='M8 21Q8 8 21 8'/%3E%3Cpath d='M12 16Q12 12 16 12'/%3E%3C/g%3E%3Cpath d='M14 11l3 3-3 3-3-3z' fill='%23b8863c'/%3E%3C/g%3E%3C/svg%3E");
+  --card-corner-br: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30'%3E%3Cg transform='matrix(-1 0 0 -1 30 30)'%3E%3Cg fill='none' stroke='%23a5793a' stroke-width='1.3' stroke-linecap='round'%3E%3Cpath d='M3 27V9Q3 3 9 3H27'/%3E%3Cpath d='M8 21Q8 8 21 8'/%3E%3Cpath d='M12 16Q12 12 16 12'/%3E%3C/g%3E%3Cpath d='M14 11l3 3-3 3-3-3z' fill='%23b8863c'/%3E%3C/g%3E%3C/svg%3E");
+  /* 卡片的厚度：底下一層層的紙邊 */
+  --card-thick: 0 1px 0 #e9dcbc, 0 2px 0 #d7c49a, 0 3px 0 #c4ad7f, 0 4px 0 #ad956a, 0 5px 1px rgba(60,40,15,.5);
+}
+
+/* ================================================================ 木板 */
+.board {
+  background: var(--nail) left 4px top 4px / 14px 14px no-repeat, var(--nail) right 4px top 4px / 14px 14px no-repeat,
+              var(--nail) left 4px bottom 4px / 14px 14px no-repeat, var(--nail) right 4px bottom 4px / 14px 14px no-repeat,
+              var(--wood-bg);
+  border: 3px solid #24140a; border-radius: 10px;
+  box-shadow: var(--wood-edge), 0 4px 0 #1a0e05, 0 16px 36px rgba(0,0,0,.6);
+}
+.board::before, .board::after { content: none; }
+.board h2 { color: #ffdf98; text-shadow: 0 -1px 0 rgba(0,0,0,.75), 0 1px 0 rgba(255,214,150,.25), 0 0 10px rgba(0,0,0,.4); }
+.board label { color: #f3e2bd; text-shadow: 0 1px 2px rgba(0,0,0,.8); }
+.board .muted, .board p { text-shadow: 0 1px 2px rgba(0,0,0,.7); }
+/* 木板上的輸入框：嵌進木頭裡的一張紙 */
+.board input, .board select, .board textarea {
+  background: linear-gradient(rgba(255,252,240,.55), rgba(255,252,240,.55)), var(--tex-paper) 0 0 / 300px;
+  border: 2px solid #24140a; box-shadow: inset 0 2px 4px rgba(60,35,10,.35);
+}
+/* 小木牌：頂列、狀態列、提示、標籤、愛心、等級、隊伍、聊天、全島燈火 */
+.chip, .steps, .status, .toast, .exp-hearts, .exp-lv, .exp-team, .exp-chat, .exp-shared, .label3d {
+  background: var(--wood-bg); background-size: 260px; color: #fbeed2;
+  border: 2px solid #24140a; box-shadow: var(--wood-edge), 0 3px 0 #1a0e05, 0 8px 18px rgba(0,0,0,.5);
+  backdrop-filter: none; text-shadow: 0 1px 2px rgba(0,0,0,.85);
+}
+.chip, .steps, .exp-hearts, .exp-lv { border-radius: 8px; }
+.status { border-radius: 10px; }
+.toast { border-radius: 8px; border-left: 6px solid var(--gold); }
+.toast.error { border-left-color: var(--wrong); }
+.label3d { border-radius: 7px; border-width: 1.5px; }
+/* 標籤底下的小木樁，像插在地上的告示牌 */
+.label3d::after { content: ""; position: absolute; left: 50%; top: 100%; width: 4px; height: 7px; margin-left: -2px;
+  background: linear-gradient(90deg, #3a2210, #6a4424, #3a2210); }
+.label3d:hover { border-color: var(--gold); }
+.exp-chatinput { background: linear-gradient(rgba(255,250,235,.85), rgba(255,250,235,.85)), var(--tex-paper) 0 0 / 260px; color: var(--ink);
+  border: 1.5px solid #24140a; text-shadow: none; }
+.exp-chatinput::placeholder { color: #7a6448; }
+.exp-chatinput:focus { background: #fffaf0; }
+.exp-chatline b { color: #b9e2ff; }
+.buoy { color: #e8d6b0; }
+.buoy.now { text-shadow: none; }
+.exp-item { background: var(--wood-bg); background-size: 200px; border-color: #24140a; box-shadow: var(--wood-edge), 0 3px 0 #1a0e05; }
+.exp-shared .bar, .naval-hpbar { background: rgba(0,0,0,.4); box-shadow: inset 0 1px 3px rgba(0,0,0,.6); }
+/* 木板上的次要按鈕：深色木頭 */
+.btn.ghost { background: linear-gradient(180deg, rgba(255,220,170,.14), rgba(0,0,0,.2)), var(--tex-wood-dark) 0 0 / 220px; color: #fbeed2;
+  border: 2px solid #1a0e05; box-shadow: inset 0 1px 0 rgba(255,220,170,.2), 0 3px 0 #120902, 0 5px 10px rgba(0,0,0,.35);
+  text-shadow: 0 1px 2px rgba(0,0,0,.8); }
+.btn.ghost:active { box-shadow: inset 0 1px 0 rgba(255,220,170,.2), 0 1px 0 #120902; }
+/* 主按鈕：黃銅牌 */
+.btn:not(.ghost):not(.blue):not(.orange) {
+  background: linear-gradient(180deg, rgba(255,255,255,.45), rgba(255,255,255,0) 45%, rgba(0,0,0,.12)), linear-gradient(180deg, #ffe08a, #e2b44c 50%, #b78428);
+  text-shadow: 0 1px 0 rgba(255,240,190,.7);
+}
+
+/* ================================================================ 紙（卷軸、側欄的說明紙） */
+.scroll {
+  background: radial-gradient(ellipse at 50% 45%, rgba(255,250,235,.25), rgba(255,250,235,0) 55%, rgba(120,70,20,.22) 100%),
+              var(--tex-paper) 0 0 / 380px;
+}
+.sidecard {
+  background: radial-gradient(ellipse at 50% 40%, rgba(255,252,240,.35), rgba(140,90,30,.18) 100%), var(--tex-paper) 0 0 / 320px;
+  border: 0; border-radius: 3px; box-shadow: 0 2px 0 #c9ad78, 0 10px 22px rgba(0,0,0,.45);
+}
+.exp-panel .exp-line, .exp-betbox, .exp-logstats div, .exp-feedback {
+  background: linear-gradient(rgba(255,250,235,.4), rgba(255,250,235,.4)), var(--tex-paper) 0 0 / 300px;
+}
+
+/* ================================================================ 地圖：撕下來的一張紙，用圖釘釘著 */
+.seamap {
+  background: none; border: 0; border-radius: 0; box-shadow: none; isolation: isolate;
+  padding: 16px 15px 17px; transform: rotate(-1.2deg);
+  filter: drop-shadow(0 3px 2px rgba(0,0,0,.35)) drop-shadow(0 12px 14px rgba(0,0,0,.45));
+}
+.seamap.exp-map { transform: rotate(1deg); }
+.seamap::before { content: ""; position: absolute; inset: 0; z-index: -1;
+  background: radial-gradient(ellipse at 50% 50%, rgba(255,248,225,.2), rgba(255,248,225,0) 50%, rgba(120,70,20,.35) 100%),
+              var(--tex-paper) 0 0 / 300px;
+  -webkit-mask: var(--mask-torn) 0 0 / 100% 100% no-repeat; mask: var(--mask-torn) 0 0 / 100% 100% no-repeat; }
+/* 圖釘 */
+.seamap::after { content: ""; position: absolute; left: 50%; top: 3px; width: 15px; height: 15px; margin-left: -7px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffb3a0 0 2px, #d8392b 4px, #8a1a12 8px);
+  box-shadow: 1px 3px 3px rgba(0,0,0,.45); }
+.seamap canvas { border-radius: 2px; mix-blend-mode: multiply; }
+.seamap .maptitle { color: #4a2c10; text-shadow: 0 1px 0 rgba(255,245,215,.6); font-size: 14px; font-weight: 700; text-align: center; margin: 0 2px 5px; }
+.seamap .maptip { color: #3a2410; text-shadow: 0 0 3px #f4e6c4, 0 0 6px #f4e6c4; font-weight: 700; }
+.exp-team .maptitle, .exp-chat .maptitle { color: #ffdf98; text-shadow: 0 -1px 0 rgba(0,0,0,.75); }
+
+/* ================================================================ 卡片：有厚度的卡紙、雙線框、四角花飾 */
+.cardx {
+  background: var(--card-corner-tl) left 6px top 6px / 30px no-repeat, var(--card-corner-tr) right 6px top 6px / 30px no-repeat,
+              var(--card-corner-bl) left 6px bottom 6px / 30px no-repeat, var(--card-corner-br) right 6px bottom 6px / 30px no-repeat,
+              linear-gradient(155deg, rgba(255,255,255,.55), rgba(255,255,255,0) 38%, rgba(0,0,0,0) 70%, rgba(120,80,30,.1)),
+              var(--tex-card) 0 0 / 256px;
+  border: 1px solid #9c7d4a; border-radius: 16px; padding: 20px 22px 14px;
+  box-shadow: inset 0 0 0 8px rgba(255,252,242,.0), inset 0 0 0 9px #c9a86a, inset 0 0 0 11px rgba(255,252,242,.0), inset 0 0 0 11.8px #dcc490,
+              var(--card-thick), 0 18px 34px rgba(0,0,0,.55);
+}
+.cardx.gold { border-color: #b8862c;
+  box-shadow: inset 0 0 0 9px #d4a43c, inset 0 0 0 11.8px #ecd08a, var(--card-thick), 0 0 0 3px rgba(255,215,122,.5), 0 0 24px rgba(255,200,80,.5), 0 18px 34px rgba(0,0,0,.55); }
+.cardx.crack { background-color: #f6e1cf;
+  background-image: var(--card-corner-tl), var(--card-corner-tr), var(--card-corner-bl), var(--card-corner-br),
+                    linear-gradient(155deg, rgba(255,240,230,.5), rgba(200,90,60,.12)), var(--tex-card);
+  border-color: #a8503a; box-shadow: inset 0 0 0 9px #c27a5e, inset 0 0 0 11.8px #e3b29c, var(--card-thick), 0 18px 34px rgba(0,0,0,.55); }
+.cardicon { background: radial-gradient(circle, rgba(255,250,235,.9), rgba(214,186,130,.5)); border: 1.5px solid #c9a86a; border-radius: 50%;
+  box-shadow: inset 0 -2px 4px rgba(120,80,30,.25); }
+.cardnav { border-top: 1px dashed rgba(140,100,50,.4); padding-top: 8px; }
+.cardx input, .cardx textarea, .cardx select { background: rgba(255,253,246,.9); }
+/* 疊在後面還沒翻的牌：卡背（深紅底、金色菱格、中間一個羅盤） */
+.ghostcard {
+  background: radial-gradient(circle at 50% 50%, #e3c06a 0 5px, #7a1f1a 6px, #7a1f1a 13px, #e3c06a 14px, transparent 15px),
+              repeating-linear-gradient(45deg, rgba(227,192,106,.35) 0 1.5px, transparent 1.5px 12px),
+              repeating-linear-gradient(-45deg, rgba(227,192,106,.35) 0 1.5px, transparent 1.5px 12px), #7a1f1a;
+  border: 1px solid #3a0e0a; border-radius: 16px;
+  box-shadow: inset 0 0 0 6px #7a1f1a, inset 0 0 0 7.5px #e3c06a, inset 0 0 0 10px #7a1f1a, inset 0 0 0 11px rgba(227,192,106,.6),
+              var(--card-thick), 0 8px 18px rgba(0,0,0,.45);
+  opacity: 1; filter: brightness(calc(1 - var(--n) * .12));
+}
+/* 小卡（攤開檢查）、選項、翻面卡、題目卡 */
+.mini, .choice, .flipface, .qcard {
+  background: linear-gradient(155deg, rgba(255,255,255,.6), rgba(255,255,255,0) 45%), var(--tex-card) 0 0 / 200px;
+  border: 1px solid #a88a58;
+  box-shadow: inset 0 0 0 3px rgba(255,252,242,0), inset 0 0 0 4px #dcc490, 0 1px 0 #d7c49a, 0 2px 0 #c0a878, 0 3px 1px rgba(60,40,15,.4), 0 6px 12px rgba(0,0,0,.18);
+}
+.mini { border-radius: 9px; padding: 9px 11px; }
+.choice { border-radius: 10px; }
+.choice:hover { box-shadow: inset 0 0 0 4px #c9a86a, 0 1px 0 #d7c49a, 0 2px 0 #c0a878, 0 3px 1px rgba(60,40,15,.4), 0 10px 16px rgba(0,0,0,.25); }
+.choice.sel { background: linear-gradient(155deg, rgba(255,255,255,.4), rgba(255,215,120,.45)), var(--tex-card) 0 0 / 200px; border-color: #8a5a1c;
+  box-shadow: inset 0 0 0 4px #d4a43c, 0 0 0 3px rgba(226,180,76,.55), 0 2px 0 #c0a878, 0 8px 14px rgba(0,0,0,.25); }
+.flipface.back { background: linear-gradient(155deg, rgba(255,255,255,.5), rgba(160,230,180,.35)), var(--tex-card) 0 0 / 200px; border-color: #6fae86; }
+.qcard.sel { background: #5a3410; }
+.cardx .choice.dealt.tav-truth { background: linear-gradient(180deg, rgba(255,246,207,.85), rgba(255,227,154,.85)), var(--tex-card) 0 0 / 200px; }

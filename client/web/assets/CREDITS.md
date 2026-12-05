@@ -8,6 +8,8 @@
 | `hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr` | 探險島的白天天空 | [Poly Haven：Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) | CC0 |
 | `textures/terrain_albedo.jpg`、`textures/terrain_normal.jpg` | 地面貼圖集（6 種地面合併，見下方） | Poly Haven textures | CC0 |
 | `textures/waternormals.jpg` | 海面波紋法線 | [three.js r160 examples](https://github.com/mrdoob/three.js/blob/r160/examples/textures/waternormals.jpg) | MIT |
+| `textures/ui/wood.jpg`、`textures/ui/wood_dark.jpg` | 介面的木板（`ui_skin.css`），由 `client/tools/build_ui_textures.py` 轉成橫向、調成暖色 | [Poly Haven：old_planks_02](https://polyhaven.com/a/old_planks_02) | CC0 |
+| `textures/ui/paper.jpg`、`textures/ui/card.jpg`、`textures/ui/torn.png` | 羊皮紙、卡紙、地圖撕邊遮罩 | 本專案程式產生（`client/tools/build_ui_textures.py`） | 同本專案 |
 | `vendor/three_examples.js` | 反射海面 `Water.js`、HDR 讀取 `RGBELoader.js` | [three.js r160 examples/jsm](https://github.com/mrdoob/three.js/tree/r160/examples/jsm) | MIT（`../THREE_LICENSE.txt`） |
 | `vendor/three_gltf.js` | 模型讀取 `GLTFLoader.js` | [three.js r160 examples/jsm](https://github.com/mrdoob/three.js/tree/r160/examples/jsm) | MIT（`../THREE_LICENSE.txt`） |
 | `models/boulder_01.glb` | 巨石（關卡岩壁、峽谷） | [Poly Haven：boulder_01](https://polyhaven.com/a/boulder_01) | CC0 |
