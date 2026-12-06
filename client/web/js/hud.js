@@ -55,6 +55,32 @@
     return close;
   }
 
+  /**
+   * 鍵盤（client-ui §1.5 G9）：Esc 關閉最上層的對話卷軸，沒有卷軸時交給目前畫面的 onEscape（圖書塔回港口等）；
+   * Enter 按下對話卷軸的主要按鈕（最後一顆），焦點在多行輸入框或正在選字時不攔截。
+   * 用捕獲階段先處理，處理過就停止傳遞，各畫面自己的按鍵（探險、港口）才不會同時觸發。
+   */
+  function onKey(e) {
+    if (e.isComposing || e.repeat) return;
+    const m = document.getElementById("modal");
+    const open = m.classList.contains("open");
+    const a = document.activeElement;
+    if (e.key === "Escape") {
+      if (open) { e.preventDefault(); e.stopImmediatePropagation(); m.classList.remove("open"); m.innerHTML = ""; return; }
+      if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;      // 輸入框自己處理（例如聊天室 Esc 離開輸入框）
+      const s = APP.screens && APP.screens[APP.store && APP.store.screen];
+      if (s && typeof s.onEscape === "function" && s.onEscape() !== false) { e.preventDefault(); e.stopImmediatePropagation(); }
+      return;
+    }
+    if (e.key === "Enter" && open) {
+      if (a && a.tagName === "TEXTAREA") return;
+      const btns = m.querySelectorAll(".scroll > .row.end > button");
+      const main = btns[btns.length - 1];
+      if (main && !main.disabled) { e.preventDefault(); e.stopImmediatePropagation(); main.click(); }
+    }
+  }
+  window.addEventListener("keydown", onKey, true);
+
   function veil(html) {
     const v = document.getElementById("veil");
     if (!html) { v.classList.remove("open"); v.innerHTML = ""; return; }

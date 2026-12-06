@@ -543,7 +543,7 @@
         if (opts.preset === "shared") shared.total = SHARED_GOALS[0] - 3;
         const npc = { user: "小華", x: 4, z: W.zones[0].south - 6, heading: 0 };
         rally = battle = jig = npcAt = null;
-        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: solo ? [] : [npc], rallies: [], busy: {}, first_visit: !opts.preset,
+        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: solo ? [] : [npc], rallies: [], busy: {}, first_visit: !opts.preset || solo,
                             chat: [{ user: NPC, text: "我先往山頂那邊探探路！" }], shared: sharedPublic() });
         pushState();
         clearInterval(npcTimer);

@@ -453,7 +453,7 @@
   }
 
   /** 航海日誌（§9）：每一題的題目、你的回答、信心、結果與正確說法（含出處），還有錯題本。
-   *  p：EXP_LOG 的回覆或 EXP_CLEAR；opts.clear＝通關後（顯示星等、「回到港口」）。 */
+   *  p：EXP_LOG 的回覆或 EXP_CLEAR；opts.clear＝通關後（顯示星等、「回港口」）。 */
   const KIND_ICON = { villager: "🧑‍🌾", monster: "👾", cliff: "🏛️", flower: "🌸", chest: "🏺", scholar: "📜", boss: "👑", peer: "🧭" };
   let logFilter = "all";
   function logbook(p, opts = {}) {
@@ -511,7 +511,7 @@
     paint();
     body.append(...head, tabs, list);
     const buttons = opts.clear
-      ? [{ text: "繼續逛逛", cls: "ghost", onclick: () => followMe() }, { text: "回到港口", onclick: () => APP.api.leaveRoom() }]
+      ? [{ text: "繼續逛逛", cls: "ghost", onclick: () => followMe() }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]
       : [{ text: "關閉" }];
     ui.modal(opts.clear ? "📔 航海日誌：探險完成！" : "📔 航海日誌", body, buttons);
   }
@@ -934,7 +934,7 @@
     const start = !boss && r.ready.length >= r.min
       ? button("先開始修復 ▸", () => APP.api.send("EXP_RALLY_START", { encounter_id: enc.id }).then(err => { if (err) ui.toast(err, "error"); }), "small")
       : el("span.count", `${r.ready.length} / ${r.need.length}`);
-    card.append(nav(button("離開集合", () => closeEncounter(true), "small ghost"), start));
+    card.append(nav(button("離開", () => closeEncounter(true), "small ghost"), start));
   }
 
   function onRally(r) {
@@ -1124,7 +1124,7 @@
     panel.appendChild(card);
     const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", "🧭"), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
     const nav = (...btns) => el("div.cardnav", btns);
-    const quit = () => button("結束互問", () => peerSend("EXP_PEER_CANCEL", {}), "small ghost");
+    const quit = () => button("離開", () => peerSend("EXP_PEER_CANCEL", {}), "small ghost");
     if (v.status === "invited") {
       card.append(head("邀請", `${v.partner} 邀請你互問`),
         el("div.cardhint", `主題：${v.concept.title}（第 ${v.zone + 1} 區）。兩人各出一題、各答一題，再看著答案卡互相評分。答題照信心計燈火與體力；出題的人另得 +1 燈火。`),
@@ -1233,7 +1233,7 @@
       button("📔 日誌", openLog, "small ghost"),
       APP.gfx ? APP.gfx.button() : null,
       button("規則", showRules, "small ghost"),
-      button("離開島", confirmLeave, "small ghost"),
+      button("回港口", confirmLeave, "small ghost"),
     ]));
     ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・<kbd>L</kbd> 航海日誌・<kbd>T</kbd> 聊天・拖曳環視" }));
     const canvas = el("canvas", { width: MAP.w * 2, height: MAP.h * 2 });
@@ -1247,8 +1247,8 @@
     ui.modal("規則卡：島嶼探險", ui.el("ol", { style: { lineHeight: 1.8, paddingLeft: "20px" } }, RULES.map(r => ui.el("li", r))));
   }
   function confirmLeave() {
-    ui.modal("離開探險島？", ui.el("p", "進度已經自動存檔，下次用同一個主題包出航會從這裡接續。"),
-      [{ text: "留下來", cls: "ghost" }, { text: "回到港口", onclick: () => APP.api.leaveRoom() }]);
+    ui.modal("回港口？", ui.el("p", "進度已經自動存檔，下次用同一個主題包出航會從這裡接續。"),
+      [{ text: "留下來", cls: "ghost" }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]);
   }
 
   function paintZone() {

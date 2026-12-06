@@ -97,7 +97,7 @@
       el("div", { style: { textAlign: "center", fontSize: "20px", fontWeight: 700, color: lobby.missing ? "#ffd77a" : "#8ff0b0", marginBottom: "10px" } }, msg),
       people,
       el("div.row.between", { style: { marginTop: "14px" } }, [
-        button("離開", () => APP.api.leaveRoom(), "ghost"),
+        button("回港口", () => APP.api.leaveRoom(), "ghost"),
         el("div.muted", isCreator ? "" : "等建立者按下開始……"),
         isCreator ? (() => { const b = button(fib ? "🍺 開始吹牛" : "⚓ 開始", () => APP.api.startGame()); b.disabled = !lobby.can_start; return b; })() : el("span"),
       ]),

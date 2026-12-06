@@ -234,7 +234,8 @@
       ]);
     }
     panel = ui.mount(el("div.scroll" + (firstOpen ? ".fade-in" : ""), { style: { left: "18px", top: "70px", width: "min(560px, 54vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
-      el("h3", "📚 圖書塔：學習歷程"), tabs, el("div.body", body)]));
+      el("div.row.between", [el("h3", { style: { margin: 0 } }, "📚 圖書塔"), button("← 回港口", () => APP.api.showScreen("lobby"), "small ghost")]),
+      tabs, el("div.body", body)]));
     APP.world.setViewShift(-(Math.min(560, window.innerWidth * 0.54) / 2 + 9));
   }
 
@@ -336,13 +337,15 @@
       APP.world.flyTo("learning", 2200);
       ui.mount(el("div.topbar", [
         el("div.chip", { html: `📚 圖書塔　<b style="color:#ffd77a">${ui.esc(APP.store.state.user || "")}</b>` }), el("div.grow"),
-        APP.lantern(), button("規則", APP.showRules, "small ghost"), button("⚓ 回港口", () => APP.api.showScreen("lobby"), "small"),
+        APP.lantern(), button("規則", APP.showRules, "small ghost"), button("回港口", () => APP.api.showScreen("lobby"), "small"),
       ]));
       renderPanel();
       APP.api.loadLearning();
     },
     exit() { panel = null; APP.world.setViewShift(0); },
     onLearning() { if (!replay) renderPanel(); },
+    /** Esc：看紀錄時回到圖書塔，否則回港口（client-ui §1.5 G9）。 */
+    onEscape() { if (replay) { replay = null; renderPanel(); } else APP.api.showScreen("lobby"); },
     onReplay(data) {
       if (data && data.mode === "expedition") showExpeditionRecord(data);
       else if (data && ["hunt", "daily", "race", "naval"].includes(data.mode)) showSoloRecord(data);

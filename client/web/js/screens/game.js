@@ -74,8 +74,8 @@
       el("div.chip", { html: MODE_NAMES[mode()] || "" }),
       steps, el("div.grow"), APP.lantern(),
       button("規則", APP.showRules, "small ghost"),
-      button("離開", () => ui.modal("離開場次？", "<p>離開後就不能回到這一場。</p>",
-        [{ text: "留下", cls: "ghost" }, { text: "離開", onclick: () => APP.api.leaveRoom() }]), "small ghost"),
+      button("回港口", () => ui.modal("回港口？", "<p>離開後就不能回到這一場。</p>",
+        [{ text: "留下", cls: "ghost" }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]), "small ghost"),
     ]));
   }
 
@@ -180,7 +180,7 @@
       ...body,
       lines.length ? el("label", "學習紀錄") : null,
       lines.length ? el("div.item.static", { html: lines.map(ui.esc).join("<br>") }) : null,
-      el("div", { style: { height: "10px" } }), button("⚓ 回到港口", () => APP.api.leaveRoom(), "wide"),
+      el("div", { style: { height: "10px" } }), button("回港口", () => APP.api.leaveRoom(), "wide"),
     ]));
   }
 
