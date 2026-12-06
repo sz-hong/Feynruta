@@ -46,9 +46,42 @@
         done: [...p.done].sort(), bosses: [...p.bosses].sort(), cleared: p.cleared,
         mistakes_open: p.mistakes.filter(m => !m.repaired).length,
         boss_ready: Object.fromEntries(W.zones.map(z => [z.index, zoneDone(z.index) >= 3 || (p.zoneLights[z.index] || 0) >= 6])),
+        talk: talkPub(),
       };
     }
     const pushState = () => out("EXP_STATE", state());
+
+    // ------------------------------------------------------------------ 村民的「講 → 被問 → 修」（expedition §4.2）
+    // 假伺服器沒有迷思資料：反問一律用「為什麼」的範本；判定照字數粗估（同 EXP_ANSWER）
+    function talkStart(id, name, original, correction, source, retell) {
+      p.talk = retell
+        ? { encounter_id: id, stage: "retell", point_name: name, original, question: `再講一次「${name}」給村民聽。`, peer_hint: !solo, correction, source }
+        : { encounter_id: id, stage: "followup", point_name: name, original: null, question: `為什麼「${name}」會是這樣？`, card: "why", peer_hint: !solo, correction, source };
+    }
+    function talkPub() {
+      if (!p || !p.talk) return null;
+      const { correction, source, awaiting, ...pub } = p.talk;
+      return awaiting ? { ...pub, awaiting: true } : pub;
+    }
+    function talkFinish(t, text, verdict, detail) {
+      t.awaiting = false;
+      let gained = 0, leveled = false;
+      if (t.stage === "followup" && verdict === "ok") {
+        const e = encs[t.encounter_id];
+        [gained, leveled] = award(1, e.zone >= 0 ? e.zone : W.zones.length);
+      }
+      const repaired = t.stage === "retell" && verdict === "ok";
+      p.log.push({ encounter_id: t.encounter_id, kind: "villager", qtype: t.stage, prompt: t.question, answer: text, level: null, verdict,
+                   lights: gained, hp_loss: 0, correction: t.correction, source: t.source, original: t.original, repaired });
+      const res = { encounter_id: t.encounter_id, stage: t.stage, verdict, detail, text, original: t.original, point_name: t.point_name,
+                    correction: t.correction, source: t.source || "", lights: gained, repaired };
+      if (leveled) res.level_up = p.level;
+      if (t.stage === "retell") talkStart(t.encounter_id, t.point_name, null, t.correction, t.source, false);
+      else p.talk = null;
+      res.talk = talkPub();
+      pushState();
+      return res;
+    }
 
     // 全島共同燈火（§7.1）：島上每個人拿到的燈火加在一起，到里程碑每個人得到一張提示卷
     const sharedPublic = () => ({ total: shared.total, goals: SHARED_GOALS, reached: shared.reached,
@@ -174,6 +207,10 @@
           out("EXP_ENCOUNTER_UPDATE", { encounter_id: cur.id, completed: true });
         }
         release();
+        if (e.kind === "villager" && p.hp > 0) {           // 講完之後：再講一次（◐／✖）或反問（§4.2）
+          talkStart(cur.id, cur.q.point_name || "", cur.text || "", cur.key.correction, cur.key.source || "", verdict !== "ok");
+          res.talk = talkPub();
+        }
       }
       if (p.hp <= 0) {
         release();
@@ -419,6 +456,7 @@
       EXP_INTERACT(pl) {
         const e = encs[pl.encounter_id];
         if (!e) return "內容格式不正確，請檢查後再送出。";
+        p.talk = null;
         if (p.cur) return p.cur.id === e.encounter_id ? null : "有人正在進行這個事件，或你已經在另一個事件裡。";
         const fr = frontier();
         if (e.zone === -1 ? fr < W.zones.length : e.zone > fr) return "這裡還沒開放：先完成這一區的事件，或打倒前一區的關主。";
@@ -472,7 +510,23 @@
         const [v, detail] = grade(cur.q, cur.key, pl.answer);
         return { result: apply(cur, v, detail) };
       },
+      EXP_TALK(pl) {
+        const t = p.talk;
+        if (!t || t.encounter_id !== pl.encounter_id || t.stage !== pl.stage) return "現在還不能做這件事。";
+        if (t.awaiting) return "這一步你已經送出過了。";
+        if (pl.skip) { p.talk = null; pushState(); return {}; }
+        const text = String(pl.text || "").trim();
+        const v = text.length >= 14 ? "ok" : text.length >= 6 ? "partial" : "wrong";
+        if (judge === "manual") {
+          const feedback = { ok: "講到重點了。", partial: "講到一部分，還少了關鍵的地方。", wrong: "說得太少了，村民還聽不懂。" }[v];
+          return { talk_result: talkFinish(t, text, v, { judge: "auto", feedback }) };
+        }
+        t.awaiting = true;
+        later(1200, () => { if (p.talk === t) out("EXP_TALK", talkFinish(t, text, v, { judge: "ai" })); });
+        return { pending: "ai" };
+      },
       EXP_LEAVE_ENCOUNTER() {
+        p.talk = null;
         if (rally) { out("EXP_RALLY", rallyPub(true)); rally = null; }
         if (battle) { out("EXP_ENCOUNTER_UPDATE", { encounter_id: battle.id, busy_by: null }); battle = null; }
         if (jig) { jig = null; }

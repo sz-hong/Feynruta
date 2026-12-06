@@ -267,6 +267,7 @@
     APP.world.setViewShift(Math.min(420, window.innerWidth * 0.44) / 2 + 9);
   }
 
+  const TALK_TAGS = { retell: "修・再講一次", followup: "被問・村民反問" };      // expedition §4.2
   /** 島嶼探險：那座島上每一趟的探險紀錄（expedition §9）。 */
   function showExpeditionRecord(data) {
     const { el, button } = ui;
@@ -279,8 +280,10 @@
         el("b", `第 ${i + 1} 趟　${(v.ended_at || "").slice(0, 16).replace("T", " ")}`),
         el("div.muted", `${e.cleared ? "🏆 通關　" + "★".repeat(v.stars || 0) : "探索中"}　探索 ${ex.done ?? "?"}/${ex.total ?? "?"}　燈火 +${v.xp ?? 0}　答了 ${e.answers ?? (v.log || []).length} 題`)]));
       (v.log || []).forEach(r => lines.push(el("div.item.static", { html:
-        `${SQUARES[r.verdict] || "⬜"} <small>信心 ${r.level}</small> ${ui.esc(r.prompt || "")}`
-        + (r.answer ? `<br><span class="muted">你的回答：${ui.esc(r.answer)}</span>` : "")
+        `${SQUARES[r.verdict] || "⬜"} <small>${TALK_TAGS[r.qtype] ? TALK_TAGS[r.qtype] : `信心 ${r.level}`}</small>`
+        + (r.repaired ? ' <b style="color:#2f8a4f">✨ 已修正</b>' : "") + ` ${ui.esc(r.prompt || "")}`
+        + (r.original ? `<br><span class="muted">你原本說的：${ui.esc(r.original)}</span>` : "")
+        + (r.answer ? `<br><span class="muted">${r.original ? "你現在說的" : "你的回答"}：${ui.esc(r.answer)}</span>` : "")
         + (r.verdict !== "ok" && r.correction ? `<br>✏️ ${ui.esc(r.correction)}${r.source ? `<span class="muted">（${ui.esc(r.source)}）</span>` : ""}` : "") })));
     });
     panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(440px, 46vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [

@@ -266,7 +266,8 @@
             el("span", o.is_truth ? "📜" : "🍺"),
             el("div.ctext", [o.text, el("small", (o.is_truth ? "老船長的航海日誌" : o.votes ? `吹牛成功，騙到 ${o.votes} 枚金幣` : "牛皮吹破了")
               + ((o.ai_authors || []).length ? `・🤖 ${o.ai_authors.join("、")} 吹的` : "")
-              + (o.option_id === res.my_vote ? "・你押的" : ""))]),
+              + (o.option_id === res.my_vote ? "・你押的" : "")),
+              o.is_truth || !o.why_wrong ? null : el("div.fib-why", `錯在哪：${o.why_wrong}`)]),      // uxredesign C5
             o.votes ? coins(o.votes, shift - 300) : el("b.muted", "0"),
             o.is_truth ? null : el("span.puffs", [0, 1, 2].map(k => el("i", { style: { animationDelay: `calc(var(--d) + ${k * 160}ms)` } }))),
           ]))),
@@ -291,8 +292,9 @@
       hint: "編一段<b>聽起來對、其實錯</b>的說法，騙到一位船長 +1。",
       body: () => {
         const area = el("textarea", { rows: 3, value: v.text, placeholder: "編一段聽起來很對、其實錯的說法", maxLength: 80 });
+        const primer = r.primer ? el("div.fib-primer", `📖 ${r.primer}`) : null;      // 開場先給 2 句入門說明（uxredesign C5）
         area.addEventListener("input", () => { v.text = area.value; d.set(v); });
-        return [area, APP.cards.meter(area, 80, 4), APP.cards.starters(["其實主要是因為", "只有在……的時候", "剛好相反，", "一定會"], area)];
+        return [primer, area, APP.cards.meter(area, 80, 4), APP.cards.starters(["其實主要是因為", "只有在……的時候", "剛好相反，", "一定會"], area)].filter(Boolean);
       },
       ready: () => (v.text.trim().length >= 4 ? true : "至少寫 4 個字。"),
     });

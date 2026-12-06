@@ -593,7 +593,7 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
         if pl.skip:
             p.talk = None
-            return {}, []
+            return {}, [self._state_msg(p)]
         t["text"] = pl.text.strip()
         key = t["key"]
         if self.judge == "ai":

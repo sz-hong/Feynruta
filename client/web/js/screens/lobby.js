@@ -196,7 +196,7 @@
           [aiFill, "🤖 開始時空位由 AI 船長補上"])]),
     ]), [
       { text: "開一桌等朋友", cls: "ghost", onclick: () => open(false) },
-      { text: "🍺 一個人練習（AI 船長）", onclick: () => open(true) },
+      { text: "🍺 練習場（AI 船長）", onclick: () => open(true) },      // uxredesign C5
     ]);
   }
 
