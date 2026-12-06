@@ -123,8 +123,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      # 只下載 Client 壓縮檔；docker/build-push-action 另外上傳的 *.dockerbuild 紀錄會下載失敗
       - uses: actions/download-artifact@v4
         with:
+          pattern: Feynruta-*
           path: dist
           merge-multiple: true
 
