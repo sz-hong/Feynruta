@@ -208,6 +208,31 @@
   @keyframes cardInR { from { opacity: 0; transform: translateX(60px) rotateY(-35deg) rotate(4deg); } }
   @keyframes cardInL { from { opacity: 0; transform: translateX(-60px) rotateY(35deg) rotate(-4deg); } }
   @keyframes cardOut { to { opacity: 0; transform: translate(-40px, -50px) rotate(-8deg) scale(.9); } }
+  /* 答題回饋與獎勵時刻（client-ui §1.6 F4、F5） */
+  .fx-fly { position: fixed; z-index: 90; font-size: 26px; pointer-events: none; transform: translate(0, 0); margin: -16px 0 0 -14px; filter: drop-shadow(0 0 6px #ffd77a); }
+  .fx-bump { animation: fxbump .45s; }
+  @keyframes fxbump { 30% { transform: scale(1.25); filter: brightness(1.4); } }
+  .fx-celebrate { position: fixed; inset: 0; z-index: 95; display: flex; align-items: center; justify-content: center; background: rgba(8,14,30,.35); cursor: pointer; }
+  .fx-celebrate .fx-card { text-align: center; padding: 18px 34px 20px; border-radius: 16px; background: linear-gradient(#fff6dc, #f1d996); border: 3px solid #8a5a1c;
+    box-shadow: 0 0 0 6px rgba(255,215,122,.35), 0 18px 44px rgba(0,0,0,.5); color: #3a2208; animation: fxin .45s cubic-bezier(.2,1.6,.4,1); }
+  .fx-celebrate .fx-icon { font-size: 54px; line-height: 1.1; }
+  .fx-celebrate .fx-title { font-size: 30px; font-weight: 800; margin-top: 4px; }
+  .fx-celebrate .fx-sub { font-size: 17px; margin-top: 4px; color: #5b4630; }
+  .fx-celebrate.out { opacity: 0; transition: opacity .2s; }
+  .fx-celebrate.still .fx-card { animation: none; }
+  @keyframes fxin { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  .fx-said { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: rgba(143,240,176,.25); border: 2px solid rgba(40,130,70,.45); }
+  .fx-said-h { font-weight: 800; font-size: 18px; margin-bottom: 4px; }
+  .fx-said-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .fx-said-item { padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,.7); font-weight: 700; }
+  /* 更正卡滑入；信心 3 答錯時最顯眼 */
+  .fix-in { animation: fixin .45s ease-out both; animation-delay: .25s; }
+  @keyframes fixin { from { transform: translateY(18px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .fix-hot { box-shadow: 0 0 0 3px #e2533c, 0 0 18px rgba(226,83,60,.55); background: #fff3ef !important; font-weight: 700; }
+  /* 系統設定「減少動態效果」：所有動畫與轉場只留結果（client-ui §1.6） */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.001ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+  }
   @keyframes shake { 20%, 60% { transform: translateX(-7px); } 40%, 80% { transform: translateX(7px); } }
   .cardhead { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
   .cardicon { font-size: 28px; width: 42px; height: 42px; display: flex; align-items: center; justify-content: center;
@@ -602,6 +627,8 @@
 <script src="models_bosses.js"></script>
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script src="js/hud.js"></script>
+<script src="js/sound.js"></script>
+<script src="js/feedback.js"></script>
 <script src="js/cards.js"></script>
 <script src="js/harbor.js"></script>
 <script src="js/gfx.js"></script>

@@ -164,7 +164,7 @@
     // 剛登島：已打開的關卡直接打開；之後打倒關主時由過場動畫打開（gateCutscene）
     const inBoss = enc && enc.e.data.kind === "boss";
     isle.gates.forEach((g, i) => {
-      if (i < st.frontier && !g.isOpen && !inBoss) { g.isOpen = true; g.open(!isle.fresh); }
+      if (i < st.frontier && !g.isOpen && !inBoss) { g.isOpen = true; g.open(!isle.fresh); if (!isle.fresh) APP.sound.play("door"); }
     });
     isle.fresh = false;
     if (st.frontier >= 1 && APP.guideDone) APP.guideDone();      // 打倒第一位關主：港口的引導結束（client-ui §1.5 G2）
@@ -411,6 +411,7 @@
       const k = Math.min(1, (performance.now() - t0) / 2400), e = 1 - Math.pow(1 - k, 3);
       boat.position.lerpVectors(from, to, e);
       if (k < 1 && isle) requestAnimationFrame(sail);
+      else if (isle) APP.sound.play("land");             // 船靠岸
     };
     requestAnimationFrame(sail);
     banner(`🏝️ ${world.title}`, world.map ? `這次登上的是「${world.map.name}」` : "探險島", 2400);
@@ -439,6 +440,7 @@
     later(1400, () => {
       g.isOpen = true;
       g.open(true);
+      APP.sound.play("door");
       const burst = F.createBurst(0xffd77a, { count: 60 });
       burst.position.set(g.x, isle.height(g.x, g.z) + 2, g.z);
       APP.world.scene.add(burst);
@@ -909,12 +911,22 @@
     else burstAt(e.data.x, e.data.z, VERDICT[v].color);
     if (e.data.kind === "boss" && v === "ok") e.hit();
     if (res.completed) e.setDone(true);
-    if (res.level_up) ui.toast(`🎉 升到 Lv ${res.level_up}！體力上限 +1`, "info", 4000);
     if (res.reward && res.reward.item) flag("items");
     if (res.completed) flag("items");
     if (v === "wrong" && enc.level >= 2 && e.data.kind !== "scholar") tip("scholar", "答錯的題目，可以找<b>老學者</b>重講。");
     results++;
+    // 答題回饋（client-ui §1.6 F4）：答對的音效＋燈火飛進計數器；答錯的音效＋卡片輕震＋更正卡滑入；信心 3 答錯鏡頭略拉近
+    if (v === "ok") APP.sound.play("correct");
+    else if (v === "wrong") APP.sound.play("wrong");
+    if (res.lights > 0 && !hudFlags.lv) { flag("lv"); paintHud(); }     // 第一次得到燈火：計數器先出現，燈火才有地方飛
     renderPanel();
+    if (res.lights > 0) {
+      later(260, () => { APP.sound.play("lantern"); APP.fx.fly(".exp-panel .exp-gain", ".exp-lv", "🏮", Math.min(5, res.lights)); });
+    }
+    if (v === "wrong" && enc.level >= 3 && !APP.reducedMotion()) {
+      lookAt((me.x + e.data.x) / 2, (me.z + e.data.z) / 2, { r: (e.data.kind === "boss" ? 13 : 10) * 0.78, az: 0.45, pol: 1.0, ms: 700 });
+    }
+    if (res.level_up) later(900, () => APP.fx.celebrate("🎉", `升到 Lv ${res.level_up}`, "體力上限 +1", "levelup"));      // 獎勵時刻（F5）
   }
 
   function renderResult(card, head, nav) {
@@ -946,7 +958,7 @@
       card.append(el("label", "你的說法"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), enc.answer || ""),
         el("div.exp-judge", d.judge === "ai" ? "🤖 AI 判定" : `🔎 自動比對${d.feedback ? "：" + d.feedback : ""}`));
     }
-    if (r.verdict !== "ok" && r.correction) card.append(el("label", "正確說法"), el("div.item.static", [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
+    if (r.verdict !== "ok" && r.correction) card.append(el("label", "正確說法"), el("div.item.static.fix-in" + (r.verdict === "wrong" && enc.level >= 3 ? ".fix-hot" : ""), [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
     else if (r.verdict === "ok" && r.correction && q && q.type === "talk") card.append(el("div.muted", { style: { marginTop: "6px" } }, `重點：${r.correction}`));
     if (r.verdict === "wrong" && enc.level >= 2 && e_kind() !== "scholar") card.append(el("div.muted", { style: { marginTop: "6px" } }, "📜 這題記進錯題本了，可以找老學者重講。"));
     // 下一步
@@ -1285,7 +1297,7 @@
     hud.chat = ui.mount(chatBox());
     paintChat();
     ui.mount(el("div.exp-buttons", [
-      APP.lantern(),
+      APP.lantern(), APP.sound.button(),
       button("📔 紀錄", openLog, "small ghost"),
       APP.gfx ? APP.gfx.button() : null,
       button("規則", APP.showRules, "small ghost"),

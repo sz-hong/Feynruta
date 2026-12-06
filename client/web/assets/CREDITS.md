@@ -97,3 +97,20 @@
 - **CC-BY**（很多 Sketchfab 模型）：必須在這份檔案寫上作者、作品名、連結，並在 README 註明。
 - **Mixamo**：可以用在作品裡，但不能把原始檔當素材再散布。GitHub 專案若是公開的，放 Mixamo 檔案前要先確認。
 - 不要用：CC-BY-NC、沒標授權的模型、從商業遊戲拆出來的模型。
+
+## 音效（client-ui §1.6 F3）
+
+全部是 Kenney 的 CC0 音效包，原檔改名後放在 `audio/`，未重新編碼。授權原文：各包的 `License.txt`（Creative Commons Zero, CC0，<http://creativecommons.org/publicdomain/zero/1.0/>）。港口與探險的環境音樂沒有用檔案，由 `js/sound.js` 以 Web Audio 即時合成。
+
+| 檔案 | 用途 | 原檔名 | 來源 | 授權 | 大小 |
+| --- | --- | --- | --- | --- | --- |
+| `audio/click.ogg` | 按鈕 | `Audio/select_001.ogg` | [Kenney：Interface Sounds](https://kenney.nl/assets/interface-sounds) | CC0 | 5,468 B |
+| `audio/correct.ogg` | 答對 | `Audio/confirmation_002.ogg` | [Kenney：Interface Sounds](https://kenney.nl/assets/interface-sounds) | CC0 | 14,169 B |
+| `audio/wrong.ogg` | 答錯 | `Audio/error_006.ogg` | [Kenney：Interface Sounds](https://kenney.nl/assets/interface-sounds) | CC0 | 8,288 B |
+| `audio/lantern.ogg` | 得到燈火 | `Audio/handleCoins.ogg` | [Kenney：RPG Audio](https://kenney.nl/assets/rpg-audio) | CC0 | 25,394 B |
+| `audio/door.ogg` | 開門（解鎖下一區） | `Audio/doorOpen_1.ogg` | [Kenney：RPG Audio](https://kenney.nl/assets/rpg-audio) | CC0 | 22,848 B |
+| `audio/land.ogg` | 登島（船靠岸） | `Audio/impactWood_heavy_001.ogg` | [Kenney：Impact Sounds](https://kenney.nl/assets/impact-sounds) | CC0 | 6,239 B |
+| `audio/levelup.ogg` | 升等 | `Audio/Pizzicato jingles/jingles_PIZZI01.ogg` | [Kenney：Music Jingles](https://kenney.nl/assets/music-jingles) | CC0 | 16,579 B |
+| `audio/badge.ogg` | 新獎章 | `Audio/Steel jingles/jingles_STEEL00.ogg` | [Kenney：Music Jingles](https://kenney.nl/assets/music-jingles) | CC0 | 15,691 B |
+
+合計 114,676 B（單檔上限 1 MB、總計上限 6 MB）。

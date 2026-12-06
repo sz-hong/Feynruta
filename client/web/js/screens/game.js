@@ -35,7 +35,7 @@
   }
 
   // ---------------------------------------------------------------- 3D：酒館與船長們（吹牛大會）
-  let tavern = null, seenResults = 0;
+  let tavern = null, seenResults = 0, seenDaily = null;     // seenDaily：已經播過回饋的每日一橋題目
   function buildAvatars() {
     if (avatars) APP.world.scene.remove(avatars);
     if (!tavern) { tavern = APP.buildTavernScene(); APP.world.scene.add(tavern); APP.enterTavern(tavern); }
@@ -44,6 +44,8 @@
   }
   /** 揭曉時在自己的小人頭上：押中航海日誌或騙到人 → 金幣噴發；自己的牛皮沒騙到人 → 冒一陣煙。 */
   function revealFx(res) {
+    APP.sound.play(res.my_vote === res.truth_option_id ? "correct" : "wrong");      // 答題回饋（client-ui §1.6 F4）
+    if (res.points > 0) setTimeout(() => APP.sound.play("lantern"), 300);
     const a = avatars && avatars.userData.byName[me()];
     if (!a || !window.FEYN) return;
     const at = a.getWorldPosition(new THREE.Vector3());
@@ -72,7 +74,7 @@
     if (refs.top) refs.top.remove();
     refs.top = ui.mount(el("div.topbar", [
       el("div.chip", { html: MODE_NAMES[mode()] || "" }),
-      steps, el("div.grow"), APP.lantern(),
+      steps, el("div.grow"), APP.lantern(), APP.sound.button(),
       button("規則", APP.showRules, "small ghost"),
       button("回港口", () => ui.modal("回港口？", "<p>離開後就不能回到這一場。</p>",
         [{ text: "留下", cls: "ghost" }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]), "small ghost"),
@@ -157,8 +159,18 @@
     APP.world.setViewShift(0);
     const lines = learningLines();
     const fibRounds = Object.values(st.fib_results || {}).sort((a, b) => a.round - b.round);
+    // 獎勵時刻（client-ui §1.6 F5）：第一行是這一場講對了什麼，數字在後；新獎章各有一段小演出（只播一次）
+    const said = mode() === "fib"
+      ? fibRounds.filter(res => res.my_vote === res.truth_option_id).map(res => res.correction && res.correction.name)
+      : (st.daily_items || []).filter(it => ((st.daily_results || {})[it.item_id] || {}).verdict === "ok").map(it => it.concept_name || it.prompt);
+    const lu = st.learning_update || {};
+    if (!refs.celebrated && (lu.new_badges || []).length) {
+      refs.celebrated = true;
+      lu.new_badges.forEach(b => APP.fx.celebrate("🏅", `新獎章：${b.name}`, TIERS[b.tier] || b.tier, "badge"));
+    }
     const body = mode() === "fib" ? [
       el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "🍻 吹牛大會散場！"),
+      APP.fx.saidRight(said),
       el("div.row.between", [el("b", "📜 押中航海日誌"), el("span", `${sc.truth_hits ?? 0} / ${sc.rounds ?? 0} 輪`)]),
       el("div.row.between", [el("b", "🎣 騙到船長"), el("span", `${sc.fooled ?? 0} 人次`)]),
       el("div.row.between", [el("b", "🪙 贏得金幣（分數）"), el("b", String(sc.xp ?? 0))]),
@@ -172,6 +184,7 @@
       ...fibRounds.map(res => el("div.item.static", { html: `${res.my_vote === res.truth_option_id ? "🎯" : "📜"} ${ui.esc(res.correction.name)}：${ui.esc(res.correction.content)}` })),
     ] : [
       el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "今天的橋完成了！"),
+      APP.fx.saidRight(said),
       refs.grid = el("div", { style: { textAlign: "center", fontSize: "34px", letterSpacing: "4px" } }, sc.grid || ""),
       el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]),
       button("📋 複製成績（不洩漏答案）", () => { try { navigator.clipboard.writeText(`拱心群島 每日一橋 ${sc.grid || ""}`); ui.toast("已複製。"); } catch (e) { ui.toast("無法複製。", "error"); } }, "small ghost"),
@@ -369,13 +382,14 @@
       refs = {};
       concept = S().concept_id || concept;
       seenResults = Object.keys(S().fib_results || {}).length;     // 重新整理時不重播揭曉特效
+      seenDaily = new Set(Object.keys(S().daily_results || {}));
       if (mode() !== "fib") APP.world.flyTo("game", 2200, { orbit: true });      // 吹牛大會：buildAvatars() 會走進酒館
       fullRender();
     },
     exit() {
       if (avatars && avatars.parent) avatars.parent.remove(avatars);
       if (tavern && tavern.parent) { tavern.parent.remove(tavern); APP.world.setIndoor(false); }
-      avatars = null; tavern = null; concept = null; drafts = {}; seenResults = 0;
+      avatars = null; tavern = null; concept = null; drafts = {}; seenResults = 0; seenDaily = null;
       APP.world.setMist(false);
       APP.world.setViewShift(0);
     },
@@ -384,6 +398,13 @@
       if (changed.has("all")) { fullRender(); return; }
       if (changed.has("mode")) renderTop();
       if (changed.has("teams") && mode() === "fib") buildAvatars();
+      if (changed.has("daily_results") && seenDaily) {               // 每日一橋：新的判定結果播答對／答錯（client-ui §1.6 F4）
+        Object.entries(st.daily_results || {}).forEach(([id, r]) => {
+          if (seenDaily.has(id)) return;
+          seenDaily.add(id);
+          APP.sound.play(r.verdict === "ok" ? "correct" : r.verdict === "wrong" ? "wrong" : "click");
+        });
+      }
       if (changed.has("fib_results") && mode() === "fib") {
         const all = Object.values(st.fib_results || {}).sort((a, b) => a.round - b.round);
         if (all.length > seenResults) { seenResults = all.length; revealFx(all[all.length - 1]); }

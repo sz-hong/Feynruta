@@ -337,7 +337,7 @@
       APP.world.flyTo("learning", 2200);
       ui.mount(el("div.topbar", [
         el("div.chip", { html: `📚 圖書塔　<b style="color:#ffd77a">${ui.esc(APP.store.state.user || "")}</b>` }), el("div.grow"),
-        APP.lantern(), button("規則", APP.showRules, "small ghost"), button("回港口", () => APP.api.showScreen("lobby"), "small"),
+        APP.lantern(), APP.sound.button(), button("規則", APP.showRules, "small ghost"), button("回港口", () => APP.api.showScreen("lobby"), "small"),
       ]));
       renderPanel();
       ui.nextStep("點一場紀錄，看你講過什麼");

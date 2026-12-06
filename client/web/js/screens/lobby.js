@@ -459,7 +459,7 @@
     ui.mount(el("div.topbar", [
       el("div.chip.who", { html: `⚓ 群島港口　<b style="color:#ffd77a">${ui.esc(st.user || "")}</b>` }),
       el("div.grow"),
-      APP.lantern(),
+      APP.lantern(), APP.sound.button(),
       APP.gfx ? Object.assign(APP.gfx.button(), { className: "btn small ghost gfxbtn" }) : null,
       button("規則", APP.showRules, "small ghost"),
       button("登出", () => APP.api.logout(), "small ghost"),

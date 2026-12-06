@@ -27,6 +27,7 @@
     ui.closeBubble();
     current = name;
     APP.store.screen = name;
+    if (APP.sound) APP.sound.music({ lobby: "harbor", explore: "explore" }[name] || null);   // 環境音樂（client-ui §1.6 F3）
     const s = APP.screens[name];
     if (s) s.enter();
   }

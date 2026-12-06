@@ -118,7 +118,7 @@
       if (!(lb && lb.mode === "fib")) APP.world.flyTo("room", 2200, { sway: true });     // 吹牛大會：rebuild() 會走進酒館
       const { el, button } = ui;
       ui.mount(el("div.topbar", [
-        el("div.chip", lb && lb.mode === "fib" ? "🍺 海盜酒館" : "🏝 場次大廳"), el("div.grow"), APP.lantern(), button("規則", APP.showRules, "small ghost"),
+        el("div.chip", lb && lb.mode === "fib" ? "🍺 海盜酒館" : "🏝 場次大廳"), el("div.grow"), APP.lantern(), APP.sound.button(), button("規則", APP.showRules, "small ghost"),
       ]));
       rebuild();
     },

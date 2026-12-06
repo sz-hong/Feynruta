@@ -745,7 +745,7 @@
     hud.helm = button("🛞 接手掌舵", toggleHelm, "small");
     ui.mount(el("div.exp-buttons", [
       hud.helm,
-      APP.lantern(),
+      APP.lantern(), APP.sound.button(),
       APP.gfx ? APP.gfx.button() : null,
       button("規則", showRules, "small ghost"),
       button("回港口", confirmLeave, "small ghost"),
