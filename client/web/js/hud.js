@@ -101,7 +101,7 @@
   function clearLabels() { labels.forEach(l => l.node.remove()); labels.clear(); }
   const _v = new THREE.Vector3();
   // 名牌的安全區（client-ui §1.4）：上方留給頂部資訊列，其餘三邊留一點邊距
-  const SAFE = { top: 56, side: 8, bottom: 8 };
+  const SAFE = { top: 100, side: 8, bottom: 8 };      // 上方：頂部資訊列＋「下一步」提示列（G3）
   function updateLabels(camera, w, h) {
     labels.forEach(l => {
       if (!l.object.parent) { l.node.style.display = "none"; return; }

@@ -19,6 +19,7 @@
   const MAX_SPEED = 10, REVERSE = 4, ACCEL = 9, DRAG = 3.5, TURN = 1.9, BOAT_R = 1.1, SEND_MS = 100, NEAR = 3.2;
   const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b, 0x7f8c8d, 0x8e6b3a];
 
+  let lean = null;          // 相機偏向的目標（新帳號引導）
   let group = null, me = null, others = new Map(), keys = new Set(), unframe = null, lastT = 0, lastSent = 0, sentAt = null;
   let opts = null, prompt = null, near = null, help = null, active = false, map = null, mapAt = 0;
   let sailFrom = null, faceAt = null;          // 情境式提示（client-ui §1.5 G5）：開出 3 單位就算學會開船；faceAt＝第一次登入時船頭朝向的點
@@ -258,7 +259,13 @@
       help = APP.ui.mount(APP.ui.el("div.chip.harbor-help", { html: "⛵ <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 開船・靠近島按 <kbd>Enter</kbd> 登島" }));
       APP.hints.show("sail", `<span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span> 開船`);
       const at = new THREE.Vector3();
-      APP.world.follow(() => (me ? at.set(me.x, 0, me.z) : null));   // 相機以較低的角度跟著自己的船
+      // 相機以較低的角度跟著自己的船；新帳號引導時（G2）相機往目標島偏，讓船和發光的島同時在畫面裡，越靠近偏得越少
+      APP.world.follow(() => {
+        if (!me) return null;
+        if (!lean) return at.set(me.x, 0, me.z);
+        const d = Math.hypot(lean.x - me.x, lean.z - me.z), k = 0.45 * Math.min(1, Math.max(0, (d - 8) / 24));
+        return at.set(me.x + (lean.x - me.x) * k, 0, me.z + (lean.z - me.z) * k);
+      });
       APP.api.harborEnter();
     },
     stop() {
@@ -311,6 +318,8 @@
       Object.assign(b, { tx: ev.x, tz: ev.z, th: ev.heading });
     },
     /** 第一次登入的引導（client-ui §1.5 G2）：船頭朝向某一點（船還沒出現時，出現後再轉）。 */
+    /** 相機往 (x, z) 偏（新帳號引導）；傳 null 取消。 */
+    lean(x, z) { lean = x == null ? null : { x, z }; },
     faceTo(x, z) {
       faceAt = { x, z };
       if (me && sailFrom && Math.hypot(me.x - sailFrom.x, me.z - sailFrom.z) < 0.5) {

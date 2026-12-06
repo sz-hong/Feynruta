@@ -54,6 +54,7 @@
     isles.forEach(e => { e.label.node.style.visibility = g ? "hidden" : ""; });
     setBeacon(g);
     if (g) APP.harbor.faceTo(ISLANDS[0].pos[0], ISLANDS[0].pos[1]);
+    APP.harbor.lean(g ? ISLANDS[0].pos[0] : null, ISLANDS[0].pos[1]);
     ui.nextStep(lobbyNext());
   }
 
@@ -530,6 +531,7 @@
       [APP.world.library, APP.world.lighthouse].forEach(o => APP.world.unpickable(o));
       if (archipelago) archipelago.visible = false;
       setBeacon(false);
+      APP.harbor.lean(null);
       document.body.classList.remove("guided");
       nearName = null;
       APP.world.setViewShift(0);
