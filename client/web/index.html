@@ -116,6 +116,15 @@
   @keyframes hintIn { from { opacity: 0; transform: translate(-50%, 12px); } }
   body.has-keyhint .harbor-help, body.has-keyhint .exp-help { display: none; }
 
+  /* ---------- 對話泡泡（client-ui §1.5 G6） ---------- */
+  .bubble { position: fixed; left: 50%; bottom: 190px; transform: translateX(-50%); z-index: 44; display: flex; align-items: center; gap: 12px;
+            max-width: min(560px, 86vw); padding: 12px 16px; background: #fffaf0; color: var(--ink); border: 2px solid #8a5a1c;
+            box-shadow: 0 10px 28px rgba(0,0,0,.45); font-size: 17px; line-height: 1.55; animation: hintIn .35s ease-out both; }
+  .bubble::after { content: ""; position: absolute; left: 40px; bottom: -12px; border: 6px solid transparent; border-top: 8px solid #8a5a1c; }
+  .bubblewho { flex: none; font-weight: 700; color: #6b3d0a; }
+  .bubbletext { flex: 1; }
+  .bubbletext b { color: #8a4a0c; }
+
   /* ---------- 提示訊息 ---------- */
   #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px;
             align-items: center; pointer-events: none; z-index: 50; }
@@ -345,6 +354,9 @@
               background: rgba(8,16,30,.72); border: 1px solid rgba(255,255,255,.12); font-size: 13px; }
   .exp-chat { position: absolute; left: 12px; bottom: 14px; width: min(300px, 28vw); padding: 8px 10px; border-radius: 12px;
     background: rgba(8, 22, 40, .72); color: var(--text); font-size: 13px; z-index: 6; }
+  .exp-chat.solo:not(.peek):not(:focus-within) { width: auto; padding: 4px 10px; }      /* 單人時聊天室收成一行（client-ui §1.5 G7） */
+  .exp-chat.solo:not(.peek):not(:focus-within) .exp-chatlist, .exp-chat.solo:not(.peek):not(:focus-within) .exp-chatinput { display: none; }
+  .exp-chat.solo:not(.peek):not(:focus-within) .maptitle { margin: 0; }
   .exp-chatlist { height: 118px; overflow-y: auto; margin: 4px 0 6px; padding-right: 4px; line-height: 1.5; word-break: break-word; }
   .exp-chatline b { color: #9fd6ff; font-weight: 700; }
   .exp-chatline.me b { color: var(--gold-2); }

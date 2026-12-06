@@ -63,6 +63,26 @@
   let rallies = new Map();                               // 合作（expedition §4.1、§6.1）：遭遇 id → 正在集合的 EXP_RALLY
   const RALLY_EXTRA = 3.0;                               // 集合可以站遠一點加入（Server 6 單位）
   const busy = () => !!(enc || cutscene || (peer && peer.status === "active"));
+  // 分階段出現的 HUD（client-ui §1.5 G7）：出現過就記住（localStorage feyn.hud.<帳號>）
+  let hudFlags = {}, prevItems = null, chatWoke = false, walkFrom = null, results = 0;
+  const hudKey = () => `feyn.hud.${myName()}`;
+  function loadHudFlags() { try { hudFlags = JSON.parse(localStorage.getItem(hudKey()) || "{}") || {}; } catch (e) { hudFlags = {}; } }
+  function flag(k) {
+    if (hudFlags[k]) return;
+    hudFlags[k] = 1;
+    try { localStorage.setItem(hudKey(), JSON.stringify(hudFlags)); } catch (e) { /* 無法記住就算了 */ }
+  }
+  /** 第一次發生某件事時，村長說一句（client-ui §1.5 G6）；每個帳號只說一次。 */
+  let tipQueue = [];
+  function tip(key, html) {
+    if (APP.hints.seen("tip." + key)) return;
+    if (elderClose || cutscene || busy() || document.querySelector(".bubble")) {      // 等村長說完、過場或事件結束再說
+      if (!tipQueue.some(t => t[0] === key)) tipQueue.push([key, html]);
+      return;
+    }
+    APP.hints.done("tip." + key);
+    ui.bubble("🧓 村長", html, { ms: 6500 });
+  }
 
   const signed = n => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
   const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
@@ -90,6 +110,7 @@
 
   function buildWorld(w) {
     teardownWorld();
+    cutscene = true;                   // 登島過場（landing）前先擋住第一次提示，等過場結束再說
     world = w;
     chatLog = (w.chat || []).map(m => ({ user: m.user, text: m.text }));
     paintChat();
@@ -134,7 +155,9 @@
       place(o, p.x, p.z, p.heading);
       others.set(p.user, o);
       if (toast) { ui.toast(`🧭 ${p.user} 登上了島`); addChat({ sys: `${p.user} 登上了島` }); }
+      tip("peer", `走到 ${ui.esc(p.user)} 旁邊按 Enter，可以互問。`);
       paintTeam();
+      paintStage();
       return;
     }
     Object.assign(o, { tx: p.x, tz: p.z, th: p.heading });
@@ -227,12 +250,13 @@
     if (near && isle.encounters.get(near.id)) isle.encounters.get(near.id).setNear(false);
     near = n;
     if (prompt) { prompt.remove(); prompt = null; }
-    if (!n) return;
+    if (!n) { APP.hints.hide("enc"); return; }
     if (n.peer) {
       prompt = ui.mount(ui.el("div.chip.harbor-prompt", { html: `🧭 按 <kbd>Enter</kbd> 邀請 <b>${ui.esc(n.peer)}</b> 互問`, onclick: () => interact() }));
       return;
     }
     n.e.setNear(true);
+    if (APP.hints.seen("walk")) APP.hints.show("enc", "<kbd>Enter</kbd> 開始");
     const verb = { villager: "和村民說話", monster: "驅散迷霧怪", cliff: "修復遺跡", flower: "採奇花", chest: "解開寶箱機關",
                    scholar: "找老學者修正錯題", boss: `挑戰 ${n.e.name}` }[n.e.data.kind] || "互動";
     const r = rallies.get(n.id);
@@ -261,6 +285,8 @@
         else if (!blocked(me.x, nz)) me.z = nz;
         me.h = angleLerp(me.h, Math.atan2(dx, dz), 1 - Math.exp(-dt * 14));
         me.walk += dt * 10;
+        if (elderClose) { elderClose(); elderClose = null; }
+        if (walkFrom && Math.hypot(me.x - walkFrom.x, me.z - walkFrom.z) > 3) { walkFrom = null; APP.hints.done("walk"); }
       } else me.walk = 0;
       if (now - lastSent > SEND_MS) {
         const moved = !sentAt || Math.abs(sentAt.x - me.x) > 0.04 || Math.abs(sentAt.z - me.z) > 0.04 || Math.abs(sentAt.h - me.h) > 0.05;
@@ -284,7 +310,10 @@
       lb.node.style.opacity = show ? "1" : "0";
     });
     paintPrompt();
-    if (now - mapAt > 120) { mapAt = now; drawMap(); paintZone(); unblockView(); }
+    if (now - mapAt > 120) {
+      mapAt = now; drawMap(); paintZone(); unblockView();
+      if (tipQueue.length && !elderClose && !busy() && !document.querySelector(".bubble")) { const [k, h] = tipQueue.shift(); tip(k, h); }
+    }
   }
 
   /** 擋在相機與焦點（自己，或遭遇時兩人中間）之間的樹與房子先藏起來。 */
@@ -335,6 +364,15 @@
     }
   }
   const onBlur = () => keys.clear();
+  /** 在 3D 畫面上拖曳超過 40 px：學會轉動視角（G5）。 */
+  function onDragStart(e) {
+    if (e.target.tagName !== "CANVAS" || !e.target.closest("#scene")) return;
+    const sx = e.clientX, sy = e.clientY;
+    const move = ev => { if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 40) { APP.hints.done("drag"); up(); } };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
 
   // ================================================================== 相機
   const camAt = new THREE.Vector3();
@@ -375,20 +413,16 @@
       cutscene = false;
       followMe();
       if (firstVisit) elderIntro();
+      walkFrom = me ? { x: me.x, z: me.z } : null;
+      APP.hints.show("walk", `<span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span> 走路`);
     });
   }
 
+  /** 第一次登島：村長用兩句話說主線（client-ui §1.5 G6）；規則在第一次用到時才說。開始走路就收起。 */
+  let elderClose = null;
   function elderIntro() {
-    const { el } = ui;
     const z0 = world.zones[0];
-    ui.modal("🧓 村長", el("div", [
-      el("p", { style: { lineHeight: 1.7 } }, [
-        `歡迎來到「${world.title}」探險島！這座島分成 ${world.zones.length} 區，每一區由一位關主把守。`,
-        `先在${z0.name}幫村民解決問題、驅散迷霧怪，累積燈火，再去挑戰北邊的${z0.boss_name}。`,
-        "打倒所有關主，登上山頂點亮燈塔，就完成了這趟探險。",
-      ]),
-      el("ol", { style: { lineHeight: 1.7, paddingLeft: "20px" } }, RULES.map(r => el("li", r))),
-    ]), [{ text: "出發！" }]);
+    elderClose = ui.bubble("🧓 村長", `大家都想聽你講「<b>${ui.esc(z0.title || z0.name)}</b>」。<br>完成 3 件事，就能挑戰北邊的${ui.esc(z0.boss_name)}。`, { ms: 0, ok: "好" });
   }
 
   function gateCutscene(zoneIdx) {
@@ -416,7 +450,7 @@
       sentAt = null;
       APP.world.follow(() => camAt.set(me.x, isle.height(me.x, me.z) + 0.8, me.z));
     });
-    later(1500, () => { wave.remove(); cutscene = false; ui.toast("🌊 體力耗盡，被浪打回這一區的入口。體力已回滿，東西都還在。", "info", 4500); });
+    later(1500, () => { wave.remove(); cutscene = false; ui.bubble("🧓 村長", "體力歸零會回到入口，體力回滿，東西都還在。", { ms: 6000 }); });
   }
 
   function flashRed() {
@@ -518,6 +552,7 @@
   }
 
   function openLog() {
+    APP.hints.done("log");
     if (enc || (peer && peer.status === "active")) { ui.toast("先完成目前的事件，再打開航海日誌。"); return; }
     keys.clear();
     APP.api.send("EXP_LOG", {}).then(err => { if (err) ui.toast(err, "error"); });
@@ -526,6 +561,7 @@
   // ================================================================== 遭遇
   function interact() {
     if (!near || busy()) return;
+    APP.hints.done("enc");
     if (near.peer) { invitePeer(near.peer); return; }
     const { id, e } = near;
     if (e.data.kind === "boss") {
@@ -547,6 +583,7 @@
 
   function faceEncounter(e) {
     keys.clear();
+    ui.closeBubble(); elderClose = null;
     if (prompt) { prompt.remove(); prompt = null; }
     // 鏡頭推近：角色與對象面對面
     me.h = Math.atan2(e.data.x - me.x, e.data.z - me.z);
@@ -566,6 +603,11 @@
     if (r && r.knocked_out) { knockout(r.knocked_out); return; }
     if (r && r.gate_opened && r.battle && r.battle.won) { gateCutscene(isle.encounters.get(r.encounter_id).data.zone); return; }
     if (!cutscene) followMe();
+    if (r) later(400, () => {
+      if (enc) return;
+      if (!APP.hints.seen("drag")) APP.hints.show("drag", "拖曳畫面，轉動視角");
+      else if (results >= 2) APP.hints.show("log", "<kbd>L</kbd> 看探險紀錄");
+    });
   }
 
   function typeLine(node, text) {
@@ -859,6 +901,10 @@
     if (e.data.kind === "boss" && v === "ok") e.hit();
     if (res.completed) e.setDone(true);
     if (res.level_up) ui.toast(`🎉 升到 Lv ${res.level_up}！體力上限 +1`, "info", 4000);
+    if (res.reward && res.reward.item) flag("items");
+    if (res.completed) flag("items");
+    if (v === "wrong" && enc.level >= 2 && e.data.kind !== "scholar") tip("scholar", "答錯的題目，可以找<b>老學者</b>重講。");
+    results++;
     renderPanel();
   }
 
@@ -950,6 +996,7 @@
     } else {
       const fresh = !rallies.has(id);
       rallies.set(id, r);
+      if (fresh) tip("coop", "關主要大家到齊，一起打。");
       if (fresh && r.by !== myName()) {
         const what = r.kind === "boss" ? `挑戰${e.name}，要大家一起打` : `修復${e.name}，需要幫手`;
         ui.toast(`🚩 ${r.by} 在集合：${what}！`, "info", 4500);
@@ -1283,13 +1330,28 @@
         onclick: () => { if (usable) useItem(it.key); },
       }, [it.icon, el("b", String(n))]);
     });
+    if (st.lights > 0 || st.level > 1) flag("lv");
+    const total = Object.values(st.items || {}).reduce((a, b) => a + b, 0);
+    if (prevItems != null && total > prevItems) flag("items");
+    prevItems = total;
     hud.stats.innerHTML = "";
-    hud.stats.append(
+    hud.stats.append(...[
       el("div.exp-hearts", hearts),
-      el("div.exp-lv", [el("b", `Lv ${st.level}`), `　🏮 ${st.lights}`]),
-      el("div.exp-items", items),
-    );
+      hudFlags.lv ? el("div.exp-lv", [el("b", `Lv ${st.level}`), `　🏮 ${st.lights}`]) : null,
+      hudFlags.items ? el("div.exp-items", items) : null,
+    ].filter(Boolean));
     paintTeam();
+    paintStage();
+  }
+
+  /** 全島燈火、探險家名單、聊天室：單人時收起（client-ui §1.5 G7）。 */
+  function paintStage() {
+    const solo = others.size === 0;
+    if (!solo) flag("shared");
+    if (hud.shared) hud.shared.style.display = hudFlags.shared ? "" : "none";
+    if (hud.team) hud.team.style.display = solo ? "none" : "";
+    if (hud.chat) hud.chat.classList.toggle("solo", solo && !chatWoke);
+    if (!solo && !APP.hints.current()) APP.hints.show("chat", "<kbd>T</kbd> 聊天");
   }
 
   // ---------------------------------------------------------------- 全島共同燈火（expedition §7.1；Slavin, 1996：團體目標 + 個人責任）
@@ -1332,6 +1394,7 @@
   /** 作答中收起的聊天室：點標題或按 T 暫時打開，輸入框失焦就再收起。 */
   function openChat() {
     if (!hud.chat) return;
+    APP.hints.done("chat");
     hud.chat.classList.add("peek");
     chatUnread = 0;
     paintChatTitle();
@@ -1343,7 +1406,7 @@
     const focus = document.body.classList.contains("exp-focus");
     hud.chat.head.textContent = focus
       ? (chatUnread ? `💬 ${chatUnread} 則新訊息（作答完再看，或按 T）` : "💬 聊天室已收起，作答完再看")
-      : "💬 島上聊天";
+      : "💬 島上聊天（T）";
   }
   const CHAT_SHOW = 50;
 
@@ -1360,7 +1423,7 @@
       },
       onblur: () => setTimeout(() => { if (hud.chat && !hud.chat.contains(document.activeElement)) hud.chat.classList.remove("peek"); }, 0),
     });
-    const title = el("div.maptitle", { onclick: () => openChat(), style: { cursor: "pointer" } }, "💬 島上聊天");
+    const title = el("div.maptitle", { onclick: () => openChat(), style: { cursor: "pointer" } }, "💬 島上聊天（T）");
     const box = el("div.exp-chat", [title, list, input]);
     box.head = title;
     box.list = list;
@@ -1370,6 +1433,7 @@
 
   function addChat(entry) {
     chatLog.push(entry);
+    if (entry.user && entry.user !== myName() && !chatWoke) { chatWoke = true; paintStage(); }
     if (document.body.classList.contains("exp-focus") && entry.user && entry.user !== myName()) { chatUnread++; paintChatTitle(); }
     if (chatLog.length > CHAT_SHOW) chatLog = chatLog.slice(-CHAT_SHOW);
     paintChat();
@@ -1495,7 +1559,7 @@
         break;
       case "EXP_PLAYER_LEFT": {
         const o = others.get(p.user);
-        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); addChat({ sys: `${p.user} 離開了島` }); paintTeam(); }
+        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); addChat({ sys: `${p.user} 離開了島` }); paintTeam(); paintStage(); }
         break;
       }
       case "EXP_CHAT":
@@ -1565,10 +1629,13 @@
     enter() {
       active = true;
       st = null;
+      loadHudFlags();
+      prevItems = null; chatWoke = false; walkFrom = null; results = 0; tipQueue = [];
       render();
       window.addEventListener("keydown", onKey);
       window.addEventListener("keyup", onKey);
       window.addEventListener("blur", onBlur);
+      window.addEventListener("pointerdown", onDragStart);
       unframe = APP.world.onFrame(frame);
       const cached = APP.store.exp;
       if (cached && cached.world) {
@@ -1585,7 +1652,9 @@
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("pointerdown", onDragStart);
       if (unframe) { unframe(); unframe = null; }
+      if (elderClose) { elderClose(); elderClose = null; }
       keys.clear();
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
       peer = null; peerDraft = {}; peerShown = null;

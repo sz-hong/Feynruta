@@ -24,6 +24,7 @@
     ui.clearLabels();
     ui.veil(null);
     if (APP.hints) APP.hints.hide();
+    ui.closeBubble();
     current = name;
     APP.store.screen = name;
     const s = APP.screens[name];

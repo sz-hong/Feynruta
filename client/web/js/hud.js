@@ -158,5 +158,24 @@
   };
   APP.hints = hints;
 
-  APP.ui = { el, esc, clear, mount, button, toast, modal, veil, label3d, clearLabels, updateLabels, nextStep };
+  /**
+   * 對話泡泡（client-ui §1.5 G6）：畫面下方一位角色說一兩句話，不擋操作。
+   * opts.ms 之後自動收起（0＝不自動收起）；opts.ok 顯示一顆「好」。回傳收起的函式。一次只有一個。
+   */
+  let bubbleNode = null, bubbleTimer = null;
+  function bubble(who, html, opts = {}) {
+    closeBubble();
+    const ok = opts.ok ? button(opts.ok, () => closeBubble(), "small") : null;
+    bubbleNode = el("div.bubble", [el("div.bubblewho", who), el("div.bubbletext", { html }), ok]);
+    document.body.appendChild(bubbleNode);
+    if (opts.ms !== 0) bubbleTimer = setTimeout(closeBubble, opts.ms || 6000);
+    return closeBubble;
+  }
+  function closeBubble() {
+    clearTimeout(bubbleTimer);
+    if (bubbleNode) bubbleNode.remove();
+    bubbleNode = null;
+  }
+
+  APP.ui = { el, esc, clear, mount, button, toast, modal, veil, label3d, clearLabels, updateLabels, nextStep, bubble, closeBubble };
 })();
