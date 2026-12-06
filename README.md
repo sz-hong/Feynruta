@@ -460,6 +460,7 @@ docs/               課程規定、文獻整理、評估紀錄、截圖
 | [specs/tasks.md](specs/tasks.md) | 實作任務與進度 |
 | [docs/literature-review.md](docs/literature-review.md) | 學習方法的文獻依據（APA） |
 | [docs/evaluation-final.md](docs/evaluation-final.md) | 多角色試評與規則修訂紀錄 |
+| [docs/期末報告.md](docs/期末報告.md) | 期末專題書面報告（簡介、文獻、方法與循序圖、成果、結論、參考文獻） |
 | [docs/期末專題.pdf](docs/期末專題.pdf) | 課程規定 |
 
 ## 目前狀態與已知限制
