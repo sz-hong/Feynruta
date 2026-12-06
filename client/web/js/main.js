@@ -129,4 +129,5 @@
     ui.toast("此電腦無法顯示 3D，畫面會以文字為主。", "error", 8000);
   }
   APP.connect(onEvent);
+  window.__feynReady = true;           // index.html 的載入守門：之後的錯誤不再顯示錯誤卡
 })();

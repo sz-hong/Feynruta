@@ -96,21 +96,27 @@
     labelLayer.appendChild(node);
     const entry = { object, node, offset: opts.offset || 1.2 };
     labels.add(entry);
-    return { node, remove() { node.remove(); labels.delete(entry); }, set(html2) { node.innerHTML = html2; } };
+    return { node, remove() { node.remove(); labels.delete(entry); }, set(html2) { node.innerHTML = html2; entry.w = 0; } };
   }
   function clearLabels() { labels.forEach(l => l.node.remove()); labels.clear(); }
   const _v = new THREE.Vector3();
+  // 名牌的安全區（client-ui §1.4）：上方留給頂部資訊列，其餘三邊留一點邊距
+  const SAFE = { top: 56, side: 8, bottom: 8 };
   function updateLabels(camera, w, h) {
     labels.forEach(l => {
       if (!l.object.parent) { l.node.style.display = "none"; return; }
       l.object.getWorldPosition(_v);
       _v.y += l.offset;
       _v.project(camera);
-      const visible = _v.z < 1 && _v.x > -1.2 && _v.x < 1.2 && _v.y > -1.2 && _v.y < 1.2;
+      // 名牌錨點在物件上方，所以上緣多容許一點：物件還在畫面裡時名牌貼著安全區上緣；物件出了畫面就不顯示
+      const visible = _v.z < 1 && _v.x > -1.05 && _v.x < 1.05 && _v.y > -1.05 && _v.y < 1.3;
       l.node.style.display = visible ? "" : "none";
       if (visible) {
-        l.node.style.left = ((_v.x + 1) / 2 * w) + "px";
-        l.node.style.top = ((1 - _v.y) / 2 * h) + "px";
+        if (!l.w) { l.w = l.node.offsetWidth; l.h = l.node.offsetHeight; }   // 名牌大小只在內容變了才重新量
+        const x = (_v.x + 1) / 2 * w, y = (1 - _v.y) / 2 * h;               // 名牌底邊中點（translate(-50%, -100%)）
+        const hw = Math.min(l.w / 2, w / 2 - SAFE.side);
+        l.node.style.left = Math.min(w - SAFE.side - hw, Math.max(SAFE.side + hw, x)) + "px";
+        l.node.style.top = Math.min(h - SAFE.bottom, Math.max(SAFE.top + l.h, y)) + "px";
       }
     });
   }

@@ -145,12 +145,11 @@
       ]), [{ text: "取消", cls: "ghost" }]);
       return;
     }
-    ui.modal(`🍺 推開酒館的門 ${r.code}`, el("div", [
-      el("p.sub", `${r.pack_title}　酒館裡有 ${r.members}/${r.capacity} 位船長。吹牛大會人人各自計分，挑一張空著的長桌坐下：`),
-      el("div.row", [ui.button("🪑 左邊的長桌", () => { APP.api.joinRoom(r.code, "A"); closeModal(); }, "blue grow"),
-                     ui.button("🪑 右邊的長桌", () => { APP.api.joinRoom(r.code, "B"); closeModal(); }, "orange grow")]),
-    ]), [{ text: "取消", cls: "ghost" }]);
+    ui.modal(`🍺 推開酒館的門 ${r.code}`, el("p.sub", `${r.pack_title}　酒館裡有 ${r.members}/${r.capacity} 位船長。`),
+      [{ text: "取消", cls: "ghost" }, { text: "坐下 ▸", onclick: () => APP.api.joinRoom(r.code, seatFor(r)) }]);
   }
+  /** 吹牛大會不分隊，但 Server 仍用 A／B 兩格記人數（每格上限 capacity / 2）：先坐滿 A 再坐 B。 */
+  const seatFor = r => (r && r.members >= r.capacity / 2 ? "B" : "A");
   const closeModal = () => { const m = document.getElementById("modal"); m.classList.remove("open"); m.innerHTML = ""; };
 
   function conceptPicker(multi) {
@@ -465,11 +464,13 @@
       button("登出", () => APP.api.logout(), "small ghost"),
     ]));
     const code = el("input", { placeholder: "場次代號", maxLength: 8, style: { textTransform: "uppercase" },
-      onkeydown: e => { if (e.key === "Enter") join("A"); } });
-    const join = team => {
+      onkeydown: e => { if (e.key === "Enter") join(); } });
+    // 以代號加入（client-ui §1.5 G12）：清單上有這個房間就照它的模式問（砲戰選船、酒館與探險直接加入）；找不到就直接送出
+    const join = () => {
       const c = code.value.trim().toUpperCase();
       if (!c) { ui.toast("請輸入場次代號。", "error"); return; }
-      APP.api.joinRoom(c, team);
+      const r = (APP.store.rooms || []).find(x => x.code === c);
+      if (r) joinDialog(r); else APP.api.joinRoom(c, "A");
     };
     // 港口選單：島上點不到時的備用入口與代號加入
     // 港口選單：可以收折（記住上次的選擇），收起來只剩標題列，讓出海面
@@ -480,7 +481,7 @@
       el("div", { style: { marginBottom: "6px" } }, [button("📚 圖書塔（學習歷程）", () => openLearning("history"), "small wide")]),
       el("label", { style: { marginTop: "10px" } }, "以代號加入"),
       code,
-      el("div.row", { style: { marginTop: "8px" } }, [button("A 隊", () => join("A"), "small blue grow"), button("B 隊", () => join("B"), "small orange grow")])
+      el("div.row", { style: { marginTop: "8px" } }, [button("加入 ▸", join, "small grow")])
     ]);
     const arrow = el("span.fold", folded ? "▸" : "▾");
     const book = ui.mount(el("div.board.fade-in.logbook" + (folded ? ".folded" : ""), { style: { left: "16px", top: "100px", width: "min(250px, 80vw)" } }, [

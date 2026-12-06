@@ -546,6 +546,51 @@
   // 頁面錯誤記在這裡，方便從 Python 端（runJavaScript）或開發者工具檢查
   window.__errors = [];
   window.addEventListener("error", e => window.__errors.push(String(e.message)));
+  // 載入守門（client-ui §1.4）：main.js 完成初始化（window.__feynReady）前，程式檔載入失敗或執行出錯就顯示錯誤卡。
+  // 不依賴其他腳本；3D 素材（HDRI、glb、貼圖）各自有退回做法，不經過這裡。
+  (function () {
+    var problems = [], shown = false;
+    function name(url) { return String(url || "").split(/[?#]/)[0].replace(/^.*\/client\/web\//, "").replace(/^[a-z]+:\/\/[^/]*\//, ""); }
+    function card() {
+      if (shown || !problems.length || !document.body) return;   // 只在初始化完成前發生的問題才會進 problems
+      shown = true;
+      var l = document.getElementById("loading"); if (l) l.remove();
+      var box = document.createElement("div");
+      box.id = "bootfail";
+      box.setAttribute("role", "alert");
+      box.style.cssText = "position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;background:#0b1631;font-family:'Microsoft JhengHei','PingFang TC',sans-serif";
+      var items = problems.slice(0, 6).map(function (p) { return "<li>" + p.replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; }) + "</li>"; }).join("");
+      box.innerHTML = '<div style="width:min(480px,90vw);background:#f4e6c4;color:#2b1d0e;border:3px solid #5a3b20;border-radius:14px;padding:20px 24px;box-shadow:0 16px 40px rgba(0,0,0,.6);line-height:1.6">'
+        + '<h2 style="margin:0 0 8px;font-size:21px;color:#5a3410">畫面沒有載入完成</h2>'
+        + '<p style="margin:0 0 6px">下面的檔案沒有順利載入或執行：</p>'
+        + '<ul style="margin:0 0 10px;padding-left:20px;font-family:monospace;font-size:13px;word-break:break-all">' + items + '</ul>'
+        + '<p style="margin:0 0 14px;font-size:14px;color:#5b4630">可能是檔案缺漏（請重新下載或解壓縮完整的程式資料夾）、被防毒軟體攔截，或連線中斷。</p>'
+        + '<div style="text-align:right"><button type="button" style="font:inherit;font-weight:700;padding:8px 18px;border-radius:10px;border:2px solid #3a2208;background:#e2b44c;color:#3a2208;cursor:pointer">重新載入</button></div></div>';
+      box.querySelector("button").onclick = function () { location.reload(); };
+      document.body.appendChild(box);
+      box.querySelector("button").focus();
+    }
+    window.addEventListener("error", function (e) {
+      if (window.__feynReady) return;
+      var t = e.target;
+      if (t && t !== window && t.tagName === "SCRIPT") {
+        if (/^qrc:/.test(t.src)) return;          // 瀏覽器預覽沒有 Qt 的 qwebchannel.js，正常
+        problems.push(name(t.src) + "（載入失敗）");
+      } else if (e.message) {
+        problems.push((e.filename ? name(e.filename) + "：" : "") + e.message);
+      } else return;
+      setTimeout(card, 0);
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) {
+      if (window.__feynReady) return;
+      problems.push("初始化：" + String(e.reason && e.reason.message || e.reason));
+      setTimeout(card, 0);
+    });
+    window.addEventListener("load", function () {   // 例如 main.js 本身沒載入：所有腳本跑完了卻沒有完成初始化
+      if (!window.__feynReady && !problems.length) problems.push("js/main.js（沒有完成初始化）");
+      card();
+    });
+  })();
 </script>
 <script src="three.min.js"></script>
 <script src="kenney_nature.js"></script>
