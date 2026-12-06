@@ -6,7 +6,7 @@
  *   EXP_PLAYERS／EXP_PLAYER_LEFT  其他玩家的位置
  *   EXP_ENCOUNTER_UPDATE  誰正在用某個遭遇、遭遇完成
  *   EXP_RESULT  AI 判定的結果（或改為自評）
- *   EXP_CLEAR   通關 → 點亮燈塔過場 → 航海日誌
+ *   EXP_CLEAR   通關 → 點亮燈塔過場 → 探險紀錄
  *   EXP_RALLY   集合（合作關主戰、拼圖遺跡）開始、更新、解散 → 標籤、地圖、集合面板
  *   EXP_BATTLE  合作關主戰：開打、隊友答完、回合結算（下一題／勝利／撤退）
  *   EXP_JIGSAW  拼圖遺跡：手上的石塊、空位、誰同意了、判定結果、中止
@@ -23,7 +23,7 @@
   const CAM = { r: 17, az: 0, pol: 0.95 };
   const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b];
   const ITEMS = [
-    { key: "hint", icon: "🗼", name: "燈塔提示", desc: "答題時看一條提示（這題最多拿 2 燈火）" },
+    { key: "hint", icon: "💡", name: "提示卷", desc: "答題時看一條提示（這題最多拿 2 燈火）" },
     { key: "charm", icon: "🧿", name: "護符", desc: "答錯時不扣體力也不扣燈火（選信心時勾選）" },
     { key: "map", icon: "🗺️", name: "地圖碎片", desc: "在地圖上標出這一區還沒去過的事件" },
     { key: "honey", icon: "🍯", name: "蜂蜜", desc: "立刻補 3 點體力" },
@@ -38,15 +38,6 @@
     { level: 1, title: "不太確定", gain: "答對 +1 燈火", loss: "答錯不扣" },
     { level: 2, title: "大概懂", gain: "答對 +2 燈火", loss: "答錯 −1 燈火 −1 體力" },
     { level: 3, title: "非常確定", gain: "答對 +3 燈火（關主扣 2 格血）", loss: "答錯 −3 燈火 −3 體力" },
-  ];
-  const RULES = [
-    "每一區打倒關主，才能進下一區；打倒守塔者就通關。",
-    "走到村民、怪物、遺跡、奇花、寶箱旁邊按 Enter，就會出題。",
-    "每題都要選信心 1–3：越有把握，答對拿越多燈火，答錯也扣越多燈火和體力。照實選最划算。",
-    "體力歸零回到這一區的入口，拿到的東西都還在。",
-    "答錯的題目可以找老學者重講，答對補體力。",
-    "遇到隊友可以互相出題、互相評分。",
-    "島上 2 人以上時：關主要所有人到齊一起打（每回合每人各答一題），遺跡要 2–4 人一起拼；打開的關卡全隊共用。",
   ];
   const VERDICT = {
     ok: { icon: "✅", text: "答對了！", color: 0x3fbf6f, cls: "v-ok" },
@@ -487,7 +478,7 @@
     later(6400, () => { cutscene = false; logFilter = "all"; logbook(payload, { clear: true }); });
   }
 
-  /** 航海日誌（§9）：每一題的題目、你的回答、信心、結果與正確說法（含出處），還有錯題本。
+  /** 探險紀錄（§9）：每一題的題目、你的回答、信心、結果與正確說法（含出處），還有錯題本。
    *  p：EXP_LOG 的回覆或 EXP_CLEAR；opts.clear＝通關後（顯示星等、「回港口」）。 */
   const KIND_ICON = { villager: "🧑‍🌾", monster: "👾", cliff: "🏛️", flower: "🌸", chest: "🏺", scholar: "📜", boss: "👑", peer: "🧭" };
   let logFilter = "all";
@@ -548,12 +539,12 @@
     const buttons = opts.clear
       ? [{ text: "繼續逛逛", cls: "ghost", onclick: () => followMe() }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]
       : [{ text: "關閉" }];
-    ui.modal(opts.clear ? "📔 航海日誌：探險完成！" : "📔 航海日誌", body, buttons);
+    ui.modal(opts.clear ? "📔 探險紀錄：探險完成！" : "📔 探險紀錄", body, buttons);
   }
 
   function openLog() {
     APP.hints.done("log");
-    if (enc || (peer && peer.status === "active")) { ui.toast("先完成目前的事件，再打開航海日誌。"); return; }
+    if (enc || (peer && peer.status === "active")) { ui.toast("先完成目前的事件，再打開探險紀錄。"); return; }
     keys.clear();
     APP.api.send("EXP_LOG", {}).then(err => { if (err) ui.toast(err, "error"); });
   }
@@ -840,9 +831,9 @@
         el("div.choice" + (enc.answer === i ? ".sel" : ""), { onclick: () => { enc.answer = i; renderPanel(); } }, [el("div.ctext", c)])))]);
     }
     card.append(body);
-    if (enc.hint) card.append(el("div.sidecard", [el("label", "🗼 燈塔提示"), el("div", enc.hint)]));
+    if (enc.hint) card.append(el("div.sidecard", [el("label", "💡 提示卷"), el("div", enc.hint)]));
     const hints = (st && st.items && st.items.hint) || 0;
-    const hintBtn = !enc.hint && hints > 0 ? button(`🗼 提示（${hints}）`, () => useItem("hint"), "small ghost") : null;
+    const hintBtn = !enc.hint && hints > 0 ? button(`💡 提示卷（${hints}）`, () => useItem("hint"), "small ghost") : null;
     card.append(betRow());
     const submit = button("送出 ▸", () => submitAnswer(problem), "small");
     card.append(problem, nav(el("div.row", [leave(), hintBtn]), submit));
@@ -1274,18 +1265,18 @@
     const { el, button } = ui;
     hud.zone = ui.mount(el("div.chip.exp-zone"));
     hud.stats = ui.mount(el("div.exp-stats"));
-    hud.shared = ui.mount(el("div.exp-shared", { title: "島上每個人拿到的燈火都會加進來；每到一個里程碑，登島處點亮一座火盆，島上每個人得到一個 🗼 燈塔提示。" }));
+    hud.shared = ui.mount(el("div.exp-shared", { title: "島上每個人拿到的燈火都會加進來；每到一個里程碑，登島處點亮一座火盆，島上每個人得到一張 💡 提示卷。" }));
     hud.team = ui.mount(el("div.exp-team"));
     hud.chat = ui.mount(chatBox());
     paintChat();
     ui.mount(el("div.exp-buttons", [
       APP.lantern(),
-      button("📔 日誌", openLog, "small ghost"),
+      button("📔 紀錄", openLog, "small ghost"),
       APP.gfx ? APP.gfx.button() : null,
-      button("規則", showRules, "small ghost"),
+      button("規則", APP.showRules, "small ghost"),
       button("回港口", confirmLeave, "small ghost"),
     ]));
-    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・<kbd>L</kbd> 航海日誌・<kbd>T</kbd> 聊天・拖曳環視" }));
+    ui.mount(el("div.chip.exp-help", { html: "🧭 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 移動・靠近按 <kbd>Enter</kbd>・<kbd>L</kbd> 探險紀錄・<kbd>T</kbd> 聊天・拖曳環視" }));
     const canvas = el("canvas", { width: MAP.w * 2, height: MAP.h * 2 });
     canvas.style.width = MAP.w + "px";
     canvas.style.height = MAP.h + "px";
@@ -1293,9 +1284,6 @@
     hud.mapCtx = canvas.getContext("2d");
   }
 
-  function showRules() {
-    ui.modal("規則卡：島嶼探險", ui.el("ol", { style: { lineHeight: 1.8, paddingLeft: "20px" } }, RULES.map(r => ui.el("li", r))));
-  }
   function confirmLeave() {
     ui.modal("回港口？", ui.el("p", "進度已經自動存檔，下次用同一個主題包出航會從這裡接續。"),
       [{ text: "留下來", cls: "ghost" }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]);
@@ -1378,8 +1366,8 @@
     shared = p;
     paintShared();
     if (p.milestone) {
-      ui.toast(`🔥 全島燈火達到 ${p.milestone}！登島處點亮一座火盆，島上每個人都得到一個 🗼 燈塔提示。`);
-      addChat({ sys: `全島燈火達到 ${p.milestone}，每個人得到一個燈塔提示` });
+      ui.toast(`🔥 全島燈火達到 ${p.milestone}！登島處點亮一座火盆，島上每個人都得到一張 💡 提示卷。`);
+      addChat({ sys: `全島燈火達到 ${p.milestone}，每個人得到一張提示卷` });
     }
   }
 

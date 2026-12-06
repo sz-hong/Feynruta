@@ -1,6 +1,6 @@
 /* 大廳：從空中俯瞰群島（client-ui §1）。每個模式與功能是一座島：
  *   探險港（島嶼探險，specs/expedition.md §2）、海盜酒館（吹牛大會，舊名真假大考驗）、
- *   每日燈塔（每日一橋）、獎章島（獎章）、圖書塔（學習歷程，在右側主島）。
+ *   每日一橋、獎章島（獎章）、圖書塔（學習歷程，在右側主島）。
  * 場次是主群島外圍一圈的島：探險島（較大，可隨時登島）與等人中的吹牛大會、海上砲戰小島。
  * 島上的看板顯示即時資訊（到期題數、獎章數、場次數）。 */
 (function () {
@@ -303,7 +303,7 @@
   const ISLANDS = [
     { key: "expedition", pos: [-29, -12], name: "🧭 探險港", desc: "島嶼探險・1–4 人", act: () => expDialog() },
     { key: "fib", pos: [-23, -33], name: "🍺 海盜酒館", desc: "吹牛大會・1–6 人（AI 補位）", act: () => fibDialog() },
-    { key: "daily", pos: [29, -12], name: "📅 每日燈塔", desc: "每日一橋・約 3 分鐘", act: () => APP.dailyDialog() },
+    { key: "daily", pos: [29, -12], name: "📅 每日一橋", desc: "今天的複習・約 3 分鐘", act: () => APP.dailyDialog() },
     { key: "badges", pos: [26, 9], name: "🏅 獎章島", desc: "12 枚獎章", act: () => openLearning("badges") },
     { key: "naval", pos: [-26, 9], name: "⚓ 砲戰海域", desc: "海上砲戰・2–6 人", act: () => navalDialog() },
   ];
@@ -444,7 +444,7 @@
     isles.forEach(e => list.push({ x: e.isle.position.x, z: e.isle.position.z, r: e.room.mode === "expedition" ? 4.2 : 3.0,
       name: `場次 ${e.room.code}`, act: () => joinDialog(e.room) }));
     list.push({ x: 11.5, z: 0, r: 5.6, name: "📚 圖書塔", act: () => openLearning("history") });
-    list.push({ x: -11.5, z: 0, r: 5.6, name: "🗼 拱心燈塔", act: () => APP.showRules() });
+    list.push({ x: -11.5, z: 0, r: 5.6, name: "🗼 規則燈塔", act: () => APP.showRules() });
     return list;
   }
 
@@ -471,8 +471,8 @@
       if (!c) { ui.toast("請輸入場次代號。", "error"); return; }
       APP.api.joinRoom(c, team);
     };
-    // 小型航海日誌：島上點不到時的備用入口與代號加入
-    // 航海日誌：可以收折（記住上次的選擇），收起來只剩標題列，讓出海面
+    // 港口選單：島上點不到時的備用入口與代號加入
+    // 港口選單：可以收折（記住上次的選擇），收起來只剩標題列，讓出海面
     let folded = true;                 // 預設收起（client-ui §1.5 G4）
     try { folded = localStorage.getItem("feyn.logbook.folded") !== "0"; } catch (e) { /* 無法使用 localStorage 時收起 */ }
     const logBody = el("div.logbody", [
@@ -498,8 +498,8 @@
       signs.set(it.key, ui.label3d(it.isle, signHtml(it), { offset: 4.2, onclick: it.act }));
       APP.world.pickable(it.isle, it.act, on => { it.isle.scale.setScalar(on ? 1.06 : 1); });
     });
-    spot(APP.world.library, "📚 <b>圖書塔</b><br>學習歷程・歷史與重播・複習", 5.4, () => openLearning("history"));
-    spot(APP.world.lighthouse, "🗼 <b>拱心燈塔</b><br>規則卡", 5.2, () => APP.showRules());
+    spot(APP.world.library, "📚 <b>圖書塔</b>", 5.4, () => openLearning("history"));
+    spot(APP.world.lighthouse, "🗼 <b>規則燈塔</b>", 5.2, () => APP.showRules());
     paintSigns();
     applyGuide();
   }

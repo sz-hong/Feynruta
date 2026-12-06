@@ -50,7 +50,7 @@
     }
     const pushState = () => out("EXP_STATE", state());
 
-    // 全島共同燈火（§7.1）：島上每個人拿到的燈火加在一起，到里程碑每個人得到一個燈塔提示
+    // 全島共同燈火（§7.1）：島上每個人拿到的燈火加在一起，到里程碑每個人得到一張提示卷
     const sharedPublic = () => ({ total: shared.total, goals: SHARED_GOALS, reached: shared.reached,
                                   next: shared.reached < SHARED_GOALS.length ? SHARED_GOALS[shared.reached] : null });
     function sharedAdd(n) {

@@ -10,7 +10,7 @@
   function render() {
     const { el, button } = ui;
     ui.clear();
-    ui.mount(el("div.title.fade-in", [el("h1", "拱心群島"), el("p", "把一個概念，講成一座橋")]));
+    ui.mount(el("div.title.fade-in", [el("h1", "拱心群島"), el("p", "把一個概念講到別人懂")]));
     const field = (key, labelText, type = "text", value = "") => {
       const input = el("input", { type, value, autocomplete: type === "password" ? "current-password" : "off", spellcheck: false,
         onkeydown: e => { if (e.key === "Enter") submit(); } });

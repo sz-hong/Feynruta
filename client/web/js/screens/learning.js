@@ -174,7 +174,7 @@
       body = rows.length ? el("div.list", rows.map(r => el("div.item", { onclick: () => { ui.toast("正在取出這一場的紀錄……"); APP.api.replay(r.session_id); } }, [
         el("div.row.between", [el("b", (r.ended_at || "").slice(0, 16).replace("T", " ")),
           el("span", ["expedition", "bridge", "solo", "group"].includes(r.mode) ? "★".repeat(r.stars || 0) + "☆".repeat(Math.max(0, 3 - (r.stars || 0))) : "")]),
-        el("div.muted", `${MODE_NAMES[r.mode] || r.mode}　${packTitle(r.pack_id)}　${r.mode === "expedition" ? "燈火 +" : "分數 "}${r.xp ?? 0}　▸ 點我看${r.mode === "expedition" ? "航海日誌" : "紀錄"}`),
+        el("div.muted", `${MODE_NAMES[r.mode] || r.mode}　${packTitle(r.pack_id)}　${r.mode === "expedition" ? "燈火 +" : "分數 "}${r.xp ?? 0}　▸ 點我看紀錄`),
       ]))) : el("p", "還沒有玩過的場次。");
     } else if (tab === "profile") {
       const p = L.profile || {};
@@ -267,7 +267,7 @@
     APP.world.setViewShift(Math.min(420, window.innerWidth * 0.44) / 2 + 9);
   }
 
-  /** 島嶼探險：那座島上每一趟的航海日誌（expedition §9）。 */
+  /** 島嶼探險：那座島上每一趟的探險紀錄（expedition §9）。 */
   function showExpeditionRecord(data) {
     const { el, button } = ui;
     replay = { data, index: 0 };
@@ -284,7 +284,7 @@
         + (r.verdict !== "ok" && r.correction ? `<br>✏️ ${ui.esc(r.correction)}${r.source ? `<span class="muted">（${ui.esc(r.source)}）</span>` : ""}` : "") })));
     });
     panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(440px, 46vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
-      el("h3", "🏝️ 航海日誌"), el("div.body", el("div.list", lines.length ? lines : [el("p", "沒有紀錄。")])),
+      el("h3", "🏝️ 探險紀錄"), el("div.body", el("div.list", lines.length ? lines : [el("p", "沒有紀錄。")])),
       el("div", { style: { height: "10px" } }),
       button("📚 回圖書塔", () => { replay = null; renderPanel(); }, "wide"),
     ]));

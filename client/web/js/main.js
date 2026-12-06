@@ -42,9 +42,23 @@
   };
   const repaintLanterns = () => document.querySelectorAll("[data-lantern]").forEach(n => n._paint && n._paint());
 
+  /** 規則卡（client-ui §1.5 G11）：最上面一句主軸，依目前畫面只顯示該模式的那一節；港口等其他畫面顯示全部。 */
+  const RULE_FOR = { explore: "島嶼探險", naval: "海上砲戰", fib: "吹牛大會", daily: "每日一橋" };
   APP.showRules = async function () {
-    const html = await APP.api.rules();
-    ui.modal("規則卡", html || "");
+    const html = (await APP.api.rules()) || "";
+    const st = APP.store, mode = st.screen === "game" || st.screen === "room" ? (st.state.mode || (st.state.lobby || {}).mode) : st.screen;
+    const want = RULE_FOR[mode];
+    const box = ui.el("div", { html, className: "rulecard" });
+    if (want) {
+      const kids = [...box.children];
+      let keep = false;
+      kids.forEach(n => {
+        if (n.tagName === "H3") keep = n.textContent.includes(want);
+        else if (n.tagName === "P" && n.classList.contains("rule-core")) return;
+        if (!keep) n.remove();
+      });
+    }
+    ui.modal(want ? `規則卡：${want}` : "規則卡", box);
   };
 
   function onEvent(ev) {
