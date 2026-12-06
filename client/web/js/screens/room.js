@@ -91,6 +91,7 @@
           : fib ? `🪑 ${team === "A" ? "左邊" : "右邊"}的長桌` : `${team} 隊`),
       ...((lobby.teams || {})[team] || []).map(u => el("div", u + (u === lobby.creator ? " ⚓" : "") + (u === st.user ? "（你）" : ""))),
     ]);
+    ui.nextStep(lobby.missing ? "等其他人加入" : isCreator ? "按「開始」" : "等建立者開始");
     const people = el("div.row", { style: { alignItems: "flex-start", gap: "24px", padding: "0 10px" } }, [teamCol("A"), teamCol("B")]);
     panel = ui.mount(el("div.board.fade-in", { style: { left: "50%", bottom: "20px", transform: "translateX(-50%)", width: "min(520px, 92vw)" } }, [
       el("h2", fib ? `🍺 海盜酒館　${lobby.code || ""}` : `場次代號　${lobby.code || ""}`),

@@ -438,7 +438,7 @@
       el("div.row", { style: { marginTop: "8px" } }, [button("A 隊", () => join("A"), "small blue grow"), button("B 隊", () => join("B"), "small orange grow")])
     ]);
     const arrow = el("span.fold", folded ? "▸" : "▾");
-    const book = ui.mount(el("div.board.fade-in.logbook" + (folded ? ".folded" : ""), { style: { left: "16px", top: "64px", width: "min(250px, 80vw)" } }, [
+    const book = ui.mount(el("div.board.fade-in.logbook" + (folded ? ".folded" : ""), { style: { left: "16px", top: "100px", width: "min(250px, 80vw)" } }, [
       el("h2", { style: { fontSize: "20px", cursor: "pointer" }, title: "點一下收折／展開", onclick: () => {
         folded = !folded;
         book.classList.toggle("folded", folded);
@@ -456,8 +456,10 @@
     spot(APP.world.library, "📚 <b>圖書塔</b><br>學習歷程・歷史與重播・複習", 5.4, () => openLearning("history"));
     spot(APP.world.lighthouse, "🗼 <b>拱心燈塔</b><br>規則卡", 5.2, () => APP.showRules());
     paintSigns();
-    if (!(APP.store.rooms || []).length) ui.mount(el("div.status", "外圍海面還沒有探險島。到探險港出航，或到海盜酒館開一場吹牛大會吧！"));
+    ui.nextStep(lobbyNext());
   }
+  /** 港口的下一步（client-ui §1.5 G3）。 */
+  function lobbyNext() { return "開船到島邊，挑一種玩法"; }
 
   APP.screens.lobby = {
     enter() {
@@ -486,8 +488,6 @@
     onRooms() {
       buildIsles(APP.store.rooms || []);
       paintSigns();
-      const empty = document.querySelector("#hud .status");
-      if ((APP.store.rooms || []).length && empty) empty.remove();
     },
     onLearning() { paintSigns(); },
     onHarbor(ev) { APP.harbor.onHarbor(ev); },

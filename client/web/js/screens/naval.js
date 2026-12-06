@@ -425,6 +425,7 @@
         : "💣 你是砲手：在右邊的砲位答題；船長負責把敵船轉到側舷・拖曳環視";
     }
     if (hud.aim) hud.aim.style.display = final ? "none" : "";
+    ui.nextStep(final ? "看看結算，再回港口" : amCaptain() ? "把敵船轉到船的側面" : "在右邊砲位答題開砲");
   }
 
   function toggleHelm() {

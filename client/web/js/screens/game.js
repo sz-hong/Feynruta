@@ -348,6 +348,15 @@
     } else ui.veil(null);
   }
 
+  /** 下一步提示（client-ui §1.5 G3）。 */
+  function nextText() {
+    const st = S();
+    if (st.step === "SUMMARY") return "看看結算，再回港口";
+    if (st.step === "AI_PENDING") return "等判定結果";
+    if (!isActor()) return "等其他船長";
+    return { DAILY: "每題用 1–2 句講清楚", FIB_WRITE: "編一段以假亂真的說法", FIB_VOTE: "押中老船長的航海日誌" }[st.step] || "";
+  }
+
   function fullRender() {
     if (mode() === "fib") buildAvatars();
     renderTop();
@@ -356,6 +365,7 @@
     if (refs.status) refs.status.remove();
     refs.status = ui.mount(ui.el("div.status", { html: lastStatusBase() }));
     APP.world.setMist(S().step === "AI_PENDING");
+    ui.nextStep(nextText());
   }
 
   APP.screens.game = {
@@ -392,6 +402,7 @@
                          "fib_round", "fib_options", "fib_results"];
       if (panelKeys.some(k => changed.has(k))) { renderPanel(); renderTop(); }
       if (changed.has("ai_status")) status(lastStatusBase());
+      ui.nextStep(nextText());
       if (changed.has("paused") || changed.has("pause") || changed.has("conn")) renderVeil();
     },
   };

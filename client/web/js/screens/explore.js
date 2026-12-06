@@ -1222,7 +1222,6 @@
   function render() {
     const { el, button } = ui;
     hud.zone = ui.mount(el("div.chip.exp-zone"));
-    hud.quest = ui.mount(el("div.chip.exp-quest"));
     hud.stats = ui.mount(el("div.exp-stats"));
     hud.shared = ui.mount(el("div.exp-shared", { title: "島上每個人拿到的燈火都會加進來；每到一個里程碑，登島處點亮一座火盆，島上每個人得到一個 🗼 燈塔提示。" }));
     hud.team = ui.mount(el("div.exp-team"));
@@ -1258,22 +1257,23 @@
     if (hud.zone._html !== html) { hud.zone.innerHTML = html; hud.zone._html = html; }
   }
 
+  /** 下一步提示（client-ui §1.5 G3）：一句話，關主名稱另外加粗。 */
   function questText() {
     if (!st || !world) return "";
-    if (st.cleared) return "🏆 已通關！可以繼續探索支線。";
+    if (st.cleared) return "已通關！可以繼續逛逛";
     const fr = st.frontier, n = world.zones.length;
-    if (fr >= n) return `👑 主線：登上山頂，打倒 <b>${ui.esc(world.summit.boss_name)}</b>`;
+    if (fr >= n) return `登上山頂，挑戰<b>${ui.esc(world.summit.boss_name)}</b>`;
     const zn = world.zones[fr];
     const zdone = (st.done || []).filter(id => id.startsWith(`z${fr}-`)).length;
     return st.boss_ready && st.boss_ready[fr]
-      ? `👑 主線：到北邊的${ui.esc(zn.gate)}前挑戰 <b>${ui.esc(zn.boss_name)}</b>`
-      : `👑 主線：在${ui.esc(zn.name)}完成事件（${Math.min(zdone, 3)}/3），再挑戰 <b>${ui.esc(zn.boss_name)}</b>`;
+      ? `到北邊的${ui.esc(zn.gate)}挑戰<b>${ui.esc(zn.boss_name)}</b>`
+      : `完成 3 個事件（${Math.min(zdone, 3)}/3）`;
   }
 
   function paintHud() {
     if (!st || !hud.stats) return;
     const { el } = ui;
-    hud.quest.innerHTML = questText();
+    ui.nextStep(questText());
     const hearts = Array.from({ length: st.hp_max }, (_, i) => el("span" + (i < st.hp ? ".on" : ""), "❤"));
     const items = ITEMS.map(it => {
       const n = (st.items || {})[it.key] || 0, usable = (it.key === "map" || it.key === "honey") && n > 0;

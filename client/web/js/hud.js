@@ -115,5 +115,17 @@
     });
   }
 
-  APP.ui = { el, esc, clear, mount, button, toast, modal, veil, label3d, clearLabels, updateLabels };
+  /**
+   * 「下一步」提示列（client-ui §1.5 G3）：每個畫面左上固定一行，由畫面依狀態更新。
+   * html 是一句不超過 15 個中文字的提示（可含 <b>、<kbd>）；傳空字串就收起來。
+   */
+  let nextNode = null;
+  function nextStep(html) {
+    if (!html) { if (nextNode) nextNode.remove(); nextNode = null; return; }
+    if (!nextNode || !nextNode.isConnected) nextNode = mount(el("div.chip.nextstep", { "aria-live": "polite" }));
+    const h = `<span class="nextk">下一步</span>${html}`;
+    if (nextNode._h !== h) { nextNode.innerHTML = h; nextNode._h = h; nextNode.classList.remove("pulse"); void nextNode.offsetWidth; nextNode.classList.add("pulse"); }
+  }
+
+  APP.ui = { el, esc, clear, mount, button, toast, modal, veil, label3d, clearLabels, updateLabels, nextStep };
 })();

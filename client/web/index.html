@@ -98,6 +98,15 @@
             background: rgba(8,16,30,.8); border: 1px solid rgba(255,255,255,.14); border-radius: 12px; padding: 8px 16px;
             font-size: 15px; text-align: center; line-height: 1.5; }
 
+  /* ---------- 下一步提示列（client-ui §1.5 G3） ---------- */
+  .nextstep { position: absolute; left: 12px; top: 52px; z-index: 6; display: flex; align-items: center; gap: 10px; font-size: 16px;
+              padding: 7px 16px 7px 8px; white-space: normal; max-width: min(520px, 62vw); line-height: 1.4; }
+  .nextstep .nextk { flex: none; font-size: 12px; font-weight: 700; letter-spacing: 1px; color: #2b1d0e; background: var(--gold);
+              padding: 2px 8px; }
+  .nextstep b { color: var(--gold-2); }
+  .nextstep.pulse { animation: nextIn .5s ease-out; }
+  @keyframes nextIn { from { transform: translateX(-10px); opacity: .3; } }
+
   /* ---------- 提示訊息 ---------- */
   #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px;
             align-items: center; pointer-events: none; z-index: 50; }
@@ -307,8 +316,6 @@
 
   /* ---------- 島嶼探險（js/screens/explore.js） ---------- */
   .exp-zone { position: absolute; left: 12px; top: 10px; }
-  .exp-quest { position: absolute; left: 12px; top: 48px; font-size: 13px; white-space: normal; max-width: min(420px, 60vw); border-radius: 12px; }
-  .exp-quest b { color: var(--gold-2); }
   .exp-buttons { position: absolute; right: 12px; top: 10px; display: flex; gap: 8px; align-items: center; }
   .exp-stats { position: absolute; right: 12px; top: 50px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
   .exp-hearts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 1px; max-width: 240px; font-size: 18px;

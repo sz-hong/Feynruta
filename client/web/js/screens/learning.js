@@ -233,7 +233,7 @@
           it.due === "waiting" ? el("span.muted", "還沒到期") : button("再挑戰", () => APP.dailyDialog(), "small")]))) : el("p", "目前沒有要複習的項目。"),
       ]);
     }
-    panel = ui.mount(el("div.scroll" + (firstOpen ? ".fade-in" : ""), { style: { left: "18px", top: "70px", width: "min(560px, 54vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
+    panel = ui.mount(el("div.scroll" + (firstOpen ? ".fade-in" : ""), { style: { left: "18px", top: "100px", width: "min(560px, 54vw)", maxHeight: "calc(100vh - 120px)", display: "flex", flexDirection: "column" } }, [
       el("div.row.between", [el("h3", { style: { margin: 0 } }, "📚 圖書塔"), button("← 回港口", () => APP.api.showScreen("lobby"), "small ghost")]),
       tabs, el("div.body", body)]));
     APP.world.setViewShift(-(Math.min(560, window.innerWidth * 0.54) / 2 + 9));
@@ -340,6 +340,7 @@
         APP.lantern(), button("規則", APP.showRules, "small ghost"), button("回港口", () => APP.api.showScreen("lobby"), "small"),
       ]));
       renderPanel();
+      ui.nextStep("點一場紀錄，看你講過什麼");
       APP.api.loadLearning();
     },
     exit() { panel = null; APP.world.setViewShift(0); },
