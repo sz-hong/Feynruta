@@ -19,7 +19,7 @@ from ...packs.schema import Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
-from ..judge import judge_talk
+from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
 from .questions import LINES, followup_question, grade, make_question
 from .world import World, build_world, new_seed
@@ -122,6 +122,7 @@ class Player:
     counts: dict = field(default_factory=dict)
     peer_done: dict = field(default_factory=dict)       # 區域 → 這一區互問過的玩家（同一對每區一次）
     talks: list = field(default_factory=list)           # 這一趟的再講一次與反問（§4.2；和 visit 分開，不影響校準與星等）
+    talk_bonus: set = field(default_factory=set)        # 這一趟已經拿過反問加成的村民（每位村民每次登島最多一次，§4.2）
     talk: Optional[dict] = None                         # 村民的下一步：再講一次或反問（§4.2；暫態，重連時照 EXP_STATE.talk 回到同一步）
     # 暫態
     current: Optional[dict] = None
@@ -255,8 +256,9 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
             return []
         peer_out = self._peer_cancel_for(user)
         self.disconnected.add(user)
-        if p.talk is not None:                          # 判定中斷線：回來時重新作答這一步
+        if p.talk is not None:                          # 判定中斷線：回來時重新作答這一步；之後才回來的 AI 結果丟掉
             p.talk["awaiting"] = None
+            p.talk["rid"] = None
         rel = self._release(p)
         self._saves.append((user, p.save()))
         return (peer_out + rel + [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
@@ -316,7 +318,23 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
                 "done": sorted(p.done), "bosses": sorted(self.opened), "cleared": p.cleared,
                 "mistakes_open": sum(1 for m in p.mistakes if not m.get("repaired")),
                 "boss_ready": {z.index: self._boss_ready(p, z.index) for z in self.world.zones},
-                "talk": self._talk_public(p)}
+                "talk": self._talk_public(p), "understood": self._understood(p)}
+
+    def _understood(self, p: Player) -> list[dict]:
+        """「講懂了」計量（uxredesign M2，唯讀，不影響規則）：每一區的概念有幾個重點已經講給村民聽、而且講對了。
+        重講講對不算，要再正式講對（qtype talk、verdict ok）；看存檔的航海日誌，所以接續進度時也算得到。"""
+        ok = {(e.get("concept_id"), e.get("point_id")) for e in p.log
+              if e.get("kind") == "villager" and e.get("qtype") == "talk" and e.get("verdict") == "ok"}
+        out = []
+        for z in self.world.zones:
+            c = self.pack.concept(z.concept_id)
+            pts = [pt.point_id for pt in c.points]
+            names = {pt.point_id: pt.name for pt in c.points}
+            villagers = {e.encounter_id: names.get(e.ref.get("point_id"), "") for e in self.world.encounters.values()
+                         if e.kind == "villager" and e.zone == z.index}   # 每位村民想聽的重點（下一步提示用，M6）
+            out.append({"zone": z.index, "concept_id": z.concept_id, "total": len(pts),
+                        "points": [pid for pid in pts if (z.concept_id, pid) in ok], "villagers": villagers})
+        return out
 
     def _state_msg(self, p: Player) -> Outbound:
         return Outbound(to_user(p.user), server_message("EXP_STATE", self._state(p)))
@@ -381,12 +399,16 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
 
     def _on_exp_interact(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
+        res = self._interact(p, user, pl)               # 檢查都通過、真的開始遭遇，才結束村民的下一步（§4.2）
+        p.talk = None
+        return res
+
+    def _interact(self, p: Player, user: str, pl) -> tuple[dict, list[Outbound]]:
         enc = self.world.encounters.get(pl.encounter_id)
         if enc is None:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown encounter")
         if self.in_peer(user):
             raise ProtocolError(ErrorCode.BUSY, "in a peer session")
-        p.talk = None                                   # 開始別的遭遇：結束村民的下一步（§4.2）
         if p.current is not None:
             if p.current["encounter_id"] == enc.encounter_id:
                 return self._coop_reply(user), []
@@ -534,7 +556,7 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
 
     def _apply_ai(self, rid, kind, meta, result):
         if meta.get("talk"):
-            return self._talk_ai(meta, result)
+            return self._talk_ai(rid, meta, result)
         p = self.players.get(meta["user"])
         if p is None or p.current is None or p.current["encounter_id"] != meta["encounter_id"]:
             return []
@@ -546,7 +568,7 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
 
     def _ai_fallback(self, rid, kind, meta):
         if meta.get("talk"):
-            return self._talk_ai(meta, None)
+            return self._talk_ai(rid, meta, None)
         p = self.players.get(meta.get("user"))
         if p is None or p.current is None or p.current["encounter_id"] != meta.get("encounter_id"):
             return []
@@ -589,16 +611,16 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         t = p.talk
         if t is None or t["encounter_id"] != pl.encounter_id or t["stage"] != pl.stage:
             raise ProtocolError(ErrorCode.WRONG_STEP, "not at this step")
-        if t.get("awaiting"):
-            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
-        if pl.skip:
+        if pl.skip:                                     # 先不回答；判定中也可以先離開（uxredesign R3），之後回來的 AI 結果丟掉
             p.talk = None
             return {}, [self._state_msg(p)]
+        if t.get("awaiting"):
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
         t["text"] = pl.text.strip()
         key = t["key"]
         if self.judge == "ai":
             t["awaiting"] = "ai"
-            self._request(VERIFY, {"items": [{"key": f"talk:{t['encounter_id']}", "concept_id": key["concept_id"],
+            t["rid"] = self._request(VERIFY, {"items": [{"key": f"talk:{t['encounter_id']}", "concept_id": key["concept_id"],
                                               "point_id": key["point_id"], "chain": False, "text": t["text"],
                                               "why_wrong": None, "original": t.get("ai_original"),
                                               "point_content": key["answer_card"]["content"]}]},
@@ -609,13 +631,14 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
 
     def _talk_auto(self, p: Player) -> tuple[dict, list[Outbound]]:
         t = p.talk
-        verdict, reason = judge_talk(t.get("text", ""), t["key"]["answer_card"], t["wrongs"])
+        judge = judge_followup if t["stage"] == "followup" else judge_talk
+        verdict, reason = judge(t.get("text", ""), t["key"]["answer_card"], t["wrongs"])
         return self._talk_apply(p, verdict, {"judge": "auto", "feedback": reason})
 
-    def _talk_ai(self, meta: dict, result: Optional[dict]) -> list[Outbound]:
+    def _talk_ai(self, rid: str, meta: dict, result: Optional[dict]) -> list[Outbound]:
         p = self.players.get(meta.get("user"))
         t = p.talk if p is not None else None
-        if t is None or not t.get("awaiting") or t["encounter_id"] != meta.get("encounter_id") or t["stage"] != meta["talk"]:
+        if t is None or not t.get("awaiting") or t.get("rid") != rid:      # 只認這一次送出的請求（舊的結果丟掉）
             return []
         if result is None:                              # AI 連不上：改用自動比對
             res, out = self._talk_auto(p)
@@ -629,12 +652,14 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         """再講一次：不給燈火、不扣體力、不算完成；講對時記為已修正。反問：答對燈火 +1，答錯不扣分。"""
         t = p.talk
         t["awaiting"] = None
+        t["rid"] = None
         key, stage = t["key"], t["stage"]
         out: list[Outbound] = []
         gained, leveled = 0, False
-        if stage == "followup" and verdict == "ok":
-            zone = t["zone"] if t["zone"] >= 0 else len(self.world.zones)
-            gained, leveled, out = self._award(p, TALK_BONUS, zone)
+        # 反問加成：每位村民每次登島最多一次；不算進區域燈火，所以不影響關主的開門條件（§4.2、§5）
+        if stage == "followup" and verdict == "ok" and t["encounter_id"] not in p.talk_bonus:
+            p.talk_bonus.add(t["encounter_id"])
+            gained, leveled, out = self._award(p, TALK_BONUS, None)
             out = list(out)
         repaired = stage == "retell" and verdict == "ok"
         entry = {"encounter_id": t["encounter_id"], "kind": "villager", "qtype": stage, "concept_id": key["concept_id"],
@@ -642,7 +667,7 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
                  "verdict": verdict, "lights": gained, "hp_loss": 0, "correction": key.get("correction"),
                  "source": key.get("source", ""), "original": t.get("original"), "repaired": repaired}
         p.log.append(entry)
-        p.talks.append(entry)
+        p.talks.append({**entry, "after": len(p.visit)})   # after：排在這一趟第幾題之後（學習紀錄依時間排序）
         result = {"encounter_id": t["encounter_id"], "stage": stage, "verdict": verdict, "detail": detail,
                   "text": t["text"], "original": t.get("original"), "point_name": t["point_name"],
                   "correction": key.get("correction"), "source": key.get("source", ""), "lights": gained,
@@ -721,15 +746,17 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         self._saves.append((p.user, p.save()))
         return result, out
 
-    def _award(self, p: Player, delta: int, zone: int) -> tuple[int, bool, list[Outbound]]:
-        """加減燈火（不會低於 0；等級照拿過的最高燈火算，不會降級）。回傳（實際變化、是否升等、全島共同燈火的訊息）。"""
+    def _award(self, p: Player, delta: int, zone: Optional[int]) -> tuple[int, bool, list[Outbound]]:
+        """加減燈火（不會低於 0；等級照拿過的最高燈火算，不會降級）。回傳（實際變化、是否升等、全島共同燈火的訊息）。
+        zone 是 None 時不算進區域燈火（反問加成，§4.2：不影響開門條件）。"""
         level_before = p.level
         before = p.lights
         p.lights = max(0, p.lights + delta)
         actual = p.lights - before
         p.peak = max(p.peak, p.lights)
         p.visit_lights += actual
-        p.zone_lights[zone] = max(0, p.zone_lights.get(zone, 0) + actual)
+        if zone is not None:
+            p.zone_lights[zone] = max(0, p.zone_lights.get(zone, 0) + actual)
         leveled = p.level > level_before
         if leveled:
             p.hp = min(p.hp_max, p.hp + 1)
@@ -858,8 +885,10 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
                     for cid, pts in by_concept.items()]
         counts = {k: v for k, v in p.counts.items() if isinstance(v, int) and k != "stars"}
         keep = ("kind", "qtype", "concept_id", "prompt", "answer", "level", "verdict", "lights", "hp_loss", "correction", "source")
-        log = [{k: v.get(k) for k in keep} for v in p.visit[-LOG_MAX:]]          # 學習歷程裡看得到這一趟的每一題
-        log += [{k: v.get(k) for k in keep + ("original", "repaired")} for v in p.talks[-LOG_MAX:]]   # 再講一次與反問（§4.2）
+        # 學習歷程裡看得到這一趟的每一題；再講一次與反問（§4.2）依時間插在它接著的那一題後面
+        rows = [(i, 0, {k: v.get(k) for k in keep}) for i, v in enumerate(p.visit)]
+        rows += [(t["after"] - 1, 1, {k: t.get(k) for k in keep + ("original", "repaired")}) for t in p.talks]
+        log = [r for _, _, r in sorted(rows, key=lambda x: (x[0], x[1]))][-LOG_MAX:]
         return {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": max(0, p.visit_lights),
                 "concepts": concepts, "calibration": [v["calibration"] for v in p.visit],
                 "flags": list(p.counts.get("boss_bet3", [])), "counts": counts, "log": log,

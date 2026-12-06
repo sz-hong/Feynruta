@@ -105,6 +105,7 @@
 
   function flyTo(name, ms = 1800, opts = {}) {
     const p = typeof name === "string" ? PRESETS[name] : name;
+    if (APP.reducedMotion && APP.reducedMotion()) ms = 1;          // 減少動態效果：鏡頭直接切過去（uxredesign R13）
     tween = {
       from: { target: rig.target.clone(), r: rig.r, az: rig.az, pol: rig.pol },
       to: { target: new THREE.Vector3(...p.target), r: p.r, az: p.az, pol: p.pol },

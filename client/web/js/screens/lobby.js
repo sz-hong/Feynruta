@@ -150,6 +150,8 @@
       [{ text: "取消", cls: "ghost" }, { text: "坐下 ▸", onclick: () => APP.api.joinRoom(r.code, seatFor(r)) }]);
   }
   /** 吹牛大會不分隊，但 Server 仍用 A／B 兩格記人數（每格上限 capacity / 2）：先坐滿 A 再坐 B。 */
+  /** 出航框的目的（uxredesign M4）：一句 ≤15 字。 */
+  const purpose = text => ui.el("p.purpose", `🎯 ${text}`);
   const seatFor = r => (r && r.members >= r.capacity / 2 ? "B" : "A");
   const closeModal = () => { const m = document.getElementById("modal"); m.classList.remove("open"); m.innerHTML = ""; };
 
@@ -187,6 +189,7 @@
                            ai_fill: solo ? true : aiFill.checked });
     };
     ui.modal("🍺 海盜酒館吹牛大會", el("div", [
+      purpose("分辨真說法和吹牛"),
       el("p.sub", "編一段以假亂真的說法，騙過其他船長。"),
       el("label", "主題包"), pick.packSel,
       el("label", "話題（1–3 個概念）"), pick.box,
@@ -208,6 +211,7 @@
     const size = el("select", [el("option", { value: 1 }, "1 對 1"), el("option", { value: 2 }, "每艘船最多 2 人"),
                                el("option", { value: 3, selected: true }, "每艘船最多 3 人")]);
     ui.modal("⚓ 建立海上砲戰（8 分鐘）", el("div", [
+      purpose("答對才開砲，打沉對方"),
       el("p.sub", "兩隊各坐一艘船。船長開船，每個人答題：答對才能開砲或修船，答錯會炸膛傷到自己的船。先打沉對方獲勝。兩艘船都有人就能開始。"),
       el("label", "主題包"), pick.packSel,
       el("label", "題目範圍（不選＝整個主題包；最多 3 個概念）"), pick.box,
@@ -254,7 +258,7 @@
   }
   function confirmFresh(go) {
     ui.modal("確定開新的一局？", ui.el("p", "這個主題包的探險存檔會被清除，不能復原。學習歷程、錯題本與獎章都會保留。"),
-      [{ text: "返回", cls: "ghost" }, { text: "清除並出航 ▸", onclick: () => { go(); ui.toast("⛵ 出航中……"); } }]);
+      [{ text: "返回", cls: "ghost" }, { text: "清除並出航 ▸", danger: true, onclick: () => { go(); ui.toast("⛵ 出航中……"); } }]);
     return false;
   }
 
@@ -268,8 +272,10 @@
     packSel.onchange = () => choice.repaint(packSel.value);
     const first = guided();            // 第一次出航（client-ui §1.5 G2）：只問主題包（只有一個就不問），一個人出發
     ui.modal("🧭 出航：島嶼探險", first ? el("div", [
+      purpose("把〈概念〉講給島民聽"),
       packs.length > 1 ? el("label", "主題包") : null, packs.length > 1 ? packSel : null,
     ]) : el("div", [
+      purpose("把〈概念〉講給島民聽"),
       el("p.sub", "選主題包，外圍會出現一座探險島。進度自動存檔。"),
       el("label", "主題包"), packSel,
       choice.node,
@@ -291,6 +297,7 @@
     const { el } = ui;
     const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, p.title)));
     ui.modal("📅 每日一橋（約 3 分鐘）", el("div", [
+      purpose("把快忘的重點再講一次"),
       el("p.sub", "今天到期的錯題與概念，每題不看資料寫 1–2 句。結果是一排 🟩🟨🟥，可以分享、不洩漏答案。"),
       el("label", "主題包"), packSel,
     ]), [

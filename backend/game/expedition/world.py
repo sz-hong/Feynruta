@@ -222,10 +222,15 @@ def zone_slots(map_id: str, zone: int) -> tuple[tuple[float, float], ...]:
 
 
 def _draw_kinds(rng: random.Random, caps: dict[str, int], n_slots: int) -> list[str]:
-    """抽這一區的事件：每種至少 KIND_MIN 個（有題目才算），再依權重補到 6–8 個。"""
+    """抽這一區的事件：每種至少 KIND_MIN 個（有題目才算），再依權重補到 6–8 個。
+    村民的下限是 caps["villager"]（＝重點數，最多 3 位；D1，Human 2026-12-07 決定），多出來的村民擠掉權重補位的事件；
+    事件點不夠時先保住村民下限和各事件的保底，再減少奇花。"""
     kinds: list[str] = []
     for k, cap in caps.items():
-        kinds += [k] * min(cap, KIND_MIN[k])
+        low = cap if k == "villager" else KIND_MIN[k]
+        kinds += [k] * min(cap, low)
+    while len(kinds) > n_slots and "flower" in kinds:
+        kinds.remove("flower")
     want = min(n_slots, sum(caps.values()), max(len(kinds), rng.randint(6, 8)))
     while len(kinds) < want:
         pool = [k for k, cap in caps.items() if kinds.count(k) < cap and KIND_WEIGHT[k] > 0]

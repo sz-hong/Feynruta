@@ -249,3 +249,127 @@ def test_talk_payload_needs_text_unless_skipping():
         with pytest.raises(ProtocolError):
             parse_client_message({"type": "EXP_TALK", "payload": bad})
     assert parse_client_message({"type": "EXP_TALK", "payload": {"encounter_id": V0, "stage": "retell", "skip": True}})
+
+
+# ---------------------------------------------------------------------- Rework 第 1 輪（uxredesign §9 R1、R2、R5、#6、#8）
+
+def _farm_round(g, user, followup_text=None):
+    """同一位村民：信心 1 亂答 → 隨便重講 → 照答案卡回答反問（審查 #1 的刷法）。"""
+    play(g, user, V0, level=1, verdict="wrong")
+    talk(g, user, "retell", "隨便說說")
+    return talk(g, user, "followup", followup_text or answer_of(g, user))[0]["talk_result"]
+
+
+def test_followup_bonus_cannot_be_farmed_and_never_opens_the_boss_gate(seasons):
+    base = new_game(seasons)                                 # 對照組：一樣的 8 輪，但不回答反問
+    for _ in range(8):
+        play(base, "alice", V0, level=1, verdict="wrong")
+        talk(base, "alice", "retell", "隨便說說")
+        talk(base, "alice", "followup", skip=True)
+    g = new_game(seasons)
+    p = g.players["alice"]
+    lights0 = p.lights
+    results = [_farm_round(g, "alice") for _ in range(8)]
+    assert [r["verdict"] for r in results] == ["ok"] * 8
+    assert [r["lights"] for r in results] == [1] + [0] * 7    # 每位村民每次登島最多一次
+    assert p.lights == lights0 + 1
+    bp = base.players["alice"]
+    assert p.zone_lights == bp.zone_lights                   # 反問燈火不算進區域燈火
+    assert g._boss_ready(p, 0) == base._boss_ready(bp, 0) is False
+    assert p.done == set()
+
+
+def test_followup_bonus_is_counted_once_per_villager(seasons):
+    g = new_game(seasons)
+    p = g.players["alice"]
+    play(g, "alice", V0, verdict="ok")
+    assert talk(g, "alice", "followup", answer_of(g, "alice"))[0]["talk_result"]["lights"] == 1
+    v1 = next(e for e in sorted(g.world.encounters) if "villager" in e and e != V0 and e.startswith("z0-"))   # D1：每個重點一位村民
+    play(g, "alice", v1, verdict="ok")
+    assert talk(g, "alice", "followup", answer_of(g, "alice"), eid=v1)[0]["talk_result"]["lights"] == 1
+    assert p.talk_bonus == {V0, v1}
+
+
+def test_stale_ai_result_is_dropped_after_resubmitting(seasons):
+    g = new_game(seasons, judge="ai")
+    p = g.players["alice"]
+    goto(g, "alice", V0)
+    send(g, "alice", "EXP_INTERACT", {"encounter_id": V0})
+    send(g, "alice", "EXP_ANSWER", {"encounter_id": V0, "level": 2, "answer": "地軸傾斜"})
+    (req,) = g.take_ai_requests()
+    g.on_ai_result(req.request_id, {"items": [{"key": V0, "verdict": "ok"}]})
+    talk(g, "alice", "followup", "第一次的回答")
+    (old,) = g.take_ai_requests()
+    g.on_disconnect("alice")                                 # 判定中斷線 → 回來重新送
+    g.on_reconnect("alice")
+    talk(g, "alice", "followup", "第二次的回答")
+    (new,) = g.take_ai_requests()
+    lights = p.lights
+    assert g.on_ai_result(old.request_id, {"items": [{"key": f"talk:{V0}", "verdict": "ok"}]}) == []
+    assert p.lights == lights and p.talk["awaiting"] == "ai"   # 舊結果沒有套到新的回答
+    out = g.on_ai_result(new.request_id, {"items": [{"key": f"talk:{V0}", "verdict": "wrong"}]})
+    r = next(o.message["payload"] for o in out if o.message["type"] == "EXP_TALK")
+    assert r["verdict"] == "wrong" and p.lights == lights
+
+
+def test_followup_auto_judge_needs_the_key_idea(seasons):
+    from backend.game.judge import judge_followup
+    card = {"name": "地軸傾斜", "content": "地球自轉軸相對公轉軌道面傾斜約 23.5 度"}
+    v, _ = judge_followup("冬天地球比較接近太陽，所以季節不是因為距離", card, ["季節是因為地球離太陽的遠近"])
+    assert v != "ok"                                         # 審查 R5 的例子
+    assert judge_followup("因為地球自轉軸傾斜約 23.5 度", card, [])[0] == "ok"
+    v, _ = judge_followup("季節是因為地球離太陽的遠近不同", card, ["季節是因為地球離太陽的遠近"])
+    assert v == "wrong"                                      # 講成迷思
+
+
+def test_failed_interact_keeps_the_villager_step(seasons):
+    g = new_game(seasons)
+    p = g.players["alice"]
+    play(g, "alice", V0, verdict="ok")
+    with pytest.raises(ProtocolError):
+        send(g, "alice", "EXP_INTERACT", {"encounter_id": "summit-boss"})   # 太遠、沒開門：檢查失敗
+    assert p.talk is not None and p.talk["stage"] == "followup"
+
+
+def test_report_log_is_in_time_order(seasons):
+    g = new_game(seasons)
+    p = g.players["alice"]
+    play(g, "alice", V0, level=2, verdict="wrong")
+    talk(g, "alice", "retell", answer_of(g, "alice"))
+    play(g, "alice", "z0-flower-0", verdict="ok")             # 開始別的遭遇：村民的下一步結束
+    play(g, "alice", V0, level=2, verdict="ok")
+    talk(g, "alice", "followup", answer_of(g, "alice"))
+    kinds = [(v["qtype"], v.get("encounter_id")) for v in g._visit_report(p)["log"]]
+    assert [k for k, _ in kinds][:1] == ["talk"] and [k for k, _ in kinds][1] == "retell"
+    assert [k for k, _ in kinds][-2:] == ["talk", "followup"]
+
+
+def test_state_reports_points_explained_to_villagers(seasons):
+    """uxredesign M2：EXP_STATE.understood 是唯讀的「講懂了」計量；重講講對不算，要再正式講對。"""
+    g = new_game(seasons)
+    p = g.players["alice"]
+    u0 = g._state(p)["understood"][0]
+    assert u0["points"] == [] and u0["total"] == len(seasons.concept(u0["concept_id"]).points)
+    play(g, "alice", V0, level=2, verdict="wrong")
+    talk(g, "alice", "retell", answer_of(g, "alice"))
+    assert g._state(p)["understood"][0]["points"] == []
+    play(g, "alice", V0, level=2, verdict="ok")
+    assert len(g._state(p)["understood"][0]["points"]) == 1
+    assert g._state(p)["understood"][0]["villagers"][V0] == "地軸傾斜"
+
+
+def test_skip_while_waiting_for_ai_drops_the_late_result(seasons):
+    """uxredesign R3：判定中可以先離開（skip），之後回來的 AI 結果不套用。"""
+    g = new_game(seasons, judge="ai")
+    p = g.players["alice"]
+    goto(g, "alice", V0)
+    send(g, "alice", "EXP_INTERACT", {"encounter_id": V0})
+    send(g, "alice", "EXP_ANSWER", {"encounter_id": V0, "level": 2, "answer": "地軸傾斜"})
+    (req,) = g.take_ai_requests()
+    g.on_ai_result(req.request_id, {"items": [{"key": V0, "verdict": "ok"}]})
+    talk(g, "alice", "followup", answer_of(g, "alice"))
+    (req,) = g.take_ai_requests()
+    lights = p.lights
+    assert talk(g, "alice", "followup", skip=True)[0] == {} and p.talk is None
+    assert g.on_ai_result(req.request_id, {"items": [{"key": f"talk:{V0}", "verdict": "ok"}]}) == []
+    assert p.lights == lights

@@ -60,6 +60,8 @@
   const busy = () => !!(enc || cutscene || (peer && peer.status === "active"));
   // 分階段出現的 HUD（client-ui §1.5 G7）：出現過就記住（localStorage feyn.hud.<帳號>）
   let hudFlags = {}, prevItems = null, chatWoke = false, walkFrom = null, results = 0, resumeTalk = false;
+  // 這一趟：登島時已講懂的重點（M2 回港總結用）、修正過的重點、最近講過的村民（R4：下一步指回他）
+  let visitStart = null, visitRepaired = [], lastVillager = null;
   const hudKey = () => `feyn.hud.${myName()}`;
   function loadHudFlags() { try { hudFlags = JSON.parse(localStorage.getItem(hudKey()) || "{}") || {}; } catch (e) { hudFlags = {}; } }
   function flag(k) {
@@ -105,6 +107,8 @@
 
   function buildWorld(w) {
     teardownWorld();
+    if (enc) { enc = null; if (hud.panel) { hud.panel.remove(); hud.panel = null; } focusMode(false); }   // 重連：舊的卡片不留（R3，之後照 EXP_STATE.talk 重畫）
+    visitStart = null; visitRepaired = []; lastVillager = null;
     cutscene = true;                   // 登島過場（landing）前先擋住第一次提示，等過場結束再說
     world = w;
     chatLog = (w.chat || []).map(m => ({ user: m.user, text: m.text }));
@@ -188,7 +192,7 @@
     if (d.kind === "boss") {
       if (done) return `${e.icon} <b>${ui.esc(e.name)}</b><br><span style="color:#9fe0b0">已打倒</span>`;
       const ready = d.zone < 0 ? st && st.frontier >= world.zones.length : st && st.boss_ready && st.boss_ready[d.zone];
-      return `${e.icon} <b>${ui.esc(e.name)}</b><br>${ready ? "<span style='color:#ffd77a'>可以挑戰！</span>" : "<span style='opacity:.8'>先完成這一區 3 個事件</span>"}`;
+      return `${e.icon} <b>${ui.esc(e.name)}</b><br>${ready ? "<span style='color:#ffd77a'>可以挑戰！</span>" : `<span style='opacity:.8'>再完成 ${needMore(d.zone)} 件事</span>`}`;
     }
     if (done) return d.kind === "villager" ? `✓ ${e.name}` : `✓`;
     if (e.busyBy && e.busyBy !== myName()) return `${e.icon} ${e.name}<br><span style="opacity:.8">${ui.esc(e.busyBy)} 進行中</span>`;
@@ -431,7 +435,10 @@
   let elderClose = null;
   function elderIntro() {
     const z0 = world.zones[0];
-    elderClose = ui.bubble("🧓 村長", `大家都想聽你講「<b>${ui.esc(z0.title || z0.name)}</b>」。<br>完成 3 件事，就能挑戰北邊的${ui.esc(z0.boss_name)}。`, { ms: 0, ok: "好" });
+    const u0 = understoodOf(0), n = u0 ? u0.total : 0;
+    elderClose = ui.bubble("🧓 村長", n
+      ? `〈<b>${ui.esc(z0.title || z0.name)}</b>〉有 ${n} 個重點，村民各想聽一個。<br>講給他們聽，就能挑戰北邊的${ui.esc(z0.boss_name)}。`
+      : `大家都想聽你講「<b>${ui.esc(z0.title || z0.name)}</b>」。<br>講給村民聽，就能挑戰北邊的${ui.esc(z0.boss_name)}。`, { ms: 0, ok: "好" });
   }
 
   function gateCutscene(zoneIdx) {
@@ -509,6 +516,7 @@
     const body = el("div");
     const head = [];
     if (opts.clear) {
+      head.push(visitSummary());                     // 通關總結第一行：講懂了幾個重點（M2）
       head.push(el("div.bigstars", Array.from({ length: 3 }, (_, i) => el("span", { style: { animationDelay: `${i * 0.25}s`, opacity: i < p.stars ? 1 : 0.2 } }, "★"))));
       head.push(el("p.sub", { style: { textAlign: "center" } }, "★ 通關　★ 探索度 ≥ 70%　★ 信心選得準（信心校準平均 ≥ 1.5）"));
     }
@@ -578,7 +586,7 @@
     const { id, e } = near;
     if (e.data.kind === "boss") {
       const ready = e.data.zone < 0 || (st && st.boss_ready && st.boss_ready[e.data.zone]);
-      if (!ready) { ui.toast(`還不能挑戰${e.name}：先在這一區完成 3 個事件，或拿到 6 點燈火。`, "error"); return; }
+      if (!ready) { ui.toast(`還不能挑戰${e.name}：再完成 ${needMore(e.data.zone)} 件事（或這一區拿到 6 點燈火）。`, "error"); return; }
     }
     keys.clear();
     if (me) sendPos();                       // 先讓 Server 知道最新位置（Server 會確認距離）
@@ -611,6 +619,7 @@
     if (notify) APP.api.send("EXP_LEAVE_ENCOUNTER", {});
     const r = enc.result;
     enc = null;
+    labels.forEach(lb => lb.node.classList.remove("hidden"));
     if (APP.expLantern && APP.expLantern.active()) { APP.expLantern.hide(); APP.world.setViewShift(0); }
     if (hud.panel) { hud.panel.remove(); hud.panel = null; }
     focusMode(false);
@@ -746,6 +755,7 @@
     if (!hud.panel) hud.panel = ui.mount(el("div.deckpanel.exp-panel"));
     const panel = hud.panel;
     panel.innerHTML = "";
+    labels.forEach((lb, id) => lb.node.classList.toggle("hidden", id === enc.id));     // 卡片打開時藏起這個對象的頭頂標籤（R11）
     const e = enc.e, q = enc.q;
     const qt = q && QTYPE[q.type];
     syncLantern(panel);
@@ -769,14 +779,16 @@
     }
     if (enc.phase === "question") return renderQuestion(card, head, nav, leave);
     if (enc.phase === "wait") {
-      card.append(head("判定中", "🌫️ 老學者正在看你的說法……"), el("div.cardhint", "AI 判定通常只要幾秒；如果 AI 連不上，會改用自動比對。"),
-        el("div.exp-spinner"));
+      const villager = e.data.kind === "villager";       // 村民題：聽眾的反應，不出現老學者（M1）
+      card.append(head("判定中", villager ? `🧑‍🌾 ${e.name}正在想你說的話……` : "🌫️ 老學者正在看你的說法……"),
+        el("div.cardhint", "AI 判定通常只要幾秒；如果 AI 連不上，會改用自動比對。"), el("div.exp-spinner"));
       return;
     }
     if (enc.phase === "result") return renderResult(card, head, nav);
     if (enc.phase === "talk") return renderTalk(card, head, nav);
     if (enc.phase === "talkwait") {
-      card.append(head("判定中", "🧑‍🌾 村民正在想你說的話……"), el("div.exp-spinner"));
+      card.append(head("判定中", `🧑‍🌾 ${e.name}正在想你說的話……`), el("div.exp-spinner"),
+        nav(button("先離開", skipTalk, "small ghost"), el("span.muted", "Esc 也可以先離開")));     // 判定中也有出口（R3）
       return;
     }
     if (enc.phase === "talkresult") return renderTalkResult(card, head, nav);
@@ -807,12 +819,13 @@
   function renderTalk(card, head, nav) {
     const { el, button } = ui;
     const t = enc.talk, retell = t.stage === "retell";
-    card.append(head(retell ? "修・再講一次" : "被問・村民反問", retell ? `再講一次「${t.point_name}」` : t.question));
+    card.append(head(retell ? "修・再講一次" : "被問・村民反問", retell ? `再講一次「${t.point_name}」` : `關於〈${t.point_name}〉，村民想問你`));
     if (retell) card.append(el("label", "你原本說的"), el("div.cracked", t.original || "（沒有寫）"));
     else card.append(el("div.exp-say", `🧑‍🌾 ${t.question}`));
     const problem = el("div.problem");
     const ta = el("textarea", { rows: 3, maxLength: 160, placeholder: retell ? "看過正確說法了，用自己的話再講一次……" : "用 1–2 句回答村民……",
-      value: enc.talkDraft || "", oninput: ev => { enc.talkDraft = ev.target.value; } });
+      value: enc.talkDraft || "", oninput: ev => { enc.talkDraft = ev.target.value; },
+      onkeydown: ev => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); skipTalk(); } } });      // Esc：先不回答（R13）
     card.append(el("label", retell ? "你現在說的" : "你的回答"), ta);
     setTimeout(() => ta.focus(), 50);
     if (!retell && t.peer_hint) card.append(el("div.muted", { style: { marginTop: "6px" } }, "🧭 也可以找隊友互問"));
@@ -838,16 +851,17 @@
     results++;
     renderPanel();
     if (r.lights > 0) later(260, () => { APP.sound.play("lantern"); APP.fx.fly(".exp-panel .exp-gain", ".exp-lv", "🏮", r.lights); });
-    if (r.repaired) later(500, () => APP.fx.celebrate("✨", `你把〈${r.point_name}〉講對了`, "記進探險紀錄：已修正"));
+    if (r.repaired && !visitRepaired.includes(r.point_name)) visitRepaired.push(r.point_name);   // 「講對了」寫在卡片上方的橫幅，不再蓋住內容（R12）
+    lastVillager = r.encounter_id;
     if (r.level_up) later(900, () => APP.fx.celebrate("🎉", `升到 Lv ${r.level_up}`, "體力上限 +1", "levelup"));
   }
   function renderTalkResult(card, head, nav) {
     const { el, button } = ui;
     const r = enc.talkResult, v = VERDICT[r.verdict] || VERDICT.wrong, retell = r.stage === "retell";
     card.classList.add(r.verdict === "ok" ? "gold" : r.verdict === "wrong" ? "crack" : "x");
-    const title = r.repaired ? `✨ 你把〈${r.point_name}〉講對了` : `${v.icon} ${retell ? (r.verdict === "partial" ? "更接近了" : "還差一點") : v.text}`;
-    card.append(head(retell ? "修・再講一次" : "被問・村民反問", title));
-    if (r.lights > 0) card.append(el("div.row.wrap", { style: { margin: "4px 0 8px" } }, [el("span.exp-gain.pop", `${signed(r.lights)} 🏮 回答得好`)]));
+    card.append(head(retell ? "修・再講一次" : "被問・村民反問", villagerLine(r.verdict, r.correction)));
+    if (r.repaired) card.append(el("div.exp-fixbanner", `✨ 你把〈${r.point_name}〉講對了・記進探險紀錄（已修正）`));
+    if (r.lights > 0) card.append(el("div.exp-minor", [el("span.exp-gain.pop", `${signed(r.lights)} 🏮`), " 回答得好"]));
     if (retell) {
       card.append(el("div.exp-compare", [
         el("div", [el("label", "你原本說的"), el("div.cracked", r.original || "（沒有寫）")]),
@@ -856,11 +870,17 @@
     } else card.append(el("label", "你的回答"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), r.text));
     const d = r.detail || {};
     card.append(el("div.exp-judge", d.judge === "ai" ? "🤖 AI 判定" : `🔎 自動比對${d.feedback ? "：" + d.feedback : ""}`));
-    if (r.correction) card.append(el("label", r.verdict === "ok" ? "答案卡" : "正確說法"), el("div.item.static" + (r.verdict === "ok" ? "" : ".fix-in"), [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
-    if (retell && r.repaired) card.append(el("div.muted", { style: { marginTop: "6px" } }, "📔 記進探險紀錄（已修正）。委託要再找村民正式講一次才算完成。"));
-    if (!retell && r.verdict !== "ok") card.append(el("div.muted", { style: { marginTop: "6px" } }, "反問答錯不扣體力，看看答案卡就好。"));
-    const next = r.talk ? button("村民想問你 ▸", () => openTalk(r.talk), "small") : button("繼續探索", () => closeEncounter(false), "small");
-    card.append(nav(el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next));
+    if (r.correction) card.append(el("label", "村民記下的重點"), el("div.item.static" + (r.verdict === "ok" ? "" : ".fix-in"), [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
+    const pending = !doneSet().has(r.encounter_id);         // 委託還沒完成：要再正式講一次（規則不變）
+    if (retell && r.repaired) card.append(el("div.muted", { style: { marginTop: "6px" } }, "委託要再找村民正式講一次才算完成。"));
+    if (!retell && r.verdict !== "ok") card.append(el("div.muted", { style: { marginTop: "6px" } }, "反問答錯不扣體力，看看重點就好。"));
+    let left = el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next;
+    if (r.talk) next = button("村民想問你 ▸", () => openTalk(r.talk), "small");
+    else if (pending) {                                      // R4：主按鈕直接開同一位村民的正式題
+      left = button("先去別處", () => closeEncounter(false), "small ghost");
+      next = button("正式講一次 ▸", () => formalTalk(r.encounter_id), "small");
+    } else next = button("繼續探索", () => closeEncounter(false), "small");
+    card.append(nav(left, next));
   }
 
   function bossBar(b) {
@@ -892,7 +912,9 @@
     const { el, button } = ui;
     const q = enc.q, kind = q.type;
     const title = kind === "talk" ? (q.prompt || "") : kind === "fog" ? "怪物說的話裡有一句是錯的，用燈籠照出來" : (q.prompt || "");
-    card.append(head(QTYPE[kind].name, title));
+    // 講給村民聽：題卡寫出「〈概念〉・重點」，玩家知道這一題是哪個概念的哪一個重點（M6）
+    const zt = kind === "talk" && world.zones[enc.e.data.zone] ? world.zones[enc.e.data.zone].title : "";
+    card.append(head(zt && q.point_name ? `${QTYPE[kind].name}・〈${zt}〉・${q.point_name}` : QTYPE[kind].name, title));
     if (enc.pub.line && e_kind() !== "boss" && !enc.battle) card.append(el("div.exp-say", enc.pub.line));
     if (q.original) card.append(el("label", "你之前的說法"), el("div.cracked", q.original));
     const problem = el("div.problem");
@@ -1028,7 +1050,9 @@
     const r = enc.result, v = VERDICT[r.verdict] || VERDICT.wrong, q = enc.q;
     card.classList.add(r.verdict === "ok" ? "gold" : r.verdict === "wrong" ? "crack" : "x");
     if (r.verdict === "wrong") card.classList.add("shake");
-    card.append(head(`信心 ${enc.level}・${BETS[enc.level - 1].title}`, `${v.icon} ${v.text}`));
+    const villager = q && q.type === "talk" && e_kind() === "villager";
+    card.append(head(`信心 ${enc.level}・${BETS[enc.level - 1].title}`, villager ? villagerLine(r.verdict, r.correction) : `${v.icon} ${v.text}`));
+    if (villager) lastVillager = enc.id;
     const gains = [];
     if (r.lights) gains.push(el("span.exp-gain.pop" + (r.lights < 0 ? ".loss" : ""), `${signed(r.lights)} 🏮`));
     if (r.hp_loss) gains.push(el("span.exp-gain.loss.pop", `−${r.hp_loss} ❤`));
@@ -1036,7 +1060,7 @@
     if (r.reward && r.reward.heal) gains.push(el("span.exp-gain.pop", `+${r.reward.heal} ❤`));
     if (r.reward && r.reward.hp_max) gains.push(el("span.exp-gain.pop", `🏛️ 遺跡修好了：體力上限 +${r.reward.hp_max}`));
     if (r.reward && r.reward.item) { const it = ITEMS.find(i => i.key === r.reward.item); gains.push(el("span.exp-gain.pop", `得到 ${it ? it.icon + " " + it.name : r.reward.item}`)); }
-    if (gains.length) card.append(el("div.row.wrap", { style: { margin: "4px 0 8px" } }, gains));
+    if (gains.length) card.append(el(villager ? "div.row.wrap.exp-minor" : "div.row.wrap", { style: { margin: "4px 0 8px" } }, gains));     // 村民題：燈火、道具是次要的一行（M1）
     // 依題型顯示正解
     const d = r.detail || {};
     if (q && q.type === "fog" && d.error_id) {
@@ -1052,7 +1076,8 @@
       card.append(el("label", "你的說法"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), enc.answer || ""),
         el("div.exp-judge", d.judge === "ai" ? "🤖 AI 判定" : `🔎 自動比對${d.feedback ? "：" + d.feedback : ""}`));
     }
-    if (r.verdict !== "ok" && r.correction) card.append(el("label", "正確說法"), el("div.item.static.fix-in" + (r.verdict === "wrong" && enc.level >= 3 ? ".fix-hot" : ""), [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
+    if (r.verdict !== "ok" && r.correction) card.append(el("label", villager ? "村民記下的重點" : "正確說法"), el("div.item.static.fix-in" + (r.verdict === "wrong" && enc.level >= 3 ? ".fix-hot" : ""), [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
+    else if (r.verdict === "ok" && r.correction && villager) card.append(el("label", "村民記下的重點"), el("div.item.static", [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
     else if (r.verdict === "ok" && r.correction && q && q.type === "talk") card.append(el("div.muted", { style: { marginTop: "6px" } }, `重點：${r.correction}`));
     if (r.verdict === "wrong" && enc.level >= 2 && e_kind() !== "scholar") card.append(el("div.muted", { style: { marginTop: "6px" } }, "📜 這題記進錯題本了，可以找老學者重講。"));
     // 下一步
@@ -1409,15 +1434,19 @@
   }
 
   function confirmLeave() {
-    ui.modal("回港口？", ui.el("p", "進度已經自動存檔，下次用同一個主題包出航會從這裡接續。"),
+    ui.modal("回港口？", ui.el("div", [visitSummary(), ui.el("p", "進度已經自動存檔，下次用同一個主題包出航會從這裡接續。")]),
       [{ text: "留下來", cls: "ghost" }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]);
   }
 
   function paintZone() {
     if (!hud.zone || !me || !isle) return;
     const zi = isle.zoneAt(me.z);
-    const html = `🏝️ <b>${ui.esc(world.title)}</b>${world.map ? `・${ui.esc(world.map.name)}` : ""}　${zoneName(zi)}　🧭 探索 ${st ? st.exploration.done : 0}/${st ? st.exploration.total : 0}`;
+    const u = understoodOf(zi >= 0 && zi < world.zones.length ? zi : Math.min(st ? st.frontier : 0, world.zones.length - 1));
+    const meter = u ? `　<span class="exp-meter">💬 〈${ui.esc(world.zones[u.zone].title)}〉講懂了 <b>${u.points.length}/${u.total}</b></span>` : "";   // 主軸計量器（M2）
+    const html = `🏝️ <b>${ui.esc(world.title)}</b>${world.map ? `・${ui.esc(world.map.name)}` : ""}　${zoneName(zi)}${meter}`;
     if (hud.zone._html !== html) { hud.zone.innerHTML = html; hud.zone._html = html; }
+    const mt = hud.map && hud.map.querySelector(".maptitle");            // 探索度移到地圖標題（M2）
+    if (mt && st) mt.textContent = `🗺️ 探險地圖・探索 ${st.exploration.done}/${st.exploration.total}`;
   }
 
   /** 下一步提示（client-ui §1.5 G3）：一句話，關主名稱另外加粗。 */
@@ -1429,17 +1458,60 @@
     const zn = world.zones[fr];
     const zdone = (st.done || []).filter(id => id.startsWith(`z${fr}-`)).length;
     if (st.boss_ready && st.boss_ready[fr]) return `到北邊的${ui.esc(zn.gate)}挑戰<b>${ui.esc(zn.boss_name)}</b>`;
-    // 主線引導指向還沒講過的村民（uxredesign C1；開門條件不變：任 3 個事件）
-    if (guideVillager()) return `去找村民，把<b>〈${ui.esc(zn.title)}〉</b>講給他聽・事件 ${Math.min(zdone, 3)}/3`;
-    return `完成 3 個事件（${Math.min(zdone, 3)}/3）`;
+    // 主線引導（uxredesign C1、M3、M6）：講 → 修 → 拆 → 還差幾件事；只是引導，開門條件不變（任 3 個事件或區域燈火 ≥ 6）
+    const gv = guideVillager();
+    if (gv) {
+      const u = understoodOf(fr), pt = u && u.villagers ? u.villagers[gv] : "";
+      return `去找村民，講<b>〈${ui.esc(zn.title)}〉${pt ? "・" + ui.esc(pt) : ""}</b>`;
+    }
+    if (st.mistakes_open > 0) return `去找老學者，把<b>〈${ui.esc(zn.title)}〉</b>再講一次`;
+    const done = doneSet();
+    for (const [id, e] of isle.encounters) if (e.data.kind === "monster" && e.data.zone === fr && !done.has(id)) return "去<b>拆穿怪物</b>的說法";
+    void zdone;
+    return `再完成 ${needMore(fr)} 件事，就能挑戰<b>${ui.esc(zn.boss_name)}</b>`;
   }
 
   /** 下一步要指向的村民：目前這一區還沒講過的村民（沒有時是 null）。 */
   function guideVillager() {
     if (!isle || !st || st.cleared || st.frontier >= world.zones.length) return null;
     const done = doneSet();
+    if (lastVillager && !done.has(lastVillager)) {                     // 剛講過還沒完成的村民優先（R4）
+      const lv = isle.encounters.get(lastVillager);
+      if (lv && lv.data.zone === st.frontier) return lastVillager;
+    }
     for (const [id, e] of isle.encounters) if (e.data.kind === "villager" && e.data.zone === st.frontier && !done.has(id)) return id;
     return null;
+  }
+  /** EXP_STATE.understood 裡第 zi 區的「講懂了」（M2）。 */
+  function understoodOf(zi) { return st && st.understood ? st.understood.find(u => u.zone === zi) || null : null; }
+  /** 這一區還要完成幾件事才能挑戰關主（顯示用；開門條件在 Server）。 */
+  function needMore(zi) {
+    const n = (st && st.done || []).filter(id => id.startsWith(`z${zi}-`)).length;
+    return Math.max(1, 3 - n);
+  }
+  /** 這一趟的總結（M2）：第一行是講懂了幾個重點，下面列出修正過的重點。 */
+  function visitSummary() {
+    const { el } = ui;
+    const now = new Set((st && st.understood || []).flatMap(u => u.points.map(pid => `${u.concept_id}|${pid}`)));
+    const n = visitStart ? [...now].filter(k => !visitStart.has(k)).length : 0;
+    return el("div.exp-visit", [
+      el("b", `💬 這趟你把 ${n} 個重點講到別人懂`),
+      visitRepaired.length ? el("div", visitRepaired.map(x => el("div.muted", `✨ 修正過：〈${x}〉`))) : null,
+    ]);
+  }
+  /** 正式講一次（R4）：關掉結果卡，直接開同一位村民的正式題。 */
+  function formalTalk(id) {
+    closeEncounter(false);
+    if (me) sendPos();
+    later(80, () => APP.api.send("EXP_INTERACT", { encounter_id: id }).then(err => { if (err) ui.toast(err, "error"); }));
+  }
+  /** 村民的反應（M1）：取代「答對了／不對」的批改。 */
+  function villagerLine(verdict, correction) {
+    if (verdict === "ok") {
+      const s = String(correction || "").split(/[。；！？]/)[0];
+      return `🧑‍🌾「我懂了！原來是${s ? s : "這樣"}。」`;
+    }
+    return verdict === "partial" ? "🧑‍🌾「好像懂一點，可是……」" : "🧑‍🌾「嗯……我還是不太懂」";
   }
 
   function paintHud() {
@@ -1447,7 +1519,7 @@
     const { el } = ui;
     ui.nextStep(questText());
     const hearts = Array.from({ length: st.hp_max }, (_, i) => el("span" + (i < st.hp ? ".on" : ""), "❤"));
-    const items = ITEMS.map(it => {
+    const items = ITEMS.filter(it => ((st.items || {})[it.key] || 0) > 0).map(it => {      // 只顯示有的道具（M5）
       const n = (st.items || {})[it.key] || 0, usable = (it.key === "map" || it.key === "honey") && n > 0;
       return el("div.exp-item" + (n ? "" : ".empty") + (usable ? ".use" : ""), {
         title: `${it.name}：${it.desc}${usable ? "（點一下使用）" : ""}`,
@@ -1497,6 +1569,7 @@
 
   function onShared(p) {
     shared = p;
+    if (p && p.reached > 0) { flag("shared"); paintStage(); }      // 第一次點亮火盆才出現（M5）
     paintShared();
     if (p.milestone) {
       ui.toast(`🔥 全島燈火達到 ${p.milestone}！登島處點亮一座火盆，島上每個人都得到一張 💡 提示卷。`);
@@ -1632,6 +1705,7 @@
       c.fillStyle = isDone ? "rgba(200,200,200,.6)" : boss ? "#ff7a5a" : e.data.kind === "scholar" ? "#c9a0ff" : "#ffd77a";
       c.fill();
       c.strokeStyle = "#3a2410"; c.lineWidth = 1; c.stroke();
+      if (isDone && e.data.kind === "villager") { c.fillStyle = "#2f8a4f"; c.font = "bold 11px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText("✓", px, py - 7); }   // 講過的村民（M2）
       if (revealed.has(id) && !isDone) { c.strokeStyle = "#3a2410"; c.lineWidth = 1.5; c.beginPath(); c.arc(px, py, 6.5, 0, Math.PI * 2); c.stroke(); }
     });
     // 正在集合的地方（合作關主戰、拼圖遺跡）：一閃一閃的青色圈
@@ -1680,6 +1754,7 @@
         break;
       case "EXP_STATE": {
         st = p;
+        if (!visitStart) visitStart = new Set((p.understood || []).flatMap(u => u.points.map(pid => `${u.concept_id}|${pid}`)));
         applyState();
         if (enc && !["wait", "result", "talk", "talkwait", "talkresult"].includes(enc.phase)) renderPanel();
         if (resumeTalk) {                    // 重連（或重新載入）：回到村民的同一步（expedition §4.2，uxredesign AC6）

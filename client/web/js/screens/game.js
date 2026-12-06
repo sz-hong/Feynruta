@@ -3,6 +3,11 @@
  * 所有送出都經 APP.api.send → Python 合法性檢查 → Server（interfaces §6.9）。 */
 (function () {
   "use strict";
+  /** 吹牛大會寫說法階段的標題（uxredesign R7）：投票階段才問「哪一個是對的」。 */
+  const writeTitle = prompt => {
+    const m = String(prompt || "").match(/「(.+?)」/);
+    return m ? `關於「${m[1]}」，編一段以假亂真的說法` : "編一段以假亂真的說法";
+  };
   const APP = window.APP;
   const ui = APP.ui;
   APP.screens = APP.screens || {};
@@ -77,7 +82,7 @@
       steps, el("div.grow"), APP.lantern(), APP.sound.button(),
       button("規則", APP.showRules, "small ghost"),
       button("回港口", () => ui.modal("回港口？", "<p>離開後就不能回到這一場。</p>",
-        [{ text: "留下", cls: "ghost" }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]), "small ghost"),
+        [{ text: "留下", cls: "ghost" }, { text: "回港口", danger: true, onclick: () => APP.api.leaveRoom() }]), "small ghost"),
     ]));
   }
 
@@ -288,7 +293,7 @@
     if (prev) cards.push(fibRevealCard(prev));
     // 出題與編傳說合成一張卡（client-ui §1.5 G8）：規則只在這裡說一句
     cards.push({
-      key: "write", icon: "🏴‍☠️", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・你的冒險傳說`, title: ui.esc(r.prompt || ""),
+      key: "write", icon: "🏴‍☠️", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・你的冒險傳說`, title: ui.esc(writeTitle(r.prompt)),
       hint: "編一段<b>聽起來對、其實錯</b>的說法，騙到一位船長 +1。",
       body: () => {
         const area = el("textarea", { rows: 3, value: v.text, placeholder: "編一段聽起來很對、其實錯的說法", maxLength: 80 });

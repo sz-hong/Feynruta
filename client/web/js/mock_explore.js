@@ -46,8 +46,19 @@
         done: [...p.done].sort(), bosses: [...p.bosses].sort(), cleared: p.cleared,
         mistakes_open: p.mistakes.filter(m => !m.repaired).length,
         boss_ready: Object.fromEntries(W.zones.map(z => [z.index, zoneDone(z.index) >= 3 || (p.zoneLights[z.index] || 0) >= 6])),
-        talk: talkPub(),
+        talk: talkPub(), understood: understood(),
       };
+    }
+    /** 「講懂了」計量（同 Server 的 EXP_STATE.understood，uxredesign M2）：正式講給村民聽而且講對的重點。 */
+    function understood() {
+      const ok = new Set(p.log.filter(r => r.kind === "villager" && r.qtype === "talk" && r.verdict === "ok").map(r => `${r.concept_id}|${r.point_id}`));
+      return W.zones.map(z => {
+        const pts = D.points[z.concept_id] || [];
+        const villagers = {};
+        W.encounters.filter(e => e.kind === "villager" && e.zone === z.index).forEach(e => {
+          const k = +e.encounter_id.split("-").pop(); villagers[e.encounter_id] = (pts[k] || {}).name || ""; });
+        return { zone: z.index, concept_id: z.concept_id, total: pts.length, points: pts.filter(x => ok.has(`${z.concept_id}|${x.point_id}`)).map(x => x.point_id), villagers };
+      });
     }
     const pushState = () => out("EXP_STATE", state());
 
@@ -66,9 +77,10 @@
     function talkFinish(t, text, verdict, detail) {
       t.awaiting = false;
       let gained = 0, leveled = false;
-      if (t.stage === "followup" && verdict === "ok") {
-        const e = encs[t.encounter_id];
-        [gained, leveled] = award(1, e.zone >= 0 ? e.zone : W.zones.length);
+      // 反問加成：每位村民每次登島最多一次，不算進區域燈火（同 Server，expedition §4.2 v12.1）
+      if (t.stage === "followup" && verdict === "ok" && !p.talkBonus.has(t.encounter_id)) {
+        p.talkBonus.add(t.encounter_id);
+        [gained, leveled] = award(1, null);
       }
       const repaired = t.stage === "retell" && verdict === "ok";
       p.log.push({ encounter_id: t.encounter_id, kind: "villager", qtype: t.stage, prompt: t.question, answer: text, level: null, verdict,
@@ -167,7 +179,7 @@
       const res = { encounter_id: cur.id, verdict, detail, lights: gained, hp_loss: loss, charm_used: charm,
                     correction: cur.key.correction, source: cur.key.source || "", reward: null, completed: false };
       if (leveled) res.level_up = p.level;
-      p.log.push({ encounter_id: cur.id, kind: e.kind, zone: z, qtype: cur.q.type, prompt: cur.q.prompt || (cur.q.sentences || []).map(s => s.text).join(" "),
+      p.log.push({ encounter_id: cur.id, kind: e.kind, zone: z, qtype: cur.q.type, concept_id: e.concept_id, point_id: cur.q.point_id || null, prompt: cur.q.prompt || (cur.q.sentences || []).map(s => s.text).join(" "),
                    answer: cur.text || "", level: lv, verdict, lights: gained, hp_loss: loss, correction: cur.key.correction, source: cur.key.source });
       if (verdict === "wrong" && lv >= 2 && !cur.mistake) p.mistakes.push({ prompt: cur.q.prompt, correction: cur.key.correction, repaired: false });
       if (cur.battle && cur.battle.team) {
@@ -513,8 +525,8 @@
       EXP_TALK(pl) {
         const t = p.talk;
         if (!t || t.encounter_id !== pl.encounter_id || t.stage !== pl.stage) return "現在還不能做這件事。";
+        if (pl.skip) { p.talk = null; pushState(); return {}; }      // 判定中也可以先離開（uxredesign R3）
         if (t.awaiting) return "這一步你已經送出過了。";
-        if (pl.skip) { p.talk = null; pushState(); return {}; }
         const text = String(pl.text || "").trim();
         const v = text.length >= 14 ? "ok" : text.length >= 6 ? "partial" : "wrong";
         if (judge === "manual") {
@@ -590,7 +602,7 @@
     return {
       start(user) {
         p = { user, x: 0, z: W.zones[0].south - 2, h: Math.PI, hp: 10, hp_max: 10, lights: 0, peak: 0, level: 1,
-              items: { hint: 1, charm: 1, map: 1, honey: 1 }, done: new Set(), bosses: new Set(), attempts: {}, zoneLights: {},
+              items: { hint: 1, charm: 1, map: 1, honey: 1 }, done: new Set(), bosses: new Set(), attempts: {}, zoneLights: {}, talkBonus: new Set(),
               mistakes: [], log: [], chests: 0, cleared: false, cur: null };
         if (opts.preset === "boss") { W.encounters.filter(e => e.zone === 0 && e.kind !== "boss" && e.kind !== "scholar").slice(0, 3).forEach(e => p.done.add(e.encounter_id)); }
         if (opts.preset === "summit") W.zones.forEach(z => p.bosses.add(`z${z.index}-boss`));

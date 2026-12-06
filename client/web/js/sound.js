@@ -92,6 +92,7 @@
     }
     const BAR = name === "harbor" ? 4.8 : 3.2;
     const schedule = () => {
+      if (muted) { m.next = Math.max(m.next, ctx.currentTime + 0.05); return; }      // 靜音時不排程新的音（uxredesign R13）
       while (m.next < ctx.currentTime + 1.5) {
         const t = m.next, chord = CHORDS[m.bar % CHORDS.length];
         chord.forEach(f => {                                    // 和弦墊音

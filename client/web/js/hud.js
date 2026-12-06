@@ -41,13 +41,21 @@
     setTimeout(() => t.remove(), ms + 450);
   }
 
-  /** 對話卷軸。buttons: [{text, cls, onclick → 回傳 false 不關閉}] */
+  /** 對話卷軸。buttons: [{text, cls, onclick → 回傳 false 不關閉, primary, danger}]
+   *  Enter 按的主要按鈕：標了 primary 的那顆；沒標時是最後一顆，但有 danger（破壞性）按鈕時改成第一顆不是 danger 的（返回）。 */
   function modal(title, content, buttons) {
     const m = document.getElementById("modal");
     m.innerHTML = "";
     const close = () => { m.classList.remove("open"); m.innerHTML = ""; };
-    const btns = (buttons && buttons.length ? buttons : [{ text: "知道了" }]).map(b =>
-      button(b.text, () => { if (!b.onclick || b.onclick() !== false) close(); }, b.cls || ""));
+    const list = buttons && buttons.length ? buttons : [{ text: "知道了" }];
+    let pi = list.findIndex(b => b.primary);
+    if (pi < 0) pi = list.some(b => b.danger) ? list.findIndex(b => !b.danger) : list.length - 1;
+    const btns = list.map((b, i) => {
+      const n = button(b.text, () => { if (!b.onclick || b.onclick() !== false) close(); }, b.cls || "");
+      if (i === pi) n.setAttribute("data-primary", "1");
+      if (b.danger) n.setAttribute("data-danger", "1");
+      return n;
+    });
     const body = typeof content === "string" ? el("div", { html: content }) : content;
     m.appendChild(el("div.scroll.fade-in", [el("h3", title), body, el("div.row.end", { style: { marginTop: "14px" } }, btns)]));
     m.classList.add("open");
@@ -57,7 +65,8 @@
 
   /**
    * 鍵盤（client-ui §1.5 G9）：Esc 關閉最上層的對話卷軸，沒有卷軸時交給目前畫面的 onEscape（圖書塔回港口等）；
-   * Enter 按下對話卷軸的主要按鈕（最後一顆），焦點在多行輸入框或正在選字時不攔截。
+   * Enter 按下對話卷軸的主要按鈕（data-primary；破壞性的確認框是「返回」），正在選字時不攔截；
+   * 焦點在對話卷軸裡的按鈕、<summary>、輸入框、連結時交給瀏覽器（按下的就是焦點那顆，uxredesign R8）。
    * 用捕獲階段先處理，處理過就停止傳遞，各畫面自己的按鍵（探險、港口）才不會同時觸發。
    */
   function onKey(e) {
@@ -73,10 +82,10 @@
       return;
     }
     if (e.key === "Enter" && open) {
-      if (a && a.tagName === "TEXTAREA") return;
-      const btns = m.querySelectorAll(".scroll > .row.end > button");
-      const main = btns[btns.length - 1];
-      if (main && !main.disabled) { e.preventDefault(); e.stopImmediatePropagation(); main.click(); }
+      if (a && m.contains(a) && /^(BUTTON|SUMMARY|SELECT|A|INPUT|TEXTAREA)$/.test(a.tagName)) return;
+      const main = m.querySelector(".scroll > .row.end > button[data-primary]");
+      e.preventDefault(); e.stopImmediatePropagation();      // 焦點在背後的按鈕時也不能讓它再被按一次
+      if (main && !main.disabled) main.click();
     }
   }
   window.addEventListener("keydown", onKey, true);
@@ -102,23 +111,32 @@
   const _v = new THREE.Vector3();
   // 名牌的安全區（client-ui §1.4）：上方留給頂部資訊列，其餘三邊留一點邊距
   const SAFE = { top: 100, side: 8, bottom: 8 };      // 上方：頂部資訊列＋「下一步」提示列（G3）
+  // 名牌互相重疊時（uxredesign R11）：離鏡頭近的先放，遠的那個和已放的重疊就先藏起來（依距離只顯示一個）
   function updateLabels(camera, w, h) {
+    const shown = [];
     labels.forEach(l => {
-      if (!l.object.parent) { l.node.style.display = "none"; return; }
+      if (!l.object.parent || l.node.classList.contains("hidden")) { l.node.style.display = "none"; return; }
       l.object.getWorldPosition(_v);
       _v.y += l.offset;
       _v.project(camera);
       // 名牌錨點在物件上方，所以上緣多容許一點：物件還在畫面裡時名牌貼著安全區上緣；物件出了畫面就不顯示
       const visible = _v.z < 1 && _v.x > -1.05 && _v.x < 1.05 && _v.y > -1.05 && _v.y < 1.3;
-      l.node.style.display = visible ? "" : "none";
-      if (visible) {
-        if (!l.w) { l.w = l.node.offsetWidth; l.h = l.node.offsetHeight; }   // 名牌大小只在內容變了才重新量
-        const x = (_v.x + 1) / 2 * w, y = (1 - _v.y) / 2 * h;               // 名牌底邊中點（translate(-50%, -100%)）
-        const hw = Math.min(l.w / 2, w / 2 - SAFE.side);
-        l.node.style.left = Math.min(w - SAFE.side - hw, Math.max(SAFE.side + hw, x)) + "px";
-        l.node.style.top = Math.min(h - SAFE.bottom, Math.max(SAFE.top + l.h, y)) + "px";
-      }
+      if (!visible) { l.node.style.display = "none"; return; }
+      l.node.style.display = "";
+      if (!l.w) { l.w = l.node.offsetWidth; l.h = l.node.offsetHeight; }   // 名牌大小只在內容變了才重新量
+      const x = (_v.x + 1) / 2 * w, y = (1 - _v.y) / 2 * h;               // 名牌底邊中點（translate(-50%, -100%)）
+      const hw = Math.min(l.w / 2, w / 2 - SAFE.side);
+      const cx = Math.min(w - SAFE.side - hw, Math.max(SAFE.side + hw, x)), by = Math.min(h - SAFE.bottom, Math.max(SAFE.top + l.h, y));
+      l.node.style.left = cx + "px";
+      l.node.style.top = by + "px";
+      shown.push({ l, z: _v.z, x0: cx - hw, x1: cx + hw, y0: by - l.h, y1: by });
     });
+    shown.sort((a, b) => a.z - b.z);
+    const kept = [];
+    for (const r of shown) {
+      if (kept.some(k => r.x0 < k.x1 - 2 && r.x1 > k.x0 + 2 && r.y0 < k.y1 - 2 && r.y1 > k.y0 + 2)) r.l.node.style.display = "none";
+      else kept.push(r);
+    }
   }
 
   /**

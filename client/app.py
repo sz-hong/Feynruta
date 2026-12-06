@@ -220,7 +220,22 @@ class MainWindow(QMainWindow):
         if room is not None and room.get("mode") == "expedition":
             self.ws.send("JOIN_ROOM", {"code": code, "team": "A"}, self._exp_reply)
             return
+        if room is not None and room.get("mode") == "fib":
+            self._fib_join(code, team, retried=False)
+            return
         self.ws.send("JOIN_ROOM", {"code": code, "team": team}, self._lobby_reply)
+
+    def _fib_join(self, code: str, team: str, retried: bool) -> None:
+        """吹牛大會不分隊，但 Server 用 A／B 兩格記人數：猜的那格滿了就自動改坐另一格（uxredesign R9）。"""
+        def reply(msg: dict) -> None:
+            if msg["type"] == "ERROR" and msg["payload"].get("code") == "TEAM_FULL":
+                if not retried:
+                    self._fib_join(code, "B" if team == "A" else "A", retried=True)
+                else:
+                    self.toast("酒館已經坐滿了，換一間或自己開一桌。", "error")
+                return
+            self._lobby_reply(msg)
+        self.ws.send("JOIN_ROOM", {"code": code, "team": team}, reply)
 
     def _lobby_reply(self, msg: dict) -> None:
         if msg["type"] == "ERROR":

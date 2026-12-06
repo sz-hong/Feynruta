@@ -760,7 +760,7 @@
   function confirmLeave() {
     if (final) return APP.api.leaveRoom();
     ui.modal("回港口？", ui.el("p", "砲戰還在進行；離開後不能再回來。如果你的船上只剩你，就等於投降。"),
-      [{ text: "留下來", cls: "ghost" }, { text: "回港口", onclick: () => APP.api.leaveRoom() }]);
+      [{ text: "留下來", cls: "ghost" }, { text: "回港口", danger: true, onclick: () => APP.api.leaveRoom() }]);
   }
 
   APP.screens.naval = {

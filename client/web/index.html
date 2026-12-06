@@ -116,6 +116,8 @@
   .keyhint .keys { display: inline-flex; gap: 4px; }
   @keyframes hintIn { from { opacity: 0; transform: translate(-50%, 12px); } }
   body.has-keyhint .harbor-help, body.has-keyhint .exp-help { display: none; }
+  /* 遭遇卡或對話框打開時不顯示按鍵提示，免得蓋住卡片底部的按鈕（uxredesign R10） */
+  body.exp-focus .keyhint, body:has(#modal.open) .keyhint { display: none; }
 
   /* ---------- 對話泡泡（client-ui §1.5 G6） ---------- */
   .bubble { position: fixed; left: 50%; bottom: 190px; transform: translateX(-50%); z-index: 44; display: flex; align-items: center; gap: 12px;
@@ -520,6 +522,14 @@
   .exp-logfix.ok { color: #2f7a46; }
   .exp-gain { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #5a3410; color: #ffe9a8; font-weight: 700; font-size: 14px; }
   .exp-gain.loss { background: #8e2318; color: #ffd9d0; }
+  /* uxredesign v12.1：村民題的燈火是次要的一行（M1）、修正橫幅（R12）、講懂了計量（M2）、回港總結、出航目的（M4） */
+  .exp-minor { opacity: .85; font-size: 13px; margin: 2px 0 8px; }
+  .exp-minor .exp-gain { font-size: 12px; padding: 1px 8px; }
+  .exp-fixbanner { margin: 4px 0 8px; padding: 6px 10px; border-radius: 10px; background: #e5f3e2; border: 1px solid #7fb27a; color: #24562b; font-weight: 700; }
+  .exp-meter b { color: #ffd77a; }
+  .exp-visit { margin-bottom: 10px; padding: 8px 10px; border-radius: 10px; background: rgba(255,240,200,.6); }
+  .exp-visit > b { display: block; font-size: 16px; margin-bottom: 4px; }
+  p.purpose { margin: 0 0 8px; font-weight: 700; color: #6b3e12; }
   .rulecard ol { line-height: 1.75; padding-left: 20px; margin: 4px 0 10px; }
   .rulecard h3 { margin: 10px 0 2px; font-size: 17px; }
   .rule-core { margin: 0 0 6px; padding: 6px 10px; background: rgba(255,215,122,.35); }
