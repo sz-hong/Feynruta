@@ -162,7 +162,7 @@
     // 獎勵時刻（client-ui §1.6 F5）：第一行是這一場講對了什麼，數字在後；新獎章各有一段小演出（只播一次）
     const said = mode() === "fib"
       ? fibRounds.filter(res => res.my_vote === res.truth_option_id).map(res => res.correction && res.correction.name)
-      : (st.daily_items || []).filter(it => ((st.daily_results || {})[it.item_id] || {}).verdict === "ok").map(it => it.concept_name || it.prompt);
+      : (st.daily_items || []).filter(it => ((st.daily_results || {})[it.item_id] || {}).verdict === "ok").map(it => ((it.prompt || "").match(/「(.+?)」/) || [])[1] || it.prompt);   // 題目是「用 1–2 句講清楚「重點」。」：只列重點
     const lu = st.learning_update || {};
     if (!refs.celebrated && (lu.new_badges || []).length) {
       refs.celebrated = true;
