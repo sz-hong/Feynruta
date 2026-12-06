@@ -366,6 +366,7 @@ GitHub Actions 設定在 `.github/workflows/`：
 | 時機 | 會做的事 |
 | --- | --- |
 | 開／更新 PR | `ci.yml`：跑 `pytest` |
+| 開／更新 PR（非草稿） | `claude-review.yml`：Claude 自動審查並在 PR 上留言（只留言，不核准、不合併；需要 repo secret `CLAUDE_CODE_OAUTH_TOKEN`，在自己電腦執行 `claude setup-token` 取得） |
 | 合併到 `main` | `cd.yml`：先跑 `pytest`，通過後打包 Client（Windows、macOS）並推送 Server 的 Docker image |
 | 推送 `v*` tag | 同上，再建立 GitHub Release，附上 Client 的壓縮檔 |
 
