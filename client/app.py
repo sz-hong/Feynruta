@@ -21,7 +21,7 @@ from client.ui.common import error_text
 WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_HTML = WEB_DIR / "index.html"
 SCREENS = ("login", "lobby", "room", "game", "learning", "explore", "naval")
-EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
+EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT",
                "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"}
 NAVAL_ACTIONS = {"SEA_HELM", "SEA_DRAW", "SEA_ANSWER", "SEA_CANCEL"}

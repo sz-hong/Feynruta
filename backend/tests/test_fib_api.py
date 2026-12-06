@@ -367,3 +367,25 @@ def test_history_replay_profile_and_fog_hunter(client, players, clock):
               if b["code"] == "fog_hunter")
     assert fb["value"] == 3 and fb["tier"] is None
     assert [x["mode"] for x in client.get("/me/history", headers=hdr(alice.token)).json()] == ["fib", "fib"]
+
+
+def test_fib_rounds_show_up_on_the_concept_map(client, players):
+    """吹牛大會結算後，概念地圖有這個概念的紀錄（uxredesign C5、AC5）；開場有 primer。"""
+    alice = players("alice")
+    alice.w.request("CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c2"], "team_size": 2})
+    alice.w.wait(lambda m: m["type"] == "LOBBY_STATUS")
+    alice.w.request("START_GAME")
+    for n in (1, 2, 3):
+        alice.w.step("FIB_WRITE")
+        rnd = alice.w.wait(lambda m: m["type"] == "FIB_ROUND" and m["payload"]["round"] == n)["payload"]
+        assert rnd["primer"] == "短文"
+        alice.w.request("FIB_WRITE", {"round": n, "text": FAKE["alice"]})
+        opts = alice.w.wait(lambda m: m["type"] == "FIB_OPTIONS" and m["payload"]["round"] == n)["payload"]["options"]
+        alice.w.request("FIB_VOTE", {"round": n, "option_id": next(o for o in opts if not o["mine"])["option_id"]})
+        res = alice.w.wait(lambda m: m["type"] == "FIB_RESULT" and m["payload"]["round"] == n)["payload"]
+        assert all(o["why_wrong"] for o in res["options"] if not o["is_truth"])
+    alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")
+    model = client.get("/me/profile", headers=hdr(alice.token)).json()["learner_model"]
+    c2 = next(c for c in model["concepts"] if c["concept_id"] == "c2")
+    assert c2["answered"] == 3 and c2["pack_id"] == "test-pack"
+    assert all(s["answered"] == 0 for s in model["skills"])               # 題型雷達只看探險

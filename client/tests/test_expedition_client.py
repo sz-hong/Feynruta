@@ -80,6 +80,13 @@ class FakeWs:
     ("EXP_PEER_GRADE", {"peer_id": "peer1", "verdict": "maybe"}, True, False),
     ("EXP_PEER_CANCEL", {"peer_id": "peer1"}, True, True),
     ("EXP_PEER_CANCEL", {}, True, False),
+    # 村民的再講一次與反問（expedition §4.2）
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "retell", "text": "地軸傾斜"}, True, True),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "followup", "skip": True}, True, True),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "followup", "text": " "}, True, False),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "talk", "text": "地軸傾斜"}, True, False),
+    ("EXP_TALK", {"stage": "retell", "text": "地軸傾斜"}, True, False),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "retell", "text": "地軸傾斜"}, False, False),
     # 合作（expedition §4.1、§6.1）
     ("EXP_RALLY_START", {"encounter_id": "z0-cliff-0"}, True, True),
     ("EXP_RALLY_START", {}, True, False),

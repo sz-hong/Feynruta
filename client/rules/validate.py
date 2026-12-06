@@ -73,6 +73,13 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
             return "沒有這個空位。"
     if action == "EXP_JIGSAW_AGREE" and payload.get("level") not in (1, 2, 3):
         return "請先選信心（1–3）。"
+    if action == "EXP_TALK":                         # 村民的再講一次與反問（expedition §4.2）
+        if not isinstance(payload.get("encounter_id"), str) or not payload["encounter_id"]:
+            return "沒有指定村民。"
+        if payload.get("stage") not in ("retell", "followup"):
+            return "現在不是回答村民的時候。"
+        if not payload.get("skip") and not (1 <= len((payload.get("text") or "").strip()) <= 160):
+            return "回答要 1–160 個字。"
     if action == "EXP_USE_ITEM" and payload.get("item") not in EXP_ITEMS:
         return "沒有這個道具。"
     if action.startswith("EXP_PEER_"):

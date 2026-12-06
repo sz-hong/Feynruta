@@ -78,6 +78,53 @@ def _closest_point(c: Concept, text: str) -> str:
     return best
 
 
+# ---------------------------------------------------------------------- 村民反問（§4.2，v12）
+
+FOLLOWUP_MIN_SHARED = 2          # 迷思和重點至少共用幾組相連的兩個字，才算「對應的迷思」
+FOLLOWUP_TEMPLATES = {           # 問題卡的開頭（同互問的「為什麼／如果」）＋重點名稱
+    "why": "為什麼「{name}」會是這樣？",
+    "whatif": "如果沒有「{name}」，會發生什麼事？",
+}
+
+
+def _bigrams(text: str) -> set[str]:
+    t = "".join(ch for ch in text if ch.isalnum())
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+def closest_misconception(c: Concept, point_id: str):
+    """這個重點最相近的一條迷思（和重點名稱＋內容共用最多組相連的兩個字）；不夠接近時回傳 None。"""
+    point = c.point(point_id)
+    target = _bigrams(point.name + point.content)
+    best, score = None, 0
+    for m in c.misconceptions:
+        s = len(target & _bigrams(m.wrong + m.correct))
+        if s > score:
+            best, score = m, s
+    return best if score >= FOLLOWUP_MIN_SHARED else None
+
+
+def followup_question(c: Concept, point_id: str) -> tuple[dict, dict]:
+    """村民聽完之後的反問（範本產生，不呼叫 AI）：有對應的迷思時「可是……不是嗎？」，
+    沒有時用問題卡的「為什麼／如果」＋重點名稱。回傳 (public, key)。"""
+    point = c.point(point_id)
+    m = closest_misconception(c, point_id)
+    base = {"concept_id": c.concept_id, "point_id": point_id, "point_name": point.name}
+    if m is not None:
+        public = {**base, "card": "misconception", "prompt": f"可是，{m.wrong.rstrip('。！？')}……不是嗎？"}
+        key = {**base, "answer_card": {"name": point.name, "content": m.correct}, "wrongs": [m.wrong],
+               "original": m.wrong, "correction": f"{m.correct}（{m.why}）" if m.why else m.correct,
+               "source": m.source or point.source}
+        return public, key
+    index = next(i for i, p in enumerate(c.points) if p.point_id == point_id)
+    card = ("why", "whatif")[index % 2]
+    public = {**base, "card": card, "prompt": FOLLOWUP_TEMPLATES[card].format(name=point.name)}
+    key = {**base, "answer_card": {"name": point.name, "content": point.content},
+           "wrongs": [x.wrong for x in c.misconceptions], "original": None,
+           "correction": point.content, "source": point.source}
+    return public, key
+
+
 # ---------------------------------------------------------------------- 出題
 
 def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: int,

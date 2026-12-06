@@ -260,7 +260,7 @@
 - **下一步**：答對率最低、還沒掌握的概念，以及答過 ≥ 3 題、答對率最低且低於 70% 的題型。
 - **題型雷達**：講、拆、因果鏈、快問快答、應用、互問六種題型各自的答對率與題數；答過三種以上才畫出形狀。
 - 資料：`GET /me/profile` 多一個 `learner_model`：
-  - `concepts: [{pack_id, concept_id, answered, rate, interval_level, next_due, due, open_lessons, level}]`，`level` 為 `new`／`sprout`／`growing`／`mastered`。答題數與答對率來自所有學習報告：探險看航海日誌的每一題（答對 1、部分正確 0.5），其他模式看每個重點的成敗。
+  - `concepts: [{pack_id, concept_id, answered, rate, interval_level, next_due, due, open_lessons, level}]`，`level` 為 `new`／`sprout`／`growing`／`mastered`。答題數與答對率來自所有學習報告：探險看航海日誌的每一題（答對 1、部分正確 0.5），其他模式看每個重點的成敗；吹牛大會（v12）的學習報告多一份 `log`（每一輪有沒有押中航海日誌，`qtype: fib`），概念地圖照它算，不動間隔複習、錯題本與經驗值。重講與反問（§4.2）不算。
   - `skills: [{qtype, answered, rate}]`，只看探險的航海日誌；沒答過的題型 `rate` 為 `null`。
 - 只有本人看得到，不作為成績。
 
