@@ -1,44 +1,103 @@
+<div align="center">
+
 # 拱心群島 Feynruta
+
+**用自己的話講清楚，才算真的懂。**<br>
+一款以學習科學為核心的多人連線 3D 學習遊戲
+
+[![CD](https://github.com/sz-hong/Feynruta/actions/workflows/cd.yml/badge.svg)](https://github.com/sz-hong/Feynruta/actions/workflows/cd.yml)
+[![Release](https://img.shields.io/github/v/release/sz-hong/Feynruta?label=release)](https://github.com/sz-hong/Feynruta/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.13](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/server-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![PySide6](https://img.shields.io/badge/client-PySide6-41CD52?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
+[![Three.js](https://img.shields.io/badge/3D-Three.js-000000?logo=threedotjs&logoColor=white)](https://threejs.org/)
+[![Claude API](https://img.shields.io/badge/AI-Claude%20API-D97757)](https://docs.anthropic.com/)
+
+[下載](https://github.com/sz-hong/Feynruta/releases/latest) ·
+[快速開始](#快速開始) ·
+[遊戲介紹](#遊戲介紹) ·
+[技術架構](#技術架構) ·
+[期末報告](docs/期末報告.md)
+
+![島嶼探險：在新月灣的海灣村和村民對話，用自己的話解釋「地軸傾斜」，下方選信心 1–3；左下是島上的探險家與聊天室，右下是探險地圖](docs/expedition.png)
+
+</div>
 
 > 登上一座知識之島，一區一區往山頂爬。每個事件都是一題：先押自己有多確定，再用自己的話講、找出錯句、排出因果；講錯的地方當場給更正卡，之後再找老學者重講修好。
 
-**拱心群島**是一款多人連線的學習遊戲，由網路程式設計期末專題（第 5 組）開發。名字來自兩種學習法：
+**拱心群島**是網路程式設計期末專題（第 5 組）的作品：一套 Client–Server 架構的多人連線學習遊戲。名字來自兩種學習法：
 
 - **費曼學習法（Feynman）**：用自己的話講給別人聽，講不出來的地方就是還沒懂的地方。
 - **哈柏露塔（Havruta）**：兩人一組互相提問、互相挑錯，在辯論中把理解磨清楚。
 
-遊戲只是包裝，核心是一套依研究整理出來的學習流程「**押、講、問、拆、修、回**」。主模式是**島嶼探險**：在 3D 島嶼上一區一區探索，每個事件都是一題，每題都要先選信心；另有幾個只做一件事的小模式。
+遊戲只是包裝，核心是一套依研究整理出來的學習流程「**押、講、問、拆、修、回**」。主模式是**島嶼探險**：在 3D 島嶼上一區一區探索，每個事件都是一題，每題都要先選信心；另有海上砲戰、海盜酒館吹牛大會、每日一橋等模式。
 
-![島嶼探險：在新月灣的海灣村和村民對話，用自己的話解釋「地軸傾斜」，下方選信心 1–3；左下是島上的探險家與聊天室，右下是探險地圖](docs/expedition.png)
+## 特色
+
+| | |
+| --- | --- |
+| 🏝️ **3D 群島世界** | 港口大廳、探險島、海戰、酒館都在同一片 Three.js 群島中；5 張地圖範本隨機生成，低／中／高三段畫質 |
+| 👥 **即時多人連線** | FastAPI WebSocket，位置同步、島上聊天、隊友互問；斷線自動重連，回合制模式保留 60 秒等你回來 |
+| 🧠 **學習科學設計** | 信心押注（適當計分）、自我解釋、找錯句、因果排序、更正卡、間隔複習與錯題本，每條規則都有文獻依據 |
+| 🤖 **AI 判定與備案** | Claude API 以結構化輸出判定「用自己的話講」的答案；重試、逾時，失敗時一律有不依賴 AI 的備案 |
+| 📊 **學習歷程** | 圖書塔顯示信心校準曲線、概念地圖、題型雷達與錯題本，作答紀錄存在 SQLite |
+| ✅ **規格驅動、測試完整** | 先寫 [specs/](specs/README.md) 再寫程式；1,100+ 項自動化測試（含真的開 Server 的端對端測試），CI／CD 自動打包與發布 |
+
+## 畫面
+
+| 登入：夜晚的燈塔 | 港口大廳：群島與航海日誌 |
+| :---: | :---: |
+| ![登入畫面](docs/report/01-login.jpg) | ![港口大廳](docs/report/02-harbor.jpg) |
+| **海上砲戰** | **海盜酒館吹牛大會** |
+| ![海上砲戰](docs/naval.png) | ![海盜酒館](docs/report/05-tavern.jpg) |
+| **圖書塔：學習歷程** | **規則卡** |
+| ![學習歷程](docs/learning-profile.png) | ![規則卡](docs/report/06-rules.jpg) |
+
+## 快速開始
+
+**只想玩（免安裝 Python）**：到 [Releases](https://github.com/sz-hong/Feynruta/releases/latest) 下載 `Feynruta-windows-x64.zip` 或 `Feynruta-macos-arm64.zip`，Server 用 Docker 跑：
+
+```bash
+docker run -p 8000:8000 -v feynruta-data:/data ghcr.io/sz-hong/feynruta-server:main
+```
+
+**從原始碼執行**（Python 3.13）：
+
+```bash
+git clone https://github.com/sz-hong/Feynruta.git && cd Feynruta
+```
+
+```bash
+pip install -r requirements.txt
+```
+
+```bash
+uvicorn backend.main:app --host 0.0.0.0 --port 8000
+```
+
+```bash
+python -m client.main http://127.0.0.1:8000
+```
+
+沒有 API 金鑰也能玩：AI 功能會自動關閉，或以 `FEYNRUTA_AI=fake` 啟動 Server 改用假 AI。完整說明見[如何使用](#如何使用)。
 
 ---
 
 ## 目錄
 
+- [特色](#特色) · [畫面](#畫面) · [快速開始](#快速開始)
 - [遊戲介紹](#遊戲介紹)
-  - [遊戲模式](#遊戲模式)
-  - [為什麼這樣設計](#為什麼這樣設計)
-  - [島嶼探險怎麼玩](#島嶼探險怎麼玩)
-  - [海盜酒館吹牛大會與每日一橋](#海盜酒館吹牛大會與每日一橋)
-  - [計分](#計分)
-  - [新手與熟練](#新手與熟練)
-  - [AI 的角色](#ai-的角色)
-  - [課後學習](#課後學習)
-  - [心理安全](#心理安全)
+  - [世界觀](#世界觀) · [遊戲模式](#遊戲模式) · [為什麼這樣設計](#為什麼這樣設計)
+  - [島嶼探險怎麼玩](#島嶼探險怎麼玩) · [海上砲戰](#海上砲戰競爭模式) · [海盜酒館吹牛大會與每日一橋](#海盜酒館吹牛大會與每日一橋)
+  - [計分](#計分) · [AI 的角色](#ai-的角色) · [課後學習](#課後學習) · [心理安全](#心理安全)
 - [如何使用](#如何使用)
-  - [安裝](#安裝)
-  - [啟動 Server](#啟動-server)
-  - [啟動 Client](#啟動-client)
-  - [第一次玩](#第一次玩)
-  - [多台電腦連線](#多台電腦連線)
-  - [AI 設定](#ai-設定)
-  - [主題包](#主題包)
-  - [執行測試](#執行測試)
+  - [安裝](#安裝) · [啟動 Server](#啟動-server) · [啟動 Client](#啟動-client) · [第一次玩](#第一次玩)
+  - [多台電腦連線](#多台電腦連線) · [AI 設定](#ai-設定) · [主題包](#主題包) · [執行測試](#執行測試)
   - [CI／CD：自動測試、打包與 Docker](#cicd自動測試打包與-docker)
-- [專案結構](#專案結構)
-- [技術架構](#技術架構)
-- [文件](#文件)
+- [專案結構](#專案結構) · [技術架構](#技術架構) · [文件](#文件)
 - [目前狀態與已知限制](#目前狀態與已知限制)
+- [開發團隊](#開發團隊) · [授權](#授權)
 
 ---
 
@@ -434,6 +493,22 @@ docs/               課程規定、文獻整理、評估紀錄、截圖
 
 ## 技術架構
 
+```mermaid
+flowchart LR
+  subgraph Client["Client（PySide6）"]
+    UI["3D 遊戲畫面<br>Three.js（QWebEngineView）"] <-->|QWebChannel| PY["Python 端<br>連線、狀態、合法性檢查"]
+  end
+  subgraph Server["Server（FastAPI + uvicorn）"]
+    HUB["Hub<br>連線管理"] --> GAME["遊戲狀態機<br>探險／砲戰／酒館／每日"]
+    GAME --> LEARN["學習紀錄<br>錯題本、間隔複習"]
+    GAME --> AI["AI 判定<br>重試＋備案"]
+    LEARN --> DB[("SQLite")]
+  end
+  PY <-->|"WebSocket {type, req_id, payload}"| HUB
+  PY -->|REST：註冊、登入、查詢| Server
+  AI -->|HTTPS| CLAUDE["Claude API"]
+```
+
 | 項目 | 內容 |
 | --- | --- |
 | Server | Python、FastAPI + uvicorn（REST + WebSocket）、asyncio、SQLite |
@@ -491,4 +566,23 @@ E5 之後陸續加入：
 - 教師後台、全班模式、出題工坊屬於下一個里程碑（M4）。
 - 學習效果目前只有文獻依據、規則試評與數值模擬，尚未經過實際課堂試玩驗證。
 
-第三方元件：3D 畫面使用的 [Three.js](https://threejs.org/)（r160）以 MIT 授權隨附於 `client/web/`，授權文字見 `client/web/THREE_LICENSE.txt`；島上的植物與岩石來自 [Kenney Nature Kit](https://kenney.nl/assets/nature-kit)（CC0），授權文字見 `client/web/KENNEY_LICENSE.txt`。
+---
+
+## 開發團隊
+
+網路程式設計期末專題 第 5 組
+
+| 成員 | 學號 | 負責 |
+| --- | --- | --- |
+| 洪紹禎 | D1249373 | 後端（Server） |
+| 林永富 | D1249179 | 前端（Client） |
+
+## 授權
+
+本專案程式碼以 [MIT License](LICENSE) 釋出。隨附的第三方元件保留各自的授權：
+
+| 元件 | 授權 | 說明 |
+| --- | --- | --- |
+| [Three.js](https://threejs.org/) r160 | MIT | 隨附於 `client/web/`，授權文字見 [`client/web/THREE_LICENSE.txt`](client/web/THREE_LICENSE.txt) |
+| [Kenney Nature Kit](https://kenney.nl/assets/nature-kit) | CC0 | 島上的植物與岩石，見 [`client/web/KENNEY_LICENSE.txt`](client/web/KENNEY_LICENSE.txt) |
+| [Poly Haven](https://polyhaven.com/) | CC0 | 寫實模型、貼圖與 HDRI 天空，來源清單見 [`client/web/assets/CREDITS.md`](client/web/assets/CREDITS.md) |
