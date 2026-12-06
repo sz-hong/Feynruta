@@ -1,7 +1,7 @@
 # 規格：通訊協定
 
 > 規格編號：SPEC-PROTO · 版本：4.0（2026-12-02，v9：移除築橋對戰與速橋）· 狀態：**已核可**
-> **v9**：築橋對戰（`bridge`）與速橋（`solo`）的步驟、訊息與錯誤碼已移除（見文末「已移除（v9）」）。島嶼探險的訊息（`EXP_*`）見 [expedition.md §11](expedition.md)。
+> **v9**：築橋對戰（`bridge`）與速橋（`solo`）的步驟、訊息與錯誤碼已移除（見文末「已移除（v9）」）。島嶼探險的訊息（`EXP_*`）見 [expedition.md §11](expedition.md)；v12 新增村民的再講一次與反問 `EXP_TALK`（雙向，expedition §4.2、§11）。
 > 本文件是 Server 與 Client 的契約，實作於 `shared/protocol.py`。對應書面報告「方法」章 3-3（循序圖）。
 
 ## 目錄
@@ -106,9 +106,9 @@
 | `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`daily`：`xp`、`grid`；`fib`：`xp`、`rounds`、`truth_hits`、`fooled`、`ranking:[{name, bot, me, truth_hits, fooled, points}]`（只列本人與 AI 船長，v11） |
 | `DAILY_ITEMS` | 本人 | 每日一橋題目 | `items:[{item_id, kind:"lesson"|"concept"|"practice", concept_id, point_id, prompt}]` |
 | `RECALL_RESULT` | 本人 | 該題結果 | `item_id`、`verdict`、`correction`、`points`、`judge`（`ai`／`auto`）；`auto` 另有 `feedback`（一句原因） |
-| `FIB_ROUND` | 全場 | 真假大考驗的一輪題目 | `round`、`total`、`concept_id`、`point_id`、`prompt` |
+| `FIB_ROUND` | 全場 | 真假大考驗的一輪題目 | `round`、`total`、`concept_id`、`point_id`、`prompt`、`primer`（這個概念的入門說明，最多 2 句；v12） |
 | `FIB_OPTIONS` | 每人一則 | 投票選項 | `round`、`options:[{option_id, text, mine}]`（`mine` 為本人寫的說法） |
-| `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes, ai_authors}]`（`ai_authors`：吹這句的 AI 船長；不公開真人作者）、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
+| `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes, ai_authors, why_wrong}]`（`ai_authors`：吹這句的 AI 船長；不公開真人作者；`why_wrong`：假說法錯在哪，對照主題包最相近的迷思的 `correct`＋`why`，沒有對應時是正確說法；真話為 `null`；v12）、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
 | `SEA_START`／`SEA_SHIP`／`SEA_CREW`／`SEA_EVENT`／`SEA_RESULT`／`SEA_END` | 見 naval.md | 海上砲戰：開場、船位、船員狀態、命中／修船／炸膛、作答結果、結算 | 見 [naval.md §7](naval.md#7-協定) |
 | `LEARNING_UPDATE` | 本人 | 場次寫入後的學習更新 | `xp_awarded`、`new_badges`、`lesson_added`、`stage_changes` |
 | `SESSION_PAUSED` | 全場 | 有人離線 | `user`、`grace_sec` |

@@ -118,6 +118,23 @@
 - 已經修好這座遺跡的人也可以來幫忙：燈火照算，但不重複拿遺跡的獎勵。
 - 有人中途離開或離線：他手上還沒放上去的石塊平均分給留下的人；留下的人少於 2 人時拼圖取消，不計分。
 
+### 4.2 村民的「講 → 被問 → 修」（v12，2026-12）
+
+主軸是「把一個概念講到別人懂」：講給村民聽之後，村民會反問一題；講錯或漏掉時可以當場再講一次。**開門條件、事件權重、信心計分、體力與道具規則都不變**（§3、§5），新增的兩步只給回饋與燈火加成，不扣分、不算完成。
+
+1. **講**：照 §4 講一個重點，照 §8 判定，結果與獎懲完全照舊（答對完成委託、答錯委託保留）。
+2. **修（再講一次）**：村民題判定為 ◐ 或 ✖ 時，更正卡後面多一張「再講一次」卡：並排「你原本說的」與輸入框「你現在說的」，玩家用 1–2 句重講一次（只有一次）。照同一套判定（§8）；有 AI 時用 `verify_repair`，`original` 是原本的說法。重講講對時顯示「你把〈重點名稱〉講對了」，這一筆寫進航海日誌與學習紀錄，標記 `repaired: true`（圖書塔查得到）。**重講不算完成委託、不給燈火、不扣體力**；委託仍要再找村民正式講一次（照舊的規則）。錯題本與老學者的規則不變。
+3. **被問（村民反問）**：「講」的結果答對時，或重講之後（不論對錯），村民反問一題（範本產生，不呼叫 Claude 產生題目）：
+   - 這個概念的迷思（`misconceptions`）裡和這個重點最相近的一條（`wrong` 與重點內容共用的字最多，且至少 2 個字）→「可是……『迷思的 wrong』……不是嗎？」，答案卡是迷思的 `correct`＋`why`。
+   - 沒有對應的迷思時，用問題卡的開頭＋重點名稱：「為什麼『重點名稱』會是這樣？」或「如果沒有『重點名稱』，會發生什麼事？」（依重點輪流），答案卡是重點的 `content`。
+   - 玩家用 1–2 句回應，判定照 §8（自動比對時，迷思反問會把該迷思當成常見迷思比對；有 AI 時用 `verify_repair`，`original` 是迷思的 `wrong`，`point_content` 是答案卡）。**答對燈火 +1**（照 §5 的燈火規則累計，會升等也算進全島燈火）；◐、✖ 不扣體力也不扣燈火。也可以「先不回答」跳過。
+   - 反問後顯示答案卡（正確說法與出處）。有隊友在同一區時，卡片上加一句「也可以找隊友互問」，互問的規則（§7，每對每區一次）不變。
+4. 村民在島上的標籤是「想聽你講的村民」；「下一步」提示列與地圖標記優先指向還沒講過的村民（「去找村民，把〈重點〉講給他聽」），玩家仍可自由選其他遭遇（Client 的引導，不改開門條件）。
+
+- 重講與反問的紀錄寫進航海日誌（`qtype` 為 `retell`／`followup`），**不算進探索度、信心校準、星等、回饋句與題型雷達**，也不算進概念地圖的答對率。
+- 這兩步不占用村民（村民的占用在「講」判定後就照舊釋放），角色可以自由走動；開始別的遭遇、送 `EXP_LEAVE_ENCOUNTER` 或「先不回答」都會結束這兩步。斷線重連後回到同一步（`EXP_STATE.talk`）。
+- 關主戰裡的講、老學者的修不加這兩步。
+
 ## 5. 信心、燈火、體力與道具
 
 **每一題**（關主戰、互問的回答也一樣）都要選信心才能送出。信心不另開一個步驟，也不用木箱等物件代替：題目卡下方直接列出 1／2／3 三個選項，作答時一起選：
@@ -275,9 +292,12 @@
 | `EXP_RALLY_START` | 拼圖遺跡集合到 2 人以上時開始（§4.1） | `encounter_id` | `{}`。`WRONG_STEP`：不在這個集合裡，或人數不足 |
 | `EXP_JIGSAW_PLACE` | 拼圖遺跡：把自己的石塊放上空位或拿下來 | `encounter_id`、`card_id`、`slot`（0 起算；−1＝拿下來） | `{}`。`INVALID_MESSAGE`：不是自己的石塊；`BUSY`：空位已經有別人的石塊 |
 | `EXP_JIGSAW_AGREE` | 拼圖遺跡：空位放滿後選信心同意 | `encounter_id`、`level`（1–3） | `{}`。`WRONG_STEP`：還有空位 |
-| `EXP_LOG` | 打開航海日誌（§9） | — | `{log, mistakes, lights, level, exploration, cleared, stars, visit, feedback}`：`feedback` 是回饋句（§9.1）；`log` 是最近 200 題（`kind`、`qtype`、`encounter_id`、`concept_id`、`point_id`、`prompt`、`answer`、`level`、`verdict`、`lights`、`hp_loss`、`correction`、`source`）；`mistakes` 是還沒修正的錯題；`stars` 只在通關後有值；`visit` 是這一趟的 `answers` 與 `lights` |
+| `EXP_TALK` | 村民的再講一次與反問（§4.2，v12） | `encounter_id`、`stage`（`retell`／`followup`，要和 `EXP_STATE.talk.stage` 相同）、`text`（1–160 字）；或 `skip: true`（先不回答，結束這兩步） | 沒有 AI：`{talk_result}`；有 AI：`{pending: "ai"}`，結果之後以 `EXP_TALK` 推送。`WRONG_STEP`：現在不是這一步；`ALREADY_SUBMITTED`：判定中 |
+| `EXP_LOG` | 打開航海日誌（§9） | — | `{log, mistakes, lights, level, exploration, cleared, stars, visit, feedback}`：`feedback` 是回饋句（§9.1）；`log` 是最近 200 題（`kind`、`qtype`、`encounter_id`、`concept_id`、`point_id`、`prompt`、`answer`、`level`、`verdict`、`lights`、`hp_loss`、`correction`、`source`；重講與反問的 `qtype` 是 `retell`／`followup`，多 `original`、`repaired`，§4.2）；`mistakes` 是還沒修正的錯題；`stars` 只在通關後有值；`visit` 是這一趟的 `answers` 與 `lights` |
 
-`result` 的內容：`encounter_id`、`verdict`、`detail`（封閉式題型的正解，例如錯句 id、正確順序）、`lights`、`hp_loss`、`charm_used`、`correction`、`source`、`reward`（`{item}` 或 `{heal}`）、`completed`；另外視情況有 `level_up`、`knocked_out`（回到的位置）、`battle`（`hp`、`hp_max`、`round`、`max_rounds`、`members`、`waiting`、`last`、`won`／`retreat`）、`next_question`（關主戰的下一題）、`gate_opened`。合作關主戰還有隊友沒答完時，`battle.waiting` 列出還沒答的人，沒有 `next_question`；最後一位答完時才結算，結果另以 `EXP_BATTLE` 推送給其他人。
+`result` 的內容：`encounter_id`、`verdict`、`detail`（封閉式題型的正解，例如錯句 id、正確順序）、`lights`、`hp_loss`、`charm_used`、`correction`、`source`、`reward`（`{item}` 或 `{heal}`）、`completed`；另外視情況有 `level_up`、`knocked_out`（回到的位置）、`battle`（`hp`、`hp_max`、`round`、`max_rounds`、`members`、`waiting`、`last`、`won`／`retreat`）、`next_question`（關主戰的下一題）、`gate_opened`、`talk`（村民題判定後的下一步，§4.2：`{encounter_id, stage, point_name, original, question, peer_hint}`；沒有下一步時不帶）。
+
+`talk_result` 的內容（§4.2）：`encounter_id`、`stage`、`verdict`、`detail`（`{judge: "ai"}` 或 `{judge: "auto", feedback}`）、`text`（這次說的）、`original`（重講時是原本的說法）、`point_name`、`correction`、`source`、`lights`（反問答對的加成）、`repaired`（重講講對）、`level_up`（選填）、`talk`（下一步；沒有時是 `null`）。合作關主戰還有隊友沒答完時，`battle.waiting` 列出還沒答的人，沒有 `next_question`；最後一位答完時才結算，結果另以 `EXP_BATTLE` 推送給其他人。
 
 新增的 Server → Client 訊息：
 
@@ -285,10 +305,11 @@
 | --- | --- | --- |
 | `EXP_WORLD` | 本人（登島、重連時） | 島的配置：`bounds`、`map`（地圖範本：`map_id`、`name`、`seed`、`path` 道路參數、`coast` 海岸參數、`village`、`lakes`（`x`、`z`、`r`）、`hills`（`x`、`z`、`r`、`h`））、`zones`（多了 `theme`：風景 0 沙灘、1 森林、2 峽谷、3 霧嶺）、`summit`、`encounters`（位置、類型、區域、`variant` 模型樣式）、`me`（自己的位置）、`players`（其他人）、`busy`（正被占用的遭遇）、`first_visit`、`chat`（最近 30 則聊天：`user`、`text`）、`shared`（全島燈火：`total`、`goals`、`reached`、`next`，§7.1） |
 | `EXP_CHAT` | 島上所有在線的玩家（含送出的人） | 一則聊天：`user`、`text` |
-| `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（這座島已打開的區域數，全隊共用）、`exploration`（`done`／`total`）、`done`、`bosses`（這座島已打倒的關主）、`boss_ready`、`mistakes_open`、`cleared` |
+| `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（這座島已打開的區域數，全隊共用）、`exploration`（`done`／`total`）、`done`、`bosses`（這座島已打倒的關主）、`boss_ready`、`mistakes_open`、`cleared`、`talk`（村民的下一步，§4.2；沒有時 `null`；判定中多 `awaiting: true`） |
 | `EXP_PLAYERS` | 島上其他人 | 某人的位置（`user`、`x`、`z`、`heading`；剛登島時多 `joined: true`） |
 | `EXP_PLAYER_LEFT` | 島上其他人 | 某人離開或離線（`user`） |
 | `EXP_ENCOUNTER_UPDATE` | 島上所有人／本人 | 遭遇被占用或釋放（`busy_by`，所有人）；本人完成了某個遭遇（`completed: true`） |
+| `EXP_TALK` | 本人 | 村民再講一次或反問的 AI 判定結果（同 `talk_result`，§4.2）；AI 失敗時是自動比對的結果 |
 | `EXP_RESULT` | 本人 | AI 判定的結果（同 `result`）；AI 失敗時是自動比對的結果。`EXP_SELF_MARK`（答案卡自評）已移除（v11.2） |
 | `EXP_CLEAR` | 本人 | 通關：`stars`、`exploration`、`lights`、`level`、`log`（航海日誌）、`mistakes`（還沒修正的錯題）、`feedback`（回饋句，§9.1） |
 | `EXP_RALLY` | 島上所有在線的玩家 | 集合有變化（§6.1、§4.1）：`encounter_id`、`kind`（`boss`／`cliff`）、`by`（發起人）、`ready`（已到的人）、`need`（關主：要到齊的所有在線玩家；遺跡：空）、`min`（遺跡 2）、`max`（遺跡 4）；開打或取消時多 `closed: true` |
