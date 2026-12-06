@@ -35,7 +35,10 @@
   const CONN_TEXT = { connected: "已連線", reconnecting: "重新連線中…", disconnected: "未連線" };
   APP.lantern = function () {
     const node = ui.el("div.chip", { "data-lantern": "1" });
-    const paint = () => { node.innerHTML = `<span class="lantern ${APP.store.conn}"></span>${CONN_TEXT[APP.store.conn] || APP.store.conn}`; };
+    const paint = () => {
+      node.innerHTML = `<span class="lantern ${APP.store.conn}"></span>${CONN_TEXT[APP.store.conn] || APP.store.conn}`;
+      node.classList.toggle("conn-ok", APP.store.conn === "connected");   // 新帳號引導時，連線正常就不佔一個文字區塊（G2）
+    };
     paint();
     node._paint = paint;
     return node;
