@@ -151,6 +151,7 @@
       if (i < st.frontier && !g.isOpen && !inBoss) { g.isOpen = true; g.open(!isle.fresh); }
     });
     isle.fresh = false;
+    if (st.frontier >= 1 && APP.guideDone) APP.guideDone();      // 打倒第一位關主：港口的引導結束（client-ui §1.5 G2）
     paintHud();
     paintLabels();
   }

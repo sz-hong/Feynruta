@@ -107,6 +107,15 @@
   .nextstep.pulse { animation: nextIn .5s ease-out; }
   @keyframes nextIn { from { transform: translateX(-10px); opacity: .3; } }
 
+  /* ---------- 情境式按鍵提示（client-ui §1.5 G5） ---------- */
+  .keyhint { position: fixed; left: 50%; bottom: 112px; transform: translateX(-50%); z-index: 45; pointer-events: none;
+             display: flex; align-items: center; gap: 12px; padding: 12px 22px; font-size: 20px; font-weight: 700; color: #fff7e2;
+             background: rgba(8,16,30,.82); border: 2px solid var(--gold); box-shadow: 0 10px 30px rgba(0,0,0,.5); animation: hintIn .35s ease-out both; }
+  .keyhint kbd { min-width: 34px; padding: 2px 9px; font-size: 18px; line-height: 30px; box-shadow: 0 3px 0 #8a6a3c; }
+  .keyhint .keys { display: inline-flex; gap: 4px; }
+  @keyframes hintIn { from { opacity: 0; transform: translate(-50%, 12px); } }
+  body.has-keyhint .harbor-help, body.has-keyhint .exp-help { display: none; }
+
   /* ---------- 提示訊息 ---------- */
   #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px;
             align-items: center; pointer-events: none; z-index: 50; }
@@ -299,6 +308,7 @@
   .logbook.folded .logbody { max-height: 0; opacity: 0; }
   .logbook.folded { padding-bottom: 4px; }
   .logbook.folded h2 { margin-bottom: 0; }
+  body.guided .logbook, body.guided .seamap, body.guided .topbar .who, body.guided .topbar .gfxbtn { display: none; }     /* 第一次登入的引導（client-ui §1.5 G2） */
   .harbor-help { position: absolute; right: 16px; bottom: 16px; font-size: 13px; }
   .seamap { position: absolute; right: 16px; bottom: 58px; padding: 6px 8px 8px; border-radius: 12px;
             background: linear-gradient(180deg, var(--wood-2), var(--wood-dark)); border: 2px solid #2a190b;

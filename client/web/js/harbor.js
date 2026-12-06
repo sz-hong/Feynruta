@@ -21,6 +21,7 @@
 
   let group = null, me = null, others = new Map(), keys = new Set(), unframe = null, lastT = 0, lastSent = 0, sentAt = null;
   let opts = null, prompt = null, near = null, help = null, active = false, map = null, mapAt = 0;
+  let sailFrom = null, faceAt = null;          // 情境式提示（client-ui §1.5 G5）：開出 3 單位就算學會開船；faceAt＝第一次登入時船頭朝向的點
 
   const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
   const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
@@ -86,6 +87,9 @@
     const n = nearest();
     if ((n && n.name) === (near && near.name)) { near = n; return; }   // obstacles() 每次產生新物件，用名字比較
     near = n;
+    if (opts && opts.onNear) opts.onNear(n);
+    if (n && APP.hints.seen("sail")) APP.hints.show("enter", `<kbd>Enter</kbd> 登島`);
+    else if (!n) APP.hints.hide("enter");
     if (prompt) { prompt.remove(); prompt = null; }
     if (n) prompt = APP.ui.mount(APP.ui.el("div.chip.harbor-prompt", { html: `⚓ 靠近 <b>${n.name}</b>　按 <kbd>Enter</kbd> 登島`, onclick: () => near && near.act() }));
   }
@@ -104,6 +108,7 @@
       me.x += Math.cos(me.h) * me.speed * dt;
       me.z += -Math.sin(me.h) * me.speed * dt;
       collide(me);
+      if (sailFrom && Math.hypot(me.x - sailFrom.x, me.z - sailFrom.z) > 3) { sailFrom = null; APP.hints.done("sail"); }
       me.obj.position.set(me.x, 0, me.z);
       me.obj.rotation.y = me.h;
       me.obj.rotation.z = -steer * Math.min(0.18, Math.abs(me.speed) * 0.02);   // 轉彎時船身傾斜
@@ -137,6 +142,7 @@
     } else if (k === "enter" && e.type === "keydown" && near) {
       e.preventDefault();
       keys.clear();
+      APP.hints.done("enter");
       near.act();
     }
   }
@@ -250,6 +256,7 @@
       if (!unframe) unframe = APP.world.onFrame(frame);
       map = buildMap();
       help = APP.ui.mount(APP.ui.el("div.chip.harbor-help", { html: "⛵ <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 開船・靠近島按 <kbd>Enter</kbd> 登島" }));
+      APP.hints.show("sail", `<span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span> 開船`);
       const at = new THREE.Vector3();
       APP.world.follow(() => (me ? at.set(me.x, 0, me.z) : null));   // 相機以較低的角度跟著自己的船
       APP.api.harborEnter();
@@ -269,13 +276,17 @@
       if (group) { APP.world.scene.remove(group); group = null; }
       [prompt, help, map && map.node].forEach(n => n && n.remove());
       prompt = help = near = map = null;
-      sentAt = null;
+      sentAt = null; sailFrom = null; faceAt = null;
     },
     /** HARBOR_ENTER 的回覆：自己的船與所有船的快照。 */
     onHarbor(ev) {
       if (!active || !group) return;
       const user = (ev.me || {}).user;
-      if (!me && ev.me) { me = makeBoat(user, true); place(me, ev.me.x, ev.me.z, ev.me.heading); }
+      if (!me && ev.me) {
+        me = makeBoat(user, true);
+        place(me, ev.me.x, ev.me.z, faceAt ? Math.atan2(-(faceAt.z - ev.me.z), faceAt.x - ev.me.x) : ev.me.heading);
+        sailFrom = { x: me.x, z: me.z };
+      }
       const seen = new Set();
       (ev.boats || []).forEach(b => {
         if (b.user === user) return;
@@ -298,6 +309,14 @@
         return;
       }
       Object.assign(b, { tx: ev.x, tz: ev.z, th: ev.heading });
+    },
+    /** 第一次登入的引導（client-ui §1.5 G2）：船頭朝向某一點（船還沒出現時，出現後再轉）。 */
+    faceTo(x, z) {
+      faceAt = { x, z };
+      if (me && sailFrom && Math.hypot(me.x - sailFrom.x, me.z - sailFrom.z) < 0.5) {
+        me.h = Math.atan2(-(z - me.z), x - me.x);
+        me.obj.rotation.y = me.h;
+      }
     },
     /** 測試與除錯用。 */
     debug() { return { me: me && { x: me.x, z: me.z, h: me.h, speed: me.speed }, others: [...others.keys()], near: near && near.name }; },

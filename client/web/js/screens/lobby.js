@@ -15,7 +15,47 @@
   const STEP_NAMES = { SUMMARY: "結算", AI_PENDING: "判定中", DAILY: "每日一橋", FIB_WRITE: "編傳說", FIB_VOTE: "押金幣",
                        EXPLORE: "探索中", NAVAL: "砲戰中" };
   const MODE_ICON = { fib: "🍺", daily: "📅", expedition: "🏝️", naval: "⚓" };
-  let archipelago = null, signs = new Map();
+  let archipelago = null, signs = new Map(), beacon = null, nearName = null;
+
+  // ---------------------------------------------------------------- 第一次登入的引導（client-ui §1.5 G2）
+  const userName = () => (APP.store.state || {}).user || "";
+  /** 新帳號：這台電腦沒有記錄，而且圖書塔沒有任何歷史場次（學習紀錄還沒回來前當作不是）。 */
+  function guided() {
+    try { if (localStorage.getItem(`feyn.guide.${userName()}`) === "1") return false; } catch (e) { /* 無法讀取就照歷史判斷 */ }
+    const h = (APP.store.learning || {}).history;
+    return Array.isArray(h) && h.length === 0;
+  }
+  /** 完成第一座探險島的第一區後呼叫（explore.js）：之後港口全部顯示。 */
+  APP.guideDone = function () { try { localStorage.setItem(`feyn.guide.${userName()}`, "1"); } catch (e) { /* 忽略 */ } };
+
+  function setBeacon(on) {
+    const ex = ISLANDS[0];
+    if (on && !beacon && ex.isle) {
+      beacon = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.32, depthWrite: false,
+        blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 3.0, 60, 24, 1, true), mat);
+      col.position.y = 30;
+      beacon.add(col);
+      const glow = F.createGlow(0xffd77a, 10, 0.55);
+      glow.position.y = 1.4;
+      beacon.add(glow);
+      beacon.position.set(ex.pos[0], 0, ex.pos[1]);
+      beacon.userData.update = t => { mat.opacity = 0.42 + Math.sin(t * 2.2) * 0.12; };
+      APP.world.scene.add(beacon);
+    } else if (!on && beacon) { APP.world.scene.remove(beacon); beacon = null; }
+  }
+
+  function applyGuide() {
+    const g = guided();
+    document.body.classList.toggle("guided", g);
+    ISLANDS.forEach(it => { const s = signs.get(it.key); if (s) s.node.style.visibility = g && it.key !== "expedition" ? "hidden" : ""; });
+    spots.forEach(s => { s.node.style.visibility = g ? "hidden" : ""; });
+    isles.forEach(e => { e.label.node.style.visibility = g ? "hidden" : ""; });
+    setBeacon(g);
+    if (g) APP.harbor.faceTo(ISLANDS[0].pos[0], ISLANDS[0].pos[1]);
+    ui.nextStep(lobbyNext());
+  }
 
   /** 多人場次的小島：排在主群島外圍的一圈（橢圓），從北邊開始左右交替；南邊是港口出生點，不放。 */
   const RING = { cx: 0, cz: -12, rx: 44, rz: 37 };
@@ -223,16 +263,20 @@
     const size = el("select", [1, 2, 3, 4].map(n => el("option", { value: n, selected: n === 1 }, n === 1 ? "單人探險" : `最多 ${n} 人`)));
     const choice = saveChoice(packSel.value);
     packSel.onchange = () => choice.repaint(packSel.value);
-    ui.modal("🧭 出航：島嶼探險", el("div", [
-      el("p.sub", "選一個主題包，群島外圍會出現一座新的探險島。每個概念是一區，打倒每一區的關主、登上山頂點亮燈塔就通關。進度會自動存檔，下次可以接續。"),
+    const first = guided();            // 第一次出航（client-ui §1.5 G2）：只問主題包（只有一個就不問），一個人出發
+    ui.modal("🧭 出航：島嶼探險", first ? el("div", [
+      el("p.sub", "一個人出發，把島上的概念講給村民聽。"),
+      packs.length > 1 ? el("label", "主題包") : null, packs.length > 1 ? packSel : null,
+    ]) : el("div", [
+      el("p.sub", "選主題包，外圍會出現一座探險島。進度自動存檔。"),
       el("label", "主題包"), packSel,
       choice.node,
       el("label", "人數上限（其他人可以隨時登島）"), size,
     ]), [
       { text: "取消", cls: "ghost" },
       { text: "出航 ▸", onclick: () => {
-        const go = fresh => APP.api.expedition({ pack_id: packSel.value, team_size: Number(size.value), fresh });
-        if (choice.fresh()) return confirmFresh(() => go(true));
+        const go = fresh => APP.api.expedition({ pack_id: packSel.value, team_size: first ? 1 : Number(size.value), fresh });
+        if (!first && choice.fresh()) return confirmFresh(() => go(true));
         go(false); ui.toast("⛵ 出航中……");
       } },
     ]);
@@ -383,7 +427,7 @@
       const got = (p.badges || []).filter(b => b.tier).length;
       info = p.badges ? `已獲得 ${got} / ${p.badges.length} 枚` : "看看你的獎章";
     }
-    return `<b>${it.name}</b><br><span style="opacity:.85">${it.desc}</span><br>${info}`;
+    return nearName === it.name ? `<b>${it.name}</b><br><span style="opacity:.85">${it.desc}</span><br>${info}` : `<b>${it.name}</b>`;
   }
 
   function paintSigns() {
@@ -411,10 +455,10 @@
     const { el, button } = ui;
     const st = APP.store.state;
     ui.mount(el("div.topbar", [
-      el("div.chip", { html: `⚓ 群島港口　<b style="color:#ffd77a">${ui.esc(st.user || "")}</b>` }),
+      el("div.chip.who", { html: `⚓ 群島港口　<b style="color:#ffd77a">${ui.esc(st.user || "")}</b>` }),
       el("div.grow"),
       APP.lantern(),
-      APP.gfx ? APP.gfx.button() : null,
+      APP.gfx ? Object.assign(APP.gfx.button(), { className: "btn small ghost gfxbtn" }) : null,
       button("規則", APP.showRules, "small ghost"),
       button("登出", () => APP.api.logout(), "small ghost"),
     ]));
@@ -427,10 +471,9 @@
     };
     // 小型航海日誌：島上點不到時的備用入口與代號加入
     // 航海日誌：可以收折（記住上次的選擇），收起來只剩標題列，讓出海面
-    let folded = false;
-    try { folded = localStorage.getItem("feyn.logbook.folded") === "1"; } catch (e) { /* 無法使用 localStorage 時預設展開 */ }
+    let folded = true;                 // 預設收起（client-ui §1.5 G4）
+    try { folded = localStorage.getItem("feyn.logbook.folded") !== "0"; } catch (e) { /* 無法使用 localStorage 時收起 */ }
     const logBody = el("div.logbody", [
-      el("div.muted", { style: { marginBottom: "8px", lineHeight: 1.6 } }, "開船（WASD／方向鍵）到島邊按 Enter，或直接點島選擇玩法。外圍一圈的島是進行中的探險島與等人中的場次；海上的其他船是在線的玩家。"),
       ...ISLANDS.map(it => el("div", { style: { marginBottom: "6px" } }, [button(it.name, it.act, "small wide")])),
       el("div", { style: { marginBottom: "6px" } }, [button("📚 圖書塔（學習歷程）", () => openLearning("history"), "small wide")]),
       el("label", { style: { marginTop: "10px" } }, "以代號加入"),
@@ -444,7 +487,7 @@
         book.classList.toggle("folded", folded);
         arrow.textContent = folded ? "▸" : "▾";
         try { localStorage.setItem("feyn.logbook.folded", folded ? "1" : "0"); } catch (e) { /* 忽略 */ }
-      } }, [arrow, " 航海日誌"]),
+      } }, [arrow, " 港口選單"]),
       logBody,
     ]));
 
@@ -456,21 +499,21 @@
     spot(APP.world.library, "📚 <b>圖書塔</b><br>學習歷程・歷史與重播・複習", 5.4, () => openLearning("history"));
     spot(APP.world.lighthouse, "🗼 <b>拱心燈塔</b><br>規則卡", 5.2, () => APP.showRules());
     paintSigns();
-    ui.nextStep(lobbyNext());
+    applyGuide();
   }
   /** 港口的下一步（client-ui §1.5 G3）。 */
-  function lobbyNext() { return "開船到島邊，挑一種玩法"; }
+  function lobbyNext() { return guided() ? "開船到<b>發光的島</b>" : "開船到島邊，挑一種玩法"; }
 
   APP.screens.lobby = {
     enter() {
       APP.world.flyTo("lobby", 2600, { sway: false, orbit: true });   // 可拖曳環視、滾輪縮放
-      APP.world.setViewShift(-Math.min(250, window.innerWidth * 0.8) / 2 - 8);   // 左側有航海日誌，畫面中心往右移
       render();
       buildIsles(APP.store.rooms || []);
       APP.api.listRooms();
       APP.api.loadLearning();          // 看板上的到期題數與獎章數
       timer = setInterval(() => APP.api.listRooms(), 5000);
-      APP.harbor.start({ obstacles });   // 每個在大廳的玩家一艘船，可以開船到島邊登島
+      // 每個在大廳的玩家一艘船，可以開船到島邊登島；靠近哪座島，那座島的看板才多一行說明（G4）
+      APP.harbor.start({ obstacles, onNear: n => { nearName = n ? n.name : null; paintSigns(); } });
     },
     exit() {
       APP.harbor.stop();
@@ -483,13 +526,17 @@
       ISLANDS.forEach(it => it.isle && APP.world.unpickable(it.isle));
       [APP.world.library, APP.world.lighthouse].forEach(o => APP.world.unpickable(o));
       if (archipelago) archipelago.visible = false;
+      setBeacon(false);
+      document.body.classList.remove("guided");
+      nearName = null;
       APP.world.setViewShift(0);
     },
     onRooms() {
       buildIsles(APP.store.rooms || []);
       paintSigns();
+      applyGuide();
     },
-    onLearning() { paintSigns(); },
+    onLearning() { paintSigns(); applyGuide(); },
     onHarbor(ev) { APP.harbor.onHarbor(ev); },
     onBoat(ev) { APP.harbor.onBoat(ev); },
     update() {},

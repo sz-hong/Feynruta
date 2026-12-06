@@ -127,5 +127,36 @@
     if (nextNode._h !== h) { nextNode.innerHTML = h; nextNode._h = h; nextNode.classList.remove("pulse"); void nextNode.offsetWidth; nextNode.classList.add("pulse"); }
   }
 
+  /**
+   * 情境式按鍵提示（client-ui §1.5 G5）：第一次需要某個操作時，在畫面中下方顯示大的按鍵圖示；
+   * 玩家做過一次（done）就消失並記住（localStorage feyn.hint.<帳號>.<key>）。一次只顯示一個；
+   * 顯示時 body 加上 .has-keyhint，角落的小字說明先藏起來。
+   */
+  const hintKey = k => `feyn.hint.${(APP.store && APP.store.state && APP.store.state.user) || "_"}.${k}`;
+  let hintNode = null, hintCur = null;
+  const hints = {
+    seen(k) { try { return localStorage.getItem(hintKey(k)) === "1"; } catch (e) { return false; } },
+    show(k, html) {
+      if (hints.seen(k) || hintCur === k) return;
+      if (hintNode) hintNode.remove();
+      hintCur = k;
+      hintNode = el("div.keyhint", { html });
+      document.body.appendChild(hintNode);
+      document.body.classList.add("has-keyhint");
+    },
+    done(k) {
+      try { localStorage.setItem(hintKey(k), "1"); } catch (e) { /* 無法記住就算了 */ }
+      if (hintCur === k) hints.hide();
+    },
+    hide(k) {
+      if (k && hintCur !== k) return;
+      if (hintNode) hintNode.remove();
+      hintNode = null; hintCur = null;
+      document.body.classList.remove("has-keyhint");
+    },
+    current: () => hintCur,
+  };
+  APP.hints = hints;
+
   APP.ui = { el, esc, clear, mount, button, toast, modal, veil, label3d, clearLabels, updateLabels, nextStep };
 })();

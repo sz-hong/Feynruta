@@ -193,6 +193,12 @@
 
     // ------------------------------------------------------------------ 學習歷程
     function learning() {
+      if (params.has("fresh")) {         // 新帳號（client-ui §1.5 G2）：沒有任何歷史與存檔
+        emit({ kind: "learning", history: [] });
+        emit({ kind: "learning", profile: { expedition_saves: [], total_xp: 0, due_reviews: 0, mode_counts: {}, calibration_curve: [], xp_by_reason: {}, stages: [], badges: [] } });
+        emit({ kind: "learning", review: { lessons: [], concepts_due: [] } });
+        return;
+      }
       emit({ kind: "learning", history: [
         { session_id: 18, ended_at: "2026-12-02T19:40:00", mode: "expedition", pack_id: "jh-science-seasons", stars: 3, xp: 21 },
         { session_id: 16, ended_at: "2026-12-02T07:55:00", mode: "daily", pack_id: "jh-science-seasons", stars: 0, xp: 5 },
