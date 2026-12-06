@@ -183,5 +183,9 @@
     bubbleNode = null;
   }
 
+  /** 系統設定「減少動態效果」（client-ui §1.6）：動畫只留結果。 */
+  const RM = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  APP.reducedMotion = () => !!(RM && RM.matches);
+
   APP.ui = { el, esc, clear, mount, button, toast, modal, veil, label3d, clearLabels, updateLabels, nextStep, bubble, closeBubble };
 })();

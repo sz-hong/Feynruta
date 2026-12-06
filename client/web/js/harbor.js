@@ -16,7 +16,9 @@
   // 海面範圍（與 backend/game/harbor.py 一致）
   const SEA = { x0: -50, x1: 50, z0: -50, z1: 24 };
   const MAIN_ISLANDS = [{ x: -11.5, z: 0, r: 5.6 }, { x: 11.5, z: 0, r: 5.6 }];
-  const MAX_SPEED = 10, REVERSE = 4, ACCEL = 9, DRAG = 3.5, TURN = 1.9, BOAT_R = 1.1, SEND_MS = 100, NEAR = 3.2;
+  const BOAT_R = 1.1, SEND_MS = 100, NEAR = 3.2;
+  // 開船手感（client-ui §1.6 F1）：依鏡頭方向移動；放開後以固定減速度停下（最高速時 v²/2·BRAKE ≈ 2.8 ≤ NEAR，0.56 秒停住）
+  const MAX_SPEED = 10, ACCEL = 12, BRAKE = 18, TURN_RATE = 4.2, SLOW_NEAR = NEAR + 6, SLOW_K = 0.5;
   const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b, 0x7f8c8d, 0x8e6b3a];
 
   let lean = null;          // 相機偏向的目標（新帳號引導）
@@ -73,6 +75,11 @@
     if (cx !== b.x || cz !== b.z) { b.x = cx; b.z = cz; b.speed *= 0.3; }
   }
 
+  /** 有沒有可登島的島在 range 以內（量到岸邊）。 */
+  function nearIsle(range) {
+    if (!opts || !opts.obstacles) return false;
+    return opts.obstacles().some(o => o.act && Math.hypot(me.x - o.x, me.z - o.z) - o.r - BOAT_R < range);
+  }
   function nearest() {
     if (!me || !opts || !opts.obstacles) return null;
     let best = null, bd = Infinity;
@@ -99,13 +106,24 @@
     const dt = Math.min(0.1, lastT ? (now - lastT) / 1000 : 0.016);
     lastT = now;
     if (me) {
-      const fwd = keys.has("w") || keys.has("arrowup"), back = keys.has("s") || keys.has("arrowdown");
-      const left = keys.has("a") || keys.has("arrowleft"), right = keys.has("d") || keys.has("arrowright");
-      if (fwd) me.speed = Math.min(MAX_SPEED, me.speed + ACCEL * dt);
-      else if (back) me.speed = Math.max(-REVERSE, me.speed - ACCEL * dt);
-      else me.speed -= Math.sign(me.speed) * Math.min(Math.abs(me.speed), DRAG * dt);
-      const steer = (left ? 1 : 0) - (right ? 1 : 0);
-      if (steer) me.h += steer * TURN * dt * (me.speed < 0 ? -1 : 1) * Math.min(1, 0.35 + Math.abs(me.speed) / MAX_SPEED);
+      let dx = 0, dz = 0;                      // 畫面座標：右 +x、下 +z
+      if (keys.has("w") || keys.has("arrowup")) dz -= 1;
+      if (keys.has("s") || keys.has("arrowdown")) dz += 1;
+      if (keys.has("a") || keys.has("arrowleft")) dx -= 1;
+      if (keys.has("d") || keys.has("arrowright")) dx += 1;
+      let steer = 0, target = 0;
+      if (dx || dz) {
+        const az = APP.world.viewAzimuth(), c = Math.cos(az), s = Math.sin(az);
+        [dx, dz] = [dx * c + dz * s, -dx * s + dz * c];          // 轉成世界方向（和探險島走路一樣）
+        const want = Math.atan2(-dz, dx), diff = Math.atan2(Math.sin(want - me.h), Math.cos(want - me.h));
+        const turn = Math.sign(diff) * Math.min(Math.abs(diff), TURN_RATE * dt);
+        me.h += turn;
+        steer = turn / Math.max(1e-6, TURN_RATE * dt);
+        target = MAX_SPEED * Math.max(0.15, Math.cos(Math.min(Math.abs(diff), Math.PI / 2)));   // 要大轉彎時先放慢
+        if (nearIsle(SLOW_NEAR)) target *= SLOW_K;                                           // 靠近可登島的島：減速
+      }
+      if (me.speed < target) me.speed = Math.min(target, me.speed + ACCEL * dt);
+      else me.speed = Math.max(target, me.speed - BRAKE * dt);
       me.x += Math.cos(me.h) * me.speed * dt;
       me.z += -Math.sin(me.h) * me.speed * dt;
       collide(me);

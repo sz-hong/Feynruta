@@ -20,6 +20,8 @@
   APP.screens = APP.screens || {};
 
   const SPEED = 6.5, SEND_MS = 100, NEAR = 3.0, PLAYER_R = 0.45;
+  // 走路手感（client-ui §1.6 F2）：起步／停止約 0.15 秒（時間常數 WALK_TAU，3τ ≈ 95%）；鏡頭往前進方向看前 LOOK_AHEAD
+  const WALK_TAU = 0.05, LOOK_AHEAD = 1.2, LOOK_TAU = 0.35;
   const CAM = { r: 17, az: 0, pol: 0.95 };
   const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b];
   const ITEMS = [
@@ -265,25 +267,36 @@
       if (keys.has("s") || keys.has("arrowdown")) dz += 1;
       if (keys.has("a") || keys.has("arrowleft")) dx -= 1;
       if (keys.has("d") || keys.has("arrowright")) dx += 1;
+      let tx = 0, tz = 0;
       if (dx || dz) {
         // 移動方向跟著視角：W 是畫面的前方、D 是畫面的右邊（轉動視角後方向也跟著轉）
         const az = APP.world.viewAzimuth(), c = Math.cos(az), s = Math.sin(az);
         [dx, dz] = [dx * c + dz * s, -dx * s + dz * c];
-        const len = Math.hypot(dx, dz), step = SPEED * dt;
-        const nx = me.x + dx / len * step, nz = me.z + dz / len * step;
-        if (!blocked(nx, nz)) { me.x = nx; me.z = nz; }
-        else if (!blocked(nx, me.z)) me.x = nx;                       // 沿著障礙物滑過去
-        else if (!blocked(me.x, nz)) me.z = nz;
+        const len = Math.hypot(dx, dz);
+        tx = dx / len * SPEED; tz = dz / len * SPEED;
         me.h = angleLerp(me.h, Math.atan2(dx, dz), 1 - Math.exp(-dt * 14));
-        me.walk += dt * 10;
         if (elderClose) { elderClose(); elderClose = null; }
+      }
+      const kv = reduced() ? 1 : 1 - Math.exp(-dt / WALK_TAU);
+      vel.x += (tx - vel.x) * kv; vel.z += (tz - vel.z) * kv;
+      if (!tx && !tz && Math.hypot(vel.x, vel.z) < 0.05) { vel.x = 0; vel.z = 0; }
+      const sp = Math.hypot(vel.x, vel.z);
+      if (sp > 0) {
+        const nx = me.x + vel.x * dt, nz = me.z + vel.z * dt;
+        if (!blocked(nx, nz)) { me.x = nx; me.z = nz; }
+        else if (!blocked(nx, me.z)) { me.x = nx; vel.z = 0; }         // 沿著障礙物滑過去
+        else if (!blocked(me.x, nz)) { me.z = nz; vel.x = 0; }
+        else { vel.x = 0; vel.z = 0; }
+        me.walk += dt * 10 * Math.min(1, sp / SPEED);
         if (walkFrom && Math.hypot(me.x - walkFrom.x, me.z - walkFrom.z) > 3) { walkFrom = null; APP.hints.done("walk"); }
       } else me.walk = 0;
+      const kl = reduced() ? 1 : 1 - Math.exp(-dt / LOOK_TAU);
+      look.x += (vel.x / SPEED * LOOK_AHEAD - look.x) * kl; look.z += (vel.z / SPEED * LOOK_AHEAD - look.z) * kl;
       if (now - lastSent > SEND_MS) {
         const moved = !sentAt || Math.abs(sentAt.x - me.x) > 0.04 || Math.abs(sentAt.z - me.z) > 0.04 || Math.abs(sentAt.h - me.h) > 0.05;
         if (moved) sendPos(now);
       }
-    }
+    } else { vel.x = vel.z = 0; look.x = look.z = 0; me.walk = 0; }
     me.obj.position.set(me.x, isle.height(me.x, me.z) + Math.abs(Math.sin(me.walk)) * 0.12, me.z);
     me.obj.rotation.y = me.h;
     const k = 1 - Math.exp(-dt * 8);
@@ -367,8 +380,10 @@
 
   // ================================================================== 相機
   const camAt = new THREE.Vector3();
+  const vel = { x: 0, z: 0 }, look = { x: 0, z: 0 };        // 自己的速度（加減速）與鏡頭看前的偏移
+  const reduced = () => APP.reducedMotion();
   function followMe() {
-    APP.world.follow(() => (me ? camAt.set(me.x, isle.height(me.x, me.z) + 0.8, me.z) : null));
+    APP.world.follow(() => (me ? camAt.set(me.x + look.x, isle.height(me.x, me.z) + 0.8, me.z + look.z) : null));
     APP.world.flyTo({ target: [me.x, 1, me.z], ...CAM }, 1200, { sway: false, orbit: true });
   }
   function lookAt(x, z, opts = {}) {
@@ -1667,7 +1682,7 @@
     /** 測試與除錯用。 */
     debug() {
       return {
-        me: me && { x: me.x, z: me.z, h: me.h }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
+        me: me && { x: me.x, z: me.z, h: me.h, speed: Math.hypot(vel.x, vel.z) }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
         others: [...others.keys()], state: st, cutscene, rallies: [...rallies.values()],
         coop: enc && { rally: enc.rally || null, jigsaw: enc.jig || null, battle: enc.battle || null, result: enc.result || null }, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
           answered: peer.answered, graded: peer.graded, question: !!peer.question, to_grade: !!peer.to_grade, result: peer.result },
