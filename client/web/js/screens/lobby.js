@@ -178,22 +178,25 @@
     const pick = conceptPicker(true);
     const size = el("select", [el("option", { value: 2 }, "最多 4 位船長"), el("option", { value: 3 }, "最多 6 位船長")]);
     const aiFill = el("input", { type: "checkbox", checked: true });
-    ui.modal("🍺 海盜酒館吹牛大會（約 8 分鐘）", el("div", [
-      el("p.sub", "每位船長編一段聽起來很對、其實是錯的冒險傳說，和老船長的航海日誌（真正的重點）混在一起。"
-        + "大家把金幣 🪙 押在自己相信的那一段：押中航海日誌 +2，每騙到一位船長 +1。一個人也能開始，空位由 🤖 AI 船長補上。"),
+    // 吹牛大會（舊名真假大考驗，client-ui §1.5 G8）：主要按鈕是一個人練習（空位由 AI 船長補上、不經過等候室直接開始）
+    const open = solo => {
+      const ids = pick.selected();
+      if (ids.length < 1 || ids.length > 3) { ui.toast("請選 1 到 3 個概念。", "error"); return false; }
+      APP.fibAutoStart = solo;
+      APP.api.createRoom({ mode: "fib", pack_id: pick.packSel.value, concept_ids: ids, team_size: solo ? 2 : Number(size.value),
+                           ai_fill: solo ? true : aiFill.checked });
+    };
+    ui.modal("🍺 海盜酒館吹牛大會", el("div", [
+      el("p.sub", "編一段以假亂真的說法，騙過其他船長。"),
       el("label", "主題包"), pick.packSel,
-      el("label", "今晚的話題（1–3 個概念）"), pick.box,
-      el("label", "酒館座位"), size,
-      el("label.item", { style: { display: "flex", alignItems: "center", gap: "6px", fontWeight: 400 } },
-        [aiFill, "🤖 開始時空位由 AI 船長補上（不勾就要等到 2 人以上）"]),
+      el("label", "話題（1–3 個概念）"), pick.box,
+      el("details", [el("summary", { style: { cursor: "pointer", marginTop: "8px" } }, "開一桌等朋友的設定"),
+        el("label", "酒館座位"), size,
+        el("label.item", { style: { display: "flex", alignItems: "center", gap: "6px", fontWeight: 400 } },
+          [aiFill, "🤖 開始時空位由 AI 船長補上"])]),
     ]), [
-      { text: "取消", cls: "ghost" },
-      { text: "🍺 開張", onclick: () => {
-        const ids = pick.selected();
-        if (ids.length < 1 || ids.length > 3) { ui.toast("請選 1 到 3 個概念。", "error"); return false; }
-        APP.api.createRoom({ mode: "fib", pack_id: pick.packSel.value, concept_ids: ids, team_size: Number(size.value),
-                             ai_fill: aiFill.checked });
-      } },
+      { text: "開一桌等朋友", cls: "ghost", onclick: () => open(false) },
+      { text: "🍺 一個人練習（AI 船長）", onclick: () => open(true) },
     ]);
   }
 
@@ -265,7 +268,6 @@
     packSel.onchange = () => choice.repaint(packSel.value);
     const first = guided();            // 第一次出航（client-ui §1.5 G2）：只問主題包（只有一個就不問），一個人出發
     ui.modal("🧭 出航：島嶼探險", first ? el("div", [
-      el("p.sub", "一個人出發，把島上的概念講給村民聽。"),
       packs.length > 1 ? el("label", "主題包") : null, packs.length > 1 ? packSel : null,
     ]) : el("div", [
       el("p.sub", "選主題包，外圍會出現一座探險島。進度自動存檔。"),

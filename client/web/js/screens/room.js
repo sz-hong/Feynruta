@@ -63,6 +63,13 @@
 
   function rebuild() {
     const lobby = APP.store.state.lobby;
+    // 一個人練習（client-ui §1.5 G8）：建立者可以開始時，代替建立者按「開始」，不停在等候室
+    if (APP.fibAutoStart && lobby && lobby.mode === "fib" && lobby.creator === APP.store.state.user && lobby.can_start) {
+      APP.fibAutoStart = false;
+      ui.veil("🍺 推開酒館的門……");
+      APP.api.startGame();
+      return;
+    }
     if (avatars) APP.world.scene.remove(avatars);
     const wantTavern = !!(lobby && lobby.mode === "fib");
     if (wantTavern && !tavern) { tavern = APP.buildTavernScene(); APP.world.scene.add(tavern); APP.enterTavern(tavern); }

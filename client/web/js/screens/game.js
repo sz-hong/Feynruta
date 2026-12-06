@@ -95,7 +95,7 @@
     if (!isActor() && st.step !== "SUMMARY") return "⏳ 等待其他人完成這一步…";
     return {
       DAILY: "每日一橋：不看資料，每題用 1–2 句講清楚。",
-      FIB_WRITE: "🍺 吹牛大會：編一段聽起來很對、其實錯的冒險傳說。", FIB_VOTE: "🪙 吹牛大會：把金幣押在你相信是老船長航海日誌的那一段。",
+      FIB_WRITE: "", FIB_VOTE: "",                 // 作答時不重複規則（client-ui §1.5 G8）
       SUMMARY: "結算。",
     }[st.step] || "";
   }
@@ -272,14 +272,10 @@
     if (sent) { deckShell("🍺 海盜酒館吹牛大會", null, doneCard("🍻", "你的傳說講完了", "等其他船長也吹完牛，大家就要押金幣了。")); return; }
     const cards = [];
     if (prev) cards.push(fibRevealCard(prev));
+    // 出題與編傳說合成一張卡（client-ui §1.5 G8）：規則只在這裡說一句
     cards.push({
-      key: "prompt", icon: "🍺", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・酒館老闆出題`, title: ui.esc(r.prompt || ""),
-      hint: "輪到你吹牛了：編一段<b>聽起來很對、其實是錯的</b>冒險傳說，混進老船長的航海日誌裡。每騙到一位船長押你的傳說 +1；之後押中航海日誌 +2。",
-      body: () => [el("div.item.static", "💡 好的牛皮：用對的詞、講錯的關係。例如把原因和結果顛倒，或把「主要」換成「唯一」。")],
-      filled: () => true, nextText: () => "開始吹牛 ▶",
-    }, {
-      key: "write", icon: "🏴‍☠️", kicker: "你的冒險傳說", title: "「我跟你們說，那一次在海上……」",
-      hint: "4–80 字。太接近航海日誌的原文，酒館老闆會退回來要你重編。",
+      key: "write", icon: "🏴‍☠️", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・你的冒險傳說`, title: ui.esc(r.prompt || ""),
+      hint: "編一段<b>聽起來對、其實錯</b>的說法，騙到一位船長 +1。",
       body: () => {
         const area = el("textarea", { rows: 3, value: v.text, placeholder: "編一段聽起來很對、其實錯的說法", maxLength: 80 });
         area.addEventListener("input", () => { v.text = area.value; d.set(v); });
@@ -295,7 +291,7 @@
         return ok;
       } },
     });
-    deckShell("🍺 海盜酒館吹牛大會", "每一輪：編冒險傳說 → 和老船長的航海日誌混在一起 → 押金幣找出真的。", node);
+    deckShell("🍺 海盜酒館吹牛大會", null, node);
   }
 
   function fibVotePanel() {
@@ -311,7 +307,7 @@
     let node = null;
     const cards = [{
       key: "vote", icon: "📜", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・押金幣`, title: ui.esc(r.prompt || ""),
-      hint: "桌上只有一段抄自老船長的航海日誌，其他都是船長們吹的牛。點一段，確定後按「押下金幣」。不能押自己的傳說。",
+      hint: "只有一段是老船長的航海日誌，押中 +2。",
       body: () => [el("div.choices", opts.map((o, i) => el("div.choice.dealt" + (v.pick === o.option_id ? ".sel" : ""), {
         style: { animationDelay: (i * 120) + "ms", ...(o.mine ? { opacity: 0.5, cursor: "not-allowed" } : {}) },
         onclick: () => { if (o.mine) { ui.toast("這段是你吹的牛。"); return; } v.pick = o.option_id; d.set(v); node.refresh(); },
@@ -326,7 +322,7 @@
         return ok;
       } },
     });
-    deckShell("🪙 哪一段才是航海日誌？", "押中老船長的航海日誌 +2。", node);
+    deckShell("🪙 哪一段才是航海日誌？", null, node);
   }
 
   // ---------------------------------------------------------------- 分派

@@ -576,7 +576,9 @@
   function openEncounter(pub) {
     const e = isle && isle.encounters.get(pub.encounter_id);
     if (!e) return;
-    enc = { id: pub.encounter_id, e, pub, q: pub.question, phase: pub.question ? "intro" : "info", level: 0, charm: false,
+    // 關主先有開場卡；其他遭遇直接出題，台詞放在題目卡上方（client-ui §1.5 G1：一次一件事、少按一次）
+    const phase = !pub.question ? "info" : e.data.kind === "boss" ? "intro" : "question";
+    enc = { id: pub.encounter_id, e, pub, q: pub.question, phase, level: 0, charm: false,
             answer: null, hint: null, battle: pub.battle || null, result: null };
     faceEncounter(e);
   }
@@ -792,6 +794,7 @@
     const q = enc.q, kind = q.type;
     const title = kind === "talk" ? (q.prompt || "") : kind === "fog" ? "怪物說的話裡有一句是錯的，用燈籠照出來" : (q.prompt || "");
     card.append(head(QTYPE[kind].name, title));
+    if (enc.pub.line && e_kind() !== "boss" && !enc.battle) card.append(el("div.exp-say", enc.pub.line));
     if (q.original) card.append(el("label", "你之前的說法"), el("div.cracked", q.original));
     const problem = el("div.problem");
     let body;
