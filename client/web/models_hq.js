@@ -910,7 +910,7 @@
       const top = topPoint(m);               // 隊旗掛在主桅頂端
       flag.position.set(top.x, top.y - 0.55, top.z);
       return tint(m);
-    }, (() => { const b = ORIG.createBoat({ y: 0 }); b.scale.setScalar(S); return b; })());
+    }, ORIG.createBoat({ y: 0, ship: "ship-large", length: L, color: o.sail }));
     g.add(ship);
     for (const side of [1, -1]) for (const x of o.gunX || []) {
       const gun = slot(() => {

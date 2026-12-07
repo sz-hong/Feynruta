@@ -26,4 +26,5 @@ Third-party components bundled in this repository keep their own licenses:
 
 - Three.js (client/web/) — MIT License, see client/web/THREE_LICENSE.txt
 - Kenney Nature Kit — CC0 1.0, see client/web/KENNEY_LICENSE.txt
+- Kenney Pirate Kit — CC0 1.0, see client/web/KENNEY_PIRATE_LICENSE.txt
 - Poly Haven assets — CC0 1.0, see client/web/assets/CREDITS.md

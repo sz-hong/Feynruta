@@ -67,4 +67,4 @@
 
 ## 授權
 
-程式碼以 [MIT License](LICENSE) 釋出。隨附的第三方素材保留各自的授權：[Three.js](https://threejs.org/)（MIT）、[Kenney Nature Kit](https://kenney.nl/assets/nature-kit)（CC0）、[Poly Haven](https://polyhaven.com/)（CC0），詳見 [`client/web/assets/CREDITS.md`](client/web/assets/CREDITS.md)。
+程式碼以 [MIT License](LICENSE) 釋出。隨附的第三方素材保留各自的授權：[Three.js](https://threejs.org/)（MIT）、[Kenney Nature Kit](https://kenney.nl/assets/nature-kit) 與 [Pirate Kit](https://kenney.nl/assets/pirate-kit)（CC0）、[Poly Haven](https://polyhaven.com/)（CC0），詳見 [`client/web/assets/CREDITS.md`](client/web/assets/CREDITS.md)。

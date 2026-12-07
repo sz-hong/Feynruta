@@ -78,8 +78,8 @@
       APP.world.scene.add(holder);
       return holder;
     }
-    const boat = F.createBoat({ y: 0, color: t.hull });
-    boat.traverse(o => {      // 帆換成隊伍的顏色
+    const boat = F.createBoat({ y: 0, ship: "ship-large", color: t.flag });   // 低畫質：Kenney 海盜船（白帆染成隊伍色）
+    if (!boat.userData.kenney) boat.traverse(o => {      // 程式建模的船：帆換成隊伍的顏色
       if (o.isMesh && o.material && o.material.side === T.DoubleSide && o.material.color && o.material.color.getHex() !== 0xd8282a) {
         o.material = o.material.clone(); o.material.color.setHex(t.sail);
       }
