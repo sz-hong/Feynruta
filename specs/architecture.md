@@ -55,7 +55,7 @@ flowchart LR
 | 驗證 | `pydantic` | `pydantic`（與 Server 共用訊息模型，見 §5.3） |
 | 密碼 | `bcrypt`（以 `asyncio.to_thread` 執行） | — |
 | AI | `anthropic`（`AsyncAnthropic`），模型 `claude-sonnet-5-5`（M2） | — |
-| 畫面 | — | 全視窗 `PySide6.QtWebEngineWidgets.QWebEngineView` + `QWebChannel`；3D 遊戲頁面使用打包在本機的 Three.js r160 與 Kenney Nature Kit（CC0） |
+| 畫面 | — | 全視窗 `PySide6.QtWebEngineWidgets.QWebEngineView` + `QWebChannel`；3D 遊戲頁面使用打包在本機的 Three.js r160 與 Kenney Nature Kit、Pirate Kit（CC0） |
 | 測試 | `pytest`、`pytest-asyncio`、`httpx`、FastAPI `TestClient` | `pytest-qt` |
 
 ## 3. Server 子模組

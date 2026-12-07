@@ -102,6 +102,14 @@ renderer 建議設定：`shadowMap.enabled = true`、`toneMapping = THREE.ACESFi
 - 預覽：`gallery.html` 會用目前畫質顯示；要看單一模型可在主控台呼叫，例如 `FEYN.hq.boss(-1, 0)`。
 - 效能：以畫面為優先，不為效能減面。寫實版每個人物約 3 萬面；Boss 1.3～5 萬面（霜狼因為毛髮殼約 23 萬面）；戰艦約 11 萬面、酒館外觀約 3 萬面。電腦跑不動時把畫質切到「低」。
 
+## Kenney Pirate Kit（CC0）
+
+低畫質的船取自 [Kenney Pirate Kit 2.1](https://kenney.nl/assets/pirate-kit)（CC0 1.0，授權檔 `KENNEY_PIRATE_LICENSE.txt`）：港口、場次大廳、探險島靠岸的小船用 `ship-small`，海上砲戰用 `ship-large`。中／高畫質仍用寫實的帆船與戰艦，模型載入前也先顯示這些船。
+
+- 原檔用一張調色盤貼圖（colormap.png）上色。`client/tools/glb_to_js.py --kit "Pirate Kit (2.1)"` 取每個三角形中心的貼圖顏色，每艘船分成 8 種平塗色，轉成 `kenney_pirate.js`（併入 `window.FEYN_KENNEY_DATA`，跟 Nature Kit 共用 `FEYN.kenney()`）。
+- `FEYN.createBoat({ ship, length, color })`：船頭轉成朝 +x、等比縮放到 `length`（預設 2.2）長；`color` 把白帆與旗子染成該顏色，用來分辨每個玩家的船與砲戰的隊伍。
+- `kenney_pirate.js` 沒載入時，`createBoat()` 退回原本程式建模的小帆船。
+
 ## Kenney Nature Kit（CC0）
 
 島上的椰子樹、灌木、花草、蘑菇、岩石，以及右島的營火與木柴堆，取自 [Kenney Nature Kit 2.1](https://kenney.nl/assets/nature-kit)（CC0 1.0，授權檔 `KENNEY_LICENSE.txt`；CC0 不要求標示，但我們仍註明出處）。

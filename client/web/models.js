@@ -1057,7 +1057,48 @@
     return g;
   }
 
+  // Kenney Pirate Kit 的船（kenney_pirate.js）。船頭在 +z，轉成跟程式建模的船一樣朝 +x；
+  // 等比縮放到 opts.length 長；opts.color 會把白帆染成那個顏色（分辨每個玩家的船）。
+  const _sailMats = {};
+  function pirateShip(name, opts = {}) {
+    const m = kenney(name, { tint: false });
+    if (!m) return null;
+    m.rotation.y = Math.PI / 2;
+    m.traverse(x => { if (x.isMesh) x.material.side = T.DoubleSide; });   // 帆與旗是單面的，從背後看也要看得到
+    const box = new T.Box3().setFromObject(m), len = box.max.x - box.min.x;
+    m.scale.setScalar((opts.length ?? 2.2) / len);
+    if (opts.color != null) {
+      const want = new T.Color(opts.color);
+      m.traverse(x => {
+        if (!x.isMesh) return;
+        const hsl = x.material.color.getHSL({});
+        if (hsl.l < 0.72) return;                      // 只染帆與旗（淺色），船身的木頭不動
+        const key = x.material.uuid + "|" + want.getHexString();
+        if (!_sailMats[key]) {
+          _sailMats[key] = x.material.clone();
+          _sailMats[key].color = x.material.color.clone().multiply(new T.Color(0xffffff).lerp(want, 0.75));
+        }
+        x.material = _sailMats[key];
+      });
+    }
+    return m;
+  }
+
   function createBoat(opts = {}) {
+    const ship = pirateShip(opts.ship ?? "ship-small", { length: opts.length, color: opts.color });
+    if (ship) {
+      const g = new T.Group();
+      g.add(ship);
+      g.userData.kenney = true;           // 帆色已在 pirateShip 染好
+      const ph = Math.random() * 6, baseY = opts.y ?? 0;
+      ship.position.y = -0.18 * (opts.length ?? 2.2) / 2.2;          // 吃水
+      g.userData.update = t => {
+        g.position.y = baseY + Math.sin(t * 1.5 + ph) * 0.07;
+        g.rotation.x = Math.sin(t * 1.1 + ph) * 0.05;
+        g.rotation.z = Math.sin(t * 0.9 + ph) * 0.04;
+      };
+      return g;
+    }
     const g = new T.Group();
     const s = new T.Shape();
     s.moveTo(-1.0, 0.35); s.lineTo(1.15, 0.35);

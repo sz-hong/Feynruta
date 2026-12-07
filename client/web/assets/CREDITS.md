@@ -89,7 +89,7 @@
 
 模型由 `client/tools/pack_polyhaven.py` 從 Poly Haven 1K glTF 簡化而成（貼圖縮到 512，面數見該檔的 `TARGETS`）；樹另外用 `client/tools/reduce_tree.py` 把葉子換成葉片卡（參數見 `TREES`）。
 
-既有素材：Kenney Nature Kit（CC0，`../KENNEY_LICENSE.txt`）、three.js 本體（MIT，`../THREE_LICENSE.txt`）。
+既有素材：Kenney Nature Kit（CC0，`../KENNEY_LICENSE.txt`）、Kenney Pirate Kit（CC0，`../KENNEY_PIRATE_LICENSE.txt`，低畫質的船）、three.js 本體（MIT，`../THREE_LICENSE.txt`）。
 
 ## 授權規則
 
