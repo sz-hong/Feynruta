@@ -45,6 +45,31 @@ def _flips(text: str, truth: str) -> int:
     return n
 
 
+FOLLOWUP_KEY_MIN = 2       # 反問（expedition §4.2）：至少要和答案卡共用幾組相連的兩個字，才算講到關鍵
+FOLLOWUP_WRONG_MIN = 3     # 和某條迷思共用這麼多組、而且比和答案卡共用的多 → 講成迷思
+
+
+def _bigrams(text: str) -> set[str]:
+    t = _norm(text)
+    return {t[i:i + 2] for i in range(len(t) - 1)} - {a + b for a in STOP for b in STOP}
+
+
+def judge_followup(text: str, answer_card: dict, misconceptions: list[str]) -> tuple[str, str]:
+    """村民反問的自動判定（比講給村民聽更嚴）：先照 judge_talk，再要求命中答案卡的關鍵詞、不能講成迷思。"""
+    verdict, reason = judge_talk(text, answer_card, misconceptions)
+    if verdict == "wrong":
+        return verdict, reason
+    tb = _bigrams(text)
+    hit = len(tb & _bigrams(answer_card.get("content", "")))
+    for wrong in misconceptions:
+        w = len(tb & _bigrams(wrong))
+        if w >= FOLLOWUP_WRONG_MIN and w > hit:
+            return "wrong", "這比較像常見的誤解。"
+    if hit < FOLLOWUP_KEY_MIN:
+        return ("partial" if verdict == "ok" else "wrong"), "還沒講到答案卡的關鍵。"
+    return verdict, reason
+
+
 def coverage(text: str, name: str, content: str) -> float:
     """講到重點內容與名稱的程度（0–1）：內容的關鍵字佔六成、名稱佔四成。"""
     t, c, nm = _chars(text), _chars(content), _chars(name)

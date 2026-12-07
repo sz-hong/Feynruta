@@ -384,6 +384,38 @@
     return shadow(g);
   }
 
+  // 岸邊（createIsland 的 finishIsland）：aR = 0 在岸線、1 在外緣。近岸是淺綠松石色的沙洲（越往外越透明，
+  // 蓋住水下島身的暗色），上面有一條條往外推的白浪，岸線本身一圈碎浪。
+  const _shoreTime = { value: 0 };
+  let _shoreMat = null;
+  function shoreMaterial() {
+    if (_shoreMat) return _shoreMat;
+    _shoreMat = new T.ShaderMaterial({
+      uniforms: { uTime: _shoreTime, uShoal: { value: new T.Color(0x8fd6c4) }, uFoam: { value: new T.Color(0xf4fbff) } },
+      vertexShader: `attribute float aR; varying float vR; varying vec2 vXZ;
+        void main(){ vR = aR; vec4 w = modelMatrix * vec4(position, 1.0); vXZ = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `uniform float uTime; uniform vec3 uShoal, uFoam; varying float vR; varying vec2 vXZ;
+        float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + 1.0), f.x), f.y); }
+        void main(){
+          float t = vR;
+          float shoal = 0.5 * (1.0 - smoothstep(0.25, 1.0, t));
+          float wob = n(vXZ * 1.1 + uTime * 0.04);
+          float band = fract(t * 2.4 - uTime * 0.16 + wob * 0.45);
+          float line = smoothstep(0.0, 0.05, band) * (1.0 - smoothstep(0.05, 0.2, band)) * (1.0 - smoothstep(0.1, 0.5, t));
+          float shore = 1.0 - smoothstep(0.02, 0.12, t);
+          float grain = n(vXZ * 7.0 + vec2(0.0, uTime * 0.35));
+          float foam = clamp((shore * 0.95 + line * 0.75) * (0.45 + 0.55 * grain), 0.0, 1.0);
+          gl_FragColor = vec4(mix(uShoal, uFoam, foam), clamp(shoal + foam * 0.8, 0.0, 0.92));
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      transparent: true, depthWrite: false, side: T.DoubleSide,
+    });
+    return _shoreMat;
+  }
+
   /**
    * 低多邊形島嶼。中央有小丘、外圍是平台、沙灘，再往外沒入海中。
    * opts: radius, height(平台高度), hill, seed, palms, bushes, rocks, avoid(x,z)→true 表示該處不放植物
@@ -392,6 +424,9 @@
   function createIsland(opts = {}) {
     const R = opts.radius ?? 4.5, H = opts.height ?? 1.2, hill = opts.hill ?? 0.9, seed = opts.seed ?? 1;
     const r = rng(seed), outer = 1.45, rings = 24, segs = 60;
+    // 網格只畫到岸外一點點（約 1.15 R，水深約 0.3）：更外面的水下島身透過半透明海面看是一圈黑影，
+    // 改由岸邊的沙洲漸層（shoreMaterial）表現淺灘。heightAt 仍照完整的剖面。
+    const meshRings = Math.ceil(rings * 1.12 / outer);
     const jitter = a => 1 + (noise2(Math.cos(a) * 1.4 + 5, Math.sin(a) * 1.4 + 5, seed) - 0.5) * 0.32;
     function profile(rn, x, z) {
       const bump = (fbm(x * 0.45 + seed * 3.1, z * 0.45, seed) - 0.5);
@@ -426,14 +461,14 @@
       grid.forEach(row => row.forEach(v => verts.push(v.x, v.y, v.z)));
       const id = (i, j) => (i === 0 ? 0 : 1 + (i - 1) * segs + (j % segs));
       for (let j = 0; j < segs; j++) idx.push(0, id(1, j + 1), id(1, j));
-      for (let i = 1; i < rings; i++) {
+      for (let i = 1; i < meshRings; i++) {
         for (let j = 0; j < segs; j++) idx.push(id(i, j), id(i, j + 1), id(i + 1, j), id(i, j + 1), id(i + 1, j + 1), id(i + 1, j));
       }
       const geo = new T.BufferGeometry();
       geo.setAttribute("position", new T.Float32BufferAttribute(verts, 3));
       geo.setIndex(idx);
       geo.computeVertexNormals();
-      const deep = new T.Color(0x3d8a8a), white = new T.Color(1, 1, 1), green = new T.Color(0xcfe6a6);
+      const deep = new T.Color(0x7cc2b4), white = new T.Color(1, 1, 1), green = new T.Color(0xcfe6a6);
       global.FEYN.applyTerrainWeights(geo, (x, y, z, ny) => {
         const sand = smooth(0.52, 0.3, y), rock = smooth(0.82, 0.62, ny) * (1 - sand);
         const rest = 1 - sand - rock, forest = smooth(0.35, 0.75, fbm(x * 0.5 + seed, z * 0.5, seed + 3)) * 0.8;
@@ -448,7 +483,7 @@
     const pos = [];
     const tri = (a, b, c) => pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
     for (let j = 0; j < segs; j++) tri(grid[0][0], grid[1][(j + 1) % segs], grid[1][j]);
-    for (let i = 1; i < rings; i++) {
+    for (let i = 1; i < meshRings; i++) {
       for (let j = 0; j < segs; j++) {
         const a = grid[i][j], b = grid[i][(j + 1) % segs], c = grid[i + 1][j], d = grid[i + 1][(j + 1) % segs];
         tri(a, b, c); tri(b, d, c);
@@ -460,7 +495,7 @@
     // 每個三角形依高度與坡度上色
     const nrm = geo.attributes.normal, cols = [], c = new T.Color(), A = new T.Vector3(), B = new T.Vector3(), C = new T.Vector3();
     const P = {
-      deep: new T.Color(0x2f8c8c), wet: new T.Color(0xc9b47e), sand: [0xf0dca4, 0xe7d095, 0xf4e3b2],
+      deep: new T.Color(0x6fb8aa), wet: new T.Color(0xc9b47e), sand: [0xf0dca4, 0xe7d095, 0xf4e3b2],
       rock: [0x9b8f80, 0x857a6e, 0xa59a88], grass: [0x7cb85a, 0x6aa64c, 0x8cc466, 0x74b052], top: [0x5f9a45, 0x6ba84d],
     };
     for (let f = 0; f < pos.length / 9; f++) {
@@ -483,25 +518,24 @@
     return finishIsland(g1);
 
     function finishIsland(g) {
-    // 浪花：沿著海岸線的白色環
-    const foamPos = [], fsegs = 90;
+    // 島與海的交界：淺色水下沙洲漸層＋往外推的白浪（一個網格、一個 draw call；材質所有島共用）
+    const foamPos = [], foamR = [], fsegs = 90, BAND = [0.94, 1.42];
     for (let j = 0; j < fsegs; j++) {
       const a0 = (j / fsegs) * Math.PI * 2, a1 = ((j + 1) / fsegs) * Math.PI * 2;
       const p = (a, k) => [Math.cos(a) * R * jitter(a) * k, 0, Math.sin(a) * R * jitter(a) * k];
-      const i0 = p(a0, 0.98), o0 = p(a0, 1.12), i1 = p(a1, 0.98), o1 = p(a1, 1.12);
+      const i0 = p(a0, BAND[0]), o0 = p(a0, BAND[1]), i1 = p(a1, BAND[0]), o1 = p(a1, BAND[1]);
       foamPos.push(...i0, ...o0, ...i1, ...i1, ...o0, ...o1);
+      foamR.push(0, 1, 0, 0, 1, 1);
     }
     const fg = new T.BufferGeometry();
     fg.setAttribute("position", new T.Float32BufferAttribute(foamPos, 3));
-    const foam = new T.Mesh(fg, new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false, side: T.DoubleSide }));
-    foam.position.y = 0.1;
+    fg.setAttribute("aR", new T.Float32BufferAttribute(foamR, 1));
+    const foam = new T.Mesh(fg, shoreMaterial());
+    foam.position.y = 0.04;
+    foam.renderOrder = 1;                 // 畫在海面之後
     g.add(foam);
-    const phase = r() * 6;
-    foam.userData.update = t => {
-      const k = 1 + Math.sin(t * 0.9 + phase) * 0.025;
-      foam.scale.set(k, 1, k);
-      foam.material.opacity = 0.3 + Math.sin(t * 0.9 + phase) * 0.12;
-    };
+    foam.userData.update = t => { _shoreTime.value = t; };
+    r();                                  // 原本浪花的相位用掉一個亂數；保留，島上植物的位置才不會變
 
     // 植物與石頭
     const avoid = opts.avoid || (() => false);

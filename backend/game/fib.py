@@ -16,6 +16,19 @@ from shared.protocol import ErrorCode, ProtocolError, Step, server_message
 from ..packs.schema import Pack
 from .base import ALL, BaseGame, Outbound, to_user
 
+WHY_MIN_SHARED = 2          # 假說法和迷思至少共用幾組相連的兩個字，才拿那條迷思說明「錯在哪」
+
+
+def primer_lines(text: str, n: int = 2) -> str:
+    """主題包 primer 的前 n 句（v12：吹牛大會開場的入門說明）。"""
+    parts = [x for x in re.split(r"(?<=[。！？])", text or "") if x.strip()]
+    return "".join(parts[:n]).strip()
+
+
+def _bigrams(text: str) -> set[str]:
+    t = "".join(ch for ch in text if ch.isalnum())
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
 DEFAULT_ROUNDS = 3
 SIMILAR = 0.8
 ALIKE = 0.6                   # AI 船長的吹牛彼此要差多少（interfaces §10）
@@ -207,6 +220,7 @@ class FibGame(BaseGame):
         self.fooled = {u: 0 for u in self.members}
         self._bluff_rid: Optional[str] = None
         self.history: list[dict] = []
+        self.notes: dict[str, list[dict]] = {u: [] for u in self.humans}   # 每位真人每一輪的押注結果（概念紀錄）
         self.step = Step.FIB_WRITE
 
     # ------------------------------------------------------------------ helpers
@@ -220,7 +234,20 @@ class FibGame(BaseGame):
     def _round_payload(self) -> dict:
         cid, point = self.questions[self.current]
         return {"round": self.current + 1, "total": len(self.questions), "concept_id": cid,
-                "point_id": point.point_id, "prompt": f"關於「{point.name}」，哪一個說法是對的？"}
+                "point_id": point.point_id, "prompt": f"關於「{point.name}」，哪一個說法是對的？",
+                "primer": primer_lines(self.pack.concept(cid).primer)}
+
+    def _why_wrong(self, cid: str, point, text: str) -> str:
+        """假說法錯在哪（v12）：對照這個概念最相近的迷思；沒有對應的迷思時給正確說法。"""
+        target = _bigrams(text)
+        best, score = None, 0
+        for m in self.pack.concept(cid).misconceptions:
+            s = len(target & _bigrams(m.wrong))
+            if s > score:
+                best, score = m, s
+        if best is not None and score >= WHY_MIN_SHARED:
+            return f"{best.correct}（{best.why}）" if best.why else best.correct
+        return f"正確說法是：{point.content}"
 
     def _options_for(self, user: str) -> dict:
         return {"round": self.current + 1,
@@ -386,8 +413,16 @@ class FibGame(BaseGame):
         truth_id = next(o["option_id"] for o in self.options if o["is_truth"])
         # 心理安全（game-rules §5.5）：不公開哪個真人寫了哪一句、誰押了哪一句；只標出 AI 船長吹的
         public = [{"option_id": o["option_id"], "text": o["text"], "is_truth": o["is_truth"],
-                   "votes": counts[o["option_id"]], "ai_authors": [a for a in o["authors"] if a in self.bots]}
+                   "votes": counts[o["option_id"]], "ai_authors": [a for a in o["authors"] if a in self.bots],
+                   "why_wrong": None if o["is_truth"] else self._why_wrong(cid, point, o["text"])}
                   for o in self.options]
+        for voter, oid in self.votes.items():          # 概念紀錄（v12）：這一輪有沒有押中航海日誌
+            if voter in self.humans:
+                self.notes[voter].append({"kind": "fib", "qtype": "fib", "concept_id": cid, "point_id": point.point_id,
+                                          "prompt": self._round_payload()["prompt"], "answer": by_id[oid]["text"],
+                                          "level": None, "verdict": "ok" if by_id[oid]["is_truth"] else "wrong",
+                                          "lights": 0, "hp_loss": 0, "correction": point.content,
+                                          "source": point.source})
         correction = {"name": point.name, "content": point.content, "source": point.source}
         self.history.append({"round": self.current + 1, "point_id": point.point_id,
                              "prompt": self._round_payload()["prompt"], "correction": correction, "options": public})
@@ -433,7 +468,10 @@ class FibGame(BaseGame):
 
     def learning_report(self) -> dict[str, dict]:
         xp = self.final_xp()
+        # 概念紀錄寫在 log（同探險的航海日誌，學習者模型照每一輪押中與否算答對率）；concepts 維持空的，
+        # 不動間隔複習、錯題本與經驗值（計分不變，uxredesign C5）
         return {u: {"mode": self.mode, "stars": 0, "xp": xp[u], "concepts": [], "calibration": [], "flags": [],
+                    "log": list(self.notes[u]),
                     "counts": {"fog_hits": self.truth_hits[u], "fib_fooled": self.fooled[u]},
                     "fib": {"rounds": len(self.questions), "truth_hits": self.truth_hits[u], "fooled": self.fooled[u]}}
                 for u in self.humans}

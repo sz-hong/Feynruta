@@ -425,6 +425,7 @@
         : "💣 你是砲手：在右邊的砲位答題；船長負責把敵船轉到側舷・拖曳環視";
     }
     if (hud.aim) hud.aim.style.display = final ? "none" : "";
+    ui.nextStep(final ? "看看結算，再回港口" : amCaptain() ? "把敵船轉到船的側面" : "在右邊砲位答題開砲");
   }
 
   function toggleHelm() {
@@ -686,7 +687,7 @@
         ...p.mistakes.map(m => el("div.item.static", [el("div.muted", m.prompt || ""), el("div", `✔ ${m.correction || ""}`), m.source ? el("div.muted", `出處：${m.source}`) : null]))]));
     }
     parts.push(el("div.row.between", { style: { marginTop: "12px" } }, [
-      el("span.muted", p.xp ? `獲得 ${p.xp} 光點` : ""), button("回到港口 ▸", () => APP.api.leaveRoom()),
+      el("span.muted", p.xp ? `獲得 ${p.xp} 光點` : ""), button("回港口 ▸", () => APP.api.leaveRoom()),
     ]));
     hud.end = ui.mount(el("div.board.race-end.fade-in", parts));
   }
@@ -744,10 +745,10 @@
     hud.helm = button("🛞 接手掌舵", toggleHelm, "small");
     ui.mount(el("div.exp-buttons", [
       hud.helm,
-      APP.lantern(),
+      APP.lantern(), APP.sound.button(),
       APP.gfx ? APP.gfx.button() : null,
       button("規則", showRules, "small ghost"),
-      button("離開", confirmLeave, "small ghost"),
+      button("回港口", confirmLeave, "small ghost"),
     ]));
     hud.help = ui.mount(el("div.chip.exp-help"));
     hud.hurt = ui.mount(el("div.naval-hurt"));             // 我方中彈時的紅色暈影
@@ -758,8 +759,8 @@
   }
   function confirmLeave() {
     if (final) return APP.api.leaveRoom();
-    ui.modal("離開砲戰？", ui.el("p", "砲戰還在進行；離開後不能再回來。如果你的船上只剩你，就等於投降。"),
-      [{ text: "留下來", cls: "ghost" }, { text: "離開", onclick: () => APP.api.leaveRoom() }]);
+    ui.modal("回港口？", ui.el("p", "砲戰還在進行；離開後不能再回來。如果你的船上只剩你，就等於投降。"),
+      [{ text: "留下來", cls: "ghost" }, { text: "回港口", danger: true, onclick: () => APP.api.leaveRoom() }]);
   }
 
   APP.screens.naval = {

@@ -21,7 +21,7 @@ from client.ui.common import error_text
 WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_HTML = WEB_DIR / "index.html"
 SCREENS = ("login", "lobby", "room", "game", "learning", "explore", "naval")
-EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
+EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT",
                "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"}
 NAVAL_ACTIONS = {"SEA_HELM", "SEA_DRAW", "SEA_ANSWER", "SEA_CANCEL"}
@@ -220,7 +220,22 @@ class MainWindow(QMainWindow):
         if room is not None and room.get("mode") == "expedition":
             self.ws.send("JOIN_ROOM", {"code": code, "team": "A"}, self._exp_reply)
             return
+        if room is not None and room.get("mode") == "fib":
+            self._fib_join(code, team, retried=False)
+            return
         self.ws.send("JOIN_ROOM", {"code": code, "team": team}, self._lobby_reply)
+
+    def _fib_join(self, code: str, team: str, retried: bool) -> None:
+        """吹牛大會不分隊，但 Server 用 A／B 兩格記人數：猜的那格滿了就自動改坐另一格（uxredesign R9）。"""
+        def reply(msg: dict) -> None:
+            if msg["type"] == "ERROR" and msg["payload"].get("code") == "TEAM_FULL":
+                if not retried:
+                    self._fib_join(code, "B" if team == "A" else "A", retried=True)
+                else:
+                    self.toast("酒館已經坐滿了，換一間或自己開一桌。", "error")
+                return
+            self._lobby_reply(msg)
+        self.ws.send("JOIN_ROOM", {"code": code, "team": team}, reply)
 
     def _lobby_reply(self, msg: dict) -> None:
         if msg["type"] == "ERROR":

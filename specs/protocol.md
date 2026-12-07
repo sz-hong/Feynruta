@@ -1,7 +1,7 @@
 # 規格：通訊協定
 
 > 規格編號：SPEC-PROTO · 版本：4.0（2026-12-02，v9：移除築橋對戰與速橋）· 狀態：**已核可**
-> **v9**：築橋對戰（`bridge`）與速橋（`solo`）的步驟、訊息與錯誤碼已移除（見文末「已移除（v9）」）。島嶼探險的訊息（`EXP_*`）見 [expedition.md §11](expedition.md)。
+> **v9**：築橋對戰（`bridge`）與速橋（`solo`）的步驟、訊息與錯誤碼已移除（見文末「已移除（v9）」）。島嶼探險的訊息（`EXP_*`）見 [expedition.md §11](expedition.md)；v12 新增村民的再講一次與反問 `EXP_TALK`（雙向，expedition §4.2、§11）。
 > 本文件是 Server 與 Client 的契約，實作於 `shared/protocol.py`。對應書面報告「方法」章 3-3（循序圖）。
 
 ## 目錄
@@ -93,6 +93,10 @@
 
 大廳是一片群島港口，每個在大廳的玩家有一艘船（client-ui §1.1）。船只是大廳的呈現，與遊戲規則和學習紀錄無關，Server 不寫入資料庫。Client 進入大廳時送 `HARBOR_ENTER`，離開大廳時送 `HARBOR_LEAVE`；開船時約每 0.1 秒送一次 `BOAT_MOVE`。建立或加入場次成功、或連線中斷時，Server 會自動讓船離開港口。
 
+回港位置（v12.2）：船因為進入場次（或 `HARBOR_LEAVE`）離開港口時，Server 在記憶體記住當下的船位；下次 `HARBOR_ENTER` 時把船放在最近那座島旁邊：沿「島中心 → 船」的方向推到登島提示範圍外約一個船身，船頭朝外；如果那個位置比較靠近別座島或在別座島的登島範圍內，就沿著原本那座島轉到第一個空位。離開時船不在任何島的岸邊（離岸超過登島提示範圍再多 1，例如從港口選單或按鈕進入）就原地放回。這次登入第一次進港、連線中斷之後、或伺服器重啟後，才用依帳號決定的出生點。不寫入資料庫，訊息格式不變（`BOAT_UPDATE` 的位置就是新位置）。
+
+選這種做法而不是「每座島一個固定回港點」：玩家從島的哪一側登島就從哪一側回來，不會一回來就換了方向；而且等人中的場次小島是動態的，沒有固定點可用。
+
 ## 6. Server → Client 訊息
 
 | 類型 | 對象 | 用途 | 主要欄位 |
@@ -106,9 +110,9 @@
 | `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`daily`：`xp`、`grid`；`fib`：`xp`、`rounds`、`truth_hits`、`fooled`、`ranking:[{name, bot, me, truth_hits, fooled, points}]`（只列本人與 AI 船長，v11） |
 | `DAILY_ITEMS` | 本人 | 每日一橋題目 | `items:[{item_id, kind:"lesson"|"concept"|"practice", concept_id, point_id, prompt}]` |
 | `RECALL_RESULT` | 本人 | 該題結果 | `item_id`、`verdict`、`correction`、`points`、`judge`（`ai`／`auto`）；`auto` 另有 `feedback`（一句原因） |
-| `FIB_ROUND` | 全場 | 真假大考驗的一輪題目 | `round`、`total`、`concept_id`、`point_id`、`prompt` |
+| `FIB_ROUND` | 全場 | 真假大考驗的一輪題目 | `round`、`total`、`concept_id`、`point_id`、`prompt`、`primer`（這個概念的入門說明，最多 2 句；v12） |
 | `FIB_OPTIONS` | 每人一則 | 投票選項 | `round`、`options:[{option_id, text, mine}]`（`mine` 為本人寫的說法） |
-| `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes, ai_authors}]`（`ai_authors`：吹這句的 AI 船長；不公開真人作者）、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
+| `FIB_RESULT` | 每人一則 | 該輪結果 | `round`、`truth_option_id`、`options:[{option_id, text, is_truth, votes, ai_authors, why_wrong}]`（`ai_authors`：吹這句的 AI 船長；不公開真人作者；`why_wrong`：假說法錯在哪，對照主題包最相近的迷思的 `correct`＋`why`，沒有對應時是正確說法；真話為 `null`；v12）、`correction:{name, content, source}`、`my_vote`、`fooled`（本人騙到幾人）、`points` |
 | `SEA_START`／`SEA_SHIP`／`SEA_CREW`／`SEA_EVENT`／`SEA_RESULT`／`SEA_END` | 見 naval.md | 海上砲戰：開場、船位、船員狀態、命中／修船／炸膛、作答結果、結算 | 見 [naval.md §7](naval.md#7-協定) |
 | `LEARNING_UPDATE` | 本人 | 場次寫入後的學習更新 | `xp_awarded`、`new_badges`、`lesson_added`、`stage_changes` |
 | `SESSION_PAUSED` | 全場 | 有人離線 | `user`、`grace_sec` |

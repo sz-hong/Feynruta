@@ -80,6 +80,13 @@ class FakeWs:
     ("EXP_PEER_GRADE", {"peer_id": "peer1", "verdict": "maybe"}, True, False),
     ("EXP_PEER_CANCEL", {"peer_id": "peer1"}, True, True),
     ("EXP_PEER_CANCEL", {}, True, False),
+    # 村民的再講一次與反問（expedition §4.2）
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "retell", "text": "地軸傾斜"}, True, True),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "followup", "skip": True}, True, True),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "followup", "text": " "}, True, False),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "talk", "text": "地軸傾斜"}, True, False),
+    ("EXP_TALK", {"stage": "retell", "text": "地軸傾斜"}, True, False),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "retell", "text": "地軸傾斜"}, False, False),
     # 合作（expedition §4.1、§6.1）
     ("EXP_RALLY_START", {"encounter_id": "z0-cliff-0"}, True, True),
     ("EXP_RALLY_START", {}, True, False),
@@ -232,3 +239,19 @@ def test_talk_has_no_self_check():
     assert "EXP_SELF_MARK" not in explore + mock and "selfMark" not in explore
     assert "🤖 AI 判定" in explore and "自動比對" in explore
     assert "EXP_SELF_MARK" not in CLIENT_PAYLOADS
+
+
+def test_fib_join_retries_the_other_seat_when_full(win):
+    """uxredesign R9：吹牛大會不分隊，猜的那格滿了就自動改坐另一格；兩格都滿才說酒館坐滿了。"""
+    win.ws = FakeWs()
+    toasts = []
+    win.toast = lambda text, kind="info": toasts.append(text)
+    win.rooms = [{"code": "FB12", "mode": "fib"}]
+    win._join_room("FB12", "A")
+    t, payload, cb = win.ws.sent[-1]
+    assert (t, payload) == ("JOIN_ROOM", {"code": "FB12", "team": "A"})
+    cb({"type": "ERROR", "payload": {"code": "TEAM_FULL"}})
+    t, payload, cb = win.ws.sent[-1]
+    assert payload == {"code": "FB12", "team": "B"} and not toasts
+    cb({"type": "ERROR", "payload": {"code": "TEAM_FULL"}})
+    assert len(win.ws.sent) == 2 and toasts and "坐滿" in toasts[-1] and "換另一邊" not in toasts[-1]

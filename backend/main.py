@@ -257,7 +257,7 @@ class Hub:
         if conn.kicked or self.connections.get(conn.user) is not conn:
             return
         self.connections.pop(conn.user, None)
-        await self._harbor_out(self.harbor.leave(conn.user))
+        await self._harbor_out(self.harbor.leave(conn.user, remember=False))   # 離線：下次登入回到出生點
         room = self.lobby.room_of(conn.user)
         if room is None:
             return

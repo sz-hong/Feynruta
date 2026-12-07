@@ -11,7 +11,8 @@
  *   - 後製：場景先畫到 HDR 的畫布，再做泛光（亮的地方暈開：燈籠、火盆、夕陽、水面反光）、
  *     ACES 色調對應、輕微的調色（對比、飽和、暖亮部／冷暗部）與暗角。
  * 低畫質：直接畫到螢幕（原本的做法），陰影解析度降低，不做後製與草地。
- * 預設：偵測到軟體繪圖（SwiftShader、llvmpipe）時為低，其他為高；網址 ?gfx=low|medium|high 可以指定。
+ * 預設：沒有存過設定時一律為低（有些電腦第一次開就負荷不了高畫質）；玩家切換過的選擇存在 localStorage，
+ *       網址 ?gfx=low|medium|high 可以指定。
  */
 (function () {
   "use strict";
@@ -27,7 +28,7 @@
   };
   const KEY = "feyn.gfx";
 
-  let renderer = null, scene = null, env = null, level = "high";
+  let renderer = null, scene = null, env = null, level = "low";
   let post = null, envTex = null, hemiBase = null, envExternal = false;
 
   function storedLevel() {
@@ -38,14 +39,6 @@
       if (LEVELS.includes(v)) return v;
     } catch (e) { /* 私密視窗等情況拿不到 localStorage */ }
     return null;
-  }
-
-  function softwareRenderer(r) {
-    try {
-      const gl = r.getContext(), ext = gl.getExtension("WEBGL_debug_renderer_info");
-      const name = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
-      return /swiftshader|llvmpipe|software|basic render/i.test(name);
-    } catch (e) { return false; }
   }
 
   function canPost(r) {
@@ -212,7 +205,7 @@
       renderer = r; scene = s; env = e;
       if (!renderer) return;
       hemiBase = env && env.hemi ? env.hemi.intensity : 1;
-      level = storedLevel() || (softwareRenderer(renderer) ? "low" : "high");
+      level = storedLevel() || "low";
       apply();
     },
     /** HDRI 天空已接手環境光照（scene.environment、半球光）。 */

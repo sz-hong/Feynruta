@@ -3,6 +3,11 @@
  * 所有送出都經 APP.api.send → Python 合法性檢查 → Server（interfaces §6.9）。 */
 (function () {
   "use strict";
+  /** 吹牛大會寫說法階段的標題（uxredesign R7）：投票階段才問「哪一個是對的」。 */
+  const writeTitle = prompt => {
+    const m = String(prompt || "").match(/「(.+?)」/);
+    return m ? `關於「${m[1]}」，編一段以假亂真的說法` : "編一段以假亂真的說法";
+  };
   const APP = window.APP;
   const ui = APP.ui;
   APP.screens = APP.screens || {};
@@ -35,7 +40,7 @@
   }
 
   // ---------------------------------------------------------------- 3D：酒館與船長們（吹牛大會）
-  let tavern = null, seenResults = 0;
+  let tavern = null, seenResults = 0, seenDaily = null;     // seenDaily：已經播過回饋的每日一橋題目
   function buildAvatars() {
     if (avatars) APP.world.scene.remove(avatars);
     if (!tavern) { tavern = APP.buildTavernScene(); APP.world.scene.add(tavern); APP.enterTavern(tavern); }
@@ -44,6 +49,8 @@
   }
   /** 揭曉時在自己的小人頭上：押中航海日誌或騙到人 → 金幣噴發；自己的牛皮沒騙到人 → 冒一陣煙。 */
   function revealFx(res) {
+    APP.sound.play(res.my_vote === res.truth_option_id ? "correct" : "wrong");      // 答題回饋（client-ui §1.6 F4）
+    if (res.points > 0) setTimeout(() => APP.sound.play("lantern"), 300);
     const a = avatars && avatars.userData.byName[me()];
     if (!a || !window.FEYN) return;
     const at = a.getWorldPosition(new THREE.Vector3());
@@ -72,10 +79,10 @@
     if (refs.top) refs.top.remove();
     refs.top = ui.mount(el("div.topbar", [
       el("div.chip", { html: MODE_NAMES[mode()] || "" }),
-      steps, el("div.grow"), APP.lantern(),
+      steps, el("div.grow"), APP.lantern(), APP.sound.button(),
       button("規則", APP.showRules, "small ghost"),
-      button("離開", () => ui.modal("離開場次？", "<p>離開後就不能回到這一場。</p>",
-        [{ text: "留下", cls: "ghost" }, { text: "離開", onclick: () => APP.api.leaveRoom() }]), "small ghost"),
+      button("回港口", () => ui.modal("回港口？", "<p>離開後就不能回到這一場。</p>",
+        [{ text: "留下", cls: "ghost" }, { text: "回港口", danger: true, onclick: () => APP.api.leaveRoom() }]), "small ghost"),
     ]));
   }
 
@@ -95,7 +102,7 @@
     if (!isActor() && st.step !== "SUMMARY") return "⏳ 等待其他人完成這一步…";
     return {
       DAILY: "每日一橋：不看資料，每題用 1–2 句講清楚。",
-      FIB_WRITE: "🍺 吹牛大會：編一段聽起來很對、其實錯的冒險傳說。", FIB_VOTE: "🪙 吹牛大會：把金幣押在你相信是老船長航海日誌的那一段。",
+      FIB_WRITE: "", FIB_VOTE: "",                 // 作答時不重複規則（client-ui §1.5 G8）
       SUMMARY: "結算。",
     }[st.step] || "";
   }
@@ -157,8 +164,18 @@
     APP.world.setViewShift(0);
     const lines = learningLines();
     const fibRounds = Object.values(st.fib_results || {}).sort((a, b) => a.round - b.round);
+    // 獎勵時刻（client-ui §1.6 F5）：第一行是這一場講對了什麼，數字在後；新獎章各有一段小演出（只播一次）
+    const said = mode() === "fib"
+      ? fibRounds.filter(res => res.my_vote === res.truth_option_id).map(res => res.correction && res.correction.name)
+      : (st.daily_items || []).filter(it => ((st.daily_results || {})[it.item_id] || {}).verdict === "ok").map(it => ((it.prompt || "").match(/「(.+?)」/) || [])[1] || it.prompt);   // 題目是「用 1–2 句講清楚「重點」。」：只列重點
+    const lu = st.learning_update || {};
+    if (!refs.celebrated && (lu.new_badges || []).length) {
+      refs.celebrated = true;
+      lu.new_badges.forEach(b => APP.fx.celebrate("🏅", `新獎章：${b.name}`, TIERS[b.tier] || b.tier, "badge"));
+    }
     const body = mode() === "fib" ? [
       el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "🍻 吹牛大會散場！"),
+      APP.fx.saidRight(said),
       el("div.row.between", [el("b", "📜 押中航海日誌"), el("span", `${sc.truth_hits ?? 0} / ${sc.rounds ?? 0} 輪`)]),
       el("div.row.between", [el("b", "🎣 騙到船長"), el("span", `${sc.fooled ?? 0} 人次`)]),
       el("div.row.between", [el("b", "🪙 贏得金幣（分數）"), el("b", String(sc.xp ?? 0))]),
@@ -172,6 +189,7 @@
       ...fibRounds.map(res => el("div.item.static", { html: `${res.my_vote === res.truth_option_id ? "🎯" : "📜"} ${ui.esc(res.correction.name)}：${ui.esc(res.correction.content)}` })),
     ] : [
       el("h3", { style: { textAlign: "center", fontSize: "26px" } }, "今天的橋完成了！"),
+      APP.fx.saidRight(said),
       refs.grid = el("div", { style: { textAlign: "center", fontSize: "34px", letterSpacing: "4px" } }, sc.grid || ""),
       el("div.row.between", [el("b", "分數"), el("b", String(sc.xp ?? 0))]),
       button("📋 複製成績（不洩漏答案）", () => { try { navigator.clipboard.writeText(`拱心群島 每日一橋 ${sc.grid || ""}`); ui.toast("已複製。"); } catch (e) { ui.toast("無法複製。", "error"); } }, "small ghost"),
@@ -180,7 +198,7 @@
       ...body,
       lines.length ? el("label", "學習紀錄") : null,
       lines.length ? el("div.item.static", { html: lines.map(ui.esc).join("<br>") }) : null,
-      el("div", { style: { height: "10px" } }), button("⚓ 回到港口", () => APP.api.leaveRoom(), "wide"),
+      el("div", { style: { height: "10px" } }), button("回港口", () => APP.api.leaveRoom(), "wide"),
     ]));
   }
 
@@ -188,6 +206,13 @@
   function dailyPanel() {
     const { el, button } = ui;
     const st = S(), items = st.daily_items || [], results = st.daily_results || {};
+    // Server 先送 STEP=DAILY，下一則才送 DAILY_ITEMS：還沒收到（null）是「準備中」，收到空清單才是「今天沒有題目」
+    if (!Array.isArray(st.daily_items)) {
+      deckShell("📅 每日一橋", null, ui.el("div.deck", [ui.el("div.stack", [ui.el("div.cardx.in", [
+        ui.el("div.cardhead", [ui.el("span.cardicon", "📅"), ui.el("div", [ui.el("div.cardtitle", "準備今天的題目……")])]),
+      ])])]));
+      return;
+    }
     const d = draft("daily", { answers: {}, sent: {}, deck: {} });
     const v = d.get();
     const KIND = { lesson: ["🔁", "錯題再挑戰"], concept: ["📅", "到期複習"], practice: ["🌱", "練習"] };
@@ -253,7 +278,8 @@
             el("span", o.is_truth ? "📜" : "🍺"),
             el("div.ctext", [o.text, el("small", (o.is_truth ? "老船長的航海日誌" : o.votes ? `吹牛成功，騙到 ${o.votes} 枚金幣` : "牛皮吹破了")
               + ((o.ai_authors || []).length ? `・🤖 ${o.ai_authors.join("、")} 吹的` : "")
-              + (o.option_id === res.my_vote ? "・你押的" : ""))]),
+              + (o.option_id === res.my_vote ? "・你押的" : "")),
+              o.is_truth || !o.why_wrong ? null : el("div.fib-why", `錯在哪：${o.why_wrong}`)]),      // uxredesign C5
             o.votes ? coins(o.votes, shift - 300) : el("b.muted", "0"),
             o.is_truth ? null : el("span.puffs", [0, 1, 2].map(k => el("i", { style: { animationDelay: `calc(var(--d) + ${k * 160}ms)` } }))),
           ]))),
@@ -272,18 +298,15 @@
     if (sent) { deckShell("🍺 海盜酒館吹牛大會", null, doneCard("🍻", "你的傳說講完了", "等其他船長也吹完牛，大家就要押金幣了。")); return; }
     const cards = [];
     if (prev) cards.push(fibRevealCard(prev));
+    // 出題與編傳說合成一張卡（client-ui §1.5 G8）：規則只在這裡說一句
     cards.push({
-      key: "prompt", icon: "🍺", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・酒館老闆出題`, title: ui.esc(r.prompt || ""),
-      hint: "輪到你吹牛了：編一段<b>聽起來很對、其實是錯的</b>冒險傳說，混進老船長的航海日誌裡。每騙到一位船長押你的傳說 +1；之後押中航海日誌 +2。",
-      body: () => [el("div.item.static", "💡 好的牛皮：用對的詞、講錯的關係。例如把原因和結果顛倒，或把「主要」換成「唯一」。")],
-      filled: () => true, nextText: () => "開始吹牛 ▶",
-    }, {
-      key: "write", icon: "🏴‍☠️", kicker: "你的冒險傳說", title: "「我跟你們說，那一次在海上……」",
-      hint: "4–80 字。太接近航海日誌的原文，酒館老闆會退回來要你重編。",
+      key: "write", icon: "🏴‍☠️", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・你的冒險傳說`, title: ui.esc(writeTitle(r.prompt)),
+      hint: "編一段<b>聽起來對、其實錯</b>的說法，騙到一位船長 +1。",
       body: () => {
         const area = el("textarea", { rows: 3, value: v.text, placeholder: "編一段聽起來很對、其實錯的說法", maxLength: 80 });
+        const primer = r.primer ? el("div.fib-primer", `📖 ${r.primer}`) : null;      // 開場先給 2 句入門說明（uxredesign C5）
         area.addEventListener("input", () => { v.text = area.value; d.set(v); });
-        return [area, APP.cards.meter(area, 80, 4), APP.cards.starters(["其實主要是因為", "只有在……的時候", "剛好相反，", "一定會"], area)];
+        return [primer, area, APP.cards.meter(area, 80, 4), APP.cards.starters(["其實主要是因為", "只有在……的時候", "剛好相反，", "一定會"], area)].filter(Boolean);
       },
       ready: () => (v.text.trim().length >= 4 ? true : "至少寫 4 個字。"),
     });
@@ -295,7 +318,7 @@
         return ok;
       } },
     });
-    deckShell("🍺 海盜酒館吹牛大會", "每一輪：編冒險傳說 → 和老船長的航海日誌混在一起 → 押金幣找出真的。", node);
+    deckShell("🍺 海盜酒館吹牛大會", null, node);
   }
 
   function fibVotePanel() {
@@ -311,7 +334,7 @@
     let node = null;
     const cards = [{
       key: "vote", icon: "📜", kicker: `第 ${r.round || 1} / ${r.total || 1} 輪・押金幣`, title: ui.esc(r.prompt || ""),
-      hint: "桌上只有一段抄自老船長的航海日誌，其他都是船長們吹的牛。點一段，確定後按「押下金幣」。不能押自己的傳說。",
+      hint: "只有一段是老船長的航海日誌，押中 +2。",
       body: () => [el("div.choices", opts.map((o, i) => el("div.choice.dealt" + (v.pick === o.option_id ? ".sel" : ""), {
         style: { animationDelay: (i * 120) + "ms", ...(o.mine ? { opacity: 0.5, cursor: "not-allowed" } : {}) },
         onclick: () => { if (o.mine) { ui.toast("這段是你吹的牛。"); return; } v.pick = o.option_id; d.set(v); node.refresh(); },
@@ -326,7 +349,7 @@
         return ok;
       } },
     });
-    deckShell("🪙 哪一段才是航海日誌？", "押中老船長的航海日誌 +2。", node);
+    deckShell("🪙 哪一段才是航海日誌？", null, node);
   }
 
   // ---------------------------------------------------------------- 分派
@@ -348,6 +371,15 @@
     } else ui.veil(null);
   }
 
+  /** 下一步提示（client-ui §1.5 G3）。 */
+  function nextText() {
+    const st = S();
+    if (st.step === "SUMMARY") return "看看結算，再回港口";
+    if (st.step === "AI_PENDING") return "等判定結果";
+    if (!isActor()) return "等其他船長";
+    return { DAILY: "每題用 1–2 句講清楚", FIB_WRITE: "編一段以假亂真的說法", FIB_VOTE: "押中老船長的航海日誌" }[st.step] || "";
+  }
+
   function fullRender() {
     if (mode() === "fib") buildAvatars();
     renderTop();
@@ -356,6 +388,7 @@
     if (refs.status) refs.status.remove();
     refs.status = ui.mount(ui.el("div.status", { html: lastStatusBase() }));
     APP.world.setMist(S().step === "AI_PENDING");
+    ui.nextStep(nextText());
   }
 
   APP.screens.game = {
@@ -363,13 +396,14 @@
       refs = {};
       concept = S().concept_id || concept;
       seenResults = Object.keys(S().fib_results || {}).length;     // 重新整理時不重播揭曉特效
+      seenDaily = new Set(Object.keys(S().daily_results || {}));
       if (mode() !== "fib") APP.world.flyTo("game", 2200, { orbit: true });      // 吹牛大會：buildAvatars() 會走進酒館
       fullRender();
     },
     exit() {
       if (avatars && avatars.parent) avatars.parent.remove(avatars);
       if (tavern && tavern.parent) { tavern.parent.remove(tavern); APP.world.setIndoor(false); }
-      avatars = null; tavern = null; concept = null; drafts = {}; seenResults = 0;
+      avatars = null; tavern = null; concept = null; drafts = {}; seenResults = 0; seenDaily = null;
       APP.world.setMist(false);
       APP.world.setViewShift(0);
     },
@@ -378,6 +412,13 @@
       if (changed.has("all")) { fullRender(); return; }
       if (changed.has("mode")) renderTop();
       if (changed.has("teams") && mode() === "fib") buildAvatars();
+      if (changed.has("daily_results") && seenDaily) {               // 每日一橋：新的判定結果播答對／答錯（client-ui §1.6 F4）
+        Object.entries(st.daily_results || {}).forEach(([id, r]) => {
+          if (seenDaily.has(id)) return;
+          seenDaily.add(id);
+          APP.sound.play(r.verdict === "ok" ? "correct" : r.verdict === "wrong" ? "wrong" : "click");
+        });
+      }
       if (changed.has("fib_results") && mode() === "fib") {
         const all = Object.values(st.fib_results || {}).sort((a, b) => a.round - b.round);
         if (all.length > seenResults) { seenResults = all.length; revealFx(all[all.length - 1]); }
@@ -392,6 +433,7 @@
                          "fib_round", "fib_options", "fib_results"];
       if (panelKeys.some(k => changed.has(k))) { renderPanel(); renderTop(); }
       if (changed.has("ai_status")) status(lastStatusBase());
+      ui.nextStep(nextText());
       if (changed.has("paused") || changed.has("pause") || changed.has("conn")) renderVeil();
     },
   };

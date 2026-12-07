@@ -212,6 +212,8 @@ async def learner_model(db, user: str, now: datetime) -> dict:
         pack_id = (r.get("expedition") or {}).get("pack_id") or pack_of.get(r["session_id"], "")
         if r.get("log") is not None:
             for v in r["log"]:
+                if v.get("qtype") in ("retell", "followup"):   # 村民的再講一次與反問（expedition §4.2）：不算進答對率
+                    continue
                 score = VERDICT_SCORE.get(v.get("verdict"), 0.0)
                 if v.get("qtype") in skills:
                     skills[v["qtype"]][0] += 1

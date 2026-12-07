@@ -63,6 +63,13 @@
 
   function rebuild() {
     const lobby = APP.store.state.lobby;
+    // 一個人練習（client-ui §1.5 G8）：建立者可以開始時，代替建立者按「開始」，不停在等候室
+    if (APP.fibAutoStart && lobby && lobby.mode === "fib" && lobby.creator === APP.store.state.user && lobby.can_start) {
+      APP.fibAutoStart = false;
+      ui.veil("🍺 推開酒館的門……");
+      APP.api.startGame();
+      return;
+    }
     if (avatars) APP.world.scene.remove(avatars);
     const wantTavern = !!(lobby && lobby.mode === "fib");
     if (wantTavern && !tavern) { tavern = APP.buildTavernScene(); APP.world.scene.add(tavern); APP.enterTavern(tavern); }
@@ -91,13 +98,14 @@
           : fib ? `🪑 ${team === "A" ? "左邊" : "右邊"}的長桌` : `${team} 隊`),
       ...((lobby.teams || {})[team] || []).map(u => el("div", u + (u === lobby.creator ? " ⚓" : "") + (u === st.user ? "（你）" : ""))),
     ]);
+    ui.nextStep(lobby.missing ? "等其他人加入" : isCreator ? "按「開始」" : "等建立者開始");
     const people = el("div.row", { style: { alignItems: "flex-start", gap: "24px", padding: "0 10px" } }, [teamCol("A"), teamCol("B")]);
     panel = ui.mount(el("div.board.fade-in", { style: { left: "50%", bottom: "20px", transform: "translateX(-50%)", width: "min(520px, 92vw)" } }, [
       el("h2", fib ? `🍺 海盜酒館　${lobby.code || ""}` : `場次代號　${lobby.code || ""}`),
       el("div", { style: { textAlign: "center", fontSize: "20px", fontWeight: 700, color: lobby.missing ? "#ffd77a" : "#8ff0b0", marginBottom: "10px" } }, msg),
       people,
       el("div.row.between", { style: { marginTop: "14px" } }, [
-        button("離開", () => APP.api.leaveRoom(), "ghost"),
+        button("回港口", () => APP.api.leaveRoom(), "ghost"),
         el("div.muted", isCreator ? "" : "等建立者按下開始……"),
         isCreator ? (() => { const b = button(fib ? "🍺 開始吹牛" : "⚓ 開始", () => APP.api.startGame()); b.disabled = !lobby.can_start; return b; })() : el("span"),
       ]),
@@ -110,7 +118,7 @@
       if (!(lb && lb.mode === "fib")) APP.world.flyTo("room", 2200, { sway: true });     // 吹牛大會：rebuild() 會走進酒館
       const { el, button } = ui;
       ui.mount(el("div.topbar", [
-        el("div.chip", lb && lb.mode === "fib" ? "🍺 海盜酒館" : "🏝 場次大廳"), el("div.grow"), APP.lantern(), button("規則", APP.showRules, "small ghost"),
+        el("div.chip", lb && lb.mode === "fib" ? "🍺 海盜酒館" : "🏝 場次大廳"), el("div.grow"), APP.lantern(), APP.sound.button(), button("規則", APP.showRules, "small ghost"),
       ]));
       rebuild();
     },

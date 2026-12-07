@@ -138,6 +138,20 @@ class ExpAnswerPayload(_Strict):
         return self
 
 
+class ExpTalkPayload(_Strict):
+    """村民的再講一次與反問（expedition §4.2，v12）：text 是 1–2 句回應；skip＝先不回答。"""
+    encounter_id: str = Field(min_length=1, max_length=40)
+    stage: Literal["retell", "followup"]
+    text: Optional[str] = None
+    skip: bool = False
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.skip and not (self.text and 1 <= len(self.text.strip()) <= 160):
+            raise ValueError("text must be 1-160 characters")
+        return self
+
+
 class ExpUseItemPayload(_Strict):
     item: Literal["hint", "map", "honey"]
 
@@ -242,6 +256,7 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_INTERACT": ExpInteractPayload,
     "EXP_ANSWER": ExpAnswerPayload,
     "EXP_LEAVE_ENCOUNTER": EmptyPayload,
+    "EXP_TALK": ExpTalkPayload,
     "EXP_USE_ITEM": ExpUseItemPayload,
     "EXP_PEER_INVITE": ExpPeerInvitePayload,
     "EXP_PEER_REPLY": ExpPeerReplyPayload,
@@ -271,7 +286,7 @@ SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "STEP", "AI_STATUS", "LEARNING_UPDATE", "SCORE_REPORT",
     "DAILY_ITEMS", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
-    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED",
+    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW",
     "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",

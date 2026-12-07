@@ -46,11 +46,58 @@
         done: [...p.done].sort(), bosses: [...p.bosses].sort(), cleared: p.cleared,
         mistakes_open: p.mistakes.filter(m => !m.repaired).length,
         boss_ready: Object.fromEntries(W.zones.map(z => [z.index, zoneDone(z.index) >= 3 || (p.zoneLights[z.index] || 0) >= 6])),
+        talk: talkPub(), understood: understood(),
       };
+    }
+    /** 「講懂了」計量（同 Server 的 EXP_STATE.understood，uxredesign M2）：正式講給村民聽而且講對的重點。 */
+    function understood() {
+      const ok = new Set(p.log.filter(r => r.kind === "villager" && r.qtype === "talk" && r.verdict === "ok").map(r => `${r.concept_id}|${r.point_id}`));
+      return W.zones.map(z => {
+        const pts = D.points[z.concept_id] || [];
+        const villagers = {}, wanted = new Set();
+        W.encounters.filter(e => e.kind === "villager" && e.zone === z.index).forEach(e => {
+          const k = +e.encounter_id.split("-").pop(); villagers[e.encounter_id] = (pts[k] || {}).name || "";
+          if (pts[k]) wanted.add(pts[k].point_id); });
+        const asked = pts.filter(x => wanted.has(x.point_id));      // 分母＝村民想聽的重點數（v12.2 P5）
+        return { zone: z.index, concept_id: z.concept_id, total: asked.length, points: asked.filter(x => ok.has(`${z.concept_id}|${x.point_id}`)).map(x => x.point_id), villagers };
+      });
     }
     const pushState = () => out("EXP_STATE", state());
 
-    // 全島共同燈火（§7.1）：島上每個人拿到的燈火加在一起，到里程碑每個人得到一個燈塔提示
+    // ------------------------------------------------------------------ 村民的「講 → 被問 → 修」（expedition §4.2）
+    // 假伺服器沒有迷思資料：反問一律用「為什麼」的範本；判定照字數粗估（同 EXP_ANSWER）
+    function talkStart(id, name, original, correction, source, retell) {
+      p.talk = retell
+        ? { encounter_id: id, stage: "retell", point_name: name, original, question: `再講一次「${name}」給村民聽。`, peer_hint: !solo, correction, source }
+        : { encounter_id: id, stage: "followup", point_name: name, original: null, question: `為什麼「${name}」會是這樣？`, card: "why", peer_hint: !solo, correction, source };
+    }
+    function talkPub() {
+      if (!p || !p.talk) return null;
+      const { correction, source, awaiting, ...pub } = p.talk;
+      return awaiting ? { ...pub, awaiting: true } : pub;
+    }
+    function talkFinish(t, text, verdict, detail) {
+      t.awaiting = false;
+      let gained = 0, leveled = false;
+      // 反問加成：每位村民每次登島最多一次，不算進區域燈火（同 Server，expedition §4.2 v12.1）
+      if (t.stage === "followup" && verdict === "ok" && !p.talkBonus.has(t.encounter_id)) {
+        p.talkBonus.add(t.encounter_id);
+        [gained, leveled] = award(1, null);
+      }
+      const repaired = t.stage === "retell" && verdict === "ok";
+      p.log.push({ encounter_id: t.encounter_id, kind: "villager", qtype: t.stage, prompt: t.question, answer: text, level: null, verdict,
+                   lights: gained, hp_loss: 0, correction: t.correction, source: t.source, original: t.original, repaired });
+      const res = { encounter_id: t.encounter_id, stage: t.stage, verdict, detail, text, original: t.original, point_name: t.point_name,
+                    correction: t.correction, source: t.source || "", lights: gained, repaired };
+      if (leveled) res.level_up = p.level;
+      if (t.stage === "retell") talkStart(t.encounter_id, t.point_name, null, t.correction, t.source, false);
+      else p.talk = null;
+      res.talk = talkPub();
+      pushState();
+      return res;
+    }
+
+    // 全島共同燈火（§7.1）：島上每個人拿到的燈火加在一起，到里程碑每個人得到一張提示卷
     const sharedPublic = () => ({ total: shared.total, goals: SHARED_GOALS, reached: shared.reached,
                                   next: shared.reached < SHARED_GOALS.length ? SHARED_GOALS[shared.reached] : null });
     function sharedAdd(n) {
@@ -134,7 +181,7 @@
       const res = { encounter_id: cur.id, verdict, detail, lights: gained, hp_loss: loss, charm_used: charm,
                     correction: cur.key.correction, source: cur.key.source || "", reward: null, completed: false };
       if (leveled) res.level_up = p.level;
-      p.log.push({ encounter_id: cur.id, kind: e.kind, zone: z, qtype: cur.q.type, prompt: cur.q.prompt || (cur.q.sentences || []).map(s => s.text).join(" "),
+      p.log.push({ encounter_id: cur.id, kind: e.kind, zone: z, qtype: cur.q.type, concept_id: e.concept_id, point_id: cur.q.point_id || null, prompt: cur.q.prompt || (cur.q.sentences || []).map(s => s.text).join(" "),
                    answer: cur.text || "", level: lv, verdict, lights: gained, hp_loss: loss, correction: cur.key.correction, source: cur.key.source });
       if (verdict === "wrong" && lv >= 2 && !cur.mistake) p.mistakes.push({ prompt: cur.q.prompt, correction: cur.key.correction, repaired: false });
       if (cur.battle && cur.battle.team) {
@@ -174,6 +221,10 @@
           out("EXP_ENCOUNTER_UPDATE", { encounter_id: cur.id, completed: true });
         }
         release();
+        if (e.kind === "villager" && p.hp > 0) {           // 講完之後：再講一次（◐／✖）或反問（§4.2）
+          talkStart(cur.id, cur.q.point_name || "", cur.text || "", cur.key.correction, cur.key.source || "", verdict !== "ok");
+          res.talk = talkPub();
+        }
       }
       if (p.hp <= 0) {
         release();
@@ -419,6 +470,7 @@
       EXP_INTERACT(pl) {
         const e = encs[pl.encounter_id];
         if (!e) return "內容格式不正確，請檢查後再送出。";
+        p.talk = null;
         if (p.cur) return p.cur.id === e.encounter_id ? null : "有人正在進行這個事件，或你已經在另一個事件裡。";
         const fr = frontier();
         if (e.zone === -1 ? fr < W.zones.length : e.zone > fr) return "這裡還沒開放：先完成這一區的事件，或打倒前一區的關主。";
@@ -472,7 +524,23 @@
         const [v, detail] = grade(cur.q, cur.key, pl.answer);
         return { result: apply(cur, v, detail) };
       },
+      EXP_TALK(pl) {
+        const t = p.talk;
+        if (!t || t.encounter_id !== pl.encounter_id || t.stage !== pl.stage) return "現在還不能做這件事。";
+        if (pl.skip) { p.talk = null; pushState(); return {}; }      // 判定中也可以先離開（uxredesign R3）
+        if (t.awaiting) return "這一步你已經送出過了。";
+        const text = String(pl.text || "").trim();
+        const v = text.length >= 14 ? "ok" : text.length >= 6 ? "partial" : "wrong";
+        if (judge === "manual") {
+          const feedback = { ok: "講到重點了。", partial: "講到一部分，還少了關鍵的地方。", wrong: "說得太少了，村民還聽不懂。" }[v];
+          return { talk_result: talkFinish(t, text, v, { judge: "auto", feedback }) };
+        }
+        t.awaiting = true;
+        later(1200, () => { if (p.talk === t) out("EXP_TALK", talkFinish(t, text, v, { judge: "ai" })); });
+        return { pending: "ai" };
+      },
       EXP_LEAVE_ENCOUNTER() {
+        p.talk = null;
         if (rally) { out("EXP_RALLY", rallyPub(true)); rally = null; }
         if (battle) { out("EXP_ENCOUNTER_UPDATE", { encounter_id: battle.id, busy_by: null }); battle = null; }
         if (jig) { jig = null; }
@@ -536,14 +604,14 @@
     return {
       start(user) {
         p = { user, x: 0, z: W.zones[0].south - 2, h: Math.PI, hp: 10, hp_max: 10, lights: 0, peak: 0, level: 1,
-              items: { hint: 1, charm: 1, map: 1, honey: 1 }, done: new Set(), bosses: new Set(), attempts: {}, zoneLights: {},
+              items: { hint: 1, charm: 1, map: 1, honey: 1 }, done: new Set(), bosses: new Set(), attempts: {}, zoneLights: {}, talkBonus: new Set(),
               mistakes: [], log: [], chests: 0, cleared: false, cur: null };
         if (opts.preset === "boss") { W.encounters.filter(e => e.zone === 0 && e.kind !== "boss" && e.kind !== "scholar").slice(0, 3).forEach(e => p.done.add(e.encounter_id)); }
         if (opts.preset === "summit") W.zones.forEach(z => p.bosses.add(`z${z.index}-boss`));
         if (opts.preset === "shared") shared.total = SHARED_GOALS[0] - 3;
         const npc = { user: "小華", x: 4, z: W.zones[0].south - 6, heading: 0 };
         rally = battle = jig = npcAt = null;
-        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: solo ? [] : [npc], rallies: [], busy: {}, first_visit: !opts.preset,
+        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: solo ? [] : [npc], rallies: [], busy: {}, first_visit: !opts.preset || solo,
                             chat: [{ user: NPC, text: "我先往山頂那邊探探路！" }], shared: sharedPublic() });
         pushState();
         clearInterval(npcTimer);

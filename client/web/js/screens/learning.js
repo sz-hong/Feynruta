@@ -174,7 +174,7 @@
       body = rows.length ? el("div.list", rows.map(r => el("div.item", { onclick: () => { ui.toast("正在取出這一場的紀錄……"); APP.api.replay(r.session_id); } }, [
         el("div.row.between", [el("b", (r.ended_at || "").slice(0, 16).replace("T", " ")),
           el("span", ["expedition", "bridge", "solo", "group"].includes(r.mode) ? "★".repeat(r.stars || 0) + "☆".repeat(Math.max(0, 3 - (r.stars || 0))) : "")]),
-        el("div.muted", `${MODE_NAMES[r.mode] || r.mode}　${packTitle(r.pack_id)}　${r.mode === "expedition" ? "燈火 +" : "分數 "}${r.xp ?? 0}　▸ 點我看${r.mode === "expedition" ? "航海日誌" : "紀錄"}`),
+        el("div.muted", `${MODE_NAMES[r.mode] || r.mode}　${packTitle(r.pack_id)}　${r.mode === "expedition" ? "燈火 +" : "分數 "}${r.xp ?? 0}　▸ 點我看紀錄`),
       ]))) : el("p", "還沒有玩過的場次。");
     } else if (tab === "profile") {
       const p = L.profile || {};
@@ -233,8 +233,9 @@
           it.due === "waiting" ? el("span.muted", "還沒到期") : button("再挑戰", () => APP.dailyDialog(), "small")]))) : el("p", "目前沒有要複習的項目。"),
       ]);
     }
-    panel = ui.mount(el("div.scroll" + (firstOpen ? ".fade-in" : ""), { style: { left: "18px", top: "70px", width: "min(560px, 54vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
-      el("h3", "📚 圖書塔：學習歷程"), tabs, el("div.body", body)]));
+    panel = ui.mount(el("div.scroll" + (firstOpen ? ".fade-in" : ""), { style: { left: "18px", top: "100px", width: "min(560px, 54vw)", maxHeight: "calc(100vh - 120px)", display: "flex", flexDirection: "column" } }, [
+      el("div.row.between", [el("h3", { style: { margin: 0 } }, "📚 圖書塔"), button("← 回港口", () => APP.api.showScreen("lobby"), "small ghost")]),
+      tabs, el("div.body", body)]));
     APP.world.setViewShift(-(Math.min(560, window.innerWidth * 0.54) / 2 + 9));
   }
 
@@ -266,7 +267,8 @@
     APP.world.setViewShift(Math.min(420, window.innerWidth * 0.44) / 2 + 9);
   }
 
-  /** 島嶼探險：那座島上每一趟的航海日誌（expedition §9）。 */
+  const TALK_TAGS = { retell: "修・再講一次", followup: "被問・村民反問" };      // expedition §4.2
+  /** 島嶼探險：那座島上每一趟的探險紀錄（expedition §9）。 */
   function showExpeditionRecord(data) {
     const { el, button } = ui;
     replay = { data, index: 0 };
@@ -278,12 +280,14 @@
         el("b", `第 ${i + 1} 趟　${(v.ended_at || "").slice(0, 16).replace("T", " ")}`),
         el("div.muted", `${e.cleared ? "🏆 通關　" + "★".repeat(v.stars || 0) : "探索中"}　探索 ${ex.done ?? "?"}/${ex.total ?? "?"}　燈火 +${v.xp ?? 0}　答了 ${e.answers ?? (v.log || []).length} 題`)]));
       (v.log || []).forEach(r => lines.push(el("div.item.static", { html:
-        `${SQUARES[r.verdict] || "⬜"} <small>信心 ${r.level}</small> ${ui.esc(r.prompt || "")}`
-        + (r.answer ? `<br><span class="muted">你的回答：${ui.esc(r.answer)}</span>` : "")
+        `${SQUARES[r.verdict] || "⬜"} <small>${TALK_TAGS[r.qtype] ? TALK_TAGS[r.qtype] : `信心 ${r.level}`}</small>`
+        + (r.repaired ? ' <b style="color:#2f8a4f">✨ 已修正</b>' : "") + ` ${ui.esc(r.prompt || "")}`
+        + (r.original ? `<br><span class="muted">你原本說的：${ui.esc(r.original)}</span>` : "")
+        + (r.answer ? `<br><span class="muted">${r.original ? "你現在說的" : "你的回答"}：${ui.esc(r.answer)}</span>` : "")
         + (r.verdict !== "ok" && r.correction ? `<br>✏️ ${ui.esc(r.correction)}${r.source ? `<span class="muted">（${ui.esc(r.source)}）</span>` : ""}` : "") })));
     });
     panel = ui.mount(el("div.scroll.fade-in", { style: { right: "18px", top: "70px", width: "min(440px, 46vw)", maxHeight: "calc(100vh - 100px)", display: "flex", flexDirection: "column" } }, [
-      el("h3", "🏝️ 航海日誌"), el("div.body", el("div.list", lines.length ? lines : [el("p", "沒有紀錄。")])),
+      el("h3", "🏝️ 探險紀錄"), el("div.body", el("div.list", lines.length ? lines : [el("p", "沒有紀錄。")])),
       el("div", { style: { height: "10px" } }),
       button("📚 回圖書塔", () => { replay = null; renderPanel(); }, "wide"),
     ]));
@@ -336,13 +340,16 @@
       APP.world.flyTo("learning", 2200);
       ui.mount(el("div.topbar", [
         el("div.chip", { html: `📚 圖書塔　<b style="color:#ffd77a">${ui.esc(APP.store.state.user || "")}</b>` }), el("div.grow"),
-        APP.lantern(), button("規則", APP.showRules, "small ghost"), button("⚓ 回港口", () => APP.api.showScreen("lobby"), "small"),
+        APP.lantern(), APP.sound.button(), button("規則", APP.showRules, "small ghost"), button("回港口", () => APP.api.showScreen("lobby"), "small"),
       ]));
       renderPanel();
+      ui.nextStep("點一場紀錄，看你講過什麼");
       APP.api.loadLearning();
     },
     exit() { panel = null; APP.world.setViewShift(0); },
     onLearning() { if (!replay) renderPanel(); },
+    /** Esc：看紀錄時回到圖書塔，否則回港口（client-ui §1.5 G9）。 */
+    onEscape() { if (replay) { replay = null; renderPanel(); } else APP.api.showScreen("lobby"); },
     onReplay(data) {
       if (data && data.mode === "expedition") showExpeditionRecord(data);
       else if (data && ["hunt", "daily", "race", "naval"].includes(data.mode)) showSoloRecord(data);

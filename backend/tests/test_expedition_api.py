@@ -220,3 +220,30 @@ def test_history_record_for_expedition_visits(client, players):
     assert v["log"][0]["prompt"] and v["log"][0]["level"] == 2 and v["expedition"]["answers"] == 1
     r = client.get(f"/sessions/{sid}/replay", headers={"Authorization": f"Bearer {carol.token}"})
     assert r.status_code in (403, 404)                                   # 別人看不到
+
+
+def test_villager_retell_is_recorded_as_repaired(client, players):
+    """村民題講錯 → 當場再講一次講對 → 圖書塔的航海日誌查得到「已修正」（expedition §4.2，uxredesign AC3）。"""
+    alice = players("alice")
+    create(alice, size=1)
+    w = world(alice)
+    eid = next(e["encounter_id"] for e in w["encounters"] if e["kind"] == "villager" and e["zone"] == 0)
+    walk_to(alice, find(w, eid))
+    q = alice.w.request("EXP_INTERACT", {"encounter_id": eid})["encounter"]["question"]
+    concept, i = q["point_name"].split("重點")                # 測試主題包：「概念一重點2」→「概念一的第 2 條重點內容」
+    res = alice.w.request("EXP_ANSWER", {"encounter_id": eid, "level": 2, "answer": "不知道"})["result"]
+    assert res["verdict"] == "wrong" and res["talk"]["stage"] == "retell"
+    tr = alice.w.request("EXP_TALK", {"encounter_id": eid, "stage": "retell",
+                                      "text": f"{concept}的第 {i} 條重點內容"})["talk_result"]
+    assert tr["repaired"] and tr["original"] == "不知道" and tr["talk"]["stage"] == "followup"
+    alice.w.request("EXP_TALK", {"encounter_id": eid, "stage": "followup", "skip": True})
+    alice.w.request("LEAVE_ROOM", {})
+    alice.w.wait(lambda m: m["type"] == "LEARNING_UPDATE")
+    hdr = {"Authorization": f"Bearer {alice.token}"}
+    sid = client.get("/me/history", headers=hdr).json()[0]["session_id"]
+    log = client.get(f"/sessions/{sid}/replay", headers=hdr).json()["visits"][0]["log"]
+    fixed = [v for v in log if v["qtype"] == "retell"]
+    assert len(fixed) == 1 and fixed[0]["repaired"] is True and fixed[0]["verdict"] == "ok"
+    skills = {s["qtype"]: s for s in client.get("/me/profile", headers=hdr).json()["learner_model"]["skills"]}
+    assert skills["talk"]["answered"] == 1 and skills["talk"]["rate"] == 0.0   # 再講一次不算進題型雷達
+    assert "retell" not in skills

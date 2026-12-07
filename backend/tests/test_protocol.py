@@ -159,6 +159,8 @@ def test_builders():
 @pytest.mark.parametrize("t,payload", [
     ("RECALL", {"item_id": "d1", "text": "x"}),
     ("EXP_ANSWER", {"encounter_id": "z0-flower-0", "level": 2, "answer": 1}),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "followup", "text": "因為地軸傾斜"}),
+    ("EXP_TALK", {"encounter_id": "z0-villager-0", "stage": "retell", "skip": True}),
 ])
 def test_client_builder_new_types(t, payload):
     assert client_message(t, payload)["type"] == t

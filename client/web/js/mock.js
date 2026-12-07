@@ -29,8 +29,7 @@
     { point_id: "p3", name: "入射角與能量", content: "陽光入射角越大（越直射），單位面積接收的能量越多，溫度越高" },
     { point_id: "p4", name: "距離的角色", content: "季節與日地距離關係不大；北半球夏天時地球反而離太陽較遠" },
   ];
-  const RULES = "<h3>島嶼探險</h3><ol><li>每一區打倒關主，才能進下一區</li><li>走到遭遇旁邊按 Enter 出題</li><li>每題都要選信心 1–3</li></ol>"
-    + "<p>（預覽模式的規則卡；實際內容由 Python 提供）</p>";
+  const RULES = "<p class=\"rule-core\"><b>把一個概念講到別人懂。</b>每一輪都是：講 → 被問 → 修。</p><h3>🏝️ 島嶼探險</h3><ol><li>走到村民、怪物、遺跡、奇花、寶箱旁邊按 Enter 出題。</li><li>講給村民聽之後，村民會反問一題（答對 +1 燈火，答錯不扣）；講錯可以當場再講一次。</li><li>一區完成 3 個事件（或拿到 6 燈火）就能挑戰關主；打倒守塔者通關。</li><li>每題選信心 1–3：越有把握，答對拿越多燈火，答錯也扣越多。</li><li>體力歸零回到這一區的入口，東西都還在。</li><li>答錯的題目找老學者重講；遇到隊友可以互問。</li></ol><h3>🍺 海盜酒館吹牛大會（真假大考驗）</h3><ol><li>每一輪編一段聽起來對、其實錯的說法。</li><li>大家的說法和老船長的航海日誌混在一起，押金幣找出真的。</li><li>押中航海日誌 +2；每騙到一位船長 +1。</li><li>揭曉時公布正確說法與出處，標出每一句錯在哪；空位由 AI 船長補上。</li></ol><h3>⚓ 海上砲戰</h3><ol><li>兩隊各一艘船，先打沉對方獲勝；8 分鐘到時比剩下的血量。</li><li>船長開船，敵船在船的側面就會自動開砲。</li><li>每個人答題：答對裝填砲彈或修船，答錯會炸膛。</li></ol><h3>📅 每日一橋</h3><ol><li>到期要複習的重點，每題用 1–2 句講清楚。</li><li>結果是一排 🟩🟨🟥，可以分享、不洩漏答案。</li></ol>";   // 和 client/ui/common.py 的 RULE_CARD 一樣
   function blank(user) {
     return {
       mode: null, step: null, concept_id: null, actors: [], concepts: [], teams: {}, score: null,
@@ -88,18 +87,23 @@
     }
     function fibRound() {
       const q = FIB_Q[st._fib];
-      st.fib_round = { round: st._fib + 1, total: FIB_Q.length, concept_id: "seasons-cause", point_id: q.point_id, prompt: `關於「${q.name}」，哪一個說法是對的？` };
+      st.fib_round = { round: st._fib + 1, total: FIB_Q.length, concept_id: "seasons-cause", point_id: q.point_id, prompt: `關於「${q.name}」，哪一個說法是對的？`,
+                      primer: "地球的自轉軸相對公轉軌道面傾斜約 23.5 度，而且公轉時方向固定。因此一年之中，南北半球輪流比較直接地受到陽光照射；陽光越直射，同一面積接收的能量越多，就越熱。" };
       st.fib_options = null; st.step = "FIB_WRITE"; st.actors = [...st._humans];
       push(["step", "actors", "fib_round", "fib_options"]);
     }
     function startDaily() {
       st.mode = "daily"; st.concepts = [PACKS[0].concepts[0]]; st.teams = { A: [st.user], B: [] }; screen = "game";
-      st.step = "DAILY"; st.actors = [st.user];
-      st.daily_items = [
+      st.step = "DAILY"; st.actors = [st.user]; st.daily_items = null;
+      push(["screen", "mode", "concepts", "teams", "step", "actors", "daily_items"]);
+      // 和真 Server 一樣：先 STEP，下一則才是 DAILY_ITEMS（mock&dailyempty 模擬沒有到期題目）
+      later(600, () => {
+      st.daily_items = /[?&]dailyempty\b/.test(location.search) ? [] : [
         { item_id: "d1", kind: "lesson", concept_id: "seasons-cause", point_id: "p4", prompt: "用 1–2 句講清楚「距離的角色」。" },
         { item_id: "d2", kind: "concept", concept_id: "seasons-cause", point_id: "p1", prompt: "用 1–2 句講清楚「地軸傾斜」。" },
         { item_id: "d3", kind: "practice", concept_id: "seasons-cause", point_id: "p3", prompt: "用 1–2 句講清楚「入射角與能量」。" }];
-      push(["screen", "mode", "concepts", "teams", "step", "actors", "daily_items"]);
+      push(["daily_items"]);
+      });
     }
 
     // ------------------------------------------------------------------ 遊戲動作
@@ -139,7 +143,8 @@
           const fooled = Object.entries(votes).filter(([v, oid]) => v !== st.user && mineIds.includes(oid)).length;
           const res = { round: st._fib + 1, truth_option_id: truth, my_vote: p.option_id, fooled, points: (p.option_id === truth ? 2 : 0) + fooled,
             options: st._opts.map(o => ({ option_id: o.option_id, text: o.text, is_truth: !!o.truth,
-              votes: Object.values(votes).filter(x => x === o.option_id).length, ai_authors: o.authors.filter(a => st.bots.includes(a)) })),
+              votes: Object.values(votes).filter(x => x === o.option_id).length, ai_authors: o.authors.filter(a => st.bots.includes(a)),
+              why_wrong: o.truth ? null : /距離|遠|近/.test(o.text) ? "季節與日地距離關係不大，北半球夏天時地球反而離太陽較遠（決定冷熱的主要是陽光的入射角度，不是距離）" : `正確說法是：${q.content}` })),
             correction: { name: q.name, content: q.content, source: "國中自然課本第 3 冊" } };
           st.fib_results[res.round] = res; push(["fib_results"]);
           st._fib += 1;
@@ -193,6 +198,12 @@
 
     // ------------------------------------------------------------------ 學習歷程
     function learning() {
+      if (params.has("fresh")) {         // 新帳號（client-ui §1.5 G2）：沒有任何歷史與存檔
+        emit({ kind: "learning", history: [] });
+        emit({ kind: "learning", profile: { expedition_saves: [], total_xp: 0, due_reviews: 0, mode_counts: {}, calibration_curve: [], xp_by_reason: {}, stages: [], badges: [] } });
+        emit({ kind: "learning", review: { lessons: [], concepts_due: [] } });
+        return;
+      }
       emit({ kind: "learning", history: [
         { session_id: 18, ended_at: "2026-12-02T19:40:00", mode: "expedition", pack_id: "jh-science-seasons", stars: 3, xp: 21 },
         { session_id: 16, ended_at: "2026-12-02T07:55:00", mode: "daily", pack_id: "jh-science-seasons", stars: 0, xp: 5 },
@@ -319,7 +330,10 @@
       // 港口：兩艘假玩家的船在海上繞圈
       harborEnter() {
         const npc = [{ user: "小華", x: -6, z: 12, heading: 1.2 }, { user: "阿明", x: 8, z: 16, heading: 2.4 }];
-        later(300, () => emit({ kind: "harbor", me: { user: st.user, x: 0, z: 17, heading: Math.PI / 2 }, boats: [{ user: st.user, x: 0, z: 17, heading: Math.PI / 2 }, ...npc] }));
+        // 出生點與 Server 一樣依帳號決定（backend/game/harbor.py spawn_point）
+        let h = 7; for (const ch of st.user || "") h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
+        const me = { user: st.user, x: -14 + (h % 15) * 2, z: 15 + (Math.floor(h / 15) % 3) * 1.5, heading: Math.PI / 2 };
+        later(300, () => emit({ kind: "harbor", me, boats: [me, ...npc] }));
         clearInterval(st._harborTimer);
         let t = 0;
         st._harborTimer = setInterval(() => {

@@ -350,7 +350,14 @@
         root.traverse(o => {
           if (!o.isMesh) return;
           o.castShadow = true; o.receiveShadow = true;
-          [].concat(o.material).forEach(m => { if (m.alphaTest > 0) { m.side = T.DoubleSide; o.castShadow = true; } });
+          [].concat(o.material).forEach(m => {
+            if (!(m.alphaTest > 0)) return;
+            m.side = T.DoubleSide; o.castShadow = true;
+            // 樹葉、草叢邊緣：寫實模型只在中／高畫質使用，那時畫面有 MSAA（後製的多重取樣畫布），
+            // 用 alpha-to-coverage 把鏤空邊緣變成平滑的半透明，不會一粒一粒閃爍；不增加 draw call
+            m.alphaToCoverage = true;
+            m.alphaTest = Math.min(m.alphaTest, 0.4);
+          });
         });
         const variants = root.children.slice().map(ch => centred(ch.clone()));
         _models[name] = { whole: centred(root), variants };

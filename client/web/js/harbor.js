@@ -16,11 +16,44 @@
   // 海面範圍（與 backend/game/harbor.py 一致）
   const SEA = { x0: -50, x1: 50, z0: -50, z1: 24 };
   const MAIN_ISLANDS = [{ x: -11.5, z: 0, r: 5.6 }, { x: 11.5, z: 0, r: 5.6 }];
-  const MAX_SPEED = 10, REVERSE = 4, ACCEL = 9, DRAG = 3.5, TURN = 1.9, BOAT_R = 1.1, SEND_MS = 100, NEAR = 3.2;
+  const BOAT_R = 1.1, SEND_MS = 100, NEAR = 3.2;
+  // 開船手感（client-ui §1.6 F1）：依鏡頭方向移動；放開後以固定減速度停下（最高速時 v²/2·BRAKE ≈ 2.8 ≤ NEAR，0.56 秒停住）
+  const MAX_SPEED = 10, ACCEL = 12, BRAKE = 18, TURN_RATE = 4.2, SLOW_NEAR = NEAR + 6, SLOW_K = 0.5;
   const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b, 0x7f8c8d, 0x8e6b3a];
 
+  let lean = null;          // 新帳號引導的目標島（v12.3：不再偏移相機，改用邊緣箭頭）
+  const GUIDE_AHEAD = 3.2;  // 引導中相機往前看的距離：船落在畫面垂直中間偏下（client-ui §1.5.3）
+  let guideArrow = null;
+  const _gv = new THREE.Vector3();
+  /** 引導箭頭：目標島（光柱底部）不在畫面安全區內時，貼著畫面邊緣指向它；在畫面裡時藏起來（看得到發光的島與光柱）。 */
+  function paintGuide() {
+    if (!lean || !me) { if (guideArrow) guideArrow.style.display = "none"; return; }
+    if (!guideArrow || !guideArrow.isConnected) {
+      guideArrow = APP.ui.mount(APP.ui.el("div.guide-arrow", { html: `<span class="ga-tip">➤</span><span class="ga-name">往 🧭 探險港</span>` }));
+    }
+    const W = window.innerWidth, H = window.innerHeight;
+    _gv.set(lean.x, 0, lean.z).project(APP.world.camera);
+    let sx = (_gv.x + 1) / 2 * W, sy = (1 - _gv.y) / 2 * H;
+    const behind = _gv.z > 1;
+    if (behind) { sx = W - sx; sy = H - sy; }
+    // 島的中心或它的木牌在畫面裡（頂列以下）：看得到島本身、光柱和木牌，不再疊一個箭頭
+    const sign = [...document.querySelectorAll("#labels .label3d")].find(n => n.textContent.includes("探險港") && n.style.visibility !== "hidden" && n.style.display !== "none");
+    const sr = sign && sign.getBoundingClientRect();
+    const signIn = sr && sr.width && sr.right > 0 && sr.left < W && sr.bottom > 60 && sr.top < H;
+    if (signIn || (!behind && sx > 30 && sx < W - 30 && sy > 60 && sy < H - 30)) { guideArrow.style.display = "none"; return; }
+    const L = 44, R = W - 44, T = 96, B = H - 90;
+    const cx = W / 2, cy = H / 2, dx = sx - cx, dy = sy - cy;
+    const k = Math.min(dx ? ((dx > 0 ? R : L) - cx) / dx : Infinity, dy ? ((dy > 0 ? B : T) - cy) / dy : Infinity);
+    guideArrow.style.display = "";
+    const hw = guideArrow.offsetWidth / 2 + 8, hh = guideArrow.offsetHeight / 2 + 8;   // 整個箭頭（含文字）留在畫面裡
+    guideArrow.style.left = Math.round(Math.min(W - hw, Math.max(hw, cx + dx * k))) + "px";
+    guideArrow.style.top = Math.round(Math.min(H - hh, Math.max(hh, cy + dy * k))) + "px";
+    guideArrow.firstChild.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+  }
   let group = null, me = null, others = new Map(), keys = new Set(), unframe = null, lastT = 0, lastSent = 0, sentAt = null;
   let opts = null, prompt = null, near = null, help = null, active = false, map = null, mapAt = 0;
+  const harbored = new Set();                  // 這次開啟 Client 後進過港口的帳號（回港時不再套用引導的船頭朝向）
+  let sailFrom = null, faceAt = null, firstSpawn = false;          // 情境式提示（client-ui §1.5 G5）：開出 3 單位就算學會開船；faceAt＝第一次登入時船頭朝向的點
 
   const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
   const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
@@ -71,6 +104,11 @@
     if (cx !== b.x || cz !== b.z) { b.x = cx; b.z = cz; b.speed *= 0.3; }
   }
 
+  /** 有沒有可登島的島在 range 以內（量到岸邊）。 */
+  function nearIsle(range) {
+    if (!opts || !opts.obstacles) return false;
+    return opts.obstacles().some(o => o.act && Math.hypot(me.x - o.x, me.z - o.z) - o.r - BOAT_R < range);
+  }
   function nearest() {
     if (!me || !opts || !opts.obstacles) return null;
     let best = null, bd = Infinity;
@@ -86,6 +124,9 @@
     const n = nearest();
     if ((n && n.name) === (near && near.name)) { near = n; return; }   // obstacles() 每次產生新物件，用名字比較
     near = n;
+    if (opts && opts.onNear) opts.onNear(n);
+    if (n && APP.hints.seen("sail")) APP.hints.show("enter", `<kbd>Enter</kbd> 登島`);
+    else if (!n) APP.hints.hide("enter");
     if (prompt) { prompt.remove(); prompt = null; }
     if (n) prompt = APP.ui.mount(APP.ui.el("div.chip.harbor-prompt", { html: `⚓ 靠近 <b>${n.name}</b>　按 <kbd>Enter</kbd> 登島`, onclick: () => near && near.act() }));
   }
@@ -94,16 +135,28 @@
     const dt = Math.min(0.1, lastT ? (now - lastT) / 1000 : 0.016);
     lastT = now;
     if (me) {
-      const fwd = keys.has("w") || keys.has("arrowup"), back = keys.has("s") || keys.has("arrowdown");
-      const left = keys.has("a") || keys.has("arrowleft"), right = keys.has("d") || keys.has("arrowright");
-      if (fwd) me.speed = Math.min(MAX_SPEED, me.speed + ACCEL * dt);
-      else if (back) me.speed = Math.max(-REVERSE, me.speed - ACCEL * dt);
-      else me.speed -= Math.sign(me.speed) * Math.min(Math.abs(me.speed), DRAG * dt);
-      const steer = (left ? 1 : 0) - (right ? 1 : 0);
-      if (steer) me.h += steer * TURN * dt * (me.speed < 0 ? -1 : 1) * Math.min(1, 0.35 + Math.abs(me.speed) / MAX_SPEED);
+      let dx = 0, dz = 0;                      // 畫面座標：右 +x、下 +z
+      if (keys.has("w") || keys.has("arrowup")) dz -= 1;
+      if (keys.has("s") || keys.has("arrowdown")) dz += 1;
+      if (keys.has("a") || keys.has("arrowleft")) dx -= 1;
+      if (keys.has("d") || keys.has("arrowright")) dx += 1;
+      let steer = 0, target = 0;
+      if (dx || dz) {
+        const az = APP.world.viewAzimuth(), c = Math.cos(az), s = Math.sin(az);
+        [dx, dz] = [dx * c + dz * s, -dx * s + dz * c];          // 轉成世界方向（和探險島走路一樣）
+        const want = Math.atan2(-dz, dx), diff = Math.atan2(Math.sin(want - me.h), Math.cos(want - me.h));
+        const turn = Math.sign(diff) * Math.min(Math.abs(diff), TURN_RATE * dt);
+        me.h += turn;
+        steer = turn / Math.max(1e-6, TURN_RATE * dt);
+        target = MAX_SPEED * Math.max(0.15, Math.cos(Math.min(Math.abs(diff), Math.PI / 2)));   // 要大轉彎時先放慢
+        if (nearIsle(SLOW_NEAR)) target *= SLOW_K;                                           // 靠近可登島的島：減速
+      }
+      if (me.speed < target) me.speed = Math.min(target, me.speed + ACCEL * dt);
+      else me.speed = Math.max(target, me.speed - BRAKE * dt);
       me.x += Math.cos(me.h) * me.speed * dt;
       me.z += -Math.sin(me.h) * me.speed * dt;
       collide(me);
+      if (sailFrom && Math.hypot(me.x - sailFrom.x, me.z - sailFrom.z) > 3) { sailFrom = null; APP.hints.done("sail"); }
       me.obj.position.set(me.x, 0, me.z);
       me.obj.rotation.y = me.h;
       me.obj.rotation.z = -steer * Math.min(0.18, Math.abs(me.speed) * 0.02);   // 轉彎時船身傾斜
@@ -126,6 +179,7 @@
       b.obj.position.set(b.x, 0, b.z);
       b.obj.rotation.y = b.h;
     });
+    paintGuide();
   }
 
   function onKey(e) {
@@ -137,6 +191,7 @@
     } else if (k === "enter" && e.type === "keydown" && near) {
       e.preventDefault();
       keys.clear();
+      APP.hints.done("enter");
       near.act();
     }
   }
@@ -250,8 +305,16 @@
       if (!unframe) unframe = APP.world.onFrame(frame);
       map = buildMap();
       help = APP.ui.mount(APP.ui.el("div.chip.harbor-help", { html: "⛵ <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 開船・靠近島按 <kbd>Enter</kbd> 登島" }));
+      APP.hints.show("sail", `<span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span> 開船`);
       const at = new THREE.Vector3();
-      APP.world.follow(() => (me ? at.set(me.x, 0, me.z) : null));   // 相機以較低的角度跟著自己的船
+      // 相機以較低的角度跟著自己的船。新帳號引導時（G2，v12.3 RUN-uxredesign-006）：相機不再往目標島偏（出生點靠東時船會被推到右下角），
+      // 改成沿視線方向往前看一點，讓船在畫面水平中間、垂直中間偏下；目標島不在畫面裡時，畫面邊緣的箭頭指向它（paintGuide）
+      APP.world.follow(() => {
+        if (!me) return null;
+        if (!lean) return at.set(me.x, 0, me.z);
+        const cam = APP.world.camera.position, fx = me.x - cam.x, fz = me.z - cam.z, fl = Math.hypot(fx, fz) || 1;
+        return at.set(me.x + fx / fl * GUIDE_AHEAD, 0, me.z + fz / fl * GUIDE_AHEAD);
+      });
       APP.api.harborEnter();
     },
     stop() {
@@ -267,15 +330,23 @@
       removeBoat(me); me = null;
       others.forEach(removeBoat); others.clear();
       if (group) { APP.world.scene.remove(group); group = null; }
-      [prompt, help, map && map.node].forEach(n => n && n.remove());
+      [prompt, help, map && map.node, guideArrow].forEach(n => n && n.remove());
+      guideArrow = null;
       prompt = help = near = map = null;
-      sentAt = null;
+      sentAt = null; sailFrom = null; faceAt = null;
     },
     /** HARBOR_ENTER 的回覆：自己的船與所有船的快照。 */
     onHarbor(ev) {
       if (!active || !group) return;
       const user = (ev.me || {}).user;
-      if (!me && ev.me) { me = makeBoat(user, true); place(me, ev.me.x, ev.me.z, ev.me.heading); }
+      if (!me && ev.me) {
+        me = makeBoat(user, true);
+        // 引導的船頭朝向只用在這次登入第一次進港（出生點）；之後是從島上回來，照 Server 給的朝外方向（protocol §5.1，v12.2）
+        firstSpawn = !harbored.has(user);
+        harbored.add(user);
+        place(me, ev.me.x, ev.me.z, faceAt && firstSpawn ? Math.atan2(-(faceAt.z - ev.me.z), faceAt.x - ev.me.x) : ev.me.heading);
+        sailFrom = { x: me.x, z: me.z };
+      }
       const seen = new Set();
       (ev.boats || []).forEach(b => {
         if (b.user === user) return;
@@ -298,6 +369,16 @@
         return;
       }
       Object.assign(b, { tx: ev.x, tz: ev.z, th: ev.heading });
+    },
+    /** 第一次登入的引導（client-ui §1.5 G2）：船頭朝向某一點（船還沒出現時，出現後再轉）。 */
+    /** 相機往 (x, z) 偏（新帳號引導）；傳 null 取消。 */
+    lean(x, z) { lean = x == null ? null : { x, z }; },
+    faceTo(x, z) {
+      faceAt = { x, z };
+      if (me && firstSpawn && sailFrom && Math.hypot(me.x - sailFrom.x, me.z - sailFrom.z) < 0.5) {
+        me.h = Math.atan2(-(z - me.z), x - me.x);
+        me.obj.rotation.y = me.h;
+      }
     },
     /** 測試與除錯用。 */
     debug() { return { me: me && { x: me.x, z: me.z, h: me.h, speed: me.speed }, others: [...others.keys()], near: near && near.name }; },

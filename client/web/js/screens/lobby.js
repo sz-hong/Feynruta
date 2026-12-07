@@ -1,6 +1,6 @@
 /* 大廳：從空中俯瞰群島（client-ui §1）。每個模式與功能是一座島：
  *   探險港（島嶼探險，specs/expedition.md §2）、海盜酒館（吹牛大會，舊名真假大考驗）、
- *   每日燈塔（每日一橋）、獎章島（獎章）、圖書塔（學習歷程，在右側主島）。
+ *   每日一橋、獎章島（獎章）、圖書塔（學習歷程，在右側主島）。
  * 場次是主群島外圍一圈的島：探險島（較大，可隨時登島）與等人中的吹牛大會、海上砲戰小島。
  * 島上的看板顯示即時資訊（到期題數、獎章數、場次數）。 */
 (function () {
@@ -15,7 +15,49 @@
   const STEP_NAMES = { SUMMARY: "結算", AI_PENDING: "判定中", DAILY: "每日一橋", FIB_WRITE: "編傳說", FIB_VOTE: "押金幣",
                        EXPLORE: "探索中", NAVAL: "砲戰中" };
   const MODE_ICON = { fib: "🍺", daily: "📅", expedition: "🏝️", naval: "⚓" };
-  let archipelago = null, signs = new Map();
+  let archipelago = null, signs = new Map(), beacon = null, nearName = null;
+
+  // ---------------------------------------------------------------- 第一次登入的引導（client-ui §1.5 G2）
+  const userName = () => (APP.store.state || {}).user || "";
+  /** 新帳號：這台電腦沒有記錄，而且圖書塔沒有任何歷史場次（學習紀錄還沒回來前當作不是）。 */
+  function guided() {
+    try { if (localStorage.getItem(`feyn.guide.${userName()}`) === "1") return false; } catch (e) { /* 無法讀取就照歷史判斷 */ }
+    const h = (APP.store.learning || {}).history;
+    return Array.isArray(h) && h.length === 0;
+  }
+  /** 完成第一座探險島的第一區後呼叫（explore.js）：之後港口全部顯示。 */
+  APP.guideDone = function () { try { localStorage.setItem(`feyn.guide.${userName()}`, "1"); } catch (e) { /* 忽略 */ } };
+
+  function setBeacon(on) {
+    const ex = ISLANDS[0];
+    if (on && !beacon && ex.isle) {
+      beacon = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.32, depthWrite: false,
+        blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 3.0, 60, 24, 1, true), mat);
+      col.position.y = 30;
+      beacon.add(col);
+      const glow = F.createGlow(0xffd77a, 10, 0.55);
+      glow.position.y = 1.4;
+      beacon.add(glow);
+      beacon.position.set(ex.pos[0], 0, ex.pos[1]);
+      beacon.userData.update = t => { mat.opacity = 0.42 + Math.sin(t * 2.2) * 0.12; };
+      APP.world.scene.add(beacon);
+    } else if (!on && beacon) { APP.world.scene.remove(beacon); beacon = null; }
+  }
+
+  function applyGuide() {
+    const g = guided();
+    document.body.classList.toggle("guided", g);
+    placeNext();
+    ISLANDS.forEach(it => { const s = signs.get(it.key); if (s) s.node.style.visibility = g && it.key !== "expedition" ? "hidden" : ""; });
+    spots.forEach(s => { s.node.style.visibility = g ? "hidden" : ""; });
+    isles.forEach(e => { e.label.node.style.visibility = g ? "hidden" : ""; });
+    setBeacon(g);
+    if (g) APP.harbor.faceTo(ISLANDS[0].pos[0], ISLANDS[0].pos[1]);
+    APP.harbor.lean(g ? ISLANDS[0].pos[0] : null, ISLANDS[0].pos[1]);
+    ui.nextStep(lobbyNext());
+  }
 
   /** 多人場次的小島：排在主群島外圍的一圈（橢圓），從北邊開始左右交替；南邊是港口出生點，不放。 */
   const RING = { cx: 0, cz: -12, rx: 44, rz: 37 };
@@ -105,12 +147,13 @@
       ]), [{ text: "取消", cls: "ghost" }]);
       return;
     }
-    ui.modal(`🍺 推開酒館的門 ${r.code}`, el("div", [
-      el("p.sub", `${r.pack_title}　酒館裡有 ${r.members}/${r.capacity} 位船長。吹牛大會人人各自計分，挑一張空著的長桌坐下：`),
-      el("div.row", [ui.button("🪑 左邊的長桌", () => { APP.api.joinRoom(r.code, "A"); closeModal(); }, "blue grow"),
-                     ui.button("🪑 右邊的長桌", () => { APP.api.joinRoom(r.code, "B"); closeModal(); }, "orange grow")]),
-    ]), [{ text: "取消", cls: "ghost" }]);
+    ui.modal(`🍺 推開酒館的門 ${r.code}`, el("p.sub", `${r.pack_title}　酒館裡有 ${r.members}/${r.capacity} 位船長。`),
+      [{ text: "取消", cls: "ghost" }, { text: "坐下 ▸", onclick: () => APP.api.joinRoom(r.code, seatFor(r)) }]);
   }
+  /** 吹牛大會不分隊，但 Server 仍用 A／B 兩格記人數（每格上限 capacity / 2）：先坐滿 A 再坐 B。 */
+  /** 出航框的目的（uxredesign M4）：一句 ≤15 字。 */
+  const purpose = text => ui.el("p.purpose", `🎯 ${text}`);
+  const seatFor = r => (r && r.members >= r.capacity / 2 ? "B" : "A");
   const closeModal = () => { const m = document.getElementById("modal"); m.classList.remove("open"); m.innerHTML = ""; };
 
   function conceptPicker(multi) {
@@ -138,22 +181,26 @@
     const pick = conceptPicker(true);
     const size = el("select", [el("option", { value: 2 }, "最多 4 位船長"), el("option", { value: 3 }, "最多 6 位船長")]);
     const aiFill = el("input", { type: "checkbox", checked: true });
-    ui.modal("🍺 海盜酒館吹牛大會（約 8 分鐘）", el("div", [
-      el("p.sub", "每位船長編一段聽起來很對、其實是錯的冒險傳說，和老船長的航海日誌（真正的重點）混在一起。"
-        + "大家把金幣 🪙 押在自己相信的那一段：押中航海日誌 +2，每騙到一位船長 +1。一個人也能開始，空位由 🤖 AI 船長補上。"),
+    // 吹牛大會（舊名真假大考驗，client-ui §1.5 G8）：主要按鈕是一個人練習（空位由 AI 船長補上、不經過等候室直接開始）
+    const open = solo => {
+      const ids = pick.selected();
+      if (ids.length < 1 || ids.length > 3) { ui.toast("請選 1 到 3 個概念。", "error"); return false; }
+      APP.fibAutoStart = solo;
+      APP.api.createRoom({ mode: "fib", pack_id: pick.packSel.value, concept_ids: ids, team_size: solo ? 2 : Number(size.value),
+                           ai_fill: solo ? true : aiFill.checked });
+    };
+    ui.modal("🍺 海盜酒館吹牛大會", el("div", [
+      purpose("分辨真說法和吹牛"),
+      el("p.sub", "編一段以假亂真的說法，騙過其他船長。"),
       el("label", "主題包"), pick.packSel,
-      el("label", "今晚的話題（1–3 個概念）"), pick.box,
-      el("label", "酒館座位"), size,
-      el("label.item", { style: { display: "flex", alignItems: "center", gap: "6px", fontWeight: 400 } },
-        [aiFill, "🤖 開始時空位由 AI 船長補上（不勾就要等到 2 人以上）"]),
+      el("label", "話題（1–3 個概念）"), pick.box,
+      el("details", [el("summary", { style: { cursor: "pointer", marginTop: "8px" } }, "開一桌等朋友的設定"),
+        el("label", "酒館座位"), size,
+        el("label.item", { style: { display: "flex", alignItems: "center", gap: "6px", fontWeight: 400 } },
+          [aiFill, "🤖 開始時空位由 AI 船長補上"])]),
     ]), [
-      { text: "取消", cls: "ghost" },
-      { text: "🍺 開張", onclick: () => {
-        const ids = pick.selected();
-        if (ids.length < 1 || ids.length > 3) { ui.toast("請選 1 到 3 個概念。", "error"); return false; }
-        APP.api.createRoom({ mode: "fib", pack_id: pick.packSel.value, concept_ids: ids, team_size: Number(size.value),
-                             ai_fill: aiFill.checked });
-      } },
+      { text: "開一桌等朋友", cls: "ghost", onclick: () => open(false) },
+      { text: "🍺 練習場（AI 船長）", onclick: () => open(true) },      // uxredesign C5
     ]);
   }
 
@@ -165,6 +212,7 @@
     const size = el("select", [el("option", { value: 1 }, "1 對 1"), el("option", { value: 2 }, "每艘船最多 2 人"),
                                el("option", { value: 3, selected: true }, "每艘船最多 3 人")]);
     ui.modal("⚓ 建立海上砲戰（8 分鐘）", el("div", [
+      purpose("答對才開砲，打沉對方"),
       el("p.sub", "兩隊各坐一艘船。船長開船，每個人答題：答對才能開砲或修船，答錯會炸膛傷到自己的船。先打沉對方獲勝。兩艘船都有人就能開始。"),
       el("label", "主題包"), pick.packSel,
       el("label", "題目範圍（不選＝整個主題包；最多 3 個概念）"), pick.box,
@@ -211,7 +259,7 @@
   }
   function confirmFresh(go) {
     ui.modal("確定開新的一局？", ui.el("p", "這個主題包的探險存檔會被清除，不能復原。學習歷程、錯題本與獎章都會保留。"),
-      [{ text: "返回", cls: "ghost" }, { text: "清除並出航 ▸", onclick: () => { go(); ui.toast("⛵ 出航中……"); } }]);
+      [{ text: "返回", cls: "ghost" }, { text: "清除並出航 ▸", danger: true, onclick: () => { go(); ui.toast("⛵ 出航中……"); } }]);
     return false;
   }
 
@@ -222,17 +270,32 @@
     const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, `${p.title}（${p.concepts.length} 區）${saveOf(p.pack_id) ? "・有存檔" : ""}`)));
     const size = el("select", [1, 2, 3, 4].map(n => el("option", { value: n, selected: n === 1 }, n === 1 ? "單人探險" : `最多 ${n} 人`)));
     const choice = saveChoice(packSel.value);
-    packSel.onchange = () => choice.repaint(packSel.value);
-    ui.modal("🧭 出航：島嶼探險", el("div", [
-      el("p.sub", "選一個主題包，群島外圍會出現一座新的探險島。每個概念是一區，打倒每一區的關主、登上山頂點亮燈塔就通關。進度會自動存檔，下次可以接續。"),
+    // 目的句（M4、v12.2 P6）：知道要去的區域就寫出真正的概念名稱；不知道時用不帶括號的通用句，不讓佔位字出現在畫面上
+    const goal = purpose("");
+    const paintGoal = () => {
+      const pack = packs.find(p => p.pack_id === packSel.value), save = saveOf(packSel.value);
+      const idx = !save || choice.fresh() ? 0 : (save.cleared ? -1 : save.bosses);
+      const c = pack && idx >= 0 ? (pack.concepts || [])[idx] : null;
+      goal.textContent = `🎯 ${c && c.title ? `把〈${c.title}〉講給島民聽` : "把一個概念講給島民聽"}`;
+    };
+    packSel.onchange = () => { choice.repaint(packSel.value); paintGoal(); };
+    choice.node.addEventListener("change", paintGoal);
+    paintGoal();
+    const first = guided();            // 第一次出航（client-ui §1.5 G2）：只問主題包（只有一個就不問），一個人出發
+    ui.modal("🧭 出航：島嶼探險", first ? el("div", [
+      goal,
+      packs.length > 1 ? el("label", "主題包") : null, packs.length > 1 ? packSel : null,
+    ]) : el("div", [
+      goal,
+      el("p.sub", "選主題包，外圍會出現一座探險島。進度自動存檔。"),
       el("label", "主題包"), packSel,
       choice.node,
       el("label", "人數上限（其他人可以隨時登島）"), size,
     ]), [
       { text: "取消", cls: "ghost" },
       { text: "出航 ▸", onclick: () => {
-        const go = fresh => APP.api.expedition({ pack_id: packSel.value, team_size: Number(size.value), fresh });
-        if (choice.fresh()) return confirmFresh(() => go(true));
+        const go = fresh => APP.api.expedition({ pack_id: packSel.value, team_size: first ? 1 : Number(size.value), fresh });
+        if (!first && choice.fresh()) return confirmFresh(() => go(true));
         go(false); ui.toast("⛵ 出航中……");
       } },
     ]);
@@ -245,6 +308,7 @@
     const { el } = ui;
     const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, p.title)));
     ui.modal("📅 每日一橋（約 3 分鐘）", el("div", [
+      purpose("把快忘的重點再講一次"),
       el("p.sub", "今天到期的錯題與概念，每題不看資料寫 1–2 句。結果是一排 🟩🟨🟥，可以分享、不洩漏答案。"),
       el("label", "主題包"), packSel,
     ]), [
@@ -257,7 +321,7 @@
   const ISLANDS = [
     { key: "expedition", pos: [-29, -12], name: "🧭 探險港", desc: "島嶼探險・1–4 人", act: () => expDialog() },
     { key: "fib", pos: [-23, -33], name: "🍺 海盜酒館", desc: "吹牛大會・1–6 人（AI 補位）", act: () => fibDialog() },
-    { key: "daily", pos: [29, -12], name: "📅 每日燈塔", desc: "每日一橋・約 3 分鐘", act: () => APP.dailyDialog() },
+    { key: "daily", pos: [29, -12], name: "📅 每日一橋", desc: "今天的複習・約 3 分鐘", act: () => APP.dailyDialog() },
     { key: "badges", pos: [26, 9], name: "🏅 獎章島", desc: "12 枚獎章", act: () => openLearning("badges") },
     { key: "naval", pos: [-26, 9], name: "⚓ 砲戰海域", desc: "海上砲戰・2–6 人", act: () => navalDialog() },
   ];
@@ -383,7 +447,7 @@
       const got = (p.badges || []).filter(b => b.tier).length;
       info = p.badges ? `已獲得 ${got} / ${p.badges.length} 枚` : "看看你的獎章";
     }
-    return `<b>${it.name}</b><br><span style="opacity:.85">${it.desc}</span><br>${info}`;
+    return nearName === it.name ? `<b>${it.name}</b><br><span style="opacity:.85">${it.desc}</span><br>${info}` : `<b>${it.name}</b>`;
   }
 
   function paintSigns() {
@@ -398,7 +462,7 @@
     isles.forEach(e => list.push({ x: e.isle.position.x, z: e.isle.position.z, r: e.room.mode === "expedition" ? 4.2 : 3.0,
       name: `場次 ${e.room.code}`, act: () => joinDialog(e.room) }));
     list.push({ x: 11.5, z: 0, r: 5.6, name: "📚 圖書塔", act: () => openLearning("history") });
-    list.push({ x: -11.5, z: 0, r: 5.6, name: "🗼 拱心燈塔", act: () => APP.showRules() });
+    list.push({ x: -11.5, z: 0, r: 5.6, name: "🗼 規則燈塔", act: () => APP.showRules() });
     return list;
   }
 
@@ -411,64 +475,85 @@
     const { el, button } = ui;
     const st = APP.store.state;
     ui.mount(el("div.topbar", [
-      el("div.chip", { html: `⚓ 群島港口　<b style="color:#ffd77a">${ui.esc(st.user || "")}</b>` }),
+      el("div.chip.who", { html: `⚓ 群島港口　<b style="color:#ffd77a">${ui.esc(st.user || "")}</b>` }),
       el("div.grow"),
-      APP.lantern(),
-      APP.gfx ? APP.gfx.button() : null,
+      APP.lantern(), APP.sound.button(),
+      APP.gfx ? Object.assign(APP.gfx.button(), { className: "btn small ghost gfxbtn" }) : null,
       button("規則", APP.showRules, "small ghost"),
       button("登出", () => APP.api.logout(), "small ghost"),
     ]));
     const code = el("input", { placeholder: "場次代號", maxLength: 8, style: { textTransform: "uppercase" },
-      onkeydown: e => { if (e.key === "Enter") join("A"); } });
-    const join = team => {
+      onkeydown: e => { if (e.key === "Enter") join(); } });
+    // 以代號加入（client-ui §1.5 G12）：清單上有這個房間就照它的模式問（砲戰選船、酒館與探險直接加入）；找不到就直接送出
+    const join = () => {
       const c = code.value.trim().toUpperCase();
       if (!c) { ui.toast("請輸入場次代號。", "error"); return; }
-      APP.api.joinRoom(c, team);
+      const r = (APP.store.rooms || []).find(x => x.code === c);
+      if (r) joinDialog(r); else APP.api.joinRoom(c, "A");
     };
-    // 小型航海日誌：島上點不到時的備用入口與代號加入
-    // 航海日誌：可以收折（記住上次的選擇），收起來只剩標題列，讓出海面
-    let folded = false;
-    try { folded = localStorage.getItem("feyn.logbook.folded") === "1"; } catch (e) { /* 無法使用 localStorage 時預設展開 */ }
+    // 港口選單：島上點不到時的備用入口與代號加入
+    // 港口選單：可以收折（記住上次的選擇），收起來只剩標題列，讓出海面
+    let folded = true;                 // 預設收起（client-ui §1.5 G4）
+    try { folded = localStorage.getItem("feyn.logbook.folded") !== "0"; } catch (e) { /* 無法使用 localStorage 時收起 */ }
     const logBody = el("div.logbody", [
-      el("div.muted", { style: { marginBottom: "8px", lineHeight: 1.6 } }, "開船（WASD／方向鍵）到島邊按 Enter，或直接點島選擇玩法。外圍一圈的島是進行中的探險島與等人中的場次；海上的其他船是在線的玩家。"),
       ...ISLANDS.map(it => el("div", { style: { marginBottom: "6px" } }, [button(it.name, it.act, "small wide")])),
       el("div", { style: { marginBottom: "6px" } }, [button("📚 圖書塔（學習歷程）", () => openLearning("history"), "small wide")]),
       el("label", { style: { marginTop: "10px" } }, "以代號加入"),
       code,
-      el("div.row", { style: { marginTop: "8px" } }, [button("A 隊", () => join("A"), "small blue grow"), button("B 隊", () => join("B"), "small orange grow")])
+      el("div.row", { style: { marginTop: "8px" } }, [button("加入 ▸", join, "small grow")])
     ]);
     const arrow = el("span.fold", folded ? "▸" : "▾");
-    const book = ui.mount(el("div.board.fade-in.logbook" + (folded ? ".folded" : ""), { style: { left: "16px", top: "64px", width: "min(250px, 80vw)" } }, [
+    const book = ui.mount(el("div.board.fade-in.logbook" + (folded ? ".folded" : ""), { style: { width: "min(250px, 80vw)" } }, [
       el("h2", { style: { fontSize: "20px", cursor: "pointer" }, title: "點一下收折／展開", onclick: () => {
         folded = !folded;
         book.classList.toggle("folded", folded);
         arrow.textContent = folded ? "▸" : "▾";
         try { localStorage.setItem("feyn.logbook.folded", folded ? "1" : "0"); } catch (e) { /* 忽略 */ }
-      } }, [arrow, " 航海日誌"]),
+      } }, [arrow, " 港口選單"]),
       logBody,
     ]));
+
+    layoutTopLeft();
 
     buildArchipelago();
     ISLANDS.forEach(it => {
       signs.set(it.key, ui.label3d(it.isle, signHtml(it), { offset: 4.2, onclick: it.act }));
       APP.world.pickable(it.isle, it.act, on => { it.isle.scale.setScalar(on ? 1.06 : 1); });
     });
-    spot(APP.world.library, "📚 <b>圖書塔</b><br>學習歷程・歷史與重播・複習", 5.4, () => openLearning("history"));
-    spot(APP.world.lighthouse, "🗼 <b>拱心燈塔</b><br>規則卡", 5.2, () => APP.showRules());
+    spot(APP.world.library, "📚 <b>圖書塔</b>", 5.4, () => openLearning("history"));
+    spot(APP.world.lighthouse, "🗼 <b>規則燈塔</b>", 5.2, () => APP.showRules());
     paintSigns();
-    if (!(APP.store.rooms || []).length) ui.mount(el("div.status", "外圍海面還沒有探險島。到探險港出航，或到海盜酒館開一場吹牛大會吧！"));
+    applyGuide();
   }
+  /** 左上角（RUN-uxredesign-005 P4）：「下一步」接在玩家名稱右邊 12px 的同一列；名稱藏起來（引導中）時從左緣開始。 */
+  let whoObs = null;
+  function placeNext() {
+    const who = document.querySelector(".topbar .who");
+    const r = who && who.offsetParent ? who.getBoundingClientRect().right : 0;
+    document.body.style.setProperty("--next-left", (r ? Math.round(r) + 12 : 12) + "px");
+  }
+  function layoutTopLeft() {
+    document.body.classList.add("harbor-top");
+    const who = document.querySelector(".topbar .who"), place = placeNext;
+    place();
+    if (whoObs) whoObs.disconnect();
+    whoObs = window.ResizeObserver && who ? new ResizeObserver(place) : null;
+    if (whoObs) whoObs.observe(who);
+  }
+
+  /** 港口的下一步（client-ui §1.5 G3）。 */
+  function lobbyNext() { return guided() ? "開船到<b>發光的島</b>" : "開船到島邊，挑一種玩法"; }
 
   APP.screens.lobby = {
     enter() {
       APP.world.flyTo("lobby", 2600, { sway: false, orbit: true });   // 可拖曳環視、滾輪縮放
-      APP.world.setViewShift(-Math.min(250, window.innerWidth * 0.8) / 2 - 8);   // 左側有航海日誌，畫面中心往右移
       render();
       buildIsles(APP.store.rooms || []);
       APP.api.listRooms();
       APP.api.loadLearning();          // 看板上的到期題數與獎章數
       timer = setInterval(() => APP.api.listRooms(), 5000);
-      APP.harbor.start({ obstacles });   // 每個在大廳的玩家一艘船，可以開船到島邊登島
+      // 每個在大廳的玩家一艘船，可以開船到島邊登島；靠近哪座島，那座島的看板才多一行說明（G4）
+      APP.harbor.start({ obstacles, onNear: n => { nearName = n ? n.name : null; paintSigns(); } });
     },
     exit() {
       APP.harbor.stop();
@@ -481,15 +566,19 @@
       ISLANDS.forEach(it => it.isle && APP.world.unpickable(it.isle));
       [APP.world.library, APP.world.lighthouse].forEach(o => APP.world.unpickable(o));
       if (archipelago) archipelago.visible = false;
+      setBeacon(false);
+      APP.harbor.lean(null);
+      document.body.classList.remove("guided", "harbor-top");
+      if (whoObs) { whoObs.disconnect(); whoObs = null; }
+      nearName = null;
       APP.world.setViewShift(0);
     },
     onRooms() {
       buildIsles(APP.store.rooms || []);
       paintSigns();
-      const empty = document.querySelector("#hud .status");
-      if ((APP.store.rooms || []).length && empty) empty.remove();
+      applyGuide();
     },
-    onLearning() { paintSigns(); },
+    onLearning() { paintSigns(); applyGuide(); },
     onHarbor(ev) { APP.harbor.onHarbor(ev); },
     onBoat(ev) { APP.harbor.onBoat(ev); },
     update() {},

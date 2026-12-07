@@ -94,9 +94,50 @@
   .buoy.now i { opacity: 1; animation: bob 1.4s ease-in-out infinite; }
   @keyframes bob { 50% { transform: translateY(-2px); } }
 
+  .status:empty { display: none; }
   .status { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: min(760px, 70vw);
             background: rgba(8,16,30,.8); border: 1px solid rgba(255,255,255,.14); border-radius: 12px; padding: 8px 16px;
             font-size: 15px; text-align: center; line-height: 1.5; }
+
+  /* ---------- 下一步提示列（client-ui §1.5 G3） ---------- */
+  .nextstep { position: absolute; left: 12px; top: 58px; z-index: 6; display: flex; align-items: center; gap: 10px; font-size: 16px;
+              padding: 7px 16px 7px 8px; white-space: normal; max-width: min(520px, 62vw); line-height: 1.4; }
+  .nextstep .nextk { flex: none; font-size: 12px; font-weight: 700; letter-spacing: 1px; color: #2b1d0e; background: var(--gold);
+              padding: 2px 8px; }
+  .nextstep b { color: var(--gold-2); }
+  .nextstep.pulse { animation: nextIn .5s ease-out; }
+  /* 左上角木牌（v12.2，RUN-uxredesign-005 P4）：所有區塊用同一條左緣 12px，上下間距 ≥ 8px；
+     港口的「下一步」放在玩家名稱右邊同一列（--next-left 由 lobby.js 依名稱寬度算），港口選單在下一列 */
+  body.harbor-top .nextstep { top: 10px; left: var(--next-left, 12px); max-width: min(520px, calc(100vw - var(--next-left, 12px) - 480px)); }
+  .logbook { left: 12px !important; top: 58px !important; }
+  /* 引導箭頭（v12.3，RUN-uxredesign-006）：發光的島不在畫面裡時，貼著邊緣指向它 */
+  .guide-arrow { position: absolute; z-index: 5; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 2px;
+                 pointer-events: none; animation: guidePulse 1.6s ease-in-out infinite; }
+  .guide-arrow .ga-tip { font-size: 46px; color: #ffd77a; -webkit-text-stroke: 2px #4a2c0c; text-shadow: 0 0 14px rgba(255,200,90,.95), 0 2px 3px #000; line-height: 1; }
+  .guide-arrow .ga-name { font-size: 14px; font-weight: 700; color: #ffe6a8; background: rgba(43,29,14,.85); border: 1px solid #8a5a1c; border-radius: 6px; padding: 2px 8px; white-space: nowrap; }
+  @keyframes guidePulse { 50% { opacity: .65; } }
+  @media (prefers-reduced-motion: reduce) { .guide-arrow { animation: none; } }
+  @keyframes nextIn { from { transform: translateX(-10px); opacity: .3; } }
+
+  /* ---------- 情境式按鍵提示（client-ui §1.5 G5） ---------- */
+  .keyhint { position: fixed; left: 50%; bottom: 112px; transform: translateX(-50%); z-index: 45; pointer-events: none;
+             display: flex; align-items: center; gap: 12px; padding: 12px 22px; font-size: 20px; font-weight: 700; color: #fff7e2;
+             background: rgba(8,16,30,.82); border: 2px solid var(--gold); box-shadow: 0 10px 30px rgba(0,0,0,.5); animation: hintIn .35s ease-out both; }
+  .keyhint kbd { min-width: 34px; padding: 2px 9px; font-size: 18px; line-height: 30px; box-shadow: 0 3px 0 #8a6a3c; }
+  .keyhint .keys { display: inline-flex; gap: 4px; }
+  @keyframes hintIn { from { opacity: 0; transform: translate(-50%, 12px); } }
+  body.has-keyhint .harbor-help, body.has-keyhint .exp-help { display: none; }
+  /* 遭遇卡或對話框打開時不顯示按鍵提示，免得蓋住卡片底部的按鈕（uxredesign R10） */
+  body.exp-focus .keyhint, body:has(#modal.open) .keyhint { display: none; }
+
+  /* ---------- 對話泡泡（client-ui §1.5 G6） ---------- */
+  .bubble { position: fixed; left: 50%; bottom: 190px; transform: translateX(-50%); z-index: 44; display: flex; align-items: center; gap: 12px;
+            max-width: min(560px, 86vw); padding: 12px 16px; background: #fffaf0; color: var(--ink); border: 2px solid #8a5a1c;
+            box-shadow: 0 10px 28px rgba(0,0,0,.45); font-size: 17px; line-height: 1.55; animation: hintIn .35s ease-out both; }
+  .bubble::after { content: ""; position: absolute; left: 40px; bottom: -12px; border: 6px solid transparent; border-top: 8px solid #8a5a1c; }
+  .bubblewho { flex: none; font-weight: 700; color: #6b3d0a; }
+  .bubbletext { flex: 1; }
+  .bubbletext b { color: #8a4a0c; }
 
   /* ---------- 提示訊息 ---------- */
   #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px;
@@ -180,6 +221,31 @@
   @keyframes cardInR { from { opacity: 0; transform: translateX(60px) rotateY(-35deg) rotate(4deg); } }
   @keyframes cardInL { from { opacity: 0; transform: translateX(-60px) rotateY(35deg) rotate(-4deg); } }
   @keyframes cardOut { to { opacity: 0; transform: translate(-40px, -50px) rotate(-8deg) scale(.9); } }
+  /* 答題回饋與獎勵時刻（client-ui §1.6 F4、F5） */
+  .fx-fly { position: fixed; z-index: 90; font-size: 26px; pointer-events: none; transform: translate(0, 0); margin: -16px 0 0 -14px; filter: drop-shadow(0 0 6px #ffd77a); }
+  .fx-bump { animation: fxbump .45s; }
+  @keyframes fxbump { 30% { transform: scale(1.25); filter: brightness(1.4); } }
+  .fx-celebrate { position: fixed; inset: 0; z-index: 95; display: flex; align-items: center; justify-content: center; background: rgba(8,14,30,.35); cursor: pointer; }
+  .fx-celebrate .fx-card { text-align: center; padding: 18px 34px 20px; border-radius: 16px; background: linear-gradient(#fff6dc, #f1d996); border: 3px solid #8a5a1c;
+    box-shadow: 0 0 0 6px rgba(255,215,122,.35), 0 18px 44px rgba(0,0,0,.5); color: #3a2208; animation: fxin .45s cubic-bezier(.2,1.6,.4,1); }
+  .fx-celebrate .fx-icon { font-size: 54px; line-height: 1.1; }
+  .fx-celebrate .fx-title { font-size: 30px; font-weight: 800; margin-top: 4px; }
+  .fx-celebrate .fx-sub { font-size: 17px; margin-top: 4px; color: #5b4630; }
+  .fx-celebrate.out { opacity: 0; transition: opacity .2s; }
+  .fx-celebrate.still .fx-card { animation: none; }
+  @keyframes fxin { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  .fx-said { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: rgba(143,240,176,.25); border: 2px solid rgba(40,130,70,.45); }
+  .fx-said-h { font-weight: 800; font-size: 18px; margin-bottom: 4px; }
+  .fx-said-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .fx-said-item { padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,.7); font-weight: 700; }
+  /* 更正卡滑入；信心 3 答錯時最顯眼 */
+  .fix-in { animation: fixin .45s ease-out both; animation-delay: .25s; }
+  @keyframes fixin { from { transform: translateY(18px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .fix-hot { box-shadow: 0 0 0 3px #e2533c, 0 0 18px rgba(226,83,60,.55); background: #fff3ef !important; font-weight: 700; }
+  /* 系統設定「減少動態效果」：所有動畫與轉場只留結果（client-ui §1.6） */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.001ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+  }
   @keyframes shake { 20%, 60% { transform: translateX(-7px); } 40%, 80% { transform: translateX(7px); } }
   .cardhead { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
   .cardicon { font-size: 28px; width: 42px; height: 42px; display: flex; align-items: center; justify-content: center;
@@ -290,6 +356,7 @@
   .logbook.folded .logbody { max-height: 0; opacity: 0; }
   .logbook.folded { padding-bottom: 4px; }
   .logbook.folded h2 { margin-bottom: 0; }
+  body.guided .logbook, body.guided .seamap, body.guided .topbar .who, body.guided .topbar .gfxbtn, body.guided .topbar .conn-ok { display: none; }     /* 第一次登入的引導（client-ui §1.5 G2） */
   .harbor-help { position: absolute; right: 16px; bottom: 16px; font-size: 13px; }
   .seamap { position: absolute; right: 16px; bottom: 58px; padding: 6px 8px 8px; border-radius: 12px;
             background: linear-gradient(180deg, var(--wood-2), var(--wood-dark)); border: 2px solid #2a190b;
@@ -307,8 +374,6 @@
 
   /* ---------- 島嶼探險（js/screens/explore.js） ---------- */
   .exp-zone { position: absolute; left: 12px; top: 10px; }
-  .exp-quest { position: absolute; left: 12px; top: 48px; font-size: 13px; white-space: normal; max-width: min(420px, 60vw); border-radius: 12px; }
-  .exp-quest b { color: var(--gold-2); }
   .exp-buttons { position: absolute; right: 12px; top: 10px; display: flex; gap: 8px; align-items: center; }
   .exp-stats { position: absolute; right: 12px; top: 50px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
   .exp-hearts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 1px; max-width: 240px; font-size: 18px;
@@ -328,6 +393,9 @@
               background: rgba(8,16,30,.72); border: 1px solid rgba(255,255,255,.12); font-size: 13px; }
   .exp-chat { position: absolute; left: 12px; bottom: 14px; width: min(300px, 28vw); padding: 8px 10px; border-radius: 12px;
     background: rgba(8, 22, 40, .72); color: var(--text); font-size: 13px; z-index: 6; }
+  .exp-chat.solo:not(.peek):not(:focus-within) { width: auto; padding: 4px 10px; }      /* 單人時聊天室收成一行（client-ui §1.5 G7） */
+  .exp-chat.solo:not(.peek):not(:focus-within) .exp-chatlist, .exp-chat.solo:not(.peek):not(:focus-within) .exp-chatinput { display: none; }
+  .exp-chat.solo:not(.peek):not(:focus-within) .maptitle { margin: 0; }
   .exp-chatlist { height: 118px; overflow-y: auto; margin: 4px 0 6px; padding-right: 4px; line-height: 1.5; word-break: break-word; }
   .exp-chatline b { color: #9fd6ff; font-weight: 700; }
   .exp-chatline.me b { color: var(--gold-2); }
@@ -438,6 +506,12 @@
   .exp-charm { display: flex !important; align-items: center; gap: 4px; margin: 0 0 0 auto !important; font-size: 13px !important; }
   .exp-charm input { width: auto !important; }
   .exp-betinfo { font-size: 12px; color: var(--ink-soft); margin-top: 4px; }
+  .exp-betname { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; white-space: nowrap; }
+  .exp-betpts { font-size: 11px; opacity: .78; font-variant-numeric: tabular-nums; }
+  .exp-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 2px 0 6px; }
+  .exp-compare label { margin-top: 0; }
+  .fib-primer { font-size: 13px; color: var(--ink-soft); background: rgba(120,80,20,.08); border-radius: 8px; padding: 6px 9px; margin-bottom: 6px; line-height: 1.5; }
+  .fib-why { font-size: 12px; color: #7a3b12; margin-top: 3px; }
   .cardx .btn.ghost { color: var(--ink); border-color: #b48e55; background: rgba(120,80,20,.06); }
   .exp-peerchip { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); display: flex; gap: 10px; align-items: center;
                   border-color: var(--gold); box-shadow: 0 0 16px rgba(255,215,122,.4); }
@@ -459,6 +533,19 @@
   .exp-logfix.ok { color: #2f7a46; }
   .exp-gain { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #5a3410; color: #ffe9a8; font-weight: 700; font-size: 14px; }
   .exp-gain.loss { background: #8e2318; color: #ffd9d0; }
+  /* uxredesign v12.1：村民題的燈火是次要的一行（M1）、修正橫幅（R12）、講懂了計量（M2）、回港總結、出航目的（M4） */
+  .exp-minor { opacity: .85; font-size: 13px; margin: 2px 0 8px; }
+  .exp-minor .exp-gain { font-size: 12px; padding: 1px 8px; }
+  .exp-fixbanner { margin: 4px 0 8px; padding: 6px 10px; border-radius: 10px; background: #e5f3e2; border: 1px solid #7fb27a; color: #24562b; font-weight: 700; }
+  .exp-meter b { color: #ffd77a; }
+  .exp-visit { margin-bottom: 10px; padding: 8px 10px; border-radius: 10px; background: rgba(255,240,200,.6); }
+  .exp-visit > b { display: block; font-size: 16px; margin-bottom: 4px; }
+  p.purpose { margin: 0 0 8px; font-weight: 700; color: #6b3e12; }
+  .rulecard ol { line-height: 1.75; padding-left: 20px; margin: 4px 0 10px; }
+  .rulecard h3 { margin: 10px 0 2px; font-size: 17px; }
+  .rule-core { margin: 0 0 6px; padding: 6px 10px; background: rgba(255,215,122,.35); }
+  .exp-say { font-size: 13px; color: var(--ink-soft); font-style: italic; margin: -2px 0 8px; line-height: 1.5; }
+  .exp-say::before { content: "「"; } .exp-say::after { content: "」"; }
   .exp-judge { margin-top: 6px; font-size: 13px; color: #7a5a2a; }
   .exp-feedback { margin: 8px 0 4px; padding: 8px 12px; border-radius: 10px; background: rgba(120,80,20,.12); font-size: 14px; }
   .exp-feedback ul { margin: 4px 0 0; padding-left: 20px; } .exp-feedback li { margin: 2px 0; }
@@ -511,6 +598,51 @@
   // 頁面錯誤記在這裡，方便從 Python 端（runJavaScript）或開發者工具檢查
   window.__errors = [];
   window.addEventListener("error", e => window.__errors.push(String(e.message)));
+  // 載入守門（client-ui §1.4）：main.js 完成初始化（window.__feynReady）前，程式檔載入失敗或執行出錯就顯示錯誤卡。
+  // 不依賴其他腳本；3D 素材（HDRI、glb、貼圖）各自有退回做法，不經過這裡。
+  (function () {
+    var problems = [], shown = false;
+    function name(url) { return String(url || "").split(/[?#]/)[0].replace(/^.*\/client\/web\//, "").replace(/^[a-z]+:\/\/[^/]*\//, ""); }
+    function card() {
+      if (shown || !problems.length || !document.body) return;   // 只在初始化完成前發生的問題才會進 problems
+      shown = true;
+      var l = document.getElementById("loading"); if (l) l.remove();
+      var box = document.createElement("div");
+      box.id = "bootfail";
+      box.setAttribute("role", "alert");
+      box.style.cssText = "position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;background:#0b1631;font-family:'Microsoft JhengHei','PingFang TC',sans-serif";
+      var items = problems.slice(0, 6).map(function (p) { return "<li>" + p.replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; }) + "</li>"; }).join("");
+      box.innerHTML = '<div style="width:min(480px,90vw);background:#f4e6c4;color:#2b1d0e;border:3px solid #5a3b20;border-radius:14px;padding:20px 24px;box-shadow:0 16px 40px rgba(0,0,0,.6);line-height:1.6">'
+        + '<h2 style="margin:0 0 8px;font-size:21px;color:#5a3410">畫面沒有載入完成</h2>'
+        + '<p style="margin:0 0 6px">下面的檔案沒有順利載入或執行：</p>'
+        + '<ul style="margin:0 0 10px;padding-left:20px;font-family:monospace;font-size:13px;word-break:break-all">' + items + '</ul>'
+        + '<p style="margin:0 0 14px;font-size:14px;color:#5b4630">可能是檔案缺漏（請重新下載或解壓縮完整的程式資料夾）、被防毒軟體攔截，或連線中斷。</p>'
+        + '<div style="text-align:right"><button type="button" style="font:inherit;font-weight:700;padding:8px 18px;border-radius:10px;border:2px solid #3a2208;background:#e2b44c;color:#3a2208;cursor:pointer">重新載入</button></div></div>';
+      box.querySelector("button").onclick = function () { location.reload(); };
+      document.body.appendChild(box);
+      box.querySelector("button").focus();
+    }
+    window.addEventListener("error", function (e) {
+      if (window.__feynReady) return;
+      var t = e.target;
+      if (t && t !== window && t.tagName === "SCRIPT") {
+        if (/^qrc:/.test(t.src)) return;          // 瀏覽器預覽沒有 Qt 的 qwebchannel.js，正常
+        problems.push(name(t.src) + "（載入失敗）");
+      } else if (e.message) {
+        problems.push((e.filename ? name(e.filename) + "：" : "") + e.message);
+      } else return;
+      setTimeout(card, 0);
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) {
+      if (window.__feynReady) return;
+      problems.push("初始化：" + String(e.reason && e.reason.message || e.reason));
+      setTimeout(card, 0);
+    });
+    window.addEventListener("load", function () {   // 例如 main.js 本身沒載入：所有腳本跑完了卻沒有完成初始化
+      if (!window.__feynReady && !problems.length) problems.push("js/main.js（沒有完成初始化）");
+      card();
+    });
+  })();
 </script>
 <script src="three.min.js"></script>
 <script src="kenney_nature.js"></script>
@@ -522,6 +654,8 @@
 <script src="models_bosses.js"></script>
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script src="js/hud.js"></script>
+<script src="js/sound.js"></script>
+<script src="js/feedback.js"></script>
 <script src="js/cards.js"></script>
 <script src="js/harbor.js"></script>
 <script src="js/gfx.js"></script>
