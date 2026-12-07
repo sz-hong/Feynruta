@@ -100,12 +100,16 @@
             font-size: 15px; text-align: center; line-height: 1.5; }
 
   /* ---------- 下一步提示列（client-ui §1.5 G3） ---------- */
-  .nextstep { position: absolute; left: 12px; top: 52px; z-index: 6; display: flex; align-items: center; gap: 10px; font-size: 16px;
+  .nextstep { position: absolute; left: 12px; top: 58px; z-index: 6; display: flex; align-items: center; gap: 10px; font-size: 16px;
               padding: 7px 16px 7px 8px; white-space: normal; max-width: min(520px, 62vw); line-height: 1.4; }
   .nextstep .nextk { flex: none; font-size: 12px; font-weight: 700; letter-spacing: 1px; color: #2b1d0e; background: var(--gold);
               padding: 2px 8px; }
   .nextstep b { color: var(--gold-2); }
   .nextstep.pulse { animation: nextIn .5s ease-out; }
+  /* 左上角木牌（v12.2，RUN-uxredesign-005 P4）：所有區塊用同一條左緣 12px，上下間距 ≥ 8px；
+     港口的「下一步」放在玩家名稱右邊同一列（--next-left 由 lobby.js 依名稱寬度算），港口選單在下一列 */
+  body.harbor-top .nextstep { top: 10px; left: var(--next-left, 12px); max-width: min(520px, calc(100vw - var(--next-left, 12px) - 480px)); }
+  .logbook { left: 12px !important; top: 58px !important; }
   @keyframes nextIn { from { transform: translateX(-10px); opacity: .3; } }
 
   /* ---------- 情境式按鍵提示（client-ui §1.5 G5） ---------- */

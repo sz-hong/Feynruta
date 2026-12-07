@@ -437,7 +437,7 @@
     const z0 = world.zones[0];
     const u0 = understoodOf(0), n = u0 ? u0.total : 0;
     elderClose = ui.bubble("🧓 村長", n
-      ? `〈<b>${ui.esc(z0.title || z0.name)}</b>〉有 ${n} 個重點，村民各想聽一個。<br>講給他們聽，就能挑戰北邊的${ui.esc(z0.boss_name)}。`
+      ? `這裡有 ${n} 位村民想聽你講〈<b>${ui.esc(z0.title || z0.name)}</b>〉，每人想聽一個重點。<br>講給他們聽，就能挑戰北邊的${ui.esc(z0.boss_name)}。`
       : `大家都想聽你講「<b>${ui.esc(z0.title || z0.name)}</b>」。<br>講給村民聽，就能挑戰北邊的${ui.esc(z0.boss_name)}。`, { ms: 0, ok: "好" });
   }
 

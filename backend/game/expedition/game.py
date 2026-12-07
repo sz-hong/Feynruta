@@ -122,7 +122,7 @@ class Player:
     counts: dict = field(default_factory=dict)
     peer_done: dict = field(default_factory=dict)       # 區域 → 這一區互問過的玩家（同一對每區一次）
     talks: list = field(default_factory=list)           # 這一趟的再講一次與反問（§4.2；和 visit 分開，不影響校準與星等）
-    talk_bonus: set = field(default_factory=set)        # 這一趟已經拿過反問加成的村民（每位村民每次登島最多一次，§4.2）
+    talk_bonus: set = field(default_factory=set)        # 這座島上已經拿過反問加成的村民（每位村民每座島最多一次，§4.2；存檔，換島才清空）
     talk: Optional[dict] = None                         # 村民的下一步：再講一次或反問（§4.2；暫態，重連時照 EXP_STATE.talk 回到同一步）
     # 暫態
     current: Optional[dict] = None
@@ -147,7 +147,7 @@ class Player:
                 "attempts": dict(self.attempts), "zone_lights": {str(k): v for k, v in self.zone_lights.items()},
                 "chest_count": self.chest_count, "mistakes": list(self.mistakes), "log": self.log[-200:],
                 "cleared": self.cleared, "peer_done": {str(k): list(v) for k, v in self.peer_done.items()},
-                "island": self.island, "ruin_zones": sorted(self.ruin_zones)}
+                "island": self.island, "ruin_zones": sorted(self.ruin_zones), "talk_bonus": sorted(self.talk_bonus)}
 
     @classmethod
     def load(cls, user: str, data: dict) -> "Player":
@@ -168,6 +168,7 @@ class Player:
         else:                                           # 舊存檔：由修好的遺跡（z{i}-cliff-k）推算
             p.ruin_zones = {int(e[1:e.index("-")]) for e in p.done if "-cliff-" in e and e.startswith("z")}
         p.peer_done = {int(k): list(v) for k, v in (data.get("peer_done") or {}).items()}
+        p.talk_bonus = set(data.get("talk_bonus") or [])   # 舊存檔沒有這個欄位：空集合
         p.hp = max(1, min(int(data.get("hp", START_HP)), p.hp_max))
         return p
 
@@ -175,6 +176,7 @@ class Player:
         """登上另一座島（§10）：燈火、等級、道具、錯題、關主、遺跡加成都保留；這座島的事件從頭開始。"""
         if self.island != seed:
             self.done, self.attempts, self.island = set(), {}, seed
+            self.talk_bonus = set()                     # 新的一趟（另一座島）：反問加成重新計算
 
 
 class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
@@ -321,7 +323,8 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
                 "talk": self._talk_public(p), "understood": self._understood(p)}
 
     def _understood(self, p: Player) -> list[dict]:
-        """「講懂了」計量（uxredesign M2，唯讀，不影響規則）：每一區的概念有幾個重點已經講給村民聽、而且講對了。
+        """「講懂了」計量（uxredesign M2，唯讀，不影響規則）：每一區的村民想聽的重點裡，有幾個已經講給村民聽、而且講對了。
+        分母是這一區村民想聽的重點數（v12.2 P5：每區最多 3 位村民，概念的第 4 個重點沒人問，不算進分母，才拿得到滿分）。
         重講講對不算，要再正式講對（qtype talk、verdict ok）；看存檔的航海日誌，所以接續進度時也算得到。"""
         ok = {(e.get("concept_id"), e.get("point_id")) for e in p.log
               if e.get("kind") == "villager" and e.get("qtype") == "talk" and e.get("verdict") == "ok"}
@@ -332,8 +335,11 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
             names = {pt.point_id: pt.name for pt in c.points}
             villagers = {e.encounter_id: names.get(e.ref.get("point_id"), "") for e in self.world.encounters.values()
                          if e.kind == "villager" and e.zone == z.index}   # 每位村民想聽的重點（下一步提示用，M6）
-            out.append({"zone": z.index, "concept_id": z.concept_id, "total": len(pts),
-                        "points": [pid for pid in pts if (z.concept_id, pid) in ok], "villagers": villagers})
+            wanted = {e.ref.get("point_id") for e in self.world.encounters.values()
+                      if e.kind == "villager" and e.zone == z.index}
+            asked = [pid for pid in pts if pid in wanted]
+            out.append({"zone": z.index, "concept_id": z.concept_id, "total": len(asked),
+                        "points": [pid for pid in asked if (z.concept_id, pid) in ok], "villagers": villagers})
         return out
 
     def _state_msg(self, p: Player) -> Outbound:

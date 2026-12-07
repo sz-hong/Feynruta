@@ -128,7 +128,7 @@
 3. **被問（村民反問）**：「講」的結果答對時，或重講之後（不論對錯），村民反問一題（範本產生，不呼叫 Claude 產生題目）：
    - 這個概念的迷思（`misconceptions`）裡和這個重點最相近的一條（`wrong` 與重點內容共用的字最多，且至少 2 個字）→「可是……『迷思的 wrong』……不是嗎？」，答案卡是迷思的 `correct`＋`why`。
    - 沒有對應的迷思時，用問題卡的開頭＋重點名稱：「為什麼『重點名稱』會是這樣？」或「如果沒有『重點名稱』，會發生什麼事？」（依重點輪流），答案卡是重點的 `content`。
-   - 玩家用 1–2 句回應，判定照 §8（自動比對用 `judge_followup`，比講給村民聽更嚴：還要和答案卡共用至少 2 組相連的兩個字，否則降一級；和某條迷思共用 3 組以上、而且比和答案卡共用的多 → 判 ✖；迷思反問會把該迷思當成常見迷思比對；有 AI 時用 `verify_repair`，`original` 是迷思的 `wrong`，`point_content` 是答案卡）。**答對燈火 +1，每位村民每次登島最多一次**（v12.1：記在 `Player.talk_bonus`，不存檔，每次登島重算；算進個人燈火、經驗值與全島燈火，會升等，但**不算進區域燈火**，所以不影響關主的開門條件，§3）；◐、✖ 不扣體力也不扣燈火。也可以「先不回答」跳過。
+   - 玩家用 1–2 句回應，判定照 §8（自動比對用 `judge_followup`，比講給村民聽更嚴：還要和答案卡共用至少 2 組相連的兩個字，否則降一級；和某條迷思共用 3 組以上、而且比和答案卡共用的多 → 判 ✖；迷思反問會把該迷思當成常見迷思比對；有 AI 時用 `verify_repair`，`original` 是迷思的 `wrong`，`point_content` 是答案卡）。**答對燈火 +1，同一座島上每位村民最多一次**（v12.1：記在 `Player.talk_bonus`；v12.2 起跟著存檔，離開同一座島再回來不能再拿，換到另一座島（新的一趟）才清空，舊存檔沒有這個欄位視為空集合；算進個人燈火、經驗值與全島燈火，會升等，但**不算進區域燈火**，所以不影響關主的開門條件，§3）；◐、✖ 不扣體力也不扣燈火。也可以「先不回答」跳過。
    - 反問後顯示答案卡（正確說法與出處）。有隊友在同一區時，卡片上加一句「也可以找隊友互問」，互問的規則（§7，每對每區一次）不變。
 4. 村民在島上的標籤是「想聽你講的村民」；「下一步」提示列與地圖標記優先指向還沒講過的村民（「去找村民，把〈重點〉講給他聽」），玩家仍可自由選其他遭遇（Client 的引導，不改開門條件）。
 
@@ -306,7 +306,7 @@
 | --- | --- | --- |
 | `EXP_WORLD` | 本人（登島、重連時） | 島的配置：`bounds`、`map`（地圖範本：`map_id`、`name`、`seed`、`path` 道路參數、`coast` 海岸參數、`village`、`lakes`（`x`、`z`、`r`）、`hills`（`x`、`z`、`r`、`h`））、`zones`（多了 `theme`：風景 0 沙灘、1 森林、2 峽谷、3 霧嶺）、`summit`、`encounters`（位置、類型、區域、`variant` 模型樣式）、`me`（自己的位置）、`players`（其他人）、`busy`（正被占用的遭遇）、`first_visit`、`chat`（最近 30 則聊天：`user`、`text`）、`shared`（全島燈火：`total`、`goals`、`reached`、`next`，§7.1） |
 | `EXP_CHAT` | 島上所有在線的玩家（含送出的人） | 一則聊天：`user`、`text` |
-| `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（這座島已打開的區域數，全隊共用）、`exploration`（`done`／`total`）、`done`、`bosses`（這座島已打倒的關主）、`boss_ready`、`mistakes_open`、`cleared`、`talk`（村民的下一步，§4.2；沒有時 `null`；判定中多 `awaiting: true`）、`understood`（唯讀，v12.1：每一區 `{zone, concept_id, total, points, villagers}`；`points` 是正式講給村民聽而且講對的重點 id，`villagers` 是每位村民想聽的重點名稱，畫面的「講懂了」計量與下一步用，client-ui §1.5.1） |
+| `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（這座島已打開的區域數，全隊共用）、`exploration`（`done`／`total`）、`done`、`bosses`（這座島已打倒的關主）、`boss_ready`、`mistakes_open`、`cleared`、`talk`（村民的下一步，§4.2；沒有時 `null`；判定中多 `awaiting: true`）、`understood`（唯讀，v12.1：每一區 `{zone, concept_id, total, points, villagers}`；`total` 是這一區村民想聽的重點數（v12.2：每區最多 3 位村民，沒人問的重點不算，講完所有村民就是滿分）；`points` 是正式講給村民聽而且講對的重點 id，`villagers` 是每位村民想聽的重點名稱，畫面的「講懂了」計量與下一步用，client-ui §1.5.1） |
 | `EXP_PLAYERS` | 島上其他人 | 某人的位置（`user`、`x`、`z`、`heading`；剛登島時多 `joined: true`） |
 | `EXP_PLAYER_LEFT` | 島上其他人 | 某人離開或離線（`user`） |
 | `EXP_ENCOUNTER_UPDATE` | 島上所有人／本人 | 遭遇被占用或釋放（`busy_by`，所有人）；本人完成了某個遭遇（`completed: true`） |

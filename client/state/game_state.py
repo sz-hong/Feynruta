@@ -77,7 +77,9 @@ class GameState:
         self.bots = p.get("bots", [])
         self.ended = None
         self.score = None
-        return {"mode", "concepts", "teams", "bots"}
+        self.daily_items = None      # 每日一橋：DAILY_ITEMS 到之前是 None（準備中），不沿用上一場
+        self.daily_results = {}
+        return {"mode", "concepts", "teams", "bots", "daily_items", "daily_results"}
 
     def _on_learning_update(self, p):
         self.learning_update = p

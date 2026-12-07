@@ -349,7 +349,8 @@ def test_state_reports_points_explained_to_villagers(seasons):
     g = new_game(seasons)
     p = g.players["alice"]
     u0 = g._state(p)["understood"][0]
-    assert u0["points"] == [] and u0["total"] == len(seasons.concept(u0["concept_id"]).points)
+    villagers = [e for e in g.world.encounters.values() if e.kind == "villager" and e.zone == 0]
+    assert u0["points"] == [] and u0["total"] == len({e.ref["point_id"] for e in villagers})   # v12.2 P5：分母＝村民想聽的重點數
     play(g, "alice", V0, level=2, verdict="wrong")
     talk(g, "alice", "retell", answer_of(g, "alice"))
     assert g._state(p)["understood"][0]["points"] == []
@@ -373,3 +374,35 @@ def test_skip_while_waiting_for_ai_drops_the_late_result(seasons):
     assert talk(g, "alice", "followup", skip=True)[0] == {} and p.talk is None
     assert g.on_ai_result(req.request_id, {"items": [{"key": f"talk:{V0}", "verdict": "ok"}]}) == []
     assert p.lights == lights
+
+
+def test_understood_reaches_full_when_every_villager_is_told(seasons):
+    """RUN-uxredesign-005 P5：講完這一區所有村民，「講懂了」是 n/n（分母不含沒人問的重點）。"""
+    g = new_game(seasons)
+    p = g.players["alice"]
+    vs = sorted(e.encounter_id for e in g.world.encounters.values() if e.kind == "villager" and e.zone == 0)
+    u0 = g._state(p)["understood"][0]
+    assert u0["total"] == len(vs) <= len(seasons.concept(u0["concept_id"]).points)
+    for eid in vs:
+        play(g, "alice", eid, level=2, verdict="ok")
+        talk(g, "alice", "followup", skip=True, eid=eid)
+    u0 = g._state(p)["understood"][0]
+    assert len(u0["points"]) == u0["total"] == len(vs)
+
+
+def test_followup_bonus_is_saved_with_the_island(seasons):
+    """RUN-uxredesign-005 P7：反問加成的紀錄跟著存檔；離開同一座島再回來不能再拿一次，換島（新的一趟）才清空。"""
+    from backend.game.expedition.game import Player
+    g = new_game(seasons, users=("alice", "bob"))
+    assert _farm_round(g, "alice")["lights"] == 1             # 答錯（村民沒完成）→ 重講 → 反問答對
+    save = g.players["alice"].save()
+    assert save["talk_bonus"] == [V0]
+    g.remove_player("alice")
+    g.add_player("alice", save)                              # 同一座島：保留
+    assert g.players["alice"].talk_bonus == {V0}
+    assert _farm_round(g, "alice")["lights"] == 0             # 再回來同一位村民，不能再拿一次
+    other = Player.load("alice", save)
+    other.move_to_island(save["island"] + 1)                 # 重新出航到另一座島：清空
+    assert other.talk_bonus == set()
+    old = {k: v for k, v in save.items() if k != "talk_bonus"}
+    assert Player.load("alice", old).talk_bonus == set()     # 舊存檔沒有這個欄位

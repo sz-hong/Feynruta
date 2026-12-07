@@ -54,10 +54,12 @@
       const ok = new Set(p.log.filter(r => r.kind === "villager" && r.qtype === "talk" && r.verdict === "ok").map(r => `${r.concept_id}|${r.point_id}`));
       return W.zones.map(z => {
         const pts = D.points[z.concept_id] || [];
-        const villagers = {};
+        const villagers = {}, wanted = new Set();
         W.encounters.filter(e => e.kind === "villager" && e.zone === z.index).forEach(e => {
-          const k = +e.encounter_id.split("-").pop(); villagers[e.encounter_id] = (pts[k] || {}).name || ""; });
-        return { zone: z.index, concept_id: z.concept_id, total: pts.length, points: pts.filter(x => ok.has(`${z.concept_id}|${x.point_id}`)).map(x => x.point_id), villagers };
+          const k = +e.encounter_id.split("-").pop(); villagers[e.encounter_id] = (pts[k] || {}).name || "";
+          if (pts[k]) wanted.add(pts[k].point_id); });
+        const asked = pts.filter(x => wanted.has(x.point_id));      // 分母＝村民想聽的重點數（v12.2 P5）
+        return { zone: z.index, concept_id: z.concept_id, total: asked.length, points: asked.filter(x => ok.has(`${z.concept_id}|${x.point_id}`)).map(x => x.point_id), villagers };
       });
     }
     const pushState = () => out("EXP_STATE", state());

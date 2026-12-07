@@ -206,6 +206,13 @@
   function dailyPanel() {
     const { el, button } = ui;
     const st = S(), items = st.daily_items || [], results = st.daily_results || {};
+    // Server 先送 STEP=DAILY，下一則才送 DAILY_ITEMS：還沒收到（null）是「準備中」，收到空清單才是「今天沒有題目」
+    if (!Array.isArray(st.daily_items)) {
+      deckShell("📅 每日一橋", null, ui.el("div.deck", [ui.el("div.stack", [ui.el("div.cardx.in", [
+        ui.el("div.cardhead", [ui.el("span.cardicon", "📅"), ui.el("div", [ui.el("div.cardtitle", "準備今天的題目……")])]),
+      ])])]));
+      return;
+    }
     const d = draft("daily", { answers: {}, sent: {}, deck: {} });
     const v = d.get();
     const KIND = { lesson: ["🔁", "錯題再挑戰"], concept: ["📅", "到期複習"], practice: ["🌱", "練習"] };

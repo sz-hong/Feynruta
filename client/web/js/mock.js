@@ -94,12 +94,16 @@
     }
     function startDaily() {
       st.mode = "daily"; st.concepts = [PACKS[0].concepts[0]]; st.teams = { A: [st.user], B: [] }; screen = "game";
-      st.step = "DAILY"; st.actors = [st.user];
-      st.daily_items = [
+      st.step = "DAILY"; st.actors = [st.user]; st.daily_items = null;
+      push(["screen", "mode", "concepts", "teams", "step", "actors", "daily_items"]);
+      // 和真 Server 一樣：先 STEP，下一則才是 DAILY_ITEMS（mock&dailyempty 模擬沒有到期題目）
+      later(600, () => {
+      st.daily_items = /[?&]dailyempty\b/.test(location.search) ? [] : [
         { item_id: "d1", kind: "lesson", concept_id: "seasons-cause", point_id: "p4", prompt: "用 1–2 句講清楚「距離的角色」。" },
         { item_id: "d2", kind: "concept", concept_id: "seasons-cause", point_id: "p1", prompt: "用 1–2 句講清楚「地軸傾斜」。" },
         { item_id: "d3", kind: "practice", concept_id: "seasons-cause", point_id: "p3", prompt: "用 1–2 句講清楚「入射角與能量」。" }];
-      push(["screen", "mode", "concepts", "teams", "step", "actors", "daily_items"]);
+      push(["daily_items"]);
+      });
     }
 
     // ------------------------------------------------------------------ 遊戲動作

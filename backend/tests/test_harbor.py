@@ -168,3 +168,87 @@ def test_boat_leaves_on_disconnect_and_harbor_leave(players):
     assert alice.w.wait(lambda m: m["type"] == "BOAT_LEFT")["payload"] == {"user": "carol"}
     bob.close()
     assert alice.w.wait(lambda m: m["type"] == "BOAT_LEFT" and m["payload"]["user"] == "bob")
+
+
+# ======================================================================
+# 回港位置（RUN-uxredesign-005 P3）：回到剛才那座島旁邊，第一次進港／離線／伺服器重啟才用出生點
+# ======================================================================
+
+from backend.game.harbor import BOAT_R, ISLANDS, NEAR, return_point  # noqa: E402
+
+
+def _shore(x, z):
+    """離最近的島岸邊多遠（扣掉船身），以及那座島。"""
+    best = min(ISLANDS, key=lambda it: math.hypot(x - it[0], z - it[1]) - it[2])
+    return math.hypot(x - best[0], z - best[1]) - best[2] - BOAT_R, best
+
+
+@pytest.mark.parametrize("isle", ISLANDS)
+@pytest.mark.parametrize("side", [0.0, 1.3, 2.6, -1.9])
+def test_return_point_is_beside_the_same_island_facing_out(isle, side):
+    cx, cz, r = isle
+    bx, bz = cx + math.cos(side) * (r + 2.0), cz + math.sin(side) * (r + 2.0)   # 剛才靠岸登島的位置
+    x, z, h = return_point(bx, bz, 0.0)
+    gap, near = _shore(x, z)
+    assert near == isle                                    # 還是那座島
+    assert NEAR < gap < NEAR + 2.5                         # 不卡在島上、不擋登島提示，也不會離太遠
+    for ox, oz, orr in ISLANDS:                            # 也不在別座島的登島範圍內
+        if (ox, oz) != (cx, cz):
+            assert math.hypot(x - ox, z - oz) - orr - BOAT_R > NEAR
+    out = (x - cx, z - cz)
+    face = (math.cos(h), -math.sin(h))                     # 船頭方向
+    assert (out[0] * face[0] + out[1] * face[1]) / math.hypot(*out) > 0.99   # 船頭朝外
+
+
+def test_return_point_far_from_islands_keeps_position():
+    assert return_point(0.0, 20.0, 1.0) == (0.0, 20.0, 1.0)
+    x, z, h = spawn_point("回港測試A")                     # 出生點附近開港口選單進圖書塔：回來時原地，不會被搬到圖書塔旁
+    assert return_point(x, z, h) == (x, z, h)
+    assert return_point(8.0, 15.0, 1.0) == (8.0, 15.0, 1.0)
+
+
+def test_enter_after_playing_returns_beside_island():
+    h = Harbor(Clock())
+    h.enter("alice")
+    h.move("alice", -29.0 + 5.5, -12.0, 0.0)               # 靠近探險港東岸
+    h.enter("bob")
+    h.leave("alice")                                       # 進入場次
+    snap, out = h.enter("alice")                           # 回港
+    me = snap["me"]
+    assert me["x"] > -29.0 + 3.9 + BOAT_R + NEAR and abs(me["z"] + 12.0) < 0.01
+    assert abs(me["heading"]) < 0.01                       # 朝東（朝外）
+    (users, msg), = out
+    assert users == ["bob"] and msg["payload"]["x"] == me["x"] and msg["payload"]["joined"] is True   # 別人看到的一致
+
+
+def test_first_enter_and_after_disconnect_use_spawn():
+    h = Harbor(Clock())
+    snap, _ = h.enter("alice")
+    assert (snap["me"]["x"], snap["me"]["z"]) == tuple(round(v, 2) for v in spawn_point("alice")[:2])
+    h.move("alice", 25.0, -12.0, 0.0)
+    h.leave("alice", remember=False)                       # 離線
+    snap, _ = h.enter("alice")
+    assert (snap["me"]["x"], snap["me"]["z"]) == tuple(round(v, 2) for v in spawn_point("alice")[:2])
+
+
+def test_server_restart_forgets_return_point():
+    h = Harbor(Clock())
+    h.enter("alice")
+    h.move("alice", 25.0, -12.0, 0.0)
+    h.leave("alice")
+    snap, _ = Harbor(Clock()).enter("alice")               # 伺服器重啟＝新的 Harbor
+    assert (snap["me"]["x"], snap["me"]["z"]) == tuple(round(v, 2) for v in spawn_point("alice")[:2])
+
+
+def test_ws_return_beside_island_after_room_and_spawn_after_relogin(players):
+    alice = players("alice")
+    first = alice.w.request("HARBOR_ENTER", {})["me"]
+    send(alice.w.ws, "BOAT_MOVE", {"x": 29.0 - 5.5, "z": -12.0, "heading": 0.0})   # 靠近每日一橋西岸
+    alice.w.request("CREATE_ROOM", {"mode": "fib", "pack_id": "test-pack", "concept_ids": ["c1"], "team_size": 1})
+    alice.w.request("LEAVE_ROOM", {})
+    back = alice.w.request("HARBOR_ENTER", {})["me"]
+    gap, isle = _shore(back["x"], back["z"])
+    assert isle[:2] == (29.0, -12.0) and gap > NEAR and back["x"] < 29.0
+    alice.close()
+    again = players("alice").w.request("HARBOR_ENTER", {})["me"]
+    assert (again["x"], again["z"]) == (first["x"], first["z"])

@@ -49,6 +49,7 @@
   function applyGuide() {
     const g = guided();
     document.body.classList.toggle("guided", g);
+    placeNext();
     ISLANDS.forEach(it => { const s = signs.get(it.key); if (s) s.node.style.visibility = g && it.key !== "expedition" ? "hidden" : ""; });
     spots.forEach(s => { s.node.style.visibility = g ? "hidden" : ""; });
     isles.forEach(e => { e.label.node.style.visibility = g ? "hidden" : ""; });
@@ -269,13 +270,23 @@
     const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, `${p.title}（${p.concepts.length} 區）${saveOf(p.pack_id) ? "・有存檔" : ""}`)));
     const size = el("select", [1, 2, 3, 4].map(n => el("option", { value: n, selected: n === 1 }, n === 1 ? "單人探險" : `最多 ${n} 人`)));
     const choice = saveChoice(packSel.value);
-    packSel.onchange = () => choice.repaint(packSel.value);
+    // 目的句（M4、v12.2 P6）：知道要去的區域就寫出真正的概念名稱；不知道時用不帶括號的通用句，不讓佔位字出現在畫面上
+    const goal = purpose("");
+    const paintGoal = () => {
+      const pack = packs.find(p => p.pack_id === packSel.value), save = saveOf(packSel.value);
+      const idx = !save || choice.fresh() ? 0 : (save.cleared ? -1 : save.bosses);
+      const c = pack && idx >= 0 ? (pack.concepts || [])[idx] : null;
+      goal.textContent = `🎯 ${c && c.title ? `把〈${c.title}〉講給島民聽` : "把一個概念講給島民聽"}`;
+    };
+    packSel.onchange = () => { choice.repaint(packSel.value); paintGoal(); };
+    choice.node.addEventListener("change", paintGoal);
+    paintGoal();
     const first = guided();            // 第一次出航（client-ui §1.5 G2）：只問主題包（只有一個就不問），一個人出發
     ui.modal("🧭 出航：島嶼探險", first ? el("div", [
-      purpose("把〈概念〉講給島民聽"),
+      goal,
       packs.length > 1 ? el("label", "主題包") : null, packs.length > 1 ? packSel : null,
     ]) : el("div", [
-      purpose("把〈概念〉講給島民聽"),
+      goal,
       el("p.sub", "選主題包，外圍會出現一座探險島。進度自動存檔。"),
       el("label", "主題包"), packSel,
       choice.node,
@@ -492,7 +503,7 @@
       el("div.row", { style: { marginTop: "8px" } }, [button("加入 ▸", join, "small grow")])
     ]);
     const arrow = el("span.fold", folded ? "▸" : "▾");
-    const book = ui.mount(el("div.board.fade-in.logbook" + (folded ? ".folded" : ""), { style: { left: "16px", top: "100px", width: "min(250px, 80vw)" } }, [
+    const book = ui.mount(el("div.board.fade-in.logbook" + (folded ? ".folded" : ""), { style: { width: "min(250px, 80vw)" } }, [
       el("h2", { style: { fontSize: "20px", cursor: "pointer" }, title: "點一下收折／展開", onclick: () => {
         folded = !folded;
         book.classList.toggle("folded", folded);
@@ -501,6 +512,8 @@
       } }, [arrow, " 港口選單"]),
       logBody,
     ]));
+
+    layoutTopLeft();
 
     buildArchipelago();
     ISLANDS.forEach(it => {
@@ -512,6 +525,22 @@
     paintSigns();
     applyGuide();
   }
+  /** 左上角（RUN-uxredesign-005 P4）：「下一步」接在玩家名稱右邊 12px 的同一列；名稱藏起來（引導中）時從左緣開始。 */
+  let whoObs = null;
+  function placeNext() {
+    const who = document.querySelector(".topbar .who");
+    const r = who && who.offsetParent ? who.getBoundingClientRect().right : 0;
+    document.body.style.setProperty("--next-left", (r ? Math.round(r) + 12 : 12) + "px");
+  }
+  function layoutTopLeft() {
+    document.body.classList.add("harbor-top");
+    const who = document.querySelector(".topbar .who"), place = placeNext;
+    place();
+    if (whoObs) whoObs.disconnect();
+    whoObs = window.ResizeObserver && who ? new ResizeObserver(place) : null;
+    if (whoObs) whoObs.observe(who);
+  }
+
   /** 港口的下一步（client-ui §1.5 G3）。 */
   function lobbyNext() { return guided() ? "開船到<b>發光的島</b>" : "開船到島邊，挑一種玩法"; }
 
@@ -539,7 +568,8 @@
       if (archipelago) archipelago.visible = false;
       setBeacon(false);
       APP.harbor.lean(null);
-      document.body.classList.remove("guided");
+      document.body.classList.remove("guided", "harbor-top");
+      if (whoObs) { whoObs.disconnect(); whoObs = null; }
       nearName = null;
       APP.world.setViewShift(0);
     },

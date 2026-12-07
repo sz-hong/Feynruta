@@ -24,7 +24,8 @@
   let lean = null;          // 相機偏向的目標（新帳號引導）
   let group = null, me = null, others = new Map(), keys = new Set(), unframe = null, lastT = 0, lastSent = 0, sentAt = null;
   let opts = null, prompt = null, near = null, help = null, active = false, map = null, mapAt = 0;
-  let sailFrom = null, faceAt = null;          // 情境式提示（client-ui §1.5 G5）：開出 3 單位就算學會開船；faceAt＝第一次登入時船頭朝向的點
+  const harbored = new Set();                  // 這次開啟 Client 後進過港口的帳號（回港時不再套用引導的船頭朝向）
+  let sailFrom = null, faceAt = null, firstSpawn = false;          // 情境式提示（client-ui §1.5 G5）：開出 3 單位就算學會開船；faceAt＝第一次登入時船頭朝向的點
 
   const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
   const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
@@ -309,7 +310,10 @@
       const user = (ev.me || {}).user;
       if (!me && ev.me) {
         me = makeBoat(user, true);
-        place(me, ev.me.x, ev.me.z, faceAt ? Math.atan2(-(faceAt.z - ev.me.z), faceAt.x - ev.me.x) : ev.me.heading);
+        // 引導的船頭朝向只用在這次登入第一次進港（出生點）；之後是從島上回來，照 Server 給的朝外方向（protocol §5.1，v12.2）
+        firstSpawn = !harbored.has(user);
+        harbored.add(user);
+        place(me, ev.me.x, ev.me.z, faceAt && firstSpawn ? Math.atan2(-(faceAt.z - ev.me.z), faceAt.x - ev.me.x) : ev.me.heading);
         sailFrom = { x: me.x, z: me.z };
       }
       const seen = new Set();
@@ -340,7 +344,7 @@
     lean(x, z) { lean = x == null ? null : { x, z }; },
     faceTo(x, z) {
       faceAt = { x, z };
-      if (me && sailFrom && Math.hypot(me.x - sailFrom.x, me.z - sailFrom.z) < 0.5) {
+      if (me && firstSpawn && sailFrom && Math.hypot(me.x - sailFrom.x, me.z - sailFrom.z) < 0.5) {
         me.h = Math.atan2(-(z - me.z), x - me.x);
         me.obj.rotation.y = me.h;
       }
