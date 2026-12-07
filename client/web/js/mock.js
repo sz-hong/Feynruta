@@ -330,7 +330,10 @@
       // 港口：兩艘假玩家的船在海上繞圈
       harborEnter() {
         const npc = [{ user: "小華", x: -6, z: 12, heading: 1.2 }, { user: "阿明", x: 8, z: 16, heading: 2.4 }];
-        later(300, () => emit({ kind: "harbor", me: { user: st.user, x: 0, z: 17, heading: Math.PI / 2 }, boats: [{ user: st.user, x: 0, z: 17, heading: Math.PI / 2 }, ...npc] }));
+        // 出生點與 Server 一樣依帳號決定（backend/game/harbor.py spawn_point）
+        let h = 7; for (const ch of st.user || "") h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
+        const me = { user: st.user, x: -14 + (h % 15) * 2, z: 15 + (Math.floor(h / 15) % 3) * 1.5, heading: Math.PI / 2 };
+        later(300, () => emit({ kind: "harbor", me, boats: [me, ...npc] }));
         clearInterval(st._harborTimer);
         let t = 0;
         st._harborTimer = setInterval(() => {

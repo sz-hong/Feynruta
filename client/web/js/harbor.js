@@ -21,7 +21,35 @@
   const MAX_SPEED = 10, ACCEL = 12, BRAKE = 18, TURN_RATE = 4.2, SLOW_NEAR = NEAR + 6, SLOW_K = 0.5;
   const COLORS = [0x3b6fd1, 0x2f9e6e, 0x9b59b6, 0xd35400, 0x16a085, 0xc0392b, 0x7f8c8d, 0x8e6b3a];
 
-  let lean = null;          // 相機偏向的目標（新帳號引導）
+  let lean = null;          // 新帳號引導的目標島（v12.3：不再偏移相機，改用邊緣箭頭）
+  const GUIDE_AHEAD = 3.2;  // 引導中相機往前看的距離：船落在畫面垂直中間偏下（client-ui §1.5.3）
+  let guideArrow = null;
+  const _gv = new THREE.Vector3();
+  /** 引導箭頭：目標島（光柱底部）不在畫面安全區內時，貼著畫面邊緣指向它；在畫面裡時藏起來（看得到發光的島與光柱）。 */
+  function paintGuide() {
+    if (!lean || !me) { if (guideArrow) guideArrow.style.display = "none"; return; }
+    if (!guideArrow || !guideArrow.isConnected) {
+      guideArrow = APP.ui.mount(APP.ui.el("div.guide-arrow", { html: `<span class="ga-tip">➤</span><span class="ga-name">往 🧭 探險港</span>` }));
+    }
+    const W = window.innerWidth, H = window.innerHeight;
+    _gv.set(lean.x, 0, lean.z).project(APP.world.camera);
+    let sx = (_gv.x + 1) / 2 * W, sy = (1 - _gv.y) / 2 * H;
+    const behind = _gv.z > 1;
+    if (behind) { sx = W - sx; sy = H - sy; }
+    // 島的中心或它的木牌在畫面裡（頂列以下）：看得到島本身、光柱和木牌，不再疊一個箭頭
+    const sign = [...document.querySelectorAll("#labels .label3d")].find(n => n.textContent.includes("探險港") && n.style.visibility !== "hidden" && n.style.display !== "none");
+    const sr = sign && sign.getBoundingClientRect();
+    const signIn = sr && sr.width && sr.right > 0 && sr.left < W && sr.bottom > 60 && sr.top < H;
+    if (signIn || (!behind && sx > 30 && sx < W - 30 && sy > 60 && sy < H - 30)) { guideArrow.style.display = "none"; return; }
+    const L = 44, R = W - 44, T = 96, B = H - 90;
+    const cx = W / 2, cy = H / 2, dx = sx - cx, dy = sy - cy;
+    const k = Math.min(dx ? ((dx > 0 ? R : L) - cx) / dx : Infinity, dy ? ((dy > 0 ? B : T) - cy) / dy : Infinity);
+    guideArrow.style.display = "";
+    const hw = guideArrow.offsetWidth / 2 + 8, hh = guideArrow.offsetHeight / 2 + 8;   // 整個箭頭（含文字）留在畫面裡
+    guideArrow.style.left = Math.round(Math.min(W - hw, Math.max(hw, cx + dx * k))) + "px";
+    guideArrow.style.top = Math.round(Math.min(H - hh, Math.max(hh, cy + dy * k))) + "px";
+    guideArrow.firstChild.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+  }
   let group = null, me = null, others = new Map(), keys = new Set(), unframe = null, lastT = 0, lastSent = 0, sentAt = null;
   let opts = null, prompt = null, near = null, help = null, active = false, map = null, mapAt = 0;
   const harbored = new Set();                  // 這次開啟 Client 後進過港口的帳號（回港時不再套用引導的船頭朝向）
@@ -151,6 +179,7 @@
       b.obj.position.set(b.x, 0, b.z);
       b.obj.rotation.y = b.h;
     });
+    paintGuide();
   }
 
   function onKey(e) {
@@ -278,12 +307,13 @@
       help = APP.ui.mount(APP.ui.el("div.chip.harbor-help", { html: "⛵ <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>／方向鍵 開船・靠近島按 <kbd>Enter</kbd> 登島" }));
       APP.hints.show("sail", `<span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span> 開船`);
       const at = new THREE.Vector3();
-      // 相機以較低的角度跟著自己的船；新帳號引導時（G2）相機往目標島偏，讓船和發光的島同時在畫面裡，越靠近偏得越少
+      // 相機以較低的角度跟著自己的船。新帳號引導時（G2，v12.3 RUN-uxredesign-006）：相機不再往目標島偏（出生點靠東時船會被推到右下角），
+      // 改成沿視線方向往前看一點，讓船在畫面水平中間、垂直中間偏下；目標島不在畫面裡時，畫面邊緣的箭頭指向它（paintGuide）
       APP.world.follow(() => {
         if (!me) return null;
         if (!lean) return at.set(me.x, 0, me.z);
-        const d = Math.hypot(lean.x - me.x, lean.z - me.z), k = 0.45 * Math.min(1, Math.max(0, (d - 8) / 24));
-        return at.set(me.x + (lean.x - me.x) * k, 0, me.z + (lean.z - me.z) * k);
+        const cam = APP.world.camera.position, fx = me.x - cam.x, fz = me.z - cam.z, fl = Math.hypot(fx, fz) || 1;
+        return at.set(me.x + fx / fl * GUIDE_AHEAD, 0, me.z + fz / fl * GUIDE_AHEAD);
       });
       APP.api.harborEnter();
     },
@@ -300,7 +330,8 @@
       removeBoat(me); me = null;
       others.forEach(removeBoat); others.clear();
       if (group) { APP.world.scene.remove(group); group = null; }
-      [prompt, help, map && map.node].forEach(n => n && n.remove());
+      [prompt, help, map && map.node, guideArrow].forEach(n => n && n.remove());
+      guideArrow = null;
       prompt = help = near = map = null;
       sentAt = null; sailFrom = null; faceAt = null;
     },

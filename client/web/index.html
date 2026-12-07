@@ -110,6 +110,13 @@
      港口的「下一步」放在玩家名稱右邊同一列（--next-left 由 lobby.js 依名稱寬度算），港口選單在下一列 */
   body.harbor-top .nextstep { top: 10px; left: var(--next-left, 12px); max-width: min(520px, calc(100vw - var(--next-left, 12px) - 480px)); }
   .logbook { left: 12px !important; top: 58px !important; }
+  /* 引導箭頭（v12.3，RUN-uxredesign-006）：發光的島不在畫面裡時，貼著邊緣指向它 */
+  .guide-arrow { position: absolute; z-index: 5; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 2px;
+                 pointer-events: none; animation: guidePulse 1.6s ease-in-out infinite; }
+  .guide-arrow .ga-tip { font-size: 46px; color: #ffd77a; -webkit-text-stroke: 2px #4a2c0c; text-shadow: 0 0 14px rgba(255,200,90,.95), 0 2px 3px #000; line-height: 1; }
+  .guide-arrow .ga-name { font-size: 14px; font-weight: 700; color: #ffe6a8; background: rgba(43,29,14,.85); border: 1px solid #8a5a1c; border-radius: 6px; padding: 2px 8px; white-space: nowrap; }
+  @keyframes guidePulse { 50% { opacity: .65; } }
+  @media (prefers-reduced-motion: reduce) { .guide-arrow { animation: none; } }
   @keyframes nextIn { from { transform: translateX(-10px); opacity: .3; } }
 
   /* ---------- 情境式按鍵提示（client-ui §1.5 G5） ---------- */
