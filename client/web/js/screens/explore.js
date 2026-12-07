@@ -190,7 +190,7 @@
     const fr = st ? st.frontier : 0;
     if (fr < world.zones.length && z < world.zones[fr].north + 1.0) return true;   // 關卡還沒開
     for (const zn of world.zones) if (Math.abs(z - zn.north) < 1.0 && Math.abs(x) > 2.4) return true;  // 岩壁
-    for (const p of isle.props) if (Math.hypot(p.x - x, p.z - z) < p.r + PLAYER_R) return true;
+    for (const p of isle.props) if (!p.soft && Math.hypot(p.x - x, p.z - z) < p.r + PLAYER_R) return true;   // 草、小植物、小石頭可以走過去
     for (const e of isle.encounters.values()) {
       if (!e.obj.visible) continue;
       if (e.data.kind === "cliff") {        // 遺跡：中間可以穿過，兩根石柱擋路

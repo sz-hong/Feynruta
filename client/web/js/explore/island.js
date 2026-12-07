@@ -814,7 +814,7 @@
       const x = b.x0 + 1 + rnd() * (b.x1 - b.x0 - 2), z = b.z0 + 2 + rnd() * (b.z1 - b.z0 - 4);
       if (!tryPlace(x, z, 3.2)) continue;
       const zi = terr.zoneAt(z), th = zi >= world.zones.length ? null : THEMES[themeIndex(world, zi)];
-      let o = null, rr = 0.5;
+      let o = null, rr = 0.5, soft = false;   // soft：草、小植物、小石頭，玩家可以直接走過去
       const flora = th ? th.flora : "rock";
       // 寫實模型（env_realistic.js，中／高畫質）：先放低多邊形，模型載入後自動換掉
       const pick = n => Math.floor(rnd() * n);
@@ -833,7 +833,7 @@
           const v = pick(8), h = plant[1] * (0.8 + rnd() * 0.5);
           o = real(() => R(plant[0], { variant: v, height: h }),
             F.kenney(["plant_bushDetailed", "plant_bushLarge", "grass_large", "flower_redA", "flower_yellowA"][pick(5)], { height: 0.4 + rnd() * 0.3 }));
-          rr = 0.4;
+          rr = 0.4; soft = true;
         }
       } else if (flora === "pine" || flora === "snowpine") {
         if (rnd() < 0.75) {
@@ -845,6 +845,7 @@
           const kind = [["fern_02", 0.6], ["nettle_plant", 0.7], ["tree_stump_01", 0.45], ["dead_tree_trunk", 0.35]][pick(4)];
           const v = pick(8), h = kind[1] * (0.8 + rnd() * 0.5);
           o = real(() => R(kind[0], { variant: v, height: h }), F.kenney("mushroom_redGroup", { height: 0.3 }));
+          soft = true;
         }
         rr = 0.6;
       } else {
@@ -852,12 +853,13 @@
         o = real(() => R(rock[0], { variant: rock[1], height: h }),
           F.kenney(["rock_tallA", "rock_largeA", "rock_largeB", "stone_largeA", "rock_smallA"][pick(5)], { height: h }));
         rr = 0.8;
+        soft = h < 1.0;          // 小石頭不擋路，大岩石照樣擋
       }
-      if (!o || (o.isGroup && !o.children.length)) o = F.createRock(0.5 + rnd() * 0.4, k + 3);
+      if (!o || (o.isGroup && !o.children.length)) { o = F.createRock(0.5 + rnd() * 0.4, k + 3); soft = true; }
       o.position.set(x, H(x, z) - 0.05, z);
       o.rotation.y = rnd() * Math.PI * 2;
       group.add(o);
-      props.push({ x, z, r: rr, obj: o });
+      props.push({ x, z, r: rr, obj: o, soft });
     }
     // 第一區的村莊：幾間小屋
     const village = M.village || { x: -10, z: world.zones[0].south - 7 };
