@@ -480,6 +480,9 @@
     const { el, button } = ui;
     if (!hud.panel || final) return;
     const panel = hud.panel;
+    const idleKey = open ? null : `${myStatus}|${myLoaded}`;
+    if (idleKey && hud.idleKey === idleKey && panel.firstChild) return;   // 沒變就不重建，免得按鈕在點下去時被換掉
+    hud.idleKey = idleKey;
     panel.innerHTML = "";
     if (!open) {
       hud.cardKey = null;
