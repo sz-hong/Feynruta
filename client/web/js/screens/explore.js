@@ -413,7 +413,7 @@
     later(700, () => {
       place(me, pos.x, pos.z, Math.PI);
       sentAt = null;
-      APP.world.follow(() => camAt.set(me.x, isle.height(me.x, me.z) + 0.8, me.z));
+      followMe();   // 回到一般的跟隨視角（不能只換跟隨目標，否則會停在關主戰的鏡頭距離與角度）
     });
     later(1500, () => { wave.remove(); cutscene = false; ui.toast("🌊 體力耗盡，被浪打回這一區的入口。體力已回滿，東西都還在。", "info", 4500); });
   }
