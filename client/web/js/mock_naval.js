@@ -105,7 +105,10 @@
         A: { team: "A", x: 0, z: 20, heading: 0, hp: 20, max_hp: 20, captain: me, fired: [] },
         B: { team: "B", x: 0, z: -20, heading: Math.PI, hp: 20, max_hp: 20, captain: "阿明", fired: [] },
       };
-      for (const [u, t] of [[me, "A"], ["小華", "A"], ["阿明", "B"], ["小美", "B"]]) {
+      let solo = false;
+      try { solo = new URLSearchParams(location.search).has("solo"); } catch (e) { /* 沒有網址 */ }
+      if (solo) { ships.A.hp = ships.A.max_hp = ships.B.hp = ships.B.max_hp = 10; }   // &solo：一對一（你對阿明）
+      for (const [u, t] of solo ? [[me, "A"], ["阿明", "B"]] : [[me, "A"], ["小華", "A"], ["阿明", "B"], ["小美", "B"]]) {
         crew.set(u, { user: u, team: t, current: null, loaded: null, readyAt: 0, damage: 0, healed: 0, self: 0, shots: 0, answers: [], npc: u !== me, thinkAt: now() + 3 + Math.random() * 4 });
       }
       out("SEA_START", welcome());

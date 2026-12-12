@@ -20,6 +20,7 @@
   #scene canvas { display: block; }
   #hud { position: fixed; inset: 0; pointer-events: none; }
   #hud > * { pointer-events: auto; }
+  #hud > .naval-hurt { pointer-events: none; }   /* 中彈紅閃只是特效，不能擋住開砲鈕 */
   .layer { position: absolute; inset: 0; pointer-events: none; }
   .layer > * { pointer-events: auto; }
   button, input, textarea, select { font-family: inherit; font-size: 15px; }
