@@ -103,10 +103,10 @@ def test_ai_mode_judges_talk_without_self_mark(make_client, players):
     assert res == {"pending": "ai"}
     out = alice.w.wait(lambda m: m["type"] == "EXP_RESULT")["payload"]
     assert out["encounter_id"] == VILLAGER and out["verdict"] == "ok" and out["lights"] == 2 and out["completed"]
-    kinds = [k for k, _ in fake.calls]
-    assert kinds == ["verify_repair"]
-    item = fake.calls[0][1]["items"][0]
-    assert item["point_id"] == "p1" and item["text"] == CONTENT["p1"] and "alice" not in str(fake.calls[0][1])
+    calls = [(k, d) for k, d in fake.calls if k != "generate_fog"]      # 開島的迷霧講法另外測
+    assert [k for k, _ in calls] == ["verify_repair"]
+    item = calls[0][1]["items"][0]
+    assert item["point_id"] == "p1" and item["text"] == CONTENT["p1"] and "alice" not in str(calls[0][1])
 
 
 def test_ai_failure_falls_back_to_auto_judge(make_client, players):

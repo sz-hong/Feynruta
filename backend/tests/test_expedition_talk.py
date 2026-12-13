@@ -168,6 +168,7 @@ def test_teammate_in_the_same_zone_gets_the_peer_hint(seasons):
 
 def test_followup_is_judged_by_verify_repair_with_the_misconception(seasons):
     g = new_game(seasons, judge="ai")
+    drop_fog_requests(g)
     p = g.players["alice"]
     p.talk = None
     goto(g, "alice", V0)
@@ -191,6 +192,7 @@ def test_followup_is_judged_by_verify_repair_with_the_misconception(seasons):
 
 def test_ai_failure_on_followup_falls_back_to_auto(seasons):
     g = new_game(seasons, judge="ai")
+    drop_fog_requests(g)
     p = g.players["alice"]
     goto(g, "alice", V0)
     send(g, "alice", "EXP_INTERACT", {"encounter_id": V0})
@@ -208,6 +210,7 @@ def test_ai_failure_on_followup_falls_back_to_auto(seasons):
 
 def test_reconnect_returns_to_the_same_step(seasons):
     g = new_game(seasons, judge="ai")
+    drop_fog_requests(g)
     p = g.players["alice"]
     goto(g, "alice", V0)
     send(g, "alice", "EXP_INTERACT", {"encounter_id": V0})
@@ -292,6 +295,7 @@ def test_followup_bonus_is_counted_once_per_villager(seasons):
 
 def test_stale_ai_result_is_dropped_after_resubmitting(seasons):
     g = new_game(seasons, judge="ai")
+    drop_fog_requests(g)
     p = g.players["alice"]
     goto(g, "alice", V0)
     send(g, "alice", "EXP_INTERACT", {"encounter_id": V0})
@@ -362,6 +366,7 @@ def test_state_reports_points_explained_to_villagers(seasons):
 def test_skip_while_waiting_for_ai_drops_the_late_result(seasons):
     """uxredesign R3：判定中可以先離開（skip），之後回來的 AI 結果不套用。"""
     g = new_game(seasons, judge="ai")
+    drop_fog_requests(g)
     p = g.players["alice"]
     goto(g, "alice", V0)
     send(g, "alice", "EXP_INTERACT", {"encounter_id": V0})
@@ -406,3 +411,9 @@ def test_followup_bonus_is_saved_with_the_island(seasons):
     assert other.talk_bonus == set()
     old = {k: v for k, v in save.items() if k != "talk_bonus"}
     assert Player.load("alice", old).talk_bonus == set()     # 舊存檔沒有這個欄位
+
+
+def drop_fog_requests(g):
+    """開島時的 generate_fog 請求（expedition.md §4.1）和這裡要測的判定無關，先拿掉。"""
+    reqs = g.take_ai_requests()
+    assert reqs and all(r.kind == "generate_fog" for r in reqs)

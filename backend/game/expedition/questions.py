@@ -3,14 +3,15 @@
 每道題分成兩半：
 - public：送給 Client 的題目（不含答案）。
 - key：留在 Server 的答案與更正。
-題目全部來自主題包，AI 不產生題目或台詞（避免幻覺）。
+題目來自主題包；唯一的例外是迷霧怪的段落：有 AI 時，開島時請 AI 依答案卡與迷思卡多產生幾段（generate_fog），
+和主題包的段落輪流出。AI 只能改寫答案卡的重點、錯句只能來自迷思卡，結果經 schema 驗證，不合格就只用主題包。
 """
 from __future__ import annotations
 
 import random
-from typing import Optional
+from typing import Optional, Sequence
 
-from ...packs.schema import Concept, Pack
+from ...packs.schema import Concept, FogSegment, Pack
 
 VERDICTS = ("ok", "partial", "wrong")
 BOSS_TYPES = ("talk", "fog", "quiz", "chain", "scenario")
@@ -127,9 +128,20 @@ def followup_question(c: Concept, point_id: str) -> tuple[dict, dict]:
 
 # ---------------------------------------------------------------------- 出題
 
+def _interleave(first: list[str], second: list[str]) -> list[str]:
+    out: list[str] = []
+    for i in range(max(len(first), len(second))):
+        out += first[i:i + 1] + second[i:i + 1]
+    return out
+
+
 def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: int,
-                  rng: random.Random, extra: Optional[dict] = None) -> tuple[dict, dict]:
-    """回傳 (public, key)。attempt 用來在重試時換一題。"""
+                  rng: random.Random, extra: Optional[dict] = None,
+                  ai_fogs: Sequence[FogSegment] = ()) -> tuple[dict, dict]:
+    """回傳 (public, key)。attempt 用來在重試時換一題。
+
+    ai_fogs：這座島開島時 AI 產生的迷霧講法（expedition.md §4.1）。和主題包的段落輪流出：
+    第一次仍是作者審過的主題包段落，重試時換成 AI 的新段落，玩家不能只背答案。"""
     c = pack.concept(concept_id)
     extra = extra or {}
     if qtype == "talk":
@@ -145,8 +157,11 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
                "correction": p.content, "source": p.source}
         return public, key
     if qtype == "fog":
-        ids = ref.get("fog_ids") or [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1]
-        fog = next(f for f in c.fog if f.fog_id == ids[attempt % len(ids)])
+        pool = {f.fog_id: f for f in c.fog}
+        pool.update({f.fog_id: f for f in ai_fogs})
+        base = ref.get("fog_ids") or [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1]
+        ids = _interleave(list(base), [f.fog_id for f in ai_fogs])
+        fog = pool[ids[attempt % len(ids)]]
         err = next(s for s in fog.sentences if s.is_error)
         m = next((m for m in c.misconceptions if m.id == err.misconception), None)
         correction = f"{m.correct}。{m.why}" if m else (fog.reason_choices[fog.correct_choice] if fog.reason_choices else "")
@@ -203,13 +218,13 @@ def boss_round_type(pack: Pack, concept_ids: list[str], round_no: int, last_type
 
 
 def boss_round_question(pack: Pack, cid: str, qtype: str, round_no: int, rng: random.Random,
-                        offset: int = 0) -> tuple[dict, dict]:
+                        offset: int = 0, ai_fogs: Sequence[FogSegment] = ()) -> tuple[dict, dict]:
     """關主戰的一題；合作戰同一回合每個人用同一種題型，offset 讓每個人拿到不同題目。"""
     c = pack.concept(cid)
     ref: dict = {}
     if qtype == "talk":
         ref = {"point_id": c.points[(round_no + offset + rng.randrange(len(c.points))) % len(c.points)].point_id}
-    return make_question(pack, qtype, cid, ref, round_no + offset + rng.randrange(7), rng)
+    return make_question(pack, qtype, cid, ref, round_no + offset + rng.randrange(7), rng, ai_fogs=ai_fogs)
 
 
 def boss_question(pack: Pack, concept_ids: list[str], round_no: int, last_type: Optional[str],

@@ -270,7 +270,7 @@ def test_ai_budget_exhausted_falls_back_to_auto_judge(make_client):
 
 def test_ai_budget_counts_the_player_who_triggered(make_client):
     fake = FakeAI()
-    c = make_client(ai="fake", ai_per_user_hour=5, ai_backend=fake)
+    c = make_client(ai="fake", ai_per_user_hour=10, ai_backend=fake)
     p = Player(c, "alice")
     try:
         p.w.request("CREATE_ROOM", {"mode": "expedition", "pack_id": "test-pack", "team_size": 1})
@@ -280,9 +280,10 @@ def test_ai_budget_counts_the_player_who_triggered(make_client):
         p.w.request("EXP_INTERACT", {"encounter_id": VILLAGER})
         p.w.request("EXP_ANSWER", {"encounter_id": VILLAGER, "level": 2, "answer": CONTENT["p1"]})
         p.w.wait(lambda m: m["type"] == "EXP_RESULT")
-        assert len(fake.calls) == 1
+        fogs = len(w["zones"])                    # 開島時每個區域一則 generate_fog，也算在開島的人身上
+        assert [k for k, _ in fake.calls].count("verify_repair") == 1 and len(fake.calls) == 1 + fogs
         assert c.app.state.hub.ai_budget.user.retry_after("alice") == 0      # 還有額度
-        assert c.app.state.hub.ai_budget.user._buckets["alice"][0] == pytest.approx(4, abs=0.01)
+        assert c.app.state.hub.ai_budget.user._buckets["alice"][0] == pytest.approx(10 - 1 - fogs, abs=0.01)
     finally:
         p.close()
 
