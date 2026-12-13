@@ -389,6 +389,7 @@ def test_scholar_with_nothing_to_fix(seasons):
 
 def test_talk_is_judged_by_ai_when_available(seasons):
     g = new_game(seasons, judge="ai")
+    drop_fog_requests(g)
     goto(g, "alice", "z0-villager-0")
     send(g, "alice", "EXP_INTERACT", {"encounter_id": "z0-villager-0"})
     data, _ = send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-villager-0", "level": 2, "answer": "地軸傾斜 23.5 度"})
@@ -402,6 +403,7 @@ def test_talk_is_judged_by_ai_when_available(seasons):
 
 def test_ai_failure_falls_back_to_auto_judge_not_self_check(seasons):
     g = new_game(seasons, judge="ai")
+    drop_fog_requests(g)
     goto(g, "alice", "z0-villager-0")
     send(g, "alice", "EXP_INTERACT", {"encounter_id": "z0-villager-0"})
     card = g.players["alice"].current["key"]["answer_card"]
@@ -415,6 +417,7 @@ def test_ai_failure_falls_back_to_auto_judge_not_self_check(seasons):
 
 def test_ai_verdict_is_marked_as_ai(seasons):
     g = new_game(seasons, judge="ai")
+    drop_fog_requests(g)
     goto(g, "alice", "z0-villager-0")
     send(g, "alice", "EXP_INTERACT", {"encounter_id": "z0-villager-0"})
     send(g, "alice", "EXP_ANSWER", {"encounter_id": "z0-villager-0", "level": 1, "answer": "地軸是斜的"})
@@ -582,3 +585,9 @@ def test_disconnect_does_not_pause_and_reconnect_resends_world(seasons):
     out = g.on_reconnect("bob")
     assert types(out)[:2] == ["EXP_WORLD", "EXP_STATE"]
     assert g.on_grace_expired("alice") == []
+
+
+def drop_fog_requests(g):
+    """開島時的 generate_fog 請求（expedition.md §12.1）和這裡要測的判定無關，先拿掉。"""
+    reqs = g.take_ai_requests()
+    assert reqs and all(r.kind == "generate_fog" for r in reqs)

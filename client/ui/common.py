@@ -20,7 +20,7 @@ ERROR_TEXT = {
     "HINT_LIMIT": "這一場的提示已經用完，或這個重點已經用過提示。",
     "APPEAL_LIMIT": "申訴次數已經用完。",
     "SESSION_PAUSED": "場次暫停中（有人斷線或你未連線）。",
-    "AI_UNAVAILABLE": "AI 暫時無法使用，已改用對照模式。",
+    "AI_UNAVAILABLE": "AI 暫時無法使用，已改用自動比對。",
     "TOO_CLOSE": "酒館老闆搖頭：這段傳說太接近航海日誌的原文了，換一個以假亂真的說法吧。",
     "NETWORK_ERROR": "連不上伺服器，請確認位址與網路。",
     "TOO_FAR": "離得太遠了，再走近一點。",

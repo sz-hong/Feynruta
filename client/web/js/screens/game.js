@@ -109,7 +109,7 @@
   function aiText() {
     const a = S().ai_status;
     if (!a) return "🌫 判定中……";
-    if (a.state === "fallback") return "AI 暫時無法使用，改為對照模式。";
+    if (a.state === "fallback") return "AI 暫時無法使用，改用自動比對。";
     if (a.state === "retrying") return `🌫 AI 判定中（第 ${a.attempt} 次嘗試）…`;
     return "🌫 AI 正在逐句判定……";
   }
@@ -121,7 +121,7 @@
     panelShell(st.step === "AI_PENDING" ? "迷霧籠罩群島" : "等待中", null, [
       el("p", st.step === "AI_PENDING" ? aiText() : "等待其他人完成這一步……"),
       names.length ? el("p.sub", "還在進行：" + names.join("、")) : null,
-      st.step === "AI_PENDING" ? el("p.sub", "判定在背景進行，最多約 15 秒；AI 不可用時會改為對照模式，場次不會卡住。") : null,
+      st.step === "AI_PENDING" ? el("p.sub", "判定在背景進行，最多約 15 秒；AI 不可用時會改用自動比對，場次不會卡住。") : null,
     ]);
   }
 

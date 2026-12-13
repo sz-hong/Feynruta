@@ -184,7 +184,8 @@ class CoopMixin:
         pub = self._battle_public(b)
         for i, u in enumerate(b["alive"]):
             cur = self.players[u].current
-            q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i)
+            q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i,
+                                         ai_fogs=self.ai_fogs.get(cid, ()))
             cur.update(qtype=qtype, key=key, question=q, awaiting=None, hint_used=False)
             cur["public"].update(question=q, battle=pub)
 

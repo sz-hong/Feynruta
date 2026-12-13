@@ -1,6 +1,6 @@
 # 規格：系統架構
 
-> 規格編號：SPEC-ARCH · 版本：1.0（2026-11-30）· 狀態：**已核可**
+> 規格編號：SPEC-ARCH · 版本：1.1（2026-12-13，依目前程式更新模組、介面、流程與目錄）· 狀態：**已核可**
 > 需求見 [requirements.md](requirements.md)；訊息格式見 [protocol.md](protocol.md)；資料見 [data-model.md](data-model.md)。
 > 本文件對應書面報告「方法」章的 3-1（子模組與介面）與 3-2（Client 與 Server 運作流程）。
 
@@ -24,26 +24,26 @@
 ```mermaid
 flowchart LR
     subgraph C1[Client（PySide6）]
-        UI[2D 介面<br/>Qt 元件]
-        R3D[3D 揭曉<br/>QWebEngineView]
+        WEB[3D 遊戲頁面<br/>QWebEngineView + Three.js]
+        BR[GameBridge<br/>QWebChannel]
+        MW[MainWindow<br/>rules.validate]
         NET[網路層<br/>QWebSocket + REST]
-        ST[狀態儲存<br/>Store]
-        VAL[合法性檢查]
+        GS[GameState]
     end
-    subgraph S[Server（FastAPI）]
-        T[傳輸層<br/>REST / WebSocket]
-        A[應用層<br/>大廳、場次狀態機、計分]
+    subgraph S[Server（FastAPI，單一程序）]
+        T[傳輸層<br/>REST / WebSocket / 防濫用]
+        A[應用層<br/>Hub、大廳、港口、四種模式的狀態機、學習紀錄]
         I[基礎設施<br/>SQLite、主題包、AI]
     end
-    UI --> VAL --> NET
+    WEB <--> BR <--> MW --> NET
     NET <-->|HTTP / WebSocket| T
-    NET --> ST --> UI
-    ST --> R3D
+    NET --> GS --> BR
     T --> A --> I
 ```
 
 - **Server 是唯一的權威**：遊戲狀態、判定、計分都在 Server。Client 只顯示 Server 推送的狀態，並在送出前做合法性檢查（課程 Client 4）。
-- 回合制：Server 以 `STEP` 訊息控制每一步誰能動作；討論時段開放即時訊息（隨機制）。
+- **四種模式**：島嶼探險（`expedition`，即時移動、最多 4 人合作）、海上砲戰（`naval`，即時對戰）、海盜酒館吹牛大會（`fib`，回合制）、每日一橋（`daily`，單人）。回合制的模式以 `STEP` 通知目前步驟與可動作者；探險與砲戰不送 `STEP`，改送自己的狀態訊息（`EXP_*`、`SEA_*`）。
+- **群島大廳（港口）**：登入後玩家開船在港口裡移動，靠近某座島就能進入那個模式；船的位置由 Server 每 0.1 秒合併廣播（`BOAT_BATCH`）。
 
 ## 2. 技術選型
 
@@ -63,85 +63,88 @@ flowchart LR
 
 | 子模組 | 職責 | 對應課程 Server 項目 |
 | --- | --- | --- |
-| `config` | 所有可調參數：逾時、重試次數、寬限時間、字數上限、燈塔次數等 | — |
-| `auth` | 註冊、登入、登出、token（記憶體，7 天有效）、同帳號踢除 | S1 |
+| `config` | 所有可調參數：認證逾時、斷線寬限、AI 模式與模型、限流與額度（正式環境預設 `PRODUCTION_LIMITS`） | — |
+| `auth` | `passwords`（PBKDF2）、`tokens`（記憶體，7 天有效、同帳號重新登入使舊 token 失效） | S1 |
 | `security` | 防濫用：token bucket 限流（登入、註冊、每條連線的訊息）、AI 呼叫額度、來源 IP（§10） | — |
-| `store` | SQLite：使用者、場次、事件紀錄、計分（見 data-model） | S7、紀錄 |
-| `packs` | 載入並驗證主題包 JSON；提供概念、答案卡、迷霧講法、提示、交錯題 | S3 |
-| `realtime.ws` | `/ws` 端點：5 秒內完成 `AUTH`、以 pydantic 驗證每則訊息、分派給大廳或場次 | S5、S6 |
-| `realtime.connections` | ConnectionManager：使用者 ↔ 連線、每條連線一個送出佇列與送出 task、斷線通知 | S6、S8 |
-| `game.lobby` | 場次代號、建立／加入／離開、選隊、缺額計算、場次清單；一人只在一個場次 | S2、S7 |
+| `store` | SQLite：使用者、場次、事件紀錄、經驗值、學習紀錄、探險存檔（見 data-model） | S7、紀錄 |
+| `packs` | 載入並以 pydantic 驗證主題包 JSON（`schema.py`、`loader.py`） | S3 |
+| `main`（`Hub`） | REST 端點、`/ws` 端點（5 秒內 `AUTH`、`_decode` 檢查大小、pydantic 驗證）、連線管理（`Connection`：一條連線一個使用者、限流 bucket）、把訊息分派給大廳／港口／場次、依 `Outbound` 的對象送出、斷線寬限計時、砲戰的每秒 ticker、港口的合併廣播、背景呼叫 AI、寫入資料庫 | S5、S6、S8 |
+| `game.lobby` | 場次代號、建立／加入／離開、選隊、缺額計算、場次清單；一人只在一個場次；`default_machine()` 依模式建立狀態機 | S2、S7 |
 | `game.harbor` | 港口（大廳）裡的船：位置、節流、回港位置；移動標成有變動，由 Hub 每 0.1 秒合併成一則 `BOAT_BATCH` 廣播 | S6 |
-| `game.machine` | **純邏輯狀態機**：依規則書 8 步處理訊息、檢查合法性、產生「要送給誰、送什麼」的輸出事件 | S3、S4、S5 |
-| `game.scoring` | **純函式**：亮度、光點、校準、紅旗結算（game-rules §7） | S4 |
-| `game.judge` | 判定協調：對照模式（M1）或 AI 驗橋（M2），逾時切換 | S4 |
-| `game.presence` | 斷線寬限計時、暫停與恢復、`SESSION_SYNC` 快照 | S8 |
-| `ai` | AI 函式、逾時與重試、假實作（M2，見 [ai.md](ai.md)） | S4 |
+| `game.base` | `BaseGame`：所有模式共用的**純邏輯狀態機**基底：檢查步驟與角色、產生 `Outbound`（要送給誰、送什麼）、AI 請求與結果、斷線暫停／恢復、`SESSION_SYNC` 快照 | S3、S4、S5、S8 |
+| `game.expedition` | 島嶼探險：`world.py`（地圖與事件）、`questions.py`（出題與判定）、`game.py`（狀態機）、`coop.py`（合作關主戰、拼遺跡）、`peer.py`（互問） | S3、S4 |
+| `game.naval`、`game.fib`、`game.daily` | 海上砲戰、吹牛大會、每日一橋的狀態機 | S3、S4 |
+| `game.scoring` | **純函式**：信心校準分數 | S4 |
+| `game.judge` | 沒有 AI 時的自動比對（講給村民聽、反問、每日一橋） | S4 |
+| `learning` | 學習紀錄：`review.py`（錯題本與間隔複習）、`stages.py`（新手／熟練）、`badges.py`（獎章）、`service.py`（寫入與 REST 查詢） | 紀錄 |
+| `ai` | `client.py`（`AIRunner`：逾時、重試、`AI_STATUS`）、`claude.py`（Anthropic SDK）、`fake.py`（測試用）、`schemas.py`（結構化輸出）、`redact.py`（遮蔽個資）、`prompts/`（見 [ai.md](ai.md)） | S4 |
 
 ## 4. Client 子模組
 
 | 子模組 | 職責 | 對應課程 Client 項目 |
 | --- | --- | --- |
-| `app` | 建立 `QApplication`、主視窗（全視窗 3D 頁面）、目前畫面 `screen`、把使用者操作接到 net／rules | C1 |
-| `net.rest` | 註冊、登入、登出、主題包清單（`QNetworkAccessManager`，非同步回呼） | C2 |
-| `net.ws` | `QWebSocket` 連線、`AUTH`、送出佇列、`req_id` 對應、ping 與斷線偵測、自動重連 | C3、C5 |
-| `state.store` | 依 Server 推送的事件更新本機狀態，發出 Qt signal 讓畫面更新；Server 狀態為準 | C3 |
-| `rules.validate` | 送出前的合法性檢查（目前步驟、角色、句數、字數、紅旗數、燈塔次數） | C4 |
+| `app` | 建立 `QApplication`、主視窗 `MainWindow`（全視窗 3D 頁面）、目前畫面 `screen`、把頁面的操作接到 net／rules | C1 |
+| `net.rest` | 註冊、登入、登出、主題包清單、學習歷程（`QNetworkAccessManager`，非同步回呼） | C2 |
+| `net.ws` | `QWebSocket` 連線、`AUTH`、`req_id` 對應、ping 與斷線偵測、自動重連 | C3、C5 |
+| `state.game_state` | `GameState`：依 Server 推送的訊息更新本機狀態，回傳變動的欄位；Server 狀態為準 | C3 |
+| `rules.validate` | 送出前的合法性檢查：目前步驟與角色、字數、信心 1–3、探險的遭遇與互問、砲戰的操作 | C4 |
 | `bridge` | `GameBridge`：Python 與 3D 頁面之間的 `QWebChannel` 介面（interfaces §3.3） | C1、C3、C4 |
 | `ui.common` | 錯誤訊息白話對照、規則卡文字、連線狀態文字 | C2、C5 |
-| `web/` | 3D 遊戲畫面（Three.js）：登入、大廳、場次大廳、8 步、揭曉、結算、學習歷程；只繪圖與收集輸入 | C1、C2、C3 |
+| `web/` | 3D 遊戲畫面（Three.js）：`js/screens/` 的登入、港口大廳、場次大廳、遊戲（每日一橋、吹牛大會）、探險島、海上砲戰、學習歷程；只繪圖與收集輸入 | C1、C2、C3 |
 
 ## 5. 模組之間的介面
 
 ### 5.1 Server：狀態機介面
 
-狀態機不碰網路，只接收事件、回傳輸出事件清單：
+狀態機不碰網路，只接收訊息、回傳要送出的訊息清單（`backend/game/base.py`）：
 
 ```python
-class Outbound(NamedTuple):
-    audience: Audience   # ALL | TEAM(team) | USER(username) | OPPONENTS_OF(username)
-    message: ServerMessage  # pydantic 模型，見 protocol.md
+@dataclass(frozen=True)
+class Outbound:
+    audience: Audience      # ALL | to_team(team) | to_user(username)
+    message: dict           # server_message(type, payload)，格式見 protocol.md
 
-class GameMachine:
-    def handle(self, user: str, msg: ClientMessage, now: float) -> list[Outbound]: ...
-    def on_disconnect(self, user: str, now: float) -> list[Outbound]: ...
-    def on_reconnect(self, user: str, now: float) -> list[Outbound]: ...
-    def on_judge_result(self, request_id: str, result: JudgeResult) -> list[Outbound]: ...
-    def snapshot_for(self, user: str) -> SessionSync: ...
+class BaseGame:
+    def handle(self, user: str, msg_type: str, payload) -> tuple[dict, list[Outbound]]: ...
+    #   回傳 (給請求者的 RESULT 內容, 要送出的訊息)；不合法時拋 ProtocolError（Hub 回 ERROR）
+    def take_ai_requests(self) -> list[AIRequest]: ...
+    def on_ai_result(self, request_id: str, result: dict) -> list[Outbound]: ...
+    def on_ai_failed(self, request_id: str) -> list[Outbound]: ...
+    def on_ai_retry(self, request_id: str, attempt: int) -> list[Outbound]: ...
+    def on_disconnect(self, user: str) -> list[Outbound]: ...
+    def on_reconnect(self, user: str) -> list[Outbound]: ...
+    def on_leave(self, user: str) -> list[Outbound]: ...
+    def on_grace_expired(self, user: str) -> list[Outbound]: ...
+    def snapshot_for(self, user: str) -> dict: ...          # SESSION_SYNC
+    def learning_report(self) -> dict[str, dict]: ...
+    def replay_data(self) -> dict: ...
 ```
 
-- 傳輸層依 `audience` 展開成具體使用者，放進各連線的送出佇列。
-- 「石頭全隊送出才公開」「個人押注只給本人」「對手看不到回答者」等規則，都在狀態機的單元測試中驗證。
+- Hub 依 `audience` 展開成具體使用者再送出（`recipients()`）。
+- 「錯題與更正只給本人」「AI 船長不知道真話」「對方看不到你的信心」等規則，都在狀態機的單元測試中驗證。
+- 子類別：`ExpeditionGame`、`NavalGame`、`FibGame`、`DailyGame`。
 
-### 5.2 Server：判定介面
+### 5.2 Server：AI 介面
 
 ```python
-class Judge(Protocol):
-    # verify_bridge、judge_question 已在 v9 移除（築橋對戰與速橋，expedition.md §15）
-    async def verify_repair(self, card: AnswerCard, items: list[RepairItem]) -> RepairVerdict: ...
+@dataclass(frozen=True)
+class AIRequest:
+    request_id: str
+    kind: str               # verify_repair / generate_fog / fib_bluff
+    data: dict
+
+class AIRunner:             # backend/ai/client.py
+    async def run(self, kind: str, data: dict, on_retry=None) -> dict: ...   # 失敗拋 AIUnavailable
 ```
 
-- `ManualJudge`（M1 對照模式）：不自行判定，改為讓狀態機進入「自評／質疑」子步驟。
-- `AIJudge`（M2）：呼叫 [ai.md](ai.md) 的函式；逾時或失敗時回傳 `fallback=True`，狀態機切換到對照模式。
+- 狀態機只產生 `AIRequest`，不直接呼叫 AI。Hub 在處理完一則訊息後取出請求（`take_ai_requests()`），先問 `AIBudget`，再以 `asyncio.create_task` 在背景呼叫 `AIRunner.run()`；結果回來後交給 `on_ai_result()`／`on_ai_failed()`，**狀態機確認仍在等同一個請求編號**才套用。
+- 沒有 AI、額度不足或 AI 失敗時一律有備案：自動比對（`game.judge`）或主題包內建的內容（[ai.md](ai.md) §1）。
 
 ### 5.3 共用訊息模型
 
 `shared/protocol.py`：所有 WebSocket 訊息的 pydantic 模型與錯誤碼，**Server 與 Client 共用同一份檔案**，避免兩邊格式不一致。Client 打包時一併帶入。
 
-### 5.4 Client：Store 與畫面
-
-```python
-class Store(QObject):
-    lobby_changed = Signal(LobbyStatus)
-    step_changed = Signal(StepNotice)
-    stones_revealed = Signal(StonesRevealed)
-    ...
-    def apply(self, msg: ServerMessage) -> None: ...   # 只依 Server 訊息改變狀態
-```
-
-畫面只讀 Store、只透過 `net.ws.send()` 送出；送出前呼叫 `rules.validate`。
-
-### 5.5 Client：Python 與 3D 頁面（2026-12-02 改版）
+### 5.4 Client：Python 與 3D 頁面
 
 ```mermaid
 flowchart LR
@@ -160,31 +163,31 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A[啟動：載入設定、建立 SQLite、驗證主題包] --> B[接受 REST：註冊／登入／登出／主題包]
+    A[啟動：載入設定、建立 SQLite、驗證主題包] --> B[接受 REST：註冊／登入／登出／主題包／學習歷程]
     A --> C[接受 WebSocket /ws]
     C --> D{5 秒內 AUTH？}
-    D -- 否 --> X[關閉連線]
-    D -- 是 --> E[登記連線；若在場次中送 SESSION_SYNC]
-    E --> F[接收訊息 → pydantic 驗證]
-    F -- 格式錯 --> G[回 ERROR]
-    F -- 大廳類 --> H[game.lobby 處理 → 更新 LOBBY_STATUS]
-    F -- 遊戲類 --> I[取場次 lock → GameMachine.handle → 輸出事件]
-    I --> J{需要判定？}
-    J -- 是 --> K[放開 lock → 非同步呼叫 Judge → 回來後再取 lock 套用]
-    J -- 否 --> L[依 audience 放進各連線送出佇列]
-    K --> L
-    L --> M[寫入事件紀錄]
-    C -.斷線.-> N[presence：暫停、寬限計時、重連恢復]
+    D -- 否 --> X[關閉連線 1008]
+    D -- 是 --> E[登記連線；同帳號舊連線送 KICKED；若在場次中送 SESSION_SYNC]
+    E --> F[收訊：大小檢查 → 連線限流 → pydantic 驗證]
+    F -- 不合格 --> G[回 ERROR]
+    F -- 港口類 --> HB[game.harbor：移動標成有變動 → 每 0.1 秒合併廣播 BOAT_BATCH]
+    F -- 大廳類 --> H[game.lobby 處理 → LOBBY_STATUS／場次清單]
+    F -- 遊戲類 --> I[取場次 lock → BaseGame.handle → Outbound 清單]
+    I --> L[回 RESULT → 寫入事件紀錄 → 依 audience 送出]
+    L --> J{有 AI 請求？}
+    J -- 是 --> K[AI 額度 → 背景 task 呼叫 AI → 回來後取 lock → on_ai_result／on_ai_failed]
+    L --> P[探險：存檔與學習紀錄；場次結束：經驗值、學習更新]
+    C -.斷線.-> N[on_disconnect：暫停、寬限計時；重連恢復；逾時 on_grace_expired]
 ```
 
 處理一則遊戲訊息的固定順序：
 
-1. 驗證格式（pydantic）。
-2. 取場次 lock。
-3. 檢查步驟與角色（不合法回 `ERROR`，不改狀態）。
-4. 更新狀態、產生輸出事件。
-5. 放開 lock；送出事件；寫入紀錄。
-6. 若該步驟所有必要動作已完成，推進到下一步並廣播 `STEP`。
+1. 檢查大小與限流，驗證格式（pydantic）。
+2. 取這個場次的 `asyncio.Lock`（`Hub._room_lock`）：同一個場次的「改狀態 → 送出」一次只做一件，訊息才會照狀態改變的順序送到。
+3. 狀態機檢查步驟與角色（不合法拋 `ProtocolError`，回 `ERROR`，不改狀態）。
+4. 更新狀態；回 `RESULT` 給請求者、寫入事件紀錄（移動不回覆、不記錄），再依 `audience` 送出輸出訊息。
+5. 仍在 lock 內：探險存檔、取出 AI 請求並建立背景 task；放開 lock。AI 在背景等待時不持有 lock，回來後再取 lock 套用。
+6. 回合制的模式：該步驟所有必要動作完成後，推進到下一步並廣播 `STEP`。砲戰另由 Hub 每秒呼叫 `tick()`。
 
 ## 7. Client 運作流程
 
@@ -192,17 +195,19 @@ flowchart TD
 flowchart TD
     A[啟動 → 讀設定] --> B[登入／註冊畫面]
     B -->|REST login 成功| C[建立 QWebSocket → 送 AUTH]
-    C --> D[大廳：場次清單]
-    D -->|建立或加入| E[場次大廳：隊伍、缺額]
-    E -->|GAME_START| F[遊戲畫面（3D）]
-    F --> G{收到 STEP}
-    G --> H[切換到該步驟的畫面<br/>依角色啟用或停用操作]
-    H --> I[使用者操作 → rules.validate]
+    C --> D[港口大廳：開船、場次清單]
+    D -->|靠近島按 Enter：建立或加入| E{模式}
+    E -- 探險 --> X[收到 EXP_WORLD → 探險島畫面]
+    E -- 砲戰／吹牛大會 --> R[場次大廳：隊伍、缺額 → 建立者開始]
+    E -- 每日一橋 --> G[卡片畫面]
+    R -->|GAME_START／SEA_START| G2[遊戲畫面]
+    X --> I[使用者操作 → rules.validate]
+    G --> I
+    G2 --> I
     I -- 不合法 --> J[顯示原因，不送出]
-    I -- 合法 --> K[送出 → 等 RESULT／ERROR]
-    G -->|揭曉| L[3D 場景中逐句揭曉]
-    F -->|SCORE_REPORT| M[結算畫面] --> D
-    C -.斷線.-> N[狀態列：重新連線中 → 指數退避重試 → AUTH → SESSION_SYNC 還原]
+    I -- 合法 --> K[送出 → 等 RESULT／ERROR；Server 推送 → GameState → 頁面重畫]
+    K -->|SCORE_REPORT／SEA_END／通關| M[結算或航海日誌] --> D
+    C -.斷線.-> N[燈籠閃爍：重新連線中 → 指數退避重試 → AUTH → SESSION_SYNC 還原]
 ```
 
 - `QWebSocket` 在 Qt 事件迴圈中以 signal 回報收到訊息與斷線，不需另開執行緒，GUI 不會被阻塞。
@@ -212,31 +217,36 @@ flowchart TD
 
 ```text
 backend/
-├── main.py              # FastAPI app、lifespan
+├── main.py              # FastAPI app、lifespan、Hub、REST 與 /ws
 ├── config.py            # Settings、正式環境的限流預設（PRODUCTION_LIMITS）
 ├── security.py          # RateLimiter、AIBudget、client_ip
-├── auth/                # router.py、tokens.py、deps.py、passwords.py
-├── store/               # db.py、repositories
+├── auth/                # passwords.py、tokens.py
+├── store/               # db.py
 ├── packs/               # loader.py、schema.py
-├── realtime/            # ws.py、connections.py
-├── game/                # lobby.py、machine.py、scoring.py、judge.py、presence.py、models.py
-├── ai/                  # client.py、verify.py、fog.py、hint.py、apprentice.py、fake.py、prompts/（M2）
+├── game/                # base.py、lobby.py、harbor.py、judge.py、scoring.py、naval.py、fib.py、daily.py
+│   └── expedition/      # game.py、world.py、questions.py、coop.py、peer.py
+├── learning/            # review.py、stages.py、badges.py、service.py
+├── ai/                  # client.py、claude.py、fake.py、schemas.py、redact.py、eval_prompts.py、prompts/
 └── tests/
 client/
 ├── main.py              # 進入點
 ├── app.py               # MainWindow（全視窗 3D 頁面）
 ├── bridge.py            # GameBridge（QWebChannel）
 ├── net/                 # rest.py、ws.py
-├── state/               # store.py
+├── state/               # game_state.py
 ├── rules/               # validate.py
 ├── ui/                  # common.py（錯誤訊息、規則卡文字）
-├── web/                 # index.html、js/、models.js、kenney_nature.js、three.min.js
-├── tools/               # glb_to_js.py（Kenney 模型轉檔）
+├── web/                 # index.html、ui_skin.css、js/（main、screens/、explore/、harbor、world、gfx、cards、hud、feedback、sound、naval_fx、mock*）、
+│                        # models*.js、kenney_*.js、three.min.js、assets/
+├── tools/               # 模型、貼圖與 mock 資料的轉檔工具（deployment.md「Client 素材工具」）
 └── tests/
 shared/
 └── protocol.py          # Server 與 Client 共用的訊息模型與錯誤碼
 content/
 └── packs/               # 主題包 JSON
+tools/
+└── loadtest.py          # 壓力測試（deployment.md「壓力測試」）
+Dockerfile               # 正式環境的映像檔（deployment.md「正式環境（Render）」）
 specs/                   # 規格（本目錄）
 docs/                    # 課程文件、文獻整理、評估總結
 ```
@@ -245,7 +255,7 @@ docs/                    # 課程文件、文獻整理、評估總結
 
 1. **狀態機與計分是純邏輯**：不依賴 FastAPI、不依賴網路，可單獨測試。
 2. **Server 權威**：Client 檢查合法性只是為了使用者體驗；Server 一律再檢查。
-3. **AI 永遠有備案**：任何 AI 失敗都退回對照模式，場次不會卡住。
+3. **AI 永遠有備案**：任何 AI 失敗都退回自動比對或主題包內建的內容，場次不會卡住。
 4. **私有資訊只送給本人**：押注、提示、迷霧講法的標示、個人報告。
 5. **共用訊息模型**：`shared/protocol.py` 是 Server 與 Client 的契約，改協定先改規格與這個檔案。
 6. **對外開放要防濫用**：會花錢（AI）或耗 CPU（密碼雜湊）的動作都有額度；所有輸入都有長度與格式上限（§10）。

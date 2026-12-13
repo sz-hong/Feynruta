@@ -15,7 +15,9 @@ from typing import Callable, Optional
 
 from shared.protocol import ErrorCode, ProtocolError, Step, server_message
 
-from ...packs.schema import Pack
+from pydantic import ValidationError
+
+from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
@@ -45,6 +47,9 @@ CHAT_KEEP = 30         # 聊天：保留最近幾則，登島時一起送
 RUIN_HP = 1            # 修好一座遺跡（內部代號 cliff）：體力上限 +1（§4）
 KIND_QTYPE = {"villager": "talk", "monster": "fog", "cliff": "chain", "flower": "quiz", "chest": "scenario"}
 VERIFY = "verify_repair"
+FOG = "generate_fog"
+AI_FOG_PER_CONCEPT = 1      # 開島時每個區域的概念請 AI 產生幾段迷霧講法（expedition.md §12.1）
+AI_FOG_TEXT_MAX = 80        # AI 迷霧講法每句的字數上限（提示詞要求 ≤ 60，多留一點）
 LOG_MAX = 200               # 航海日誌最多保留的題數
 TALK_BONUS = 1              # 村民反問答對的燈火加成（§4.2）；答錯不扣分
 TALK_QTYPES = ("retell", "followup")   # 再講一次、反問：只進日誌，不算探索度、校準、星等與回饋句
@@ -198,6 +203,11 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         self._saves: list[tuple[str, dict]] = []
         self._reports: list[tuple[str, dict]] = []
         self.chapter_of = {c.concept_id: c.chapter_id for c in pack.concepts}
+        self.ai_fogs: dict[str, list[FogSegment]] = {}   # AI 產生的迷霧講法（概念 → 段落），和主題包的輪流出
+        if judge == "ai":
+            for zn in self.world.zones:
+                for _ in range(AI_FOG_PER_CONCEPT):
+                    self._request_fog(zn.concept_id)
         self.chat: list[dict] = []                # 島上的聊天（最近 CHAT_KEEP 則，登島時一起送）
         self.shared_total = 0                     # 全島共同燈火：這座島上所有人拿到的燈火（§7.1，不存檔）
         self.shared_reached = 0
@@ -448,7 +458,8 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         else:
             qtype = KIND_QTYPE[enc.kind]
             attempt = p.attempts.get(enc.encounter_id, 0)
-            q, key = make_question(self.pack, qtype, enc.concept_id, enc.ref, attempt, self.rng)
+            q, key = make_question(self.pack, qtype, enc.concept_id, enc.ref, attempt, self.rng,
+                                   ai_fogs=self.ai_fogs.get(enc.concept_id, ()))
             cur.update(qtype=qtype, key=key)
             name = q.get("point_name", "")
             public["line"] = LINES[enc.kind].format(name=name)
@@ -560,7 +571,65 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
 
     # ------------------------------------------------------------------ AI
 
+    def _request_fog(self, concept_id: str) -> None:
+        """開島時請 AI 多寫一段迷霧講法（ai.md §1 generate_fog）。錯句優先用主題包段落還沒用過的迷思。"""
+        c = self.pack.concept(concept_id)
+        if not c.misconceptions:
+            return
+        used = sorted({s.misconception for f in c.fog for s in f.sentences if s.is_error and s.misconception})
+        ms = sorted(c.misconceptions, key=lambda m: m.id in used)       # 沒用過的排前面（穩定排序）
+        self._request(FOG, {
+            "concept_id": c.concept_id,
+            "answer_card": {"concept_id": c.concept_id,
+                            "points": [{"point_id": p.point_id, "name": p.name, "content": p.content, "source": p.source}
+                                       for p in c.points],
+                            "acceptable": list(c.acceptable)},
+            "stage": "novice",
+            "misconceptions": [{"id": m.id, "wrong": m.wrong, "correct": m.correct} for m in ms],
+            "used": used,
+        }, {"fog": concept_id})
+
+    def _apply_fog(self, meta: dict, result: dict) -> Optional[list[Outbound]]:
+        """檢查 AI 的迷霧講法；不合格回 None（只用主題包，不告訴玩家）。"""
+        c = self.pack.concept(meta["fog"])
+        known = {m.id for m in c.misconceptions}
+        sentences = result["sentences"]
+        texts = [str(x["text"]).strip() for x in sentences]
+        if any(not t or len(t) > AI_FOG_TEXT_MAX for t in texts) or len(set(texts)) != len(texts):
+            return None
+        errs = [x for x in sentences if x["is_error"]]
+        if len(errs) != 1 or errs[0].get("misconception") not in known:
+            return None
+        n = len(self.ai_fogs.get(c.concept_id, [])) + 1
+        try:
+            seg = FogSegment(
+                fog_id=f"ai-{c.concept_id}-{n}", stage="novice",
+                sentences=[FogSentence(id=f"s{i + 1}", text=t, is_error=bool(x["is_error"]),
+                                       misconception=x.get("misconception") if x["is_error"] else None)
+                           for i, (t, x) in enumerate(zip(texts, sentences))],
+                reason_choices=[str(r).strip() for r in result["reason_choices"]],
+                correct_choice=int(result["correct_choice"]))
+        except ValidationError:
+            return None
+        if len(seg.reason_choices) != 3 or any(not r for r in seg.reason_choices):
+            return None
+        self.ai_fogs.setdefault(c.concept_id, []).append(seg)
+        return []
+
+    def on_ai_retry(self, request_id, attempt):
+        if self._ai_open.get(request_id, ("",))[0] == FOG:
+            return []                    # 開島的迷霧講法在背景產生，不讓玩家等，也不廣播 AI_STATUS
+        return super().on_ai_retry(request_id, attempt)
+
+    def _fail(self, request_id):
+        if self._ai_open.get(request_id, ("",))[0] == FOG:
+            self._ai_open.pop(request_id, None)        # 備案：只用主題包的迷霧講法
+            return []
+        return super()._fail(request_id)
+
     def _apply_ai(self, rid, kind, meta, result):
+        if kind == FOG:
+            return self._apply_fog(meta, result)
         if meta.get("talk"):
             return self._talk_ai(rid, meta, result)
         p = self.players.get(meta["user"])
@@ -573,6 +642,8 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         return out + [Outbound(to_user(p.user), server_message("EXP_RESULT", res))]
 
     def _ai_fallback(self, rid, kind, meta):
+        if kind == FOG:
+            return []
         if meta.get("talk"):
             return self._talk_ai(rid, meta, None)
         p = self.players.get(meta.get("user"))

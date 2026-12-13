@@ -87,7 +87,7 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
     return None
 
 
-PEER_CARDS = {"explain", "why", "example"}
+PEER_CARDS = {"explain", "why", "example", "compare", "whatif"}   # 同 shared/protocol.py 的 ExpPeerAskPayload.card
 
 
 def _peer(action: str, p: dict) -> Optional[str]:
@@ -102,7 +102,7 @@ def _peer(action: str, p: dict) -> Optional[str]:
         if not p.get("point_id"):
             return "請選一個重點出題。"
         if p.get("card") not in PEER_CARDS:
-            return "請選一張問題卡（說明、為什麼、舉例）。"
+            return "請選一張問題卡（說明、為什麼、舉例、比較、如果）。"
         if not (8 <= len((p.get("text") or "").strip()) <= 120):
             return "問題要 8–120 個字。"
     if action == "EXP_PEER_ANSWER":
