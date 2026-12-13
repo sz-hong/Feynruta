@@ -44,9 +44,15 @@
 | **學習歷程** | **規則卡** |
 | ![學習歷程](docs/learning-profile.png) | ![規則卡](docs/report/06-rules.jpg) |
 
-## 快速開始
+## 怎麼玩
 
-到 [Releases](https://github.com/sz-hong/Feynruta/releases/latest) 下載 Windows 或 macOS 版 Client；Server 的啟動方式（原始碼或 Docker）、多台電腦連線與 AI 設定見 [specs/deployment.md](specs/deployment.md)。
+1. 到 [Releases](https://github.com/sz-hong/Feynruta/releases/latest) 下載 Windows 或 macOS 版，解壓縮。
+2. 打開遊戲：
+   - Windows：執行 `Feynruta\Feynruta.exe`（出現 SmartScreen 警告時，按「其他資訊 → 仍要執行」）。
+   - macOS：第一次開啟前先在終端機執行 `xattr -cr Feynruta.app`，再打開 `Feynruta.app`。
+3. 註冊帳號、登入，就能開始玩。
+
+自己架 Server、從原始碼執行見 [specs/deployment.md](specs/deployment.md)。
 
 ## 文件
 

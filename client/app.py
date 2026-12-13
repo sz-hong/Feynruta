@@ -12,7 +12,7 @@ from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import QLabel, QMainWindow
 
 from client.bridge import GameBridge
-from client.net.rest import RestClient
+from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover - 依安裝環境
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, server: str = "http://127.0.0.1:8000", load_page: bool = True) -> None:
+    def __init__(self, server: str = DEFAULT_SERVER, load_page: bool = True) -> None:
         super().__init__()
         self.setWindowTitle("拱心群島 Feynruta")
         self.resize(1280, 800)

@@ -28,7 +28,6 @@
     const board = el("div.board.fade-in", { style: { right: "6vw", top: "50%", transform: "translateY(-38%)", width: "min(340px, 86vw)" } }, [
       el("h2", mode === "login" ? "登船" : "新水手報到"),
       tabs,
-      field("server", "伺服器", "text", APP.store.server),
       field("user", "帳號", "text", remembered),
       field("pw", "密碼", "password"),
       mode === "register" ? field("pw2", "再輸入一次密碼", "password") : null,
@@ -43,7 +42,7 @@
 
   function submit() {
     if (busy) return;
-    const server = refs.server.value.trim(), user = refs.user.value.trim(), pw = refs.pw.value;
+    const server = APP.store.server, user = refs.user.value.trim(), pw = refs.pw.value;
     if (!user || !pw) { refs.msg.textContent = "請輸入帳號與密碼。"; return; }
     if (mode === "register") {
       if (user.length < 3) { refs.msg.textContent = "帳號至少 3 個字元。"; return; }
