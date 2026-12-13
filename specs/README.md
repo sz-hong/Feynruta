@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | [requirements.md](requirements.md) | SPEC-REQ | 需求（PRD v2.0）：課程規定對照、範圍分層、功能與非功能需求 | 已核可 |
 | [game-rules.md](game-rules.md) | SPEC-RULES | 遊戲規則（規則 v7） | 已核可 |
-| [architecture.md](architecture.md) | SPEC-ARCH | 系統架構：子模組、介面、Client／Server 運作流程 | 已核可 |
+| [architecture.md](architecture.md) | SPEC-ARCH | 系統架構：子模組、介面、Client／Server 運作流程、部署與資安防護 | 已核可 |
 | [protocol.md](protocol.md) | SPEC-PROTO | REST 與 WebSocket 協定、錯誤碼、循序圖 | 已核可 |
 | [data-model.md](data-model.md) | SPEC-DATA | 記憶體狀態、SQLite 資料表、主題包格式 | 已核可 |
 | [client-ui.md](client-ui.md) | SPEC-UI | PySide6 畫面、合法性檢查、連線狀態 | 已核可 |
@@ -16,7 +16,7 @@
 | [expedition.md](expedition.md) | SPEC-EXP | 島嶼探險（RPG 爬塔），取代築橋對戰與速橋（v9 已移除） | 已確認 |
 | [naval.md](naval.md) | SPEC-NAVAL | 海上砲戰（競爭模式，兩隊各一艘船，答對才能開砲；取代寶藏競速島） | 已確認 |
 | [tasks.md](tasks.md) | SPEC-TASKS | 實作任務與完成條件 | 進行中 |
-| [deployment.md](deployment.md) | SPEC-DEPLOY | 安裝、部署與操作：Server／Client 啟動、多台電腦連線、AI 設定、主題包、測試、CI／CD 與 Docker | 已確認 |
+| [deployment.md](deployment.md) | SPEC-DEPLOY | 安裝、部署與操作：Server／Client 啟動、多台電腦連線、AI 設定、主題包、壓力測試、資安與防濫用、測試、CI／CD 與 Docker、正式環境（Render） | 已確認 |
 | [report-outline.md](report-outline.md) | SPEC-REPORT | 書面報告對照 | — |
 
 ## 不可違反的原則

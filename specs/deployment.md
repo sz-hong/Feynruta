@@ -6,7 +6,7 @@
 | 狀態 | 已確認 |
 | 相關 | [architecture.md](architecture.md)、[ai.md](ai.md)、[data-model.md](data-model.md) |
 
-從原始碼安裝、啟動 Server 與 Client、多台電腦連線、AI 設定、主題包、測試，以及 CI／CD 打包與 Docker 部署。
+從原始碼安裝、啟動 Server 與 Client、多台電腦連線、AI 設定、主題包、壓力測試、資安與防濫用、測試、CI／CD 打包與 Docker，以及目前的正式環境（Render）。
 
 ## 安裝
 
@@ -302,3 +302,72 @@ docker run -p 8000:8000 -v feynruta-data:/data ghcr.io/sz-hong/feynruta-server:m
 - 標籤：`main` 是最新開發版；`v1.2.3` tag 會產生 `1.2.3`、`1.2` 與 `latest`。
 - 自己建置：`docker build -t feynruta-server .`。image 只安裝 `requirements-server.txt`，不含 PySide6。
 - image 預設是 private；要讓別人不登入就能拉，到 GitHub 個人頁 → Packages → `feynruta-server` → Package settings 改成 Public。
+
+## 正式環境（Render）
+
+目前的正式 Server 部署在 [Render](https://render.com) 的 Web Service，網址 `https://feynruta.onrender.com`。Client 的預設 Server 就是這個網址（`client/net/rest.py` 的 `DEFAULT_SERVER`）。
+
+```mermaid
+flowchart LR
+    C[Client<br/>Feynruta.exe／.app] -- HTTPS／WSS --> CF[Cloudflare<br/>設 True-Client-IP]
+    CF --> RP[Render 反向代理<br/>TLS 憑證]
+    RP -- HTTP／WS :8000 --> S[Docker 容器<br/>uvicorn 單一程序<br/>backend.main:app]
+    S --> DB[(SQLite<br/>/data/feynruta.db)]
+    S -- HTTPS --> AI[Anthropic API]
+```
+
+**環境**
+
+| 項目 | 內容 |
+| --- | --- |
+| 服務 | Render Web Service，新加坡區（Singapore），免費方案 |
+| 執行內容 | 本 repo 的 `Dockerfile`（Python 3.13、uvicorn 單一程序、`--ws-max-size 65536`）；容器以非 root 使用者 `app` 執行 |
+| 映像檔 | CD 在合併到 `main` 時推送 `ghcr.io/sz-hong/feynruta-server:main`；`v*` tag 另推 `X.Y.Z`、`X.Y`、`latest` |
+| 對外 | 只有 HTTPS／WSS（Render 提供憑證）；容器內聽 8000 埠 |
+| 健康檢查 | Health Check Path 設 `/healthz` |
+| 資料庫 | SQLite，容器內 `/data/feynruta.db`（Dockerfile 的 `FEYNRUTA_DB_PATH`） |
+| AI | Claude API；金鑰只放在 Render 的環境變數，不在 repo、不在 Client |
+
+**Render 上要設的環境變數**
+
+| 變數 | 值 | 說明 |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | （金鑰） | 設了就自動使用 Claude；不設時 AI 關閉，改用規則判定 |
+| `FEYNRUTA_CLIENT_IP_HEADER` | `True-Client-IP` | 限流用的來源 IP（見[資安與防濫用](#資安與防濫用)）；不設時所有玩家會被當成同一個 IP |
+
+其他限流參數用正式預設即可（[資安與防濫用](#資安與防濫用)的表格）。做壓力測試時暫時把 `FEYNRUTA_LOGIN_PER_MIN`、`FEYNRUTA_REGISTER_PER_HOUR`、`FEYNRUTA_REGISTER_GLOBAL_HOUR` 設成 `0`，測完刪掉。
+
+**限制**
+
+- **資料不會保留**：免費方案的磁碟是暫時的，每次重新部署或重啟，SQLite 檔都會清空，所有帳號、探險存檔與學習紀錄都會不見（2026-12-13 重新部署後實測確認）。要保留資料有兩種做法：
+  1. 升級成付費方案，在 **Disks** 掛一顆持久硬碟到 `/data`（不需改程式）。
+  2. 改用外部資料庫（例如 Render PostgreSQL、Supabase），需要把 `backend/store/db.py` 改成支援 PostgreSQL。
+- **閒置會休眠**：免費方案約 15 分鐘沒有連線就休眠，下一位玩家連線時要等約 1 分鐘喚醒。
+- **只能單一程序、單一執行個體**：登入 token、大廳、場次狀態、港口的船、限流與 AI 額度都在記憶體。重啟後玩家要重新登入；也不能開多個執行個體分散負載（第二個執行個體看不到第一個的場次）。
+- **容量**：見[壓力測試](#壓力測試)。港口合併廣播之後，瓶頸主要在探險島（同時在線約 200–250 人）。
+
+**更新流程**
+
+1. PR 合併到 `main`，CD 跑完測試、推送新的映像檔。
+2. Render 重新部署：
+   - 服務來源是 GitHub repo 時，`main` 更新後會自動部署（若沒有，按 **Manual Deploy → Deploy latest commit**）。
+   - 服務來源是映像檔（`ghcr.io/...`）時，按 **Manual Deploy → Deploy latest reference**。
+3. 開 `https://feynruta.onrender.com/healthz`，看到 `{"ok":true}` 表示新版已上線。
+4. 如果改了協定（例如新增訊息類型），舊版 Client 可能看不懂新訊息，要同時推 `v*` tag 發新版 Client，並請玩家下載新版。例如港口合併廣播（`BOAT_BATCH`）需要 v1.2.0 以後的 Client。
+5. 每次重新部署都會清空資料庫（見上面的限制），部署前要先通知玩家。
+
+**部署後驗證**（2026-12-13 對正式環境實測，全部通過）
+
+| 項目 | 預期結果 |
+| --- | --- |
+| `GET /healthz` | `{"ok":true}` |
+| 註冊帳號 `<script>` | 422（帳號只能用字母、數字、`_`、`-`） |
+| 密碼超過 128 字 | 422 |
+| REST body 超過 16 KB | 413 |
+| 登入帳號 `x' OR '1'='1` | 401 帳號或密碼錯誤（沒有 SQL 注入） |
+| 港口兩人，一人開船 | 另一人收到 `BOAT_BATCH` |
+| 一條連線一次送 80 則需要回覆的訊息 | 前 60 則正常，其餘回 `RATE_LIMITED`，連線不斷 |
+| 送一則超過 64 KB 的訊息 | Server 以關閉碼 1009（message too big）斷線 |
+| 同一帳號連續猜錯 8 次密碼 | 第 9 次起連正確密碼也回 429，訊息中有還要等幾秒 |
+| 每次帶不同的偽造 `True-Client-IP` 連續登入 | 仍在同一組每 IP 限流內被擋（429），偽造標頭無法繞過 |
+| 每日一橋送出一題 | `RECALL_RESULT` 的 `judge` 為 `ai`，約 5 秒內回來 |

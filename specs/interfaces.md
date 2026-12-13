@@ -31,6 +31,7 @@
 - `issue(username) -> tuple[str, str | None]`：發新 token；若該使用者已有 token，舊 token 失效並一併回傳（供踢除舊連線）。
 - `user_for(token) -> str | None`。
 - `revoke(username) -> None`：使該使用者的 token 失效（不存在時不報錯）。
+- v13：`TokenStore(ttl: float | None = None, clock=time.monotonic)`；`ttl` 秒後 `user_for` 回 `None` 並移除該 token（§13）。
 
 ### 2.4 `backend/store/db.py`
 
@@ -837,3 +838,58 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - 移除 `RECALL_MARK`（協定 `RecallMarkPayload`、Server、`client/rules/validate.py`）與 `RECALL_CHECK`（Server 不再送；`GameState.recall_checks` 移除）。
 - web `dailyPanel`：只有「📝 寫好了，送出」，沒有翻面答案卡與 🟩／🟨／🟥 自評按鈕；結果卡標出「🤖 AI 判定」或「🔎 自動比對：原因」。
 - 假伺服器：`RECALL` 依字數模擬判定，`&judge=manual` 時結果標為自動比對。
+
+## 13. v13：港口合併廣播與防濫用（deployment.md「資安與防濫用」、architecture.md §10）
+
+### 13.1 `backend/config.py`
+
+`Settings` 新增欄位，預設全部是 `0`（不限），測試直接建 `Settings()` 時不受限流影響：
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `ai_per_user_hour`、`ai_global_hour` | `int` | AI 呼叫額度（每位玩家、全站，每小時） |
+| `login_per_min` | `int` | 每個來源 IP 每分鐘最多登入幾次 |
+| `login_fail_per_user` | `int` | 每個帳號每 15 分鐘最多猜錯幾次 |
+| `register_per_hour`、`register_global_hour` | `int` | 註冊上限（每 IP、全站，每小時） |
+| `ws_msgs_per_sec` | `float` | 每條連線每秒平均最多幾則訊息（burst 為 2 倍） |
+| `token_ttl_sec` | `float` | token 有效秒數 |
+| `client_ip_header` | `str` | 反向代理覆寫的來源 IP 標頭；空字串表示用 TCP 對端位址 |
+| `harbor_flush_sec` | `float` | 港口合併廣播間隔，預設 `0.1` |
+
+`PRODUCTION_LIMITS`：`ai_per_user_hour=200`、`ai_global_hour=3000`、`login_per_min=30`、`login_fail_per_user=8`、`register_per_hour=10`、`register_global_hour=200`、`ws_msgs_per_sec=30`、`token_ttl_sec=604800`。`get_settings()` 以 `Settings(**PRODUCTION_LIMITS)` 起始，再用環境變數 `FEYNRUTA_<欄位名稱大寫>` 覆寫（含 `FEYNRUTA_CLIENT_IP_HEADER`、`FEYNRUTA_HARBOR_FLUSH_SEC`）。
+
+### 13.2 `backend/security.py`
+
+- `RateLimiter(rate: float, burst: float, clock=time.monotonic, max_keys=50_000)`：token bucket，每個 key 最多 `burst` 個額度，每秒補 `rate` 個。
+  - `allow(key, cost=1.0) -> bool`：夠就扣掉並回 `True`。
+  - `retry_after(key, cost=1.0) -> float`：還要等幾秒（不扣）。
+  - `RateLimiter.per(count, window_sec) -> RateLimiter | None`：`window_sec` 秒內 `count` 次；`count == 0` 回 `None`（不限）。
+  - key 超過 `max_keys` 時先丟掉已補滿的，仍太多就丟掉最舊的一半。
+- `AIBudget(per_user_hour: int, global_hour: int, clock=...)`：`allow(user: str | None) -> bool`。先看個人額度（不足時不扣全站），再扣全站；`user=None` 只算全站；`0` 表示不限；`denied` 計數被拒次數。
+- `client_ip(headers, peer: str | None, header: str) -> str`：`header` 非空且請求有這個標頭 → 取第一個值（最多 64 字元）；否則回 `peer`（沒有時 `"unknown"`）。不讀 `X-Forwarded-For`。
+
+### 13.3 `backend/game/harbor.py`
+
+- `Harbor.move(user, x, z, heading) -> bool`：更新位置並把船加入 `dirty`，不再回傳要送的訊息；沒有船或被節流（`MIN_INTERVAL`）回 `False`。
+- `Harbor.flush() -> tuple[list[str], dict] | None`：取出 `dirty` 中仍在港口的船，回 `(港口所有人, BOAT_BATCH {boats: [...]})`；沒人動或港口少於 2 人回 `None`。每次呼叫都清空 `dirty`。
+- `leave()` 會把該船從 `dirty` 移除。`FLUSH_SEC = 0.1`。
+
+### 13.4 `backend/main.py`
+
+- `Credentials.username`：`pattern=USERNAME_PATTERN`（`^[\w-]{3,20}$`）；`password` 8–`PASSWORD_MAX`（128）。`LoginBody` 的 `username ≤ 20`、`password ≤ 128`。
+- HTTP middleware `_limit_body`：`Content-Length` 超過 `MAX_BODY_BYTES`（16 KB）或不是數字 → 413。
+- `GET /healthz` → `{"ok": true}`。
+- `register`：先扣 `register_ip`（key 為 `client_ip`）與 `register_all`，不足回 429 `RATE_LIMITED`。
+- `login`：先扣 `login_ip`；帳號（`casefold()`）在 `login_fail` 已沒額度 → 429，不驗密碼；密碼錯誤時扣 `login_fail`。
+- `Connection(ws, user, msgs_per_sec=0)`：`bucket`（`RateLimiter(rate, 2 * rate)`）與 `dropped`；`send_text(text)` 送已序列化的訊息。
+- `Hub.handle`：以 `contextvars` 的 `_actor` 記下送出訊息的玩家（計時器、AI 回覆等背景工作設為 `None`）；超過 `bucket` 時 `dropped += 1`，有 `req_id` 回 `RATE_LIMITED`，沒有就丟掉。`ws_endpoint` 在 `dropped ≥ WS_DROP_LIMIT`（200）時以 1008 關閉。
+- `Hub._after_dispatch`：`ai_budget.allow(_actor.get())` 為 `False` 時不建 AI task，直接 `on_ai_failed`（同 AI 關閉）。
+- `Hub.broadcast(users, message)`：序列化一次，`asyncio.gather` 同時送出。
+- 港口：`BOAT_MOVE` 被接受時啟動 `_harbor_flusher`（若沒在跑）。它每 `harbor_flush_sec` 呼叫 `Harbor.flush()` 並 `broadcast`，港口空了就結束；task 放在 `tick_tasks`，關閉時一起取消。
+- WebSocket 收訊改成 `receive_text()` + `_decode(text)`：超過 `MAX_FRAME_BYTES` 或不是 JSON 拋 `ValueError`（認證後回 `INVALID_MESSAGE`，認證前斷線）。
+
+### 13.5 Client
+
+- `client/app.py`：`BOAT_BATCH` 原樣轉給頁面（`emit_event("boat", type="BOAT_BATCH", boats=[...])`）。
+- `client/web/js/harbor.js` `onBoat`：`BOAT_BATCH` 逐艘當成 `BOAT_UPDATE` 處理，略過自己的船。
+- `client/ui/common.py`：`RATE_LIMITED` →「操作太頻繁了，請稍等一下再試。」

@@ -32,8 +32,9 @@
 
 | 方法與路徑 | 用途 | 請求 | 成功 | 主要錯誤 |
 | --- | --- | --- | --- | --- |
-| `POST /auth/register` | 註冊 | `username`（3–20 字元）、`password`（≥ 8 字元） | `201 {username}` | `409 USERNAME_TAKEN`、`422 INVALID_MESSAGE` |
-| `POST /auth/login` | 登入 | `username`、`password` | `200 {token, user}` | `401 BAD_CREDENTIALS` |
+| `GET /healthz` | 健康檢查（不需登入） | — | `200 {ok: true}` | — |
+| `POST /auth/register` | 註冊 | `username`（3–20 字元，只能用字母（含中文）、數字、`_`、`-`）、`password`（8–128 字元） | `201 {username}` | `409 USERNAME_TAKEN`、`422 INVALID_MESSAGE`、`429 RATE_LIMITED` |
+| `POST /auth/login` | 登入 | `username`（≤ 20 字元）、`password`（≤ 128 字元） | `200 {token, user}` | `401 BAD_CREDENTIALS`、`429 RATE_LIMITED` |
 | `POST /auth/logout` | 登出（在場次中視同離開） | — | `204` | `401 UNAUTHORIZED` |
 | `GET /packs` | 主題包清單 | — | `200 [{pack_id, title, chapters:[{chapter_id, title}], concepts:[{concept_id, title, chapter_id}]}]` | `401` |
 | `GET /me/history`（M3） | 場次列表 | — | `200 [...]` | `401` |
@@ -41,9 +42,18 @@
 | `GET /me/profile`（M3） | 學習歷程：光點、校準曲線、獎章、階段、學習者模型（`learner_model`，expedition.md §9.2） | — | `200 {...}` | `401` |
 | `GET /me/review`（M3） | 錯題本與到期複習 | — | `200 {...}` | `401` |
 
+**防濫用**（正式環境的預設值，可用環境變數調整；deployment.md「資安與防濫用」）：
+
+- 請求 body 超過 16 KB 回 `413 INVALID_MESSAGE`。
+- 註冊：每個來源 IP 每小時 10 個，整台 Server 每小時 200 個。
+- 登入：每個來源 IP 每分鐘 30 次；同一個帳號（不分大小寫）15 分鐘內猜錯 8 次密碼後，連正確密碼也先回 429。
+- 429 的 `message` 會寫還要等幾秒（例如 `retry after 110s`）。
+- token 7 天後失效（回 `401 UNAUTHORIZED`，要重新登入）。
+
 ## 3. WebSocket 基本規則
 
-- **訊框**：一個文字訊框 ＝ 一則 UTF-8 JSON，上限 64 KB。
+- **訊框**：一個文字訊框 ＝ 一則 UTF-8 JSON，上限 64 KB。超過時 Server 回 `ERROR INVALID_MESSAGE`（`message too large`）；部署的 uvicorn 設 `--ws-max-size 65536`，在解析前就以關閉碼 1009 斷線。認證前的第一則訊息超過上限或不是 JSON 就斷線。二進位訊框視同斷線。
+- **訊息頻率**：每條連線平均每秒最多 30 則（短時間可到 60 則）。超過的訊息直接丟掉：帶 `req_id` 的回 `ERROR RATE_LIMITED`，不帶的（移動）不回。一條連線累積被丟掉 200 則就以關閉碼 1008 斷線。Client 移動每秒 10 則，正常操作碰不到。
 - **外層格式**（固定）：
 
   ```json
