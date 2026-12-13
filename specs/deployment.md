@@ -6,7 +6,7 @@
 | 狀態 | 已確認 |
 | 相關 | [architecture.md](architecture.md)、[ai.md](ai.md)、[data-model.md](data-model.md) |
 
-從原始碼安裝、啟動 Server 與 Client、多台電腦連線、AI 設定、主題包、測試，以及 CI／CD 打包與 Docker 部署。
+從原始碼安裝、啟動 Server 與 Client、多台電腦連線、AI 設定、主題包、壓力測試、資安與防濫用、測試、CI／CD 打包與 Docker，以及目前的正式環境（Render）。
 
 ## 安裝
 
@@ -154,7 +154,7 @@ python tools/loadtest.py --server https://feynruta.onrender.com --stages 10,25,5
 - 測試帳號是 `loadtest0000`、`loadtest0001`……，第一次執行時註冊，之後重複使用；不會作答，不會呼叫 AI。
 - 所有帳號都從同一台機器登入，會碰到登入與註冊的限流（[資安與防濫用](#資安與防濫用)）。測自己架的 Server 時，啟動前設 `FEYNRUTA_LOGIN_PER_MIN=0 FEYNRUTA_REGISTER_PER_HOUR=0 FEYNRUTA_REGISTER_GLOBAL_HOUR=0` 關掉；測 Render 時在 Render 的環境變數暫時設這三個，測完刪掉。
 
-**Render 實測**（2026-12-13，新加坡區；測試端到 Server 的網路往返約 270 ms，下表已含這段）
+**Render 實測**（2026-12-13，新加坡區，Starter 方案 0.5 CPU、512 MB；測試端到 Server 的網路往返約 270 ms，下表已含這段）
 
 | 情境 | 同時在線 | 往返延遲 p50／p95 | 結果 |
 | --- | ---: | ---: | --- |
@@ -302,3 +302,101 @@ docker run -p 8000:8000 -v feynruta-data:/data ghcr.io/sz-hong/feynruta-server:m
 - 標籤：`main` 是最新開發版；`v1.2.3` tag 會產生 `1.2.3`、`1.2` 與 `latest`。
 - 自己建置：`docker build -t feynruta-server .`。image 只安裝 `requirements-server.txt`，不含 PySide6。
 - image 預設是 private；要讓別人不登入就能拉，到 GitHub 個人頁 → Packages → `feynruta-server` → Package settings 改成 Public。
+
+## 正式環境（Render）
+
+目前的正式 Server 部署在 [Render](https://render.com) 的 Web Service，網址 `https://feynruta.onrender.com`。Client 的預設 Server 就是這個網址（`client/net/rest.py` 的 `DEFAULT_SERVER`）。
+
+```mermaid
+flowchart LR
+    C[Client<br/>Feynruta.exe／.app] -- HTTPS／WSS --> CF[Cloudflare<br/>設 True-Client-IP]
+    CF --> RP[Render 反向代理<br/>TLS 憑證]
+    RP -- HTTP／WS :8000 --> S[Docker 容器 feynruta-server:main<br/>uvicorn 單一程序<br/>0.5 CPU・512 MB]
+    S --> DB[(SQLite<br/>/data/feynruta.db)]
+    S -- HTTPS --> AI[Anthropic API]
+```
+
+**環境**
+
+| 項目 | 內容 |
+| --- | --- |
+| 服務 | Render Web Service，新加坡區（Singapore），Starter 方案（每月 7 美元，0.5 CPU、512 MB 記憶體） |
+| 部署來源 | 既有映像檔（Deploy an existing image）：`ghcr.io/sz-hong/feynruta-server:main`，由本 repo 的 `Dockerfile` 建置（Python 3.13、uvicorn 單一程序、`--ws-max-size 65536`）；容器以非 root 使用者 `app` 執行 |
+| 映像檔 | CD 在合併到 `main` 時推送 `:main`；`v*` tag 另推 `X.Y.Z`、`X.Y`、`latest`。映像檔要設成 Public，Render 才能不登入就拉取 |
+| 對外 | 只有 HTTPS／WSS（Render 提供憑證）；容器內聽 8000 埠 |
+| 健康檢查 | Health Check Path 設 `/healthz` |
+| 資料庫 | SQLite，`/data/feynruta.db`（Dockerfile 的 `FEYNRUTA_DB_PATH`），存在 Render 的持久硬碟 |
+| 持久硬碟 | 1 GB，Mount Path `/data`（2026-12-13 掛上）；重新部署、重啟都不會清空 |
+| AI | Claude API；金鑰只放在 Render 的環境變數，不在 repo、不在 Client |
+
+**Render 上要設的環境變數**
+
+| 變數 | 值 | 說明 |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | （金鑰） | 設了就自動使用 Claude；不設時 AI 關閉，改用規則判定 |
+| `FEYNRUTA_CLIENT_IP_HEADER` | `True-Client-IP` | 限流用的來源 IP（見[資安與防濫用](#資安與防濫用)）；不設時所有玩家會被當成同一個 IP |
+
+其他限流參數用正式預設即可（[資安與防濫用](#資安與防濫用)的表格）。做壓力測試時暫時把 `FEYNRUTA_LOGIN_PER_MIN`、`FEYNRUTA_REGISTER_PER_HOUR`、`FEYNRUTA_REGISTER_GLOBAL_HOUR` 設成 `0`，測完刪掉。
+
+**限制**
+
+- **資料保存**：Render 服務的檔案系統是暫時的，只有掛持久硬碟的路徑會保留。資料庫放在掛在 `/data` 的 1 GB 持久硬碟上，重新部署或重啟都不會清空。沒掛硬碟之前，每次重新部署都會清空所有帳號、探險存檔與學習紀錄（2026-12-13 實測確認）。掛硬碟的步驟：
+  1. 服務頁面 → **Disks** → **Add Disk**，Mount Path 填 `/data`，大小 1 GB（另計費）。
+  2. 儲存後 Render 會重新部署一次。
+  3. 部署後確認寫得進去：註冊一個新帳號（回 201），再重新部署一次，確認那個帳號還能登入。
+- **掛硬碟的代價**：
+  - 部署時會先停舊的再啟動新的（不能零停機），部署期間約有幾十秒連不上，部署前要先通知玩家。
+  - 只能有一個執行個體（本來就只能一個，見下面）。
+  - Render 會定期為硬碟自動快照，資料出問題時可以在 **Disks** 頁面還原。
+  - 硬碟只有這個服務能用，要把資料拿出來，得從服務的 **Shell** 複製 `/data/feynruta.db`。
+- **不會休眠**：付費方案常駐執行，沒有免費方案「閒置 15 分鐘休眠」的問題。
+- **資源**：0.5 CPU、512 MB 記憶體。密碼雜湊（PBKDF2 200,000 次）很吃 CPU，實測每秒約可處理 3 次登入，大量同時登入時會排隊（[壓力測試](#壓力測試)：200 人同時登入約 1 分鐘全部完成）。
+- **只能單一程序、單一執行個體**：登入 token、大廳、場次狀態、港口的船、限流與 AI 額度都在記憶體。重啟後玩家要重新登入；也不能開多個執行個體分散負載（第二個執行個體看不到第一個的場次）。
+- **容量**：見[壓力測試](#壓力測試)。港口合併廣播之後，瓶頸主要在探險島（同時在線約 200–250 人）。
+
+**更新流程**
+
+1. PR 合併到 `main`，CD 跑完測試、推送新的映像檔。
+2. 在 Actions 確認這次 CD 的 `server-image` 成功後，到 Render 服務頁面按 **Manual Deploy → Deploy latest reference**，Render 會重新拉取 `:main` 映像檔（映像檔部署不會自動更新；要自動化可以在 Render 的 **Settings → Deploy Hook** 取得網址，讓 CD 推完映像檔後呼叫）。
+3. 開 `https://feynruta.onrender.com/healthz`，看到 `{"ok":true}` 表示新版已上線。
+4. 如果改了協定（例如新增訊息類型），舊版 Client 可能看不懂新訊息，要同時推 `v*` tag 發新版 Client，並請玩家下載新版。例如港口合併廣播（`BOAT_BATCH`）需要 v1.2.0 以後的 Client。
+5. 部署期間約有幾十秒連不上（掛了持久硬碟，不能零停機），部署前先通知玩家。部署後用一個舊帳號登入，確認資料還在。
+
+**未來：改用 Supabase（PostgreSQL）**（規劃中，尚未實作）
+
+改成外部資料庫後，資料不再綁在 Render 的硬碟上：可以在 Supabase 的後台直接查詢、備份，也不會因為重新部署而受影響。要做的事：
+
+1. **資料庫層**：`backend/store/db.py` 目前用 `sqlite3`（`asyncio.to_thread`）。要改成支援 PostgreSQL（例如 `asyncpg`），對外的方法簽名不變，Hub 與學習紀錄的程式不用改。SQL 要改的地方：
+   - 佔位符 `?` 改成 `$1`、`$2`……
+   - 自動編號改成 `GENERATED ALWAYS AS IDENTITY`
+   - 時間改用 `timestamptz`
+   - 取回剛新增的編號改用 `RETURNING id`
+2. **設定**：新增環境變數 `FEYNRUTA_DATABASE_URL`，例如 `postgresql://...supabase.co:5432/postgres`。有設就用 PostgreSQL，沒設就照舊用 `FEYNRUTA_DB_PATH` 的 SQLite，本機開發與測試仍用 SQLite。
+3. **連線**：
+   - 用 Supabase 的 Session pooler 或直接連線（不要用 Transaction pooler，它不支援 `asyncpg` 預設的 prepared statements）。
+   - 連線字串含密碼，只放在 Render 的環境變數。
+   - 連線數設小，例如 pool 上限 5；Server 只有一個程序。
+4. **資安**：
+   - Supabase 預設會對外開放 REST API（PostgREST）。這個專案只從 Server 直連資料庫，所以要對所有資料表開啟 Row Level Security 且不建任何 policy，讓 `anon` 和 `authenticated` 角色讀不到任何資料。
+   - 不要把 Supabase 的 `service_role` 金鑰或連線字串放進 Client。
+5. **搬資料**：寫一次性的腳本，從 `/data/feynruta.db` 讀出資料寫進 PostgreSQL（使用者、場次、事件、光點、探險存檔、學習紀錄）。搬完後確認筆數一致，再切換環境變數。
+6. **測試**：
+   - 現有測試照常跑 SQLite。
+   - 另外在 CI 用 PostgreSQL 服務容器跑一次資料庫測試（`backend/tests/test_db*.py`），確保兩種資料庫行為一致。
+7. **切換後**：可以把 Render 的持久硬碟拿掉。拿掉後部署可以零停機，但記憶體中的狀態（token、場次、限流）仍然只能有一個執行個體，見上面的限制。
+
+**部署後驗證**（2026-12-13 對正式環境實測，全部通過）
+
+| 項目 | 預期結果 |
+| --- | --- |
+| `GET /healthz` | `{"ok":true}` |
+| 註冊帳號 `<script>` | 422（帳號只能用字母、數字、`_`、`-`） |
+| 密碼超過 128 字 | 422 |
+| REST body 超過 16 KB | 413 |
+| 登入帳號 `x' OR '1'='1` | 401 帳號或密碼錯誤（沒有 SQL 注入） |
+| 港口兩人，一人開船 | 另一人收到 `BOAT_BATCH` |
+| 一條連線一次送 80 則需要回覆的訊息 | 前 60 則正常，其餘回 `RATE_LIMITED`，連線不斷 |
+| 送一則超過 64 KB 的訊息 | Server 以關閉碼 1009（message too big）斷線 |
+| 同一帳號連續猜錯 8 次密碼 | 第 9 次起連正確密碼也回 429，訊息中有還要等幾秒 |
+| 每次帶不同的偽造 `True-Client-IP` 連續登入 | 仍在同一組每 IP 限流內被擋（429），偽造標頭無法繞過 |
+| 每日一橋送出一題 | `RECALL_RESULT` 的 `judge` 為 `ai`，約 5 秒內回來 |

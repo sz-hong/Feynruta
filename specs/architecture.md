@@ -15,6 +15,7 @@
 7. [Client 運作流程](#7-client-運作流程)
 8. [目錄結構](#8-目錄結構)
 9. [設計原則](#9-設計原則)
+10. [部署與資安](#10-部署與資安)
 
 ---
 
@@ -53,8 +54,8 @@ flowchart LR
 | 網路 | REST + WebSocket | `PySide6.QtWebSockets.QWebSocket`（事件驅動，不阻塞 GUI）；REST 用 `QNetworkAccessManager` |
 | 資料 | `sqlite3`（以 `asyncio.to_thread` 執行）或 `aiosqlite` | 本機設定檔（伺服器位址、上次帳號；不存密碼） |
 | 驗證 | `pydantic` | `pydantic`（與 Server 共用訊息模型，見 §5.3） |
-| 密碼 | `bcrypt`（以 `asyncio.to_thread` 執行） | — |
-| AI | `anthropic`（`AsyncAnthropic`），模型 `claude-sonnet-5-5`（M2） | — |
+| 密碼 | PBKDF2-SHA256（標準庫 `hashlib`，200,000 次，以 `asyncio.to_thread` 執行） | — |
+| AI | `anthropic`（`AsyncAnthropic`），預設模型 `claude-opus-5-5`（可用 `FEYNRUTA_AI_MODEL` 改） | — |
 | 畫面 | — | 全視窗 `PySide6.QtWebEngineWidgets.QWebEngineView` + `QWebChannel`；3D 遊戲頁面使用打包在本機的 Three.js r160 與 Kenney Nature Kit、Pirate Kit（CC0） |
 | 測試 | `pytest`、`pytest-asyncio`、`httpx`、FastAPI `TestClient` | `pytest-qt` |
 
@@ -63,12 +64,14 @@ flowchart LR
 | 子模組 | 職責 | 對應課程 Server 項目 |
 | --- | --- | --- |
 | `config` | 所有可調參數：逾時、重試次數、寬限時間、字數上限、燈塔次數等 | — |
-| `auth` | 註冊、登入、登出、token（記憶體）、同帳號踢除 | S1 |
+| `auth` | 註冊、登入、登出、token（記憶體，7 天有效）、同帳號踢除 | S1 |
+| `security` | 防濫用：token bucket 限流（登入、註冊、每條連線的訊息）、AI 呼叫額度、來源 IP（§10） | — |
 | `store` | SQLite：使用者、場次、事件紀錄、計分（見 data-model） | S7、紀錄 |
 | `packs` | 載入並驗證主題包 JSON；提供概念、答案卡、迷霧講法、提示、交錯題 | S3 |
 | `realtime.ws` | `/ws` 端點：5 秒內完成 `AUTH`、以 pydantic 驗證每則訊息、分派給大廳或場次 | S5、S6 |
 | `realtime.connections` | ConnectionManager：使用者 ↔ 連線、每條連線一個送出佇列與送出 task、斷線通知 | S6、S8 |
 | `game.lobby` | 場次代號、建立／加入／離開、選隊、缺額計算、場次清單；一人只在一個場次 | S2、S7 |
+| `game.harbor` | 港口（大廳）裡的船：位置、節流、回港位置；移動標成有變動，由 Hub 每 0.1 秒合併成一則 `BOAT_BATCH` 廣播 | S6 |
 | `game.machine` | **純邏輯狀態機**：依規則書 8 步處理訊息、檢查合法性、產生「要送給誰、送什麼」的輸出事件 | S3、S4、S5 |
 | `game.scoring` | **純函式**：亮度、光點、校準、紅旗結算（game-rules §7） | S4 |
 | `game.judge` | 判定協調：對照模式（M1）或 AI 驗橋（M2），逾時切換 | S4 |
@@ -210,7 +213,8 @@ flowchart TD
 ```text
 backend/
 ├── main.py              # FastAPI app、lifespan
-├── config.py
+├── config.py            # Settings、正式環境的限流預設（PRODUCTION_LIMITS）
+├── security.py          # RateLimiter、AIBudget、client_ip
 ├── auth/                # router.py、tokens.py、deps.py、passwords.py
 ├── store/               # db.py、repositories
 ├── packs/               # loader.py、schema.py
@@ -244,3 +248,51 @@ docs/                    # 課程文件、文獻整理、評估總結
 3. **AI 永遠有備案**：任何 AI 失敗都退回對照模式，場次不會卡住。
 4. **私有資訊只送給本人**：押注、提示、迷霧講法的標示、個人報告。
 5. **共用訊息模型**：`shared/protocol.py` 是 Server 與 Client 的契約，改協定先改規格與這個檔案。
+6. **對外開放要防濫用**：會花錢（AI）或耗 CPU（密碼雜湊）的動作都有額度；所有輸入都有長度與格式上限（§10）。
+
+## 10. 部署與資安
+
+正式環境是 Render 上的一個 Docker 容器（uvicorn 單一程序），前面有 Cloudflare 與 Render 的反向代理負責 HTTPS／WSS；細節、環境變數、限制與更新流程見 [deployment.md「正式環境（Render）」](deployment.md#正式環境render)。
+
+因為大廳、場次、token、限流都在記憶體，Server 只能跑一個程序、一個執行個體；要水平擴充得先把這些狀態搬到共用儲存（例如 Redis），目前不做。
+
+一則訊息從進來到處理，經過的防護：
+
+```mermaid
+flowchart TD
+    IN[請求進來] --> P{REST 或 WebSocket？}
+    P -- REST --> B{body ≤ 16 KB？}
+    B -- 否 --> E413[413]
+    B -- 是 --> V[pydantic 驗證<br/>帳號字元、密碼 8–128 字]
+    V -- 不合格 --> E422[422]
+    V --> RL{登入／註冊限流<br/>每 IP、每帳號、全站}
+    RL -- 超過 --> E429[429 RATE_LIMITED]
+    RL --> H[處理：PBKDF2、參數化 SQL]
+    P -- WebSocket --> F{訊框 ≤ 64 KB？<br/>uvicorn ws-max-size}
+    F -- 否 --> C1009[關閉 1009]
+    F --> A{已 AUTH？token 未過期？}
+    A -- 否 --> C1008[關閉 1008]
+    A --> R{這條連線每秒 ≤ 30 則？}
+    R -- 否 --> DROP[丟掉；有 req_id 回 RATE_LIMITED<br/>累積 200 則就斷線]
+    R --> PV[pydantic 嚴格驗證 payload]
+    PV --> G[大廳／港口／場次狀態機]
+    G --> AI{需要 AI？}
+    AI -- 是 --> BUD{玩家與全站<br/>AI 額度足夠？}
+    BUD -- 否 --> FB[規則判定（備案）]
+    BUD -- 是 --> CL[遮蔽個資 → Claude<br/>玩家文字只放在 user 訊息<br/>structured output]
+```
+
+| 威脅 | 防護 | 位置 |
+| --- | --- | --- |
+| AI 費用被刷爆 | 每位玩家每小時 200 次、全站每小時 3000 次，超過改用規則判定；每次呼叫有逾時與最多 3 次嘗試 | `backend/security.py` `AIBudget`、`backend/main.py` `_after_dispatch` |
+| 暴力猜密碼 | 每帳號每 15 分鐘最多猜錯 8 次；每 IP 每分鐘最多登入 30 次 | `backend/main.py` `login` |
+| 大量註冊 | 每 IP 每小時 10 個、全站每小時 200 個 | `backend/main.py` `register` |
+| CPU 耗盡 | 密碼最長 128 字；PBKDF2 在執行緒中跑 | `Credentials`、`asyncio.to_thread` |
+| 洗訊息 | 每條連線每秒 30 則（短時間 60 則），持續超過就斷線 | `Connection.bucket` |
+| 超大訊息 | WebSocket 64 KB、REST 16 KB | uvicorn `--ws-max-size`、`_decode`、`_limit_body` |
+| 偽造來源 IP | 只信任設定的代理標頭（Render 用 `True-Client-IP`），不用 `X-Forwarded-For` | `client_ip` |
+| token 外洩 | token 7 天後失效；重新登入舊 token 立刻失效；token 不放在 URL | `TokenStore` |
+| SQL 注入 | 所有查詢都用參數佔位 | `backend/store/db.py` |
+| 提示詞注入 | 玩家文字只放在 user 訊息的 JSON 欄位；提示詞說明那是資料不是指令；AI 只能輸出固定 JSON 結構 | `backend/ai/claude.py`、`prompts/verify_repair.md` |
+| XSS（Client 的 3D 頁面） | 顯示玩家文字前一律跳脫（`APP.ui.esc`）或用 `textContent`；帳號字元限制是第二道防線；主題包只能由管理者放到 Server | `client/web/js/` |
+| 個資外流 | 傳給 AI 前遮蔽 email、手機、身分證字號 | `backend/ai/redact.py` |

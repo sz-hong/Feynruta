@@ -216,10 +216,12 @@
 | NFR-3 | 並行 | 多個場次同時進行互不影響；等待 AI 時其他場次照常運作 |
 | NFR-4 | 狀態保護 | 每個場次一把 `asyncio.Lock`；等待 AI 時不持有 lock |
 | NFR-5 | 可測試 | 遊戲狀態機與計分不依賴 FastAPI，可單獨測試；AI 有假實作 |
-| NFR-6 | 安全 | 本機與課堂 demo 可用 HTTP／WS；正式使用一律 HTTPS／WSS；API 金鑰只在 Server 的 `.env` |
+| NFR-6 | 安全 | 本機與課堂 demo 可用 HTTP／WS；正式使用一律 HTTPS／WSS；API 金鑰只在 Server 的 `.env` 或託管平台的環境變數。防範 SQL 注入（參數化查詢）、提示詞注入（玩家文字只當資料）、XSS（顯示前跳脫、帳號字元限制） |
 | NFR-7 | 個資 | 最少蒐集；傳給 AI 前遮蔽疑似個資；不保存錄音；個人押注與校準只有本人可見 |
 | NFR-8 | 效能 | 一般訊息轉送 < 300 ms；AI 驗橋 15 秒內完成，否則切換對照模式 |
 | NFR-9 | 訊息大小 | 單則 WebSocket 訊息上限 64 KB；每塊石頭 ≤ 80 字（程式碼區塊 ≤ 2,000 字元） |
+| NFR-10 | 防濫用 | 對外開放時，AI 呼叫有每位玩家與全站的每小時額度（超過改用規則判定）；登入、註冊、WebSocket 訊息都有限流；密碼 ≤ 128 字、REST body ≤ 16 KB；token 7 天失效（deployment.md「資安與防濫用」） |
+| NFR-11 | 部署 | Server 以 Docker 映像檔部署，單一程序、單一執行個體；提供 `/healthz`；正式環境見 deployment.md「正式環境（Render）」 |
 
 ## 7. 不做的事
 
