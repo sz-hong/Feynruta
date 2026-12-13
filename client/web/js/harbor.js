@@ -1,7 +1,7 @@
 /* 港口裡的船（client-ui §1.1、protocol §4.4）。
  *
  * 每個在大廳的玩家有一艘船：自己的船用 WASD／方向鍵操控，位置每 0.1 秒同步給 Server；
- * 別人的船由 Server 推送 BOAT_UPDATE，在這裡平滑地移過去。靠近島時按 Enter 登島。
+ * 別人的船由 Server 推送（BOAT_UPDATE 進港、BOAT_BATCH 每 0.1 秒合併的位置），在這裡平滑地移過去。靠近島時按 Enter 登島。
  *
  *   APP.harbor.start({ obstacles: () => [{x, z, r, name, act}] })   進入大廳
  *   APP.harbor.stop()                                               離開大廳
@@ -358,6 +358,10 @@
     },
     /** 別人的船出現、移動或離開。 */
     onBoat(ev) {
+      if (ev.type === "BOAT_BATCH") {        // Server 每 0.1 秒把動過的船合成一則（含自己的船，下面會略過）
+        (ev.boats || []).forEach(b => APP.harbor.onBoat({ ...b, type: "BOAT_UPDATE" }));
+        return;
+      }
       if (!active || !group || (me && ev.user === (APP.store.state || {}).user)) return;
       if (ev.type === "BOAT_LEFT") { removeBoat(others.get(ev.user)); others.delete(ev.user); return; }
       let b = others.get(ev.user);

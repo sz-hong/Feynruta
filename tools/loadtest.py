@@ -108,10 +108,13 @@ class Player:
             elif t == "ERROR":
                 self.pending.pop(m.get("req_id"), None)
                 self.stats.err(f'{self.kind_of.get(m.get("req_id"), "?")}:{p.get("code", "ERROR")}')
-            elif t in ("BOAT_UPDATE", "EXP_PLAYERS") and p.get("user") != self.name:
-                sent = Player.sent.get((p.get("user"), p.get("heading")))
-                if sent is not None:
-                    self.stats.fanout.append(now - sent)
+            elif t in ("BOAT_UPDATE", "BOAT_BATCH", "EXP_PLAYERS"):
+                for b in (p.get("boats") or [] if t == "BOAT_BATCH" else [p]):   # BOAT_BATCH：合併廣播
+                    if b.get("user") == self.name:
+                        continue
+                    sent = Player.sent.get((b.get("user"), b.get("heading")))
+                    if sent is not None:
+                        self.stats.fanout.append(now - sent)
             elif t == "RESULT" and isinstance(p.get("me"), dict):          # HARBOR_ENTER 的快照
                 self.pos = (p["me"]["x"], p["me"]["z"])
                 self.ready.set()

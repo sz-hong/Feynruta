@@ -33,6 +33,7 @@ class ErrorCode(str, Enum):
     TOO_FAR = "TOO_FAR"          # 探險：離遭遇點太遠
     LOCKED = "LOCKED"            # 探險：區域或關主還沒解鎖
     BUSY = "BUSY"                # 探險：遭遇正被其他玩家使用，或自己正在別的遭遇中
+    RATE_LIMITED = "RATE_LIMITED"  # 防濫用：登入、註冊或訊息太頻繁
 
 
 class ProtocolError(Exception):
@@ -285,7 +286,7 @@ HARBOR_TYPES = {"HARBOR_ENTER", "HARBOR_LEAVE", "BOAT_MOVE"}   # 港口（大廳
 SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "STEP", "AI_STATUS", "LEARNING_UPDATE", "SCORE_REPORT",
     "DAILY_ITEMS", "RECALL_RESULT",
-    "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_LEFT",
+    "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW",
     "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",

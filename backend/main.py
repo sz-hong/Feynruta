@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
+import json
 import random
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -19,6 +21,7 @@ from pydantic import BaseModel, Field
 from shared.protocol import (
     HARBOR_TYPES,
     LOBBY_TYPES,
+    MAX_FRAME_BYTES,
     ErrorCode,
     ProtocolError,
     error,
@@ -38,17 +41,27 @@ from .game.lobby import Lobby, Room, default_machine
 from .game.naval import NavalGame
 from .learning import service as learning
 from .packs.loader import load_packs
+from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Database
+
+# 帳號只能用字母（含中文等各國文字）、數字、底線與連字號：不會被當成 HTML 或跳脫字元（specs/deployment.md「資安」）
+USERNAME_PATTERN = r"^[\w-]{3,20}$"
+PASSWORD_MAX = 128          # PBKDF2 對超長密碼很耗 CPU，設上限避免被拿來拖慢伺服器
+MAX_BODY_BYTES = 16 * 1024  # REST 請求的 body 上限
+WS_DROP_LIMIT = 200         # 一條連線被丟掉這麼多則訊息就斷線
+
+# 觸發這次處理的玩家（AI 額度記在他身上）；背景工作（計時器、AI 回覆）是 None，只算全站額度
+_actor: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("actor", default=None)
 
 
 class Credentials(BaseModel):
-    username: str = Field(min_length=3, max_length=20)
-    password: str = Field(min_length=8)
+    username: str = Field(min_length=3, max_length=20, pattern=USERNAME_PATTERN)
+    password: str = Field(min_length=8, max_length=PASSWORD_MAX)
 
 
 class LoginBody(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=20)
+    password: str = Field(max_length=PASSWORD_MAX)
 
 
 class ApiError(Exception):
@@ -57,15 +70,24 @@ class ApiError(Exception):
 
 
 class Connection:
-    def __init__(self, ws: WebSocket, user: str):
+    def __init__(self, ws: WebSocket, user: str, msgs_per_sec: float = 0):
         self.ws, self.user = ws, user
         self.lock = asyncio.Lock()
         self.kicked = False
+        # 每條連線的訊息限流：平均每秒 msgs_per_sec 則，短時間可到 2 倍（0 表示不限）
+        self.bucket = RateLimiter(msgs_per_sec, msgs_per_sec * 2) if msgs_per_sec > 0 else None
+        self.dropped = 0
 
     async def send(self, message: dict) -> None:
         async with self.lock:
             with contextlib.suppress(Exception):
                 await self.ws.send_json(message)
+
+    async def send_text(self, text: str) -> None:
+        """送已經序列化好的訊息（廣播時只序列化一次）。"""
+        async with self.lock:
+            with contextlib.suppress(Exception):
+                await self.ws.send_text(text)
 
 
 class Hub:
@@ -79,7 +101,12 @@ class Hub:
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
         self.db = Database(settings.db_path)
-        self.tokens = TokenStore()
+        self.tokens = TokenStore(ttl=settings.token_ttl_sec or None)
+        self.ai_budget = AIBudget(settings.ai_per_user_hour, settings.ai_global_hour)
+        self.login_ip = RateLimiter.per(settings.login_per_min, 60)
+        self.login_fail = RateLimiter.per(settings.login_fail_per_user, 900)
+        self.register_ip = RateLimiter.per(settings.register_per_hour, 3600)
+        self.register_all = RateLimiter.per(settings.register_global_hour, 3600)
         self.packs = load_packs(settings.packs_dir)
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
         self.harbor = Harbor()
@@ -87,6 +114,7 @@ class Hub:
         self.grace_tasks: dict[str, asyncio.Task] = {}
         self.tick_tasks: set[asyncio.Task] = set()
         self.tick_sec = 1.0           # 海上砲戰：每秒推進一次時間（作答逾時、自動開火、比賽結束）
+        self.harbor_task: Optional[asyncio.Task] = None
 
     def _make_machine(self, room: Room):
         """依模式建立狀態機（interfaces §6.7）；每日一橋的題目由 _prepare 事先備好。"""
@@ -133,7 +161,7 @@ class Hub:
         if isinstance(game, ExpeditionGame):
             await self._expedition_persist(room, game)
         for req in game.take_ai_requests():
-            if self.ai is None:
+            if self.ai is None or not self.ai_budget.allow(_actor.get()):   # 沒有 AI 或額度用完：改用備案
                 await self.dispatch(room, game.on_ai_failed(req.request_id))
                 continue
             task = asyncio.create_task(self._run_ai(room, game, req))
@@ -187,6 +215,8 @@ class Hub:
 
     async def _run_ai(self, room: Room, game: BaseGame, req: AIRequest) -> None:
         """背景呼叫 AI（specs/ai.md §2）；結果交回狀態機，由狀態機確認請求編號。"""
+        _actor.set(None)              # AI 回覆後若又觸發 AI，只算全站額度
+
         async def on_retry(attempt: int) -> None:
             if room.game is game:
                 async with self._room_lock(room):
@@ -217,6 +247,7 @@ class Hub:
 
     async def _ticker(self, room: Room, game: NavalGame) -> None:
         """海上砲戰的時鐘（specs/naval.md §4）：狀態機本身不碰時間，由這裡定時呼叫 tick()。"""
+        _actor.set(None)
         while room.game is game and not game.finished:
             await asyncio.sleep(self.tick_sec)
             if room.game is not game:
@@ -225,6 +256,7 @@ class Hub:
                 await self.dispatch(room, game.tick())
 
     async def _grace_timer(self, room: Room, user: str) -> None:
+        _actor.set(None)
         await asyncio.sleep(self.settings.grace_sec)
         self.grace_tasks.pop(user, None)
         if room.game and user in room.game.disconnected:
@@ -310,7 +342,19 @@ class Hub:
 
     async def handle(self, conn: Connection, raw) -> None:
         req_id = raw.get("req_id") if isinstance(raw, dict) else None
+        token = _actor.set(conn.user)
         try:
+            await self._handle(conn, raw, req_id)
+        finally:
+            _actor.reset(token)
+
+    async def _handle(self, conn: Connection, raw, req_id) -> None:
+        try:
+            if conn.bucket is not None and not conn.bucket.allow(""):
+                conn.dropped += 1
+                if req_id is None:        # 不需要回覆的訊息（移動）直接丟掉，不回錯誤
+                    return
+                raise ProtocolError(ErrorCode.RATE_LIMITED, "too many messages")
             msg = parse_client_message(raw)
             user = conn.user
             if msg.type == "AUTH":
@@ -347,6 +391,27 @@ class Hub:
             for u in users:
                 await self.send_to(u, message)
 
+    async def broadcast(self, users: list[str], message: dict) -> None:
+        """同一則訊息送給很多人：只序列化一次，同時送出（一個人網路慢不會拖到其他人）。"""
+        text = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+        conns = [c for c in (self.connections.get(u) for u in users) if c is not None]
+        await asyncio.gather(*(c.send_text(text) for c in conns))
+
+    def _harbor_flusher_start(self) -> None:
+        if self.harbor_task is None or self.harbor_task.done():
+            self.harbor_task = asyncio.create_task(self._harbor_flusher())
+            self.tick_tasks.add(self.harbor_task)
+            self.harbor_task.add_done_callback(self.tick_tasks.discard)
+
+    async def _harbor_flusher(self) -> None:
+        """港口定時合併廣播（protocol §4.4）：每 harbor_flush_sec 秒把動過的船合成一則 BOAT_BATCH；港口空了就停。"""
+        _actor.set(None)
+        while self.harbor.boats:
+            await asyncio.sleep(self.settings.harbor_flush_sec)
+            batch = self.harbor.flush()
+            if batch is not None:
+                await self.broadcast(*batch)
+
     async def _harbor(self, conn: Connection, msg) -> None:
         """港口裡的船（protocol §4.4）：在場次中的人沒有船；BOAT_MOVE 不回覆，避免來回流量。"""
         user = conn.user
@@ -362,7 +427,8 @@ class Hub:
                 await conn.send(result(msg.req_id, {}))
         else:
             p = msg.payload
-            await self._harbor_out(self.harbor.move(user, p.x, p.z, p.heading))
+            if self.harbor.move(user, p.x, p.z, p.heading):
+                self._harbor_flusher_start()
 
     async def _lobby(self, conn: Connection, msg) -> None:
         user = conn.user
@@ -403,6 +469,16 @@ class Hub:
             self._start_ticker(room)
 
 
+def _decode(text: str):
+    """一則 WebSocket 訊息：超過 MAX_FRAME_BYTES 或不是 JSON 就拒絕（protocol §1）。"""
+    if len(text) > MAX_FRAME_BYTES or len(text.encode("utf-8")) > MAX_FRAME_BYTES:
+        raise ValueError("message too large")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid JSON") from exc
+
+
 def _make_ai(settings: Settings) -> Optional[AIRunner]:
     if settings.ai == "fake":
         from .ai.fake import FakeAI
@@ -431,6 +507,22 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     app = FastAPI(title="Feynruta", lifespan=lifespan)
     app.state.hub = hub
 
+    @app.middleware("http")
+    async def _limit_body(request: Request, call_next):
+        """REST 請求的 body 太大就直接拒絕（帳密、token 都很短）。"""
+        length = request.headers.get("content-length")
+        if length is not None and (not length.isdigit() or int(length) > MAX_BODY_BYTES):
+            return JSONResponse(status_code=413, content={"code": ErrorCode.INVALID_MESSAGE.value, "message": "body too large"})
+        return await call_next(request)
+
+    def ip_of(request: Request) -> str:
+        return client_ip(request.headers, request.client.host if request.client else None, settings.client_ip_header)
+
+    def too_many(limiter: Optional[RateLimiter], key: str) -> None:
+        if limiter is not None and not limiter.allow(key):
+            raise ApiError(429, ErrorCode.RATE_LIMITED,
+                           f"too many requests, retry after {int(limiter.retry_after(key)) + 1}s")
+
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError):
         return JSONResponse(status_code=exc.status, content={"code": exc.code.value, "message": exc.message})
@@ -447,17 +539,31 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
             raise ApiError(401, ErrorCode.UNAUTHORIZED)
         return user
 
+    @app.get("/healthz")
+    async def healthz():
+        """給託管平台的健康檢查。"""
+        return {"ok": True}
+
     @app.post("/auth/register", status_code=201)
-    async def register(body: Credentials):
+    async def register(body: Credentials, request: Request):
+        too_many(hub.register_ip, ip_of(request))
+        too_many(hub.register_all, "*")
         hashed = await asyncio.to_thread(hash_password, body.password)
         if not await hub.db.create_user(body.username, hashed):
             raise ApiError(409, ErrorCode.USERNAME_TAKEN)
         return {"username": body.username}
 
     @app.post("/auth/login")
-    async def login(body: LoginBody):
+    async def login(body: LoginBody, request: Request):
+        too_many(hub.login_ip, ip_of(request))
+        name = body.username.casefold()
+        if hub.login_fail is not None and hub.login_fail.retry_after(name) > 0:          # 這個帳號最近猜錯太多次：先擋，不驗密碼
+            raise ApiError(429, ErrorCode.RATE_LIMITED,
+                           f"too many failed logins, retry after {int(hub.login_fail.retry_after(name)) + 1}s")
         hashed = await hub.db.get_password_hash(body.username)
         if hashed is None or not await asyncio.to_thread(verify_password, body.password, hashed):
+            if hub.login_fail is not None:
+                hub.login_fail.allow(name)
             raise ApiError(401, ErrorCode.BAD_CREDENTIALS)
         token, old = hub.tokens.issue(body.username)
         if old is not None:
@@ -513,8 +619,8 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     async def ws_endpoint(ws: WebSocket):
         await ws.accept()
         try:
-            raw = await asyncio.wait_for(ws.receive_json(), timeout=settings.auth_timeout_sec)
-        except (asyncio.TimeoutError, WebSocketDisconnect, ValueError):
+            raw = _decode(await asyncio.wait_for(ws.receive_text(), timeout=settings.auth_timeout_sec))
+        except (asyncio.TimeoutError, WebSocketDisconnect, ValueError, KeyError):
             with contextlib.suppress(Exception):
                 await ws.close(code=1008)
             return
@@ -529,20 +635,25 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
                 await ws.send_json(error(req_id, ErrorCode.UNAUTHORIZED))
                 await ws.close(code=1008)
             return
-        conn = Connection(ws, user)
+        conn = Connection(ws, user, settings.ws_msgs_per_sec)
         await conn.send(result(req_id, {"user": {"username": user}}))
         await hub.on_authenticated(conn)
         try:
             while True:
+                text = await ws.receive_text()
                 try:
-                    raw = await ws.receive_json()
-                except ValueError:
-                    await conn.send(error(None, ErrorCode.INVALID_MESSAGE, "invalid JSON"))
+                    raw = _decode(text)
+                except ValueError as exc:
+                    await conn.send(error(None, ErrorCode.INVALID_MESSAGE, str(exc)))
                     continue
                 await hub.handle(conn, raw)
+                if conn.dropped >= WS_DROP_LIMIT:            # 持續洗訊息：斷線
+                    with contextlib.suppress(Exception):
+                        await ws.close(code=1008)
+                    break
         except WebSocketDisconnect:
             pass
-        except RuntimeError:
+        except (RuntimeError, KeyError):   # 連線已關閉，或收到二進位訊框
             pass
         finally:
             await hub.on_disconnected(conn)

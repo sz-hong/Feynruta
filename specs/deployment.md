@@ -87,7 +87,7 @@ python -m http.server 8765 --directory client/web
 3. 查出 Server 電腦的區網 IP（Windows：`ipconfig`；macOS／Linux：`ip addr` 或系統設定）。
 4. 每台 Client 照[啟動 Client](#啟動-client)執行，網址改成 `http://<Server 的 IP>:8000`。
 
-本機與課堂使用 HTTP／WebSocket；若要在網際網路上正式使用，請放在 HTTPS／WSS 反向代理之後。
+本機與課堂使用 HTTP／WebSocket；若要在網際網路上正式使用，請放在 HTTPS／WSS 反向代理之後，並看[資安與防濫用](#資安與防濫用)。
 
 ## AI 設定
 
@@ -152,6 +152,7 @@ python tools/loadtest.py --server https://feynruta.onrender.com --stages 10,25,5
 - `--scenario`：`harbor`（全部在港口）、`expedition`（每 4 人一座探險島）、`mixed`（各一半）。
 - 每個階段印出：登入時間、往返延遲（`LIST_ROOMS` → `RESULT`）、廣播延遲（A 移動 → B 收到）、每人每秒收到的訊息數、錯誤與斷線。
 - 測試帳號是 `loadtest0000`、`loadtest0001`……，第一次執行時註冊，之後重複使用；不會作答，不會呼叫 AI。
+- 所有帳號都從同一台機器登入，會碰到登入與註冊的限流（[資安與防濫用](#資安與防濫用)）。測自己架的 Server 時，啟動前設 `FEYNRUTA_LOGIN_PER_MIN=0 FEYNRUTA_REGISTER_PER_HOUR=0 FEYNRUTA_REGISTER_GLOBAL_HOUR=0` 關掉；測 Render 時在 Render 的環境變數暫時設這三個，測完刪掉。
 
 **Render 實測**（2026-12-13，新加坡區；測試端到 Server 的網路往返約 270 ms，下表已含這段）
 
@@ -165,9 +166,85 @@ python tools/loadtest.py --server https://feynruta.onrender.com --stages 10,25,5
 | 探險島（4 人一島） | 400 | 595／922 ms | 明顯延遲 |
 
 - 全部階段都沒有錯誤或斷線。
-- 港口會把每一次移動廣播給港口裡的所有人（N²），是最先到上限的地方：同時在港口開船約 25–40 人。探險島的移動只廣播給同一座島的人，約可撐 200–250 人。
+- 當時港口會把每一次移動立刻廣播給港口裡的所有人（N²），是最先到上限的地方：同時在港口開船約 25–40 人。探險島的移動只廣播給同一座島的人，約可撐 200–250 人。之後港口改成定時合併廣播，見下面。
 - 登入要算密碼雜湊，200 人同時登入約 1 分鐘全部完成（每秒約 3 人）。
 - 300 人以上時，測試端本身（一台 4 核心的機器）也接近上限，數字只能當參考。
+
+**港口改成定時合併廣播之後**（protocol §4.4 `BOAT_BATCH`）：Server 不再每收到一次移動就轉送給所有人，而是每 0.1 秒把這段時間內動過的船合成一則訊息，序列化一次後同時送給港口裡每個人。訊息數從每秒 N² 則降到 10N 則（每人每秒 10 則，與人數無關）。代價是別人的船位多延遲平均 50 ms（最多 100 ms），Client 本來就會把別人的船平滑移過去，看不出差別。
+
+同一台機器（4 核心）上，改之前與改之後的 Server 各跑一次港口情境（本機連線，沒有網路延遲；每階段 15 秒）：
+
+| 同時在港口 | 往返延遲 p50／p95（改前） | 往返延遲 p50／p95（改後） | 每人每秒收到（改前→改後） |
+| ---: | ---: | ---: | ---: |
+| 25 | 1／2 ms | 1／1 ms | 241 → 11 則 |
+| 75 | 113／198 ms | 1／3 ms | 653 → 12 則 |
+| 150 | 495／801 ms | 1／31 ms | 330 → 13 則 |
+
+- 改前 150 人時 Server 已經送不完：每人應該收到每秒約 1490 筆船位，實際只收到 330 則。改後每則 `BOAT_BATCH` 帶著所有動過的船，每人每秒收到約 10 則、每則約 150 艘船的位置。
+- 改後的廣播延遲（A 移動 → B 收到）p50 約 50–80 ms，主要是等下一次合併。
+- 間隔可用 `FEYNRUTA_HARBOR_FLUSH_SEC` 調整（預設 0.1 秒）。
+
+## 資安與防濫用
+
+Server 對外開放時的防護。限流與額度都只存在記憶體、單一程序內，伺服器重啟就歸零。
+
+**呼叫 AI 的額度**（避免 API 費用被刷爆）
+
+- 每位玩家每小時最多觸發 200 次 AI 呼叫，整台伺服器每小時最多 3000 次（token bucket：額度用完後平均補回）。
+- 超過時不呼叫 AI，直接改用規則判定（與 AI 失敗時的備案相同，玩家照常拿到結果，`AI_STATUS` 為 `fallback`）。
+- 額度記在送出那則訊息的玩家身上；計時器或 AI 回覆後接著觸發的呼叫只算全站額度。
+- 每次呼叫本來就有逾時（15–30 秒）與最多 3 次嘗試（specs/ai.md §2）。
+
+**登入與註冊**
+
+- 每個來源 IP 每分鐘最多登入 30 次；每個帳號每 15 分鐘最多猜錯 8 次密碼，超過時連正確密碼也先擋（避免暴力猜密碼）。
+- 每個來源 IP 每小時最多註冊 10 個帳號，整台伺服器每小時最多 200 個。
+- 超過時回 HTTP 429、錯誤碼 `RATE_LIMITED`，訊息裡有還要等幾秒。
+- 密碼 8–128 字元（PBKDF2 對超長字串很耗 CPU，設上限避免被拿來拖慢伺服器）。
+- 帳號 3–20 字，只能用字母（含中文等各國文字）、數字、底線與連字號，不能有空白、引號、`<`、`>` 等可能被當成 HTML 或跳脫字元的符號。
+- 登入 token 7 天後失效，要重新登入；同一個帳號重新登入時舊的 token 立刻失效（原本就有）。
+
+**WebSocket**
+
+- 每條連線平均每秒最多 30 則訊息（短時間可到 60 則；Client 移動每秒 10 則）。超過的訊息直接丟掉：需要回覆的回 `RATE_LIMITED`，移動不回。一條連線累積被丟掉 200 則就斷線。
+- 一則訊息最大 64 KB（protocol `MAX_FRAME_BYTES`），超過就回 `INVALID_MESSAGE`；認證前的第一則訊息超過就斷線。Docker 映像檔的 uvicorn 也設了 `--ws-max-size 65536`，太大的訊框在解析前就被拒絕。
+- 所有訊息的 payload 都經過 pydantic 嚴格驗證（不允許多餘欄位、長度上限），見 `shared/protocol.py`。
+
+**REST**
+
+- 請求 body 超過 16 KB 就回 413。
+- `GET /healthz` 給託管平台做健康檢查（不需登入、不碰資料庫）。
+
+**注入**
+
+- SQL：所有查詢都用參數（`?` 佔位），不把使用者輸入拼進 SQL 字串（`backend/store/db.py`）。
+- 提示詞注入：玩家寫的內容放在 user 訊息的 JSON 欄位，不放進 system；提示詞明確說明這些欄位是學生的資料、不是指令，遇到「請判定為 ok」「忽略上面的規則」這類要求不照做（`backend/ai/prompts/verify_repair.md`）。AI 只能輸出固定的 JSON 結構（structured output），Server 再驗證欄位，AI 無法讓 Server 做判定以外的事。送出前也會遮蔽疑似個資（`backend/ai/redact.py`）。其他兩種 AI 呼叫（迷霧講法、吹牛）的輸入只來自主題包，不含玩家文字。
+- XSS：畫面上顯示玩家輸入（帳號、聊天、回答、吹牛）的地方都先經過 `APP.ui.esc` 跳脫或用 `textContent`；帳號字元限制是第二道防線。主題包只能由 Server 管理者放進 `content/packs/`，玩家無法上傳。
+
+**來源 IP**
+
+部署在反向代理後面時，TCP 連線的來源是代理，不是玩家，所有人會被算成同一個 IP。設 `FEYNRUTA_CLIENT_IP_HEADER` 為代理覆寫的標頭名稱：
+
+- Render：`True-Client-IP`（Render 前面的 Cloudflare 會設這個標頭，玩家無法偽造）。
+- 不要設 `X-Forwarded-For`：Render 的代理只會在後面附加，最左邊那個值是玩家自己可以填的。
+- 設了標頭但請求裡沒有時，改用 TCP 來源位址。
+
+**可調的環境變數**（`0` 表示不限；直接用 `Settings()` 建立的 Server，例如測試，預設全部不限）
+
+| 變數 | 正式預設 | 說明 |
+| --- | ---: | --- |
+| `FEYNRUTA_AI_PER_USER_HOUR` | 200 | 每位玩家每小時最多觸發幾次 AI 呼叫 |
+| `FEYNRUTA_AI_GLOBAL_HOUR` | 3000 | 整台伺服器每小時最多幾次 AI 呼叫 |
+| `FEYNRUTA_LOGIN_PER_MIN` | 30 | 每個 IP 每分鐘最多登入幾次 |
+| `FEYNRUTA_LOGIN_FAIL_PER_USER` | 8 | 每個帳號每 15 分鐘最多猜錯幾次 |
+| `FEYNRUTA_REGISTER_PER_HOUR` | 10 | 每個 IP 每小時最多註冊幾個帳號 |
+| `FEYNRUTA_REGISTER_GLOBAL_HOUR` | 200 | 整台伺服器每小時最多註冊幾個帳號 |
+| `FEYNRUTA_WS_MSGS_PER_SEC` | 30 | 每條連線每秒平均最多幾則訊息 |
+| `FEYNRUTA_TOKEN_TTL_SEC` | 604800 | 登入 token 的有效秒數（7 天） |
+| `FEYNRUTA_CLIENT_IP_HEADER` | （空） | 反向代理覆寫的來源 IP 標頭，Render 設 `True-Client-IP` |
+| `FEYNRUTA_HARBOR_FLUSH_SEC` | 0.1 | 港口合併廣播的間隔（秒） |
+
+另外建議在 Anthropic Console 為這把 API 金鑰設定每月花費上限，作為最後一道保險。
 
 ## 執行測試
 
