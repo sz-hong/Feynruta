@@ -9,9 +9,12 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 
 Callback = Callable[[int, dict | list], None]
 
+# 正式版連到的 Server。開發或區網自架時，用命令列參數或環境變數 FEYNRUTA_SERVER 覆寫（client/main.py）。
+DEFAULT_SERVER = "https://feynruta.onrender.com"
+
 
 class RestClient(QObject):
-    def __init__(self, base_url: str = "http://127.0.0.1:8000", parent: Optional[QObject] = None) -> None:
+    def __init__(self, base_url: str = DEFAULT_SERVER, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self.base_url = base_url.rstrip("/")
         self.token: Optional[str] = None

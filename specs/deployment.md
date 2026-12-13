@@ -48,7 +48,7 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000
 python -m client.main http://127.0.0.1:8000
 ```
 
-參數是 Server 的網址，省略時預設為 `http://127.0.0.1:8000`。登入畫面也可以再改。
+參數是 Server 的網址。省略時依序使用環境變數 `FEYNRUTA_SERVER`，再來是正式版 Server（`client/net/rest.py` 的 `DEFAULT_SERVER`，目前是部署在 Render 的 `https://feynruta.onrender.com`）。登入畫面不顯示 Server 網址。
 
 整個 Client 是一款 3D 遊戲：開場是夜晚的燈塔，登入後相機飛到群島上空的港口大廳，配對、各模式的遊戲、揭曉、結算、學習歷程都在同一片 3D 群島中進行（滑鼠拖曳可環視、滾輪縮放）。電腦需要支援 3D（QtWebEngine 與 WebGL）。
 
@@ -184,7 +184,7 @@ git push origin v1.0.0
 xattr -cr Feynruta.app
 ```
 
-- 登入畫面可以填 Server 網址；也可以在命令列帶參數，例如 `Feynruta.exe http://192.168.1.10:8000`。
+- 預設連到正式版 Server，打開後註冊、登入即可遊玩。要連自己架的 Server，在命令列帶參數（例如 `Feynruta.exe http://192.168.1.10:8000`），或設定環境變數 `FEYNRUTA_SERVER`。
 
 **用 Docker 跑 Server**
 
