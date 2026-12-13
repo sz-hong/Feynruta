@@ -43,6 +43,13 @@ def test_boat_messages_go_to_page_not_state(win):
     assert not [e for e in win.bridge.sent if e["kind"] == "state"]
 
 
+def test_boat_batch_goes_to_page_as_one_event(win):
+    batch = [{"user": "bob", "x": 1, "z": 2, "heading": 0.5}, {"user": "carol", "x": 3, "z": 4, "heading": 0}]
+    win._on_message({"type": "BOAT_BATCH", "req_id": None, "payload": {"boats": batch}})
+    boats = [e for e in win.bridge.sent if e["kind"] == "boat"]
+    assert boats == [{"kind": "boat", "type": "BOAT_BATCH", "boats": batch}]
+
+
 def test_harbor_enter_forwards_snapshot(win):
     win.ws = FakeWs()
     win.bridge.harborEnter()

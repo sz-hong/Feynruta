@@ -53,15 +53,39 @@ def test_spawn_is_deterministic_and_faces_north():
     assert math.isclose(heading, math.pi / 2) and z > 0
 
 
-def test_move_broadcasts_to_others_and_clamps():
+def test_move_is_batched_until_flush_and_clamps():
     clock = Clock()
     h = Harbor(clock)
     h.enter("alice")
     h.enter("bob")
     clock.t += 1
-    (users, msg), = h.move("alice", 999, -999, 0.25)
-    assert users == ["bob"]
-    assert msg["payload"] == {"user": "alice", "x": X_MAX, "z": Z_MIN, "heading": 0.25}
+    assert h.move("alice", 999, -999, 0.25) is True
+    clock.t += 1
+    h.move("alice", 999, -999, 0.25)                      # 同一艘船動兩次：只送最新位置一次
+    h.move("bob", 1, 2, 0.5)
+    users, msg = h.flush()
+    assert sorted(users) == ["alice", "bob"] and msg["type"] == "BOAT_BATCH"
+    boats = {b["user"]: b for b in msg["payload"]["boats"]}
+    assert boats == {"alice": {"user": "alice", "x": X_MAX, "z": Z_MIN, "heading": 0.25},
+                     "bob": {"user": "bob", "x": 1, "z": 2, "heading": 0.5}}
+    assert h.flush() is None                              # 沒人再動：不送
+
+
+def test_flush_skips_boats_that_left_and_lonely_harbor():
+    clock = Clock()
+    h = Harbor(clock)
+    h.enter("alice")
+    clock.t += 1
+    h.move("alice", 1, 1, 0)
+    assert h.flush() is None                              # 港口只有自己：不用送
+    h.enter("bob")
+    h.enter("carol")
+    clock.t += 1
+    h.move("alice", 2, 2, 0)
+    h.move("carol", 3, 3, 0)
+    h.leave("carol")
+    users, msg = h.flush()
+    assert sorted(users) == ["alice", "bob"] and [b["user"] for b in msg["payload"]["boats"]] == ["alice"]
 
 
 def test_move_is_throttled():
@@ -72,7 +96,7 @@ def test_move_is_throttled():
     clock.t += 1
     assert h.move("alice", 1, 1, 0)
     clock.t += MIN_INTERVAL / 2
-    assert h.move("alice", 2, 2, 0) == []
+    assert h.move("alice", 2, 2, 0) is False
     clock.t += MIN_INTERVAL
     assert h.move("alice", 3, 3, 0)
 
@@ -87,7 +111,7 @@ def test_heading_is_normalised():
 
 
 def test_move_without_boat_is_ignored():
-    assert Harbor(Clock()).move("ghost", 1, 1, 0) == []
+    assert Harbor(Clock()).move("ghost", 1, 1, 0) is False
 
 
 def test_leave_announces_and_is_idempotent():
@@ -146,8 +170,8 @@ def test_two_players_see_each_others_boats(players):
     assert joined["user"] == "bob" and joined["joined"] is True
 
     send(bob.w.ws, "BOAT_MOVE", {"x": 5, "z": 6, "heading": 1})
-    moved = alice.w.wait(lambda m: m["type"] == "BOAT_UPDATE" and m["payload"]["x"] == 5)["payload"]
-    assert (moved["user"], moved["z"]) == ("bob", 6)
+    batch = alice.w.wait(lambda m: m["type"] == "BOAT_BATCH")["payload"]
+    assert [(b["user"], b["x"], b["z"]) for b in batch["boats"]] == [("bob", 5, 6)]
 
 
 def test_boat_leaves_when_player_creates_room(players):

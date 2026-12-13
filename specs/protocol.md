@@ -91,7 +91,7 @@
 
 ### 5.1 港口裡的船
 
-大廳是一片群島港口，每個在大廳的玩家有一艘船（client-ui §1.1）。船只是大廳的呈現，與遊戲規則和學習紀錄無關，Server 不寫入資料庫。Client 進入大廳時送 `HARBOR_ENTER`，離開大廳時送 `HARBOR_LEAVE`；開船時約每 0.1 秒送一次 `BOAT_MOVE`。建立或加入場次成功、或連線中斷時，Server 會自動讓船離開港口。
+大廳是一片群島港口，每個在大廳的玩家有一艘船（client-ui §1.1）。船只是大廳的呈現，與遊戲規則和學習紀錄無關，Server 不寫入資料庫。Client 進入大廳時送 `HARBOR_ENTER`，離開大廳時送 `HARBOR_LEAVE`；開船時約每 0.1 秒送一次 `BOAT_MOVE`。Server 不逐筆轉送移動：每 0.1 秒把這段時間內動過的船合成一則 `BOAT_BATCH` 送給港口裡每個人（v13，訊息數從每秒 N² 則降到 10N 則；specs/deployment.md「壓力測試」）。建立或加入場次成功、或連線中斷時，Server 會自動讓船離開港口。
 
 回港位置（v12.2）：船因為進入場次（或 `HARBOR_LEAVE`）離開港口時，Server 在記憶體記住當下的船位；下次 `HARBOR_ENTER` 時把船放在最近那座島旁邊：沿「島中心 → 船」的方向推到登島提示範圍外約一個船身，船頭朝外；如果那個位置比較靠近別座島或在別座島的登島範圍內，就沿著原本那座島轉到第一個空位。離開時船不在任何島的岸邊（離岸超過登島提示範圍再多 1，例如從港口選單或按鈕進入）就原地放回。這次登入第一次進港、連線中斷之後、或伺服器重啟後，才用依帳號決定的出生點。不寫入資料庫，訊息格式不變（`BOAT_UPDATE` 的位置就是新位置）。
 
@@ -121,7 +121,8 @@
 | `SESSION_SYNC` | 重連者 | 還原完整狀態 | 場次、目前步驟、已公開內容、本人私有資訊 |
 | `SESSION_END` | 全場 | 場次結束 | `reason`（`NORMAL`／`CREATOR_LEFT`／`ABANDONED`） |
 | `KICKED` | 舊連線 | 同帳號在別處登入 | — |
-| `BOAT_UPDATE` | 港口裡的其他人 | 某人的船出現或移動 | `user`、`x`、`z`、`heading`；剛進港口時多 `joined: true` |
+| `BOAT_UPDATE` | 港口裡的其他人 | 某人的船出現（進入港口） | `user`、`x`、`z`、`heading`、`joined: true` |
+| `BOAT_BATCH` | 港口裡的所有人（含自己） | 每 0.1 秒一次，這段時間內有人移動時才送 | `boats`：動過的船，每艘 `user`、`x`、`z`、`heading`；Client 略過自己的船 |
 | `BOAT_LEFT` | 港口裡的其他人 | 某人的船消失（`HARBOR_LEAVE`、建立或加入場次成功、離線） | `user` |
 
 ## 7. 錯誤碼
@@ -144,6 +145,7 @@
 | `SESSION_PAUSED` | 場次暫停中 |
 | `AI_UNAVAILABLE` | AI 暫時無法使用（已切換備案） |
 | `TOO_CLOSE` | 真假大考驗的假說法太接近正確答案 |
+| `RATE_LIMITED` | 防濫用：訊息、登入或註冊太頻繁（REST 回 HTTP 429；specs/deployment.md「資安與防濫用」） |
 | `TOO_FAR`／`LOCKED`／`BUSY` | 島嶼探險：離遭遇點太遠／區域或關主還沒解鎖／遭遇正被使用或自己在別的遭遇中（expedition.md §11） |
 
 ## 8. 循序圖

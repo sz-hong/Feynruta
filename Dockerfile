@@ -22,4 +22,5 @@ USER app
 VOLUME ["/data"]
 
 EXPOSE 8000
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# --ws-max-size：一則 WebSocket 訊息最大 64 KB（protocol MAX_FRAME_BYTES），太大的訊框在解析前就拒絕
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--ws-max-size", "65536"]

@@ -373,7 +373,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ 港口裡的船（protocol §4.4）
 
     def harbor_enter(self) -> None:
-        """在大廳時進入港口：Server 回傳所有船的位置，之後別人的船移動時會推送 BOAT_UPDATE。"""
+        """在大廳時進入港口：Server 回傳所有船的位置，之後每 0.1 秒合併推送動過的船（BOAT_BATCH）。"""
         def reply(msg: dict) -> None:
             if msg["type"] == "RESULT":
                 p = msg.get("payload") or {}
@@ -391,7 +391,7 @@ class MainWindow(QMainWindow):
 
     def _on_message(self, msg: dict) -> None:
         t = msg.get("type")
-        if t in ("BOAT_UPDATE", "BOAT_LEFT"):
+        if t in ("BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT"):   # BOAT_BATCH：定時合併的多艘船位置
             self.bridge.emit_event("boat", type=t, **(msg.get("payload") or {}))
             return
         if isinstance(t, str) and t.startswith("EXP_"):

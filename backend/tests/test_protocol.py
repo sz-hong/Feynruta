@@ -24,6 +24,7 @@ def test_error_codes_cover_protocol_table():
         "NOT_YOUR_TURN", "ALREADY_SUBMITTED", "SESSION_PAUSED", "AI_UNAVAILABLE",
         "TOO_CLOSE",   # spec: interfaces §7.1（真假大考驗）
         "TOO_FAR", "LOCKED", "BUSY",   # spec: expedition §11（島嶼探險）
+        "RATE_LIMITED",                # spec: deployment「資安」
     }
     assert {c.value for c in ErrorCode} == expected
 

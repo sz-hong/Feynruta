@@ -338,10 +338,11 @@
         let t = 0;
         st._harborTimer = setInterval(() => {
           t += 0.25;
-          npc.forEach((b, i) => {
+          const boats = npc.map((b, i) => {
             const a = t * 0.25 + i * 3;
-            emit({ kind: "boat", type: "BOAT_UPDATE", user: b.user, x: (i ? 10 : -10) + Math.cos(a) * 7, z: 12 + Math.sin(a) * 4, heading: -a - Math.PI / 2 });
+            return { user: b.user, x: (i ? 10 : -10) + Math.cos(a) * 7, z: 12 + Math.sin(a) * 4, heading: -a - Math.PI / 2 };
           });
+          emit({ kind: "boat", type: "BOAT_BATCH", boats });
         }, 250);
       },
       harborLeave() { clearInterval(st._harborTimer); },
