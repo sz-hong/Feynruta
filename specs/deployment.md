@@ -154,7 +154,7 @@ python tools/loadtest.py --server https://feynruta.onrender.com --stages 10,25,5
 - 測試帳號是 `loadtest0000`、`loadtest0001`……，第一次執行時註冊，之後重複使用；不會作答，不會呼叫 AI。
 - 所有帳號都從同一台機器登入，會碰到登入與註冊的限流（[資安與防濫用](#資安與防濫用)）。測自己架的 Server 時，啟動前設 `FEYNRUTA_LOGIN_PER_MIN=0 FEYNRUTA_REGISTER_PER_HOUR=0 FEYNRUTA_REGISTER_GLOBAL_HOUR=0` 關掉；測 Render 時在 Render 的環境變數暫時設這三個，測完刪掉。
 
-**Render 實測**（2026-12-13，新加坡區；測試端到 Server 的網路往返約 270 ms，下表已含這段）
+**Render 實測**（2026-12-13，新加坡區，Starter 方案 0.5 CPU、512 MB；測試端到 Server 的網路往返約 270 ms，下表已含這段）
 
 | 情境 | 同時在線 | 往返延遲 p50／p95 | 結果 |
 | --- | ---: | ---: | --- |
@@ -311,7 +311,7 @@ docker run -p 8000:8000 -v feynruta-data:/data ghcr.io/sz-hong/feynruta-server:m
 flowchart LR
     C[Client<br/>Feynruta.exe／.app] -- HTTPS／WSS --> CF[Cloudflare<br/>設 True-Client-IP]
     CF --> RP[Render 反向代理<br/>TLS 憑證]
-    RP -- HTTP／WS :8000 --> S[Docker 容器<br/>uvicorn 單一程序<br/>backend.main:app]
+    RP -- HTTP／WS :8000 --> S[Docker 容器 feynruta-server:main<br/>uvicorn 單一程序<br/>0.5 CPU・512 MB]
     S --> DB[(SQLite<br/>/data/feynruta.db)]
     S -- HTTPS --> AI[Anthropic API]
 ```
@@ -320,9 +320,9 @@ flowchart LR
 
 | 項目 | 內容 |
 | --- | --- |
-| 服務 | Render Web Service，新加坡區（Singapore），免費方案 |
-| 執行內容 | 本 repo 的 `Dockerfile`（Python 3.13、uvicorn 單一程序、`--ws-max-size 65536`）；容器以非 root 使用者 `app` 執行 |
-| 映像檔 | CD 在合併到 `main` 時推送 `ghcr.io/sz-hong/feynruta-server:main`；`v*` tag 另推 `X.Y.Z`、`X.Y`、`latest` |
+| 服務 | Render Web Service，新加坡區（Singapore），Starter 方案（每月 7 美元，0.5 CPU、512 MB 記憶體） |
+| 部署來源 | 既有映像檔（Deploy an existing image）：`ghcr.io/sz-hong/feynruta-server:main`，由本 repo 的 `Dockerfile` 建置（Python 3.13、uvicorn 單一程序、`--ws-max-size 65536`）；容器以非 root 使用者 `app` 執行 |
+| 映像檔 | CD 在合併到 `main` 時推送 `:main`；`v*` tag 另推 `X.Y.Z`、`X.Y`、`latest`。映像檔要設成 Public，Render 才能不登入就拉取 |
 | 對外 | 只有 HTTPS／WSS（Render 提供憑證）；容器內聽 8000 埠 |
 | 健康檢查 | Health Check Path 設 `/healthz` |
 | 資料庫 | SQLite，容器內 `/data/feynruta.db`（Dockerfile 的 `FEYNRUTA_DB_PATH`） |
@@ -339,22 +339,23 @@ flowchart LR
 
 **限制**
 
-- **資料不會保留**：免費方案的磁碟是暫時的，每次重新部署或重啟，SQLite 檔都會清空，所有帳號、探險存檔與學習紀錄都會不見（2026-12-13 重新部署後實測確認）。要保留資料有兩種做法：
-  1. 升級成付費方案，在 **Disks** 掛一顆持久硬碟到 `/data`（不需改程式）。
-  2. 改用外部資料庫（例如 Render PostgreSQL、Supabase），需要把 `backend/store/db.py` 改成支援 PostgreSQL。
-- **閒置會休眠**：免費方案約 15 分鐘沒有連線就休眠，下一位玩家連線時要等約 1 分鐘喚醒。
+- **資料不會保留（目前沒有掛持久硬碟）**：Render 服務的檔案系統是暫時的，每次重新部署或重啟，`/data/feynruta.db` 都會清空，所有帳號、探險存檔與學習紀錄都會不見（2026-12-13 重新部署後實測確認）。Starter 方案可以掛持久硬碟，不需改程式：
+  1. 服務頁面 → **Disks** → **Add Disk**，Mount Path 填 `/data`，大小 1 GB 就夠（另計費，每 GB 每月約 0.25 美元）。
+  2. 儲存後 Render 會重新部署一次，之後的資料庫就會保留下來。
+  3. 掛了硬碟的服務部署時會先停舊的再啟動新的（不能零停機），部署期間約有幾十秒連不上。
+  - 另一種做法是改用外部資料庫（例如 Render PostgreSQL、Supabase），但要把 `backend/store/db.py` 改成支援 PostgreSQL。
+- **不會休眠**：付費方案常駐執行，沒有免費方案「閒置 15 分鐘休眠」的問題。
+- **資源**：0.5 CPU、512 MB 記憶體。密碼雜湊（PBKDF2 200,000 次）很吃 CPU，實測每秒約可處理 3 次登入，大量同時登入時會排隊（[壓力測試](#壓力測試)：200 人同時登入約 1 分鐘全部完成）。
 - **只能單一程序、單一執行個體**：登入 token、大廳、場次狀態、港口的船、限流與 AI 額度都在記憶體。重啟後玩家要重新登入；也不能開多個執行個體分散負載（第二個執行個體看不到第一個的場次）。
 - **容量**：見[壓力測試](#壓力測試)。港口合併廣播之後，瓶頸主要在探險島（同時在線約 200–250 人）。
 
 **更新流程**
 
 1. PR 合併到 `main`，CD 跑完測試、推送新的映像檔。
-2. Render 重新部署：
-   - 服務來源是 GitHub repo 時，`main` 更新後會自動部署（若沒有，按 **Manual Deploy → Deploy latest commit**）。
-   - 服務來源是映像檔（`ghcr.io/...`）時，按 **Manual Deploy → Deploy latest reference**。
+2. 在 Actions 確認這次 CD 的 `server-image` 成功後，到 Render 服務頁面按 **Manual Deploy → Deploy latest reference**，Render 會重新拉取 `:main` 映像檔（映像檔部署不會自動更新；要自動化可以在 Render 的 **Settings → Deploy Hook** 取得網址，讓 CD 推完映像檔後呼叫）。
 3. 開 `https://feynruta.onrender.com/healthz`，看到 `{"ok":true}` 表示新版已上線。
 4. 如果改了協定（例如新增訊息類型），舊版 Client 可能看不懂新訊息，要同時推 `v*` tag 發新版 Client，並請玩家下載新版。例如港口合併廣播（`BOAT_BATCH`）需要 v1.2.0 以後的 Client。
-5. 每次重新部署都會清空資料庫（見上面的限制），部署前要先通知玩家。
+5. 還沒掛持久硬碟前，每次重新部署都會清空資料庫（見上面的限制），部署前要先通知玩家。
 
 **部署後驗證**（2026-12-13 對正式環境實測，全部通過）
 
