@@ -70,6 +70,8 @@ class FakeWs:
     ("EXP_PEER_REPLY", {"peer_id": "peer1", "accept": True}, True, True),
     ("EXP_PEER_REPLY", {"peer_id": "peer1"}, True, False),
     ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "p1", "card": "why", "text": "為什麼會有季節？請說明"}, True, True),
+    ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "p1", "card": "compare", "text": "地軸傾斜和晝長有什麼不同？"}, True, True),
+    ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "p1", "card": "whatif", "text": "如果地軸不傾斜會怎樣？為什麼？"}, True, True),
     ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "p1", "card": "why", "text": "太短"}, True, False),
     ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "p1", "card": "must", "text": "為什麼會有季節？請說明"}, True, False),
     ("EXP_PEER_ASK", {"peer_id": "peer1", "point_id": "", "card": "why", "text": "為什麼會有季節？請說明"}, True, False),
@@ -255,3 +257,12 @@ def test_fib_join_retries_the_other_seat_when_full(win):
     assert payload == {"code": "FB12", "team": "B"} and not toasts
     cb({"type": "ERROR", "payload": {"code": "TEAM_FULL"}})
     assert len(win.ws.sent) == 2 and toasts and "坐滿" in toasts[-1] and "換另一邊" not in toasts[-1]
+
+
+def test_peer_cards_match_the_protocol():
+    """Client 能送的問題卡要和協定一樣多（G8 加了比較、如果）。"""
+    from typing import get_args
+
+    from client.rules.validate import PEER_CARDS
+    from shared.protocol import ExpPeerAskPayload
+    assert PEER_CARDS == set(get_args(ExpPeerAskPayload.model_fields["card"].annotation))
