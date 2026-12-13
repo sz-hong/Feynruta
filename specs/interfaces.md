@@ -1,6 +1,7 @@
 # 規格：模組介面（M0–M3）
 
 > 規格編號：SPEC-IFACE · 版本：1.3（2026-12-13，§1–§4 改成目前的程式；新增 §14 開島迷霧講法）· 狀態：**已核可**
+> 文件修訂 1.4（2026-12-14）· [島嶼探險 AI 擴充](expedition-ai.md) 為待實作規格，原有版本與核可範圍不變。
 > 本文件定義 M0／M1 各模組的 Python 介面，**測試與實作都以本文件為準**（TDD：測試依本文件與驗收條件撰寫）。
 > 協定細節見 [protocol.md](protocol.md)，規則見 [game-rules.md](game-rules.md)，需求見 [requirements.md](requirements.md)。
 > **v9（2026-12-02）**：築橋對戰與速橋移除（expedition.md §15）。`backend/game/machine.py`（`GameMachine`）、AI 學徒、申訴、`ai_fill` 已刪除；各模式的狀態機改繼承 `backend/game/base.py` 的 `BaseGame`（`Outbound`、`AIRequest`、`Audience` 也從這裡匯入）。`scoring.py` 只剩 `calibration_points`。`client/rules/validate.py` 的 `ValidationContext` 只剩 `me`、`step`、`actors`、`paused`、`connected`；`GameState` 不再有石頭、提問、聊天、揭曉、修復、指派等欄位。島嶼探險的介面見 expedition.md。以下標題中標為「築橋類」的章節（§2.6–§2.7、§4.3–§4.7、§4.9、§5.2、§6.3–§6.4）只保留作為歷史紀錄。
@@ -900,3 +901,18 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `make_question(..., ai_fogs: Sequence[FogSegment] = ())`：`qtype == "fog"` 時，段落清單是 `_interleave(ref 的 fog_ids, AI 段落的 fog_id)`（主題包、AI、主題包、AI……），以 `attempt` 輪流取。第一次遇到迷霧怪仍是主題包的段落，答錯重試時換成 AI 的新段落。
 - `boss_round_question(..., ai_fogs=())` 轉給 `make_question`；合作關主戰（`coop.py`）傳入 `self.ai_fogs.get(cid, ())`。
 - 海上砲戰不呼叫 AI，迷霧題只用主題包。
+
+## 15. EAI 草案　先測試的介面
+
+以下為建議新增的 Python 契約，名稱供測試引用。現有 §14 的 `generate_fog` 不改名。共用欄位見 [SPEC-DATA §4](data-model.md)，錯誤碼及收件人見 [通訊草案](protocol.md)。
+
+| 模組及介面 | 可觀察結果 |
+| --- | --- |
+| `backend/game/expedition/director.py · recommend(history, available, now, seed) -> dict 或 None` | 按 SPEC-EXP-AI §3.4 優先順序回 `{intent_id, item_id, reason_id}`，無候選回 None。相同輸入產生相同結果，不消耗建島亂數。 |
+| `backend/game/expedition/lab.py · project_shadow(height, altitude_deg) -> float` | 高度須正，角度範圍 (0, 90]。90° 回 0，超界拋 ValueError。判定用原值，呈現才四捨五入。 |
+| `ExpeditionGame._on_exp_lab(user, pl)`、`_on_exp_guide(user, pl)` | 同既有 handle 回 `(dict, list[Outbound])`，驗權、去重、更新並分別建立全島、組員、本人視圖。團體推送逐一使用 `to_user`，不可用全島 ALL 代替。 |
+| `backend/ai · validate_exp_output(kind, data, candidates) -> dict 或 None` | 驗證句框、候選關聯與階段。無效輸出回 None，交由備案。FakeAI 支援三個新 kind。 |
+| `backend/learning/service.py · expedition_analysis(events, now) -> dict` | 純函式，輸入僅限已授權本人事件，按 SPEC-EXP-LEARN §3 去重、分組、回傳摘要。跨趟與單趟共用。 |
+| `client/rules/validate.py · validate_expedition` 與 `GameBridge` | 保留現有入口。新動作先做格式及在島檢查，狀態還原與權限以 Server 為準。語音只傳已確認文字。 |
+
+每筆分析摘要帶 `schema_version: 1, concepts: [{pack_id, concept_id, first, supported, repair, transfer, d1, d7, sure_wrong, partial_count, by_level, by_modality, next_action}], cooperation`。比率物件為 `{numerator, denominator, rate}`，到期欄另有 `pending`，修正欄另有 `unattempted`。`by_level` 按 1–3 回題數、全對數及平均校準；`by_modality` 按操作、組句、自由說明回題數與答對數。`next_action` 帶原因、重點與可進入任務 ID，無候選可為 null。

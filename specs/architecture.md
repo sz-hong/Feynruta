@@ -1,6 +1,7 @@
 # 規格：系統架構
 
 > 規格編號：SPEC-ARCH · 版本：1.1（2026-12-13，依目前程式更新模組、介面、流程與目錄）· 狀態：**已核可**
+> 文件修訂 1.2（2026-12-14）· [島嶼探險 AI 擴充](expedition-ai.md) 為待實作規格，原有版本與核可範圍不變。
 > 需求見 [requirements.md](requirements.md)；訊息格式見 [protocol.md](protocol.md)；資料見 [data-model.md](data-model.md)。
 > 本文件對應書面報告「方法」章的 3-1（子模組與介面）與 3-2（Client 與 Server 運作流程）。
 
@@ -306,3 +307,10 @@ flowchart TD
 | 提示詞注入 | 玩家文字只放在 user 訊息的 JSON 欄位；提示詞說明那是資料不是指令；AI 只能輸出固定 JSON 結構 | `backend/ai/claude.py`、`prompts/verify_repair.md` |
 | XSS（Client 的 3D 頁面） | 顯示玩家文字前一律跳脫（`APP.ui.esc`）或用 `textContent`；帳號字元限制是第二道防線；主題包只能由管理者放到 Server | `client/web/js/` |
 | 個資外流 | 傳給 AI 前遮蔽 email、手機、身分證字號 | `backend/ai/redact.py` |
+
+## 11. EAI 草案　同一座島的狀態邊界
+
+1. Python Client 收集文字、已確認轉寫或教具選項，經現有 QWebChannel、Client 驗證及 WebSocket 送出。Three.js 只做預覽、投影與收集輸入，不直連模型。
+2. Hub 依連線識別真人，轉交同步的 `ExpeditionGame` 處理同島動作。先驗權、版本與重送，再由狀態機產生公開場景、組員進度及私人回饋。伺服器按房間順序保存並送出；不同玩家的個人資料分別投影。儲存失敗不得送成功或留下半套狀態。其他房間照常運作。
+3. 模型呼叫沿用背景佇列。鎖內不等模型，遲到結果核對目標、版本與請求 ID。斷線釋放控制權、保存已鎖階段，重連由 Server 快照復原。房間銷毀取消預取並丟棄公開快取。
+4. 學習服務從個人事件產生本趟與跨趟報告，AI 只可在已計算事實中選句。詳見 [多人狀態](expedition-ai.md)、[資料模型](data-model.md)及[分析規格](expedition-learning.md)。

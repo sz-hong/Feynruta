@@ -2,12 +2,21 @@
 
 本專案採**規格驅動開發**：規格是唯一依據，程式依規格實作。要改功能，先改規格、再改任務、最後寫程式。
 
+## 島嶼探險 AI 擴充（2026-12-14，待審閱）
+
+先讀 [需求 §5.11](requirements.md) 與下列兩份草案，再依 [任務表 EAI](tasks.md) 執行 TDD。以下草案描述後續工作，未啟用時沿用現行契約。協定實作時須將測試、共享模型及兩端行為一起交付。
+
+| 規格 | 範圍 |
+| --- | --- |
+| [SPEC-EXP-AI](expedition-ai.md) | 3D 委託、AI 學徒與村民、任務導演、迷霧怪、關主、1–4 人同島及驗收案例 |
+| [SPEC-EXP-LEARN](expedition-learning.md) | 個人與團隊歸因、航海日誌、圖書塔、複習與驗收數值 |
+
 ## 規格清單
 
 | 檔案 | 編號 | 內容 | 狀態 |
 | --- | --- | --- | --- |
-| [requirements.md](requirements.md) | SPEC-REQ | 需求（PRD v2.0）：課程規定對照、範圍分層、功能與非功能需求 | 已核可 |
-| [game-rules.md](game-rules.md) | SPEC-RULES | 遊戲規則（規則 v7） | 已核可 |
+| [requirements.md](requirements.md) | SPEC-REQ | 需求：課程規定對照、範圍分層、功能與非功能需求 | 已核可 |
+| [game-rules.md](game-rules.md) | SPEC-RULES | 遊戲規則 | 已核可 |
 | [architecture.md](architecture.md) | SPEC-ARCH | 系統架構：子模組、介面、Client／Server 運作流程、部署與資安防護 | 已核可 |
 | [protocol.md](protocol.md) | SPEC-PROTO | REST 與 WebSocket 協定、錯誤碼、循序圖 | 已核可 |
 | [data-model.md](data-model.md) | SPEC-DATA | 記憶體狀態、SQLite 資料表、主題包格式 | 已核可 |

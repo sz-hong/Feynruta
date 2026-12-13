@@ -1,6 +1,7 @@
 # 規格：通訊協定
 
 > 規格編號：SPEC-PROTO · 版本：4.0（2026-12-02，v9：移除築橋對戰與速橋）· 狀態：**已核可**
+> 文件修訂 4.1（2026-12-14）· [島嶼探險 AI 擴充](expedition-ai.md) 為待實作規格，原有版本與核可範圍不變。
 > **v9**：築橋對戰（`bridge`）與速橋（`solo`）的步驟、訊息與錯誤碼已移除（見文末「已移除（v9）」）。島嶼探險的訊息（`EXP_*`）見 [expedition.md §11](expedition.md)；v12 新增村民的再講一次與反問 `EXP_TALK`（雙向，expedition §4.2、§11）。
 > 本文件是 Server 與 Client 的契約，實作於 `shared/protocol.py`。對應書面報告「方法」章 3-3（循序圖）。
 
@@ -313,3 +314,34 @@ sequenceDiagram
 - Server → Client：`ASSIGNMENT`、`STONES_REVEALED`、`QUESTION_POSTED`、`ANSWER_POSTED`、`CHAT`、`MARK_REQUEST`、`REVEAL`、`REPAIR_TODO`。
 - 錯誤碼：`TOO_MANY_STONES`、`STONE_TOO_LONG`、`HINT_LIMIT`、`APPEAL_LIMIT`。
 - `SESSION_SYNC` 的 `submitted_step`。
+
+## EAI 草案　同島實驗與私人學習回饋
+
+對應 [SPEC-EXP-AI §4](expedition-ai.md) 與 [SPEC-EXP-LEARN §5](expedition-learning.md)。沿用 `EXPLORE`、§3 訊框、認證與 §7 錯誤碼。以下為待實作增量，現有 `shared/protocol.py` 尚未接受新欄位。實作時先寫嚴格模型與雙端測試。
+
+### 啟用與相容
+
+Server 在 `AUTH` 成功回覆選填 `features: ["exp_ai_v1"]`。新 Client 只向已宣告支援的 Server 在探險 `CREATE_ROOM` 或 `JOIN_ROOM` 送選填 `exp_ai_v1: true`。預設 false。以建立者及 Server 已支援的主題包決定房間版本，加入時只表示 Client 能力，不能升級現有房間。一般房間沿用舊契約。擴充房間須在大廳標示；舊 Client 嘗試加入回 `SETTINGS_LOCKED` 並提示版本需求，驗證須早於入組或 `fresh` 清檔。重連按原場次版本還原。無 AI 金鑰仍可建立擴充房間。
+
+### 新增動作
+
+- `EXP_INTERACT` 保留原欄位。支援教具的村民另可傳 `path: "solo_lab"` 或 `"group_lab"`，省略走原講解。回 `{lab, private}`。加入既有組用下表 `join`。一般提問照 §5 與 [探險 §11](expedition.md)。
+- `EXP_LAB` 請求帶 `{lab_id, action_id, action, ...}`，兩個 ID 均為 1–64 字元字串。前者由 Server 核發，後者由 Client 對每次邏輯動作產生，網路重送重用。回 `RESULT {lab, private}`，結算可帶本人 `result`。禁止附送玩家身分、傷害、正解、判定或額外欄位。
+
+| action | 額外欄位 | 權限及結果 |
+| --- | --- | --- |
+| `join`、`start` | `revision` | 集合中可加入，僅發起者能開始。發起者離開則依加入順序遞補。 |
+| `predict` | `choice_id, level: 1..3, use_charm?: bool` | 本人未提交且尚未揭曉，選項須屬於本題。回本人已鎖定狀態。 |
+| `observe`、`split`、`leave` | 無 | 分別放棄本輪預測、已提交者分流、退出。分流回新私人 lab，保留原題識別及首答。 |
+| `move` | `revision, control_id, value_id` | 只有當值者可送已定義的離散刻度。拖曳中間影格留在 Client。 |
+| `yield`、`take` | `revision, role` | 釋出角色或接手空缺、逾時角色。同時接手以 Server 先接受者為準。 |
+| `evidence`、`transfer` | `item_id, choice_ids`（1–8 個不同的公開選項 ID） | 只判定本人當前證據或變式，必須符合題目選項數與順序規則。 |
+
+- `EXP_GUIDE {turn_id, action_id, action, ...}` 僅處理私人引導，`action` 為 `skip`、`evidence`（同上 `choice_ids`）或 `explain`（`text` 1–160 字）。回 `{guide}`，結束時為 null。原有講解、反問與文字判定仍循 `EXP_ANSWER`、`EXP_TALK`；生成台詞不新增計分路徑。學徒收起及靜音由 Client 控制。
+
+### 通知與錯誤
+
+1. `EXP_WORLD` 增加 `exp_ai_v1, effects: [effect_id], labs: [{lab_id, encounter_id, joinable}]`。同島以 `EXP_SCENE {revision, effects, labs}` 推送完整公開狀態。角色、題目與答案不放入全島訊息。
+2. `EXP_LAB` 推送只給該組，`lab = {lab_id, encounter_id, revision, phase, members, controls}`。`phase` 為 `forming / predict / observe / verify / closed`。全員已預測或選擇觀摩且至少一人提交時才從 `predict` 進入 `observe` 並揭曉。未決定者的所有快照須遮蔽本輪結算變化，含分流或離組造成的變動。成員只有 `user, role, ready`。`controls` 只有公開教具設定，揭曉前不含實測值。`EXP_STATE` 給本人增 `private = {lab_id, attempt_id, stage, item, locked, result, guide}`，空值為 null。`item` 帶題幹與選項 ID、顯示文字，`guide` 帶 `turn_id, speaker, line, choices, can_skip`。私有畫面可藉重連恢復。投影與可判定的結果分開傳送。
+3. 每個房間的公共場景與每組實驗各有獨立版本，從 0 遞增。共用修改成功版本 +1。舊版回 `WRONG_STEP` 並另推目前授權快照。私人提交僅驗階段與題號。重複的 `(session, user, action_id)` 同內容回目前本人快照，不重演副作用；同 ID 換內容回 `INVALID_MESSAGE`。新 ID 重答鎖定題回 `ALREADY_SUBMITTED`。非成員或角色不符回 `NOT_YOUR_TURN`，越界選項回 `INVALID_MESSAGE`，距離、占用、未解鎖沿用 `TOO_FAR / BUSY / LOCKED`。
+4. 擴充房的 `EXP_BATTLE` 及所有巢狀 `battle` 將 `last` 改為空陣列，另給 `last_damage` 全隊總和；個人結果只送本人。`EXP_LOG`、`EXP_CLEAR`、`GET /me/profile`、`GET /sessions/{id}/replay` 的新增欄位見 SPEC-EXP-LEARN。沿用 64 KB 訊框上限，先省略舊日誌明細，保留摘要與狀態，完整個人日誌可從既有 REST 重播讀取。
