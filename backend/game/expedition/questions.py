@@ -140,7 +140,7 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
                   ai_fogs: Sequence[FogSegment] = ()) -> tuple[dict, dict]:
     """回傳 (public, key)。attempt 用來在重試時換一題。
 
-    ai_fogs：這座島開島時 AI 產生的迷霧講法（expedition.md §4.1）。和主題包的段落輪流出：
+    ai_fogs：這座島開島時 AI 產生的迷霧講法（expedition.md §12.1）。和主題包的段落輪流出：
     第一次仍是作者審過的主題包段落，重試時換成 AI 的新段落，玩家不能只背答案。"""
     c = pack.concept(concept_id)
     extra = extra or {}

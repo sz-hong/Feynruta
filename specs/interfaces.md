@@ -1,6 +1,6 @@
 # 規格：模組介面（M0–M3）
 
-> 規格編號：SPEC-IFACE · 版本：1.2（2026-11-30，新增 §4 M2、§5 M3）· 狀態：**已核可**
+> 規格編號：SPEC-IFACE · 版本：1.3（2026-12-13，§1–§4 改成目前的程式；新增 §14 開島迷霧講法）· 狀態：**已核可**
 > 本文件定義 M0／M1 各模組的 Python 介面，**測試與實作都以本文件為準**（TDD：測試依本文件與驗收條件撰寫）。
 > 協定細節見 [protocol.md](protocol.md)，規則見 [game-rules.md](game-rules.md)，需求見 [requirements.md](requirements.md)。
 > **v9（2026-12-02）**：築橋對戰與速橋移除（expedition.md §15）。`backend/game/machine.py`（`GameMachine`）、AI 學徒、申訴、`ai_fill` 已刪除；各模式的狀態機改繼承 `backend/game/base.py` 的 `BaseGame`（`Outbound`、`AIRequest`、`Audience` 也從這裡匯入）。`scoring.py` 只剩 `calibration_points`。`client/rules/validate.py` 的 `ValidationContext` 只剩 `me`、`step`、`actors`、`paused`、`connected`；`GameState` 不再有石頭、提問、聊天、揭曉、修復、指派等欄位。島嶼探險的介面見 expedition.md。以下標題中標為「築橋類」的章節（§2.6–§2.7、§4.3–§4.7、§4.9、§5.2、§6.3–§6.4）只保留作為歷史紀錄。
@@ -11,14 +11,15 @@
 
 - `parse_client_message(raw: dict) -> ClientMessage`：驗證外層與 payload；失敗拋 `ProtocolError(ErrorCode.INVALID_MESSAGE)`。`ClientMessage.payload` 為對應的 pydantic 模型。
 - `client_message(type, payload=None, req_id=None) -> dict`、`server_message(type, payload=None, req_id=None) -> dict`、`result(req_id, payload)`、`error(req_id, code, message)`。
-- 列舉：`ErrorCode`、`Step`、`Verdict`、`Card`；常數 `MAX_STONE_CHARS=80`、`MAX_CODE_CHARS=2000`、`MAX_CHAT_CHARS=200`、`MIN_QUESTION_CHARS=8`。
+- 列舉：`ErrorCode`、`Step`（`DAILY`、`FIB_WRITE`、`FIB_VOTE`、`EXPLORE`、`NAVAL`、`SUMMARY`；`AI_PENDING` 是保留值，目前沒有模式會進入）；常數 `MAX_FRAME_BYTES = 64 * 1024`（WebSocket 訊框上限）。
+- 各訊息的 payload 模型（`CLIENT_PAYLOADS`）與 Server 訊息類型（`SERVER_TYPES`）。築橋時代的 `Verdict`、`Card` 與石頭、問題字數常數已在 v9 移除。
 - `ProtocolError(code, message)`：大廳與狀態機拒絕動作時拋出。
 
 ## 2. Server
 
 ### 2.1 `backend/config.py`
 
-`Settings`（dataclass）欄位與預設值：`db_path="feynruta.db"`、`packs_dir="content/packs"`、`auth_timeout_sec=5`、`grace_sec=60`、`discuss_sec=60`、`hints_per_game=2`、`appeals_per_game=2`。`get_settings() -> Settings`（可用環境變數 `FEYNRUTA_DB_PATH`、`FEYNRUTA_PACKS_DIR` 覆寫）。
+`Settings`（dataclass）欄位與預設值：`db_path="feynruta.db"`、`packs_dir="content/packs"`、`auth_timeout_sec=5`、`grace_sec=60`、`discuss_sec=60`（保留，目前沒有模式使用）；AI 欄位見 §4.1；限流與額度欄位見 §13.1。`get_settings() -> Settings`（可用環境變數 `FEYNRUTA_DB_PATH`、`FEYNRUTA_PACKS_DIR` 覆寫）。`hints_per_game`、`appeals_per_game` 已隨 v9 移除。
 
 ### 2.2 `backend/auth/passwords.py`
 
@@ -159,65 +160,52 @@ class Lobby:
 ### 3.1 `client/rules/validate.py`（純函式，不依賴 Qt）
 
 ```python
+STEP_ACTIONS = {"DAILY": {"RECALL"}, "FIB_WRITE": {"FIB_WRITE"}, "FIB_VOTE": {"FIB_VOTE"},
+                "SUMMARY": set(), "AI_PENDING": set()}
+
 @dataclass
 class ValidationContext:
     me: str
-    my_team: str                       # "A" / "B"
-    step: str | None                   # Step 值
+    step: str | None
     actors: list[str]
     paused: bool = False
     connected: bool = True
-    assigned_points: list[str] = ()    # 本概念自己的負責重點 ID
-    point_count: int = 0               # 本概念重點總數
-    submitted_steps: set[str] = ()     # 本概念已送出過的步驟
-    hints_left: int = 2
-    hinted_points: set[str] = ()
-    stone_teams: dict[str, str] = ()   # stone_id -> team
-    asked_own: bool = False            # 本概念是否已問過自選題
-    must_asked_on_opponent: bool = False
-    flags_moved: bool = False
 
 def validate(action: str, payload: dict, ctx: ValidationContext) -> str | None
+def validate_expedition(action: str, payload: dict, on_island: bool) -> str | None
+def validate_naval(action: str, payload: dict, sailing: bool) -> str | None
 ```
 
-回傳 `None` 表示合法，否則回傳 `ErrorCode` 的值（字串）。檢查依 client-ui §3，錯誤碼對應：
-- 連線中斷、暫停 → `SESSION_PAUSED`；步驟不允許 → `WRONG_STEP`；自己不在 actors → `NOT_YOUR_TURN`。
-- `BET`：未涵蓋所有負責重點或 level 不在 1–3 → `INVALID_MESSAGE`。
-- `SUBMIT_STONES`：句數 < 2 或 > max(5, point_count + 1) → `TOO_MANY_STONES`；任一 text 石頭 > 80 字或 code／math > 2,000 → `STONE_TOO_LONG`；因果鏈句空白 → `INVALID_MESSAGE`；EXPLAIN 已送出 → `ALREADY_SUBMITTED`。
-- `USE_HINT`：`hints_left` ≤ 0 或重點已用過 → `HINT_LIMIT`；不是自己的負責重點或預測關鍵詞空白 → `INVALID_MESSAGE`。
-- `ASK`：目標石頭屬於自己隊或不存在 → `NOT_YOUR_TURN`；問題 < 8 字 → `INVALID_MESSAGE`；`card != must` 且 `asked_own` → `ALREADY_SUBMITTED`；`card == must` 且 `must_asked_on_opponent` → `ALREADY_SUBMITTED`。
-- `PLACE_FLAGS`：`opponent_stone_id` 不是對方石頭 → `INVALID_MESSAGE`；`final=True` 且 `flags_moved` → `ALREADY_MOVED`。
-- `CHAT`：不在 DISCUSS → `WRONG_STEP`；空白或 > 200 字 → `INVALID_MESSAGE`。
-
-步驟允許的動作：BET／REBET：`BET`；EXPLAIN：`SUBMIT_STONES`、`USE_HINT`；QA：`ASK`、`ANSWER`、`USE_HINT`；FLAG：`PLACE_FLAGS`；DISCUSS：`PLACE_FLAGS`、`CHAT`；MARK：`SELF_MARK`、`DISPUTE`；INTERLEAVE：`INTERLEAVE_ANSWER`；REPAIR：`REPAIR`；SUMMARY：`COMPARE`。
+- `validate`（每日一橋、吹牛大會）：回傳 `None` 表示合法，否則回傳 `ErrorCode` 的值：連線中斷或暫停 → `SESSION_PAUSED`；步驟不允許 → `WRONG_STEP`；自己不在 `actors` → `NOT_YOUR_TURN`。內容格式由協定再驗證。
+- `validate_expedition`（expedition §11）：回傳**白話的錯誤說明**或 `None`。不在島上 → 「你不在探險島上。」；`EXP_CHAT` 1–100 字；`EXP_INTERACT`／`EXP_ANSWER`／`EXP_RALLY_START`／`EXP_JIGSAW_*` 要指定遭遇；`EXP_ANSWER` 信心 1–3、文字 1–160 字、找錯句要選句、排序最多 8 張；`EXP_JIGSAW_PLACE` 要指定石塊、空位 −1～11；`EXP_JIGSAW_AGREE` 信心 1–3；`EXP_TALK` 的 `stage` 是 `retell`／`followup`、不跳過時 1–160 字；`EXP_USE_ITEM` 只能是 `hint`、`map`、`honey`；互問：邀請要指定玩家，其他要有 `peer_id`，`EXP_PEER_ASK` 要選重點、問題卡是 `PEER_CARDS`（`explain`、`why`、`example`、`compare`、`whatif`，與協定相同）、問題 8–120 字，`EXP_PEER_ANSWER` 信心 1–3、1–160 字，`EXP_PEER_GRADE` 是 `ok`／`partial`／`wrong`。
+- `validate_naval`（naval §7）：不在砲戰中 → 「砲戰沒有在進行。」；`SEA_HELM` 要有 `take`；`SEA_DRAW` 的 `action` 是 `fire`／`repair`；`SEA_ANSWER`／`SEA_CANCEL` 要有 `qid`，`SEA_ANSWER` 信心 1–3、要作答（找錯句要選句、排序每張卡都要排上、最多 8 張）。
+- 移動（`EXP_MOVE`、`SEA_STEER`、`BOAT_MOVE`）與大廳、港口的訊息不經這裡，由協定驗證。
 
 ### 3.2 `client/state/game_state.py`（純 Python，不依賴 Qt）
 
-`GameState`：`apply(msg: dict) -> set[str]`，依 Server 訊息更新狀態，回傳本次變動的欄位名稱集合。欄位：
+`GameState`：`apply(msg: dict) -> set[str]`，依 Server 訊息更新狀態，回傳本次變動的欄位名稱集合（處理函式是 `_on_<type 小寫>`，沒有的類型略過）。探險與砲戰的訊息不存在這裡，由 `MainWindow` 記住最近一次的 `EXP_WORLD`／`EXP_STATE`、`SEA_START`／`SEA_END`，其他原樣轉給頁面。
 
 | 欄位 | 由哪些訊息更新 |
 | --- | --- |
-| `user` | `RESULT`（AUTH 的回應含 `user`）可由呼叫端設定 |
+| `user` | `RESULT`（AUTH 的回應含 `user`） |
 | `lobby` | `LOBBY_STATUS` |
-| `concepts`、`teams` | `GAME_START` |
-| `assignment` | `ASSIGNMENT`（以 concept_id 為鍵） |
-| `step`、`concept_id`、`actors` | `STEP` |
-| `bridges` | `STONES_REVEALED`（`{"A": [...], "B": [...]}`） |
-| `questions` | `QUESTION_POSTED`、`ANSWER_POSTED`（以 question_id 為鍵，回答存到 `answer`） |
-| `fog` | `FOG` |
-| `chat` | `CHAT`（串列） |
-| `answer_card` | `MARK_REQUEST` |
-| `reveal` | `REVEAL` |
-| `interleave_item` | `INTERLEAVE_ITEM` |
-| `repair_todo` | `REPAIR_TODO` |
+| `mode`、`concepts`、`teams`、`bots` | `GAME_START`（同時清空上一場的 `score`、`daily_items`、`daily_results`、暫停狀態） |
+| `step`、`concept_id`、`actors` | `STEP`（步驟不是 `AI_PENDING` 時清掉 `ai_status`） |
+| `ai_status` | `AI_STATUS` |
+| `fib_round`、`fib_options`、`fib_results` | `FIB_ROUND`（同時清空 `fib_options`）、`FIB_OPTIONS`、`FIB_RESULT`（以輪次為鍵） |
+| `daily_items`、`daily_results` | `DAILY_ITEMS`、`RECALL_RESULT`（以 `item_id` 為鍵） |
 | `score` | `SCORE_REPORT`（同一場的多則合併） |
-| `paused` | `SESSION_PAUSED` → True；`SESSION_RESUMED` → False |
+| `learning_update` | `LEARNING_UPDATE` |
+| `paused`、`pause` | `SESSION_PAUSED` → True 與 payload；`SESSION_RESUMED` → False |
 | `ended` | `SESSION_END`（存 reason） |
 | `kicked` | `KICKED` → True |
-| 全部 | `SESSION_SYNC`：以 payload 中的同名欄位整批覆寫 |
+| `_SYNC_FIELDS` | `SESSION_SYNC`：以 payload 中的同名欄位整批覆寫（`mode`、`step`、`concept_id`、`actors`、`concepts`、`teams`、`bots`、`score`、`paused`、`daily_items`、`daily_results`、`fib_round`、`fib_options`） |
 
-切換到新的 `concept_id` 時，清空 `bridges`、`questions`、`fog`、`answer_card`、`reveal`。
-`to_validation_context() -> ValidationContext`：由目前狀態產生合法性檢查所需的內容。
+- `left_room`：玩家按「離開」後為真，之後收到的 `SESSION_PAUSED`／`SESSION_RESUMED`／`PEER_*`／`SESSION_END` 略過（避免舊場次的訊息殘留）；收到 `LOBBY_STATUS`／`GAME_START`／`SESSION_SYNC` 時重設。
+- `to_dict()`：可直接 `json.dumps` 的完整快照，交給 3D 畫面（另含 `user`、`connected`、`my_team` 等）。
+- `to_validation_context() -> ValidationContext`。
+
+築橋時代（v8 以前）的 `ValidationContext` 欄位與 `GameState` 欄位（石頭、提問、紅旗、揭曉、修復）已隨 v9 移除，歷史見 git 紀錄。
 
 ### 3.3 `client/net/ws.py`、`client/bridge.py`、`client/web/`（2026-12-02 改版）
 
@@ -274,7 +262,7 @@ QtWebEngine 無法載入時，`client/main.py` 顯示「此電腦無法執行 3D
 
 ```python
 # backend/ai/client.py
-TIMEOUTS: dict[str, float] = {"verify_bridge": 15, "verify_repair": 15, "judge_question": 10, "generate_fog": 30}
+TIMEOUTS: dict[str, float] = {"verify_repair": 15, "generate_fog": 30, "fib_bluff": 20}   # v9 移除 verify_bridge、judge_question；v11 新增 fib_bluff
 MAX_ATTEMPTS = 3
 
 class RetryableAIError(Exception): ...     # 逾時、連線錯誤、429、5xx
@@ -678,6 +666,8 @@ DailyGame(pack, player: str, items: list[dict], judge="manual"|"ai", rng=None, g
 
 ### 6.9 Client（全 3D 網頁畫面架構，§3.3）
 
+> **歷史紀錄**：本節是 v8 的增修。築橋類、抓冒牌句與 `RECALL_MARK`／`RECALL_CHECK` 已移除，目前的介面見 §3.1、§3.2。
+
 Client 已改為全 3D 遊戲畫面：網路、狀態、合法性檢查在 Python（`MainWindow`、`GameState`、`validate`、`GameBridge`），`client/web/` 只繪圖與收集輸入。v8 的增修：
 
 - `client/rules/validate.py`：步驟允許的動作：`BET`：`BET`；`EXPLAIN`：`SUBMIT_STONES`、`USE_HINT`；`CHALLENGE`：`CHALLENGE`、`ANSWER`、`CHAT`；`MARK`：`SELF_MARK`、`DISPUTE`、`CHAT`；`REPAIR`：`REPAIR`；`HUNT`：`HUNT`；`DAILY`：`RECALL`、`RECALL_MARK`；`SUMMARY`、`AI_PENDING`：無。`ValidationContext` 移除 `asked_own`、`must_asked_on_opponent`、`flags_moved`，新增 `challenged: bool`。檢查：`CHALLENGE`：已挑戰 → `ALREADY_SUBMITTED`；目標不是對方石頭 → `NOT_YOUR_TURN`；問題 < 8 字 → `INVALID_MESSAGE`；紅旗不是對方石頭 → `INVALID_MESSAGE`。`CHAT`：只在 `CHALLENGE`／`MARK`（否則 `WRONG_STEP`）。`BET`、`SUBMIT_STONES`、`USE_HINT` 同 §3.1、§5.7（`BET` 不再有 `stage`）。
@@ -893,3 +883,20 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `client/app.py`：`BOAT_BATCH` 原樣轉給頁面（`emit_event("boat", type="BOAT_BATCH", boats=[...])`）。
 - `client/web/js/harbor.js` `onBoat`：`BOAT_BATCH` 逐艘當成 `BOAT_UPDATE` 處理，略過自己的船。
 - `client/ui/common.py`：`RATE_LIMITED` →「操作太頻繁了，請稍等一下再試。」
+
+## 14. 開島時以 AI 產生迷霧講法（`generate_fog`，expedition §12.1）
+
+### 14.1 `backend/game/expedition/game.py`
+
+- 常數：`FOG = "generate_fog"`、`AI_FOG_PER_CONCEPT = 1`、`AI_FOG_TEXT_MAX = 80`。
+- `ExpeditionGame.__init__`：`judge == "ai"` 時，對 `world.zones` 的每個概念呼叫 `_request_fog(concept_id)`；請求在 Hub 處理建立場次的那則訊息時取出（`take_ai_requests()`），額度算在開島的玩家身上。
+- `ai_fogs: dict[str, list[FogSegment]]`：AI 產生、通過檢查的段落（只在記憶體，不存檔）。
+- `_request_fog(concept_id)`：概念沒有迷思卡時不請求。`data`：`concept_id`、`answer_card`（`concept_id`、`points:[{point_id, name, content, source}]`、`acceptable`）、`stage: "novice"`、`misconceptions:[{id, wrong, correct}]`（主題包段落還沒當過錯句的排前面）、`used`（主題包段落已當過錯句的迷思 id）。`meta = {"fog": concept_id}`。
+- `_apply_fog(meta, result) -> list | None`：不合格回 `None`（視同失敗）。檢查：每句非空且 ≤ `AI_FOG_TEXT_MAX` 字、句子彼此不同、恰 1 句 `is_error` 且 `misconception` 是這個概念的迷思 id、`reason_choices` 恰 3 個非空、通過 `FogSegment` 的 schema（3–4 句、`correct_choice` 在範圍內）。合格時以 `fog_id = f"ai-{concept_id}-{n}"`、句子 id `s1`…加入 `ai_fogs`，回 `[]`（不送任何訊息）。
+- `on_ai_retry`、`_fail`：`generate_fog` 的重試與失敗**不廣播 `AI_STATUS`**（不讓玩家等），失敗時只用主題包的段落。
+
+### 14.2 `backend/game/expedition/questions.py`
+
+- `make_question(..., ai_fogs: Sequence[FogSegment] = ())`：`qtype == "fog"` 時，段落清單是 `_interleave(ref 的 fog_ids, AI 段落的 fog_id)`（主題包、AI、主題包、AI……），以 `attempt` 輪流取。第一次遇到迷霧怪仍是主題包的段落，答錯重試時換成 AI 的新段落。
+- `boss_round_question(..., ai_fogs=())` 轉給 `make_question`；合作關主戰（`coop.py`）傳入 `self.ai_fogs.get(cid, ())`。
+- 海上砲戰不呼叫 AI，迷霧題只用主題包。

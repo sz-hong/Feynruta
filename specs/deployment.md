@@ -6,7 +6,7 @@
 | 狀態 | 已確認 |
 | 相關 | [architecture.md](architecture.md)、[ai.md](ai.md)、[data-model.md](data-model.md) |
 
-從原始碼安裝、啟動 Server 與 Client、多台電腦連線、AI 設定、主題包、壓力測試、資安與防濫用、測試、CI／CD 打包與 Docker，以及目前的正式環境（Render）。
+從原始碼安裝、啟動 Server 與 Client、多台電腦連線、AI 設定、主題包、Client 素材工具、壓力測試、資安與防濫用、測試、CI／CD 打包與 Docker，以及目前的正式環境（Render）。
 
 ## 安裝
 
@@ -91,7 +91,7 @@ python -m http.server 8765 --directory client/web
 
 ## AI 設定
 
-AI 功能使用 Anthropic 的 Claude API，**金鑰只放在 Server**，Client 不需要也不會拿到。
+AI 功能使用 Anthropic 的 Claude API，**金鑰只放在 Server**，Client 不需要也不會拿到。AI 用在三個地方（[ai.md](ai.md)）：判定玩家的講解（`verify_repair`：講給村民聽、老學者、每日一橋）、探險開島時多寫幾段迷霧講法（`generate_fog`）、吹牛大會 AI 船長的吹牛（`fib_bluff`）。沒有 AI 時都有不依賴 AI 的備案。
 
 1. 複製範本：
 
@@ -136,10 +136,29 @@ python -m backend.ai.eval_prompts
 
 - 3–6 條重點（附出處與提示）
 - 因果鏈標準、可接受的補充說法、常見迷思與更正
-- 迷霧講法（探險的迷霧怪、海上砲戰的迷霧題）：1 句錯的段落（0–2 句錯的段落保留在資料中）
+- 迷霧講法（探險的迷霧怪、海上砲戰的迷霧題）：1 句錯的段落（0–2 句錯的段落保留在資料中）；有 AI 時探險開島會再多產生一段
 - 交錯複習題
+- 探險用的因果鏈步驟（`causal_steps`）、快問快答（`quiz`）、應用情境（`scenarios`）
 
 格式與驗證規則見 [specs/data-model.md](data-model.md) §3。新增主題包時，放一個 JSON 檔到 `content/packs/` 再重啟 Server 即可。
+
+## Client 素材工具
+
+3D 畫面用的模型與貼圖都已打包在 `client/web/`，一般不需要重做。要新增或更新素材時，在專案根目錄執行 `client/tools/` 的工具（需要的套件與網路見各檔案開頭的說明）：
+
+| 工具 | 用途 | 輸出 |
+| --- | --- | --- |
+| `glb_to_js.py` | 把選定的 Kenney GLB 模型轉成一個 JS 資料檔（烘焙節點變換、依材質合併；調色盤貼圖烘成單色） | `client/web/kenney_nature.js`、`kenney_pirate.js` |
+| `pack_polyhaven.py` | 下載 Poly Haven 模型（CC0），以 gltfpack 簡化成遊戲用的 `.glb`；樹先經 `reduce_tree.py` | `client/web/assets/models/` |
+| `reduce_tree.py` | 把 Poly Haven 的樹改成葉片卡（每片葉子一個四邊形，保留一部分並放大），樹幹樹枝簡化 | 簡化後的 `.gltf` |
+| `fetch_textures.py` | 下載 Poly Haven 材質（顏色、法線、AO／粗糙度／金屬度），給程式建模的寫實模型用 | `client/web/assets/textures/pbr/` |
+| `build_terrain_atlas.py` | 把地面材質合併成地形用的兩張貼圖集（格子順序要和 `env_realistic.js` 的 `TERRAIN_LAYERS` 一致） | `client/web/assets/textures/terrain_*.jpg` |
+| `build_ui_textures.py` | 產生介面材質：木板、羊皮紙、卡紙、撕邊遮罩（client-ui §1.4） | `client/web/assets/textures/ui/` |
+| `gen_mock_expedition.py` | 用真正的 Server 程式產生瀏覽器預覽（`?mock&mode=explore`）的探險島與題目；改了出題或地圖後要重跑 | `client/web/js/mock_expedition.js` |
+
+```bash
+python -m client.tools.gen_mock_expedition
+```
 
 ## 壓力測試
 

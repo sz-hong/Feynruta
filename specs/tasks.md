@@ -1,6 +1,7 @@
 # 規格：實作任務
 
-> 規格編號：SPEC-TASKS · 版本：1.1（2026-11-30）
+> 規格編號：SPEC-TASKS · 版本：1.2（2026-12-13）
+> M0–M3 的任務表是當時的紀錄；築橋對戰、速橋、AI 學徒、申訴與 3D 揭曉已在 v9 移除（expedition.md §15），對應任務保留 ✅ 作為歷史。
 > 每個任務對應需求編號；**完成條件**通過才能打勾。修改規格時，同步更新這份任務表。
 
 狀態：⬜ 未開始 · 🟨 進行中 · ✅ 完成
@@ -70,7 +71,7 @@
 | T2.1 `ai/client.py`：逾時、3 次重試、`AI_STATUS`、假 AI | ai §2、§3；IFACE §4.2 | 測試：假 AI 失敗 3 次後切換對照模式 | ✅ |
 | T2.2 `verify_bridge`、`verify_repair` 與提示詞 | FR-JUDGE-2；IFACE §4.3 | 5 組測試輸入結果合理 | 🟨（程式、提示詞與每份 5 組測試輸入已完成；需金鑰以 `python -m backend.ai.eval_prompts` 實跑檢查） |
 | T2.3 背景驗證（石頭送出即開始） | game-rules §13.1 | 討論結束時結果已到則直接揭曉 | ✅ |
-| T2.4 `judge_question`、`generate_fog`（`hint` 維持主題包） | ai §1 | 有備案 | ✅ |
+| T2.4 `judge_question`、`generate_fog`（`hint` 維持主題包） | ai §1 | 有備案 | ✅（v9 起 `judge_question` 移除；`generate_fog` 在 S1 接回島嶼探險） |
 | T2.5 AI 學徒補位（寫、問、答；範本實作） | game-rules §5.10；IFACE §4.5、§4.7 | 1 對 1 加學徒補成 2 對 2 可完成一場 | ✅ |
 | T2.6 3D 揭曉：`reveal.html` + `QWebChannel` | client-ui §5；IFACE §4.9 | 離線可播放；可切回 2D | ✅ |
 | T2.7 申訴 `APPEAL` | FR-JUDGE-4；IFACE §4.6 | 第三次回 `APPEAL_LIMIT` | ✅ |
@@ -92,7 +93,7 @@
 | T3.5 12 枚獎章 | game-rules §8 | 每枚的門檻有測試 | ✅ |
 | T3.6 REST：歷史、重播、學習歷程、複習 | protocol §2 | 重播不顯示對手作者；非成員 403 | ✅ |
 | T3.7 Client：速橋、學習歷程頁、階段相關畫面 | IFACE §5.7 | 冒煙測試與端對端測試 | ✅ |
-| T3.8 AI 燈塔提示、AI 版學徒、更正卡朗讀、語音輸入 | ai §1；client-ui §5 | — | ⬜（延後） |
+| T3.8 AI 燈塔提示、更正卡朗讀、語音輸入 | ai §1；client-ui §5 | — | ⬜（延後；AI 版學徒隨 v9 取消） |
 
 ### M3 實作說明
 
@@ -162,6 +163,14 @@
 | uxredesign RUN-005（P1–P7）：畫質預設低、每日一橋準備中、回港位置、左上角對齊、講懂了分母、出航框佔位字、反問加成存檔 | client-ui §1.3、§1.5.1、§1.5.2；protocol §5.1；expedition §4.2、§11 | 回港位置單元測試（每座島、遠離島、第一次進港、離線、伺服器重啟）與 WebSocket 測試；每日一橋狀態順序測試；`talk_bonus` 存檔測試；講懂了 n/n；1280×720、1366×768 左上角截圖；first_run 量測 | ✅ |
 | uxredesign RUN-006（F1–F3）：引導中船在畫面中間偏下、邊緣箭頭指向探險港 | client-ui §1.5 G2、§1.5.3 | mock 與真 Server：4 個出生點（西、中、東、最東）× 1280×720、1366×768 的船螢幕座標；引導中從每日一橋、獎章島回港；非引導帳號不變；first_run | ✅ |
 | F1–F6 手感與回饋：依鏡頭方向開船與停船距離、走路加減速與鏡頭、音效與環境音樂、答題回饋、升等與獎章演出、結算先講講對了什麼、樹葉邊緣與島岸 | client-ui §1.6 | 任何方向開船按鍵與畫面方向一致、放開後滑行 ≤ 3.2；7 種音效＋2 首音樂可觸發、有靜音且記住、素材 CC0 且大小符合；減少動態設定下不播動畫；低畫質 draw calls 與三角形數 ≤ +10% | ✅ |
+
+## S：規格與程式對齊（2026-12-13）
+
+| 任務 | 對應 | 完成條件 | 狀態 |
+| --- | --- | --- | --- |
+| S1 `generate_fog` 接回島嶼探險：開島時每區請求一段，和主題包段落輪流出，背景進行、失敗不通知 | expedition §12.1；ai §1；IFACE §14 | `backend/tests/test_expedition_ai_fog.py`：請求內容、檢查不合格丟掉、重試換 AI 段落、關主戰可用、失敗不廣播 | ✅ |
+| S2 Client 互問問題卡與協定一致（加上比較、如果） | expedition §7；IFACE §3.1 | `client/tests/test_expedition_client.py`：`PEER_CARDS` 等於協定的 `card` | ✅ |
+| S3 規格對齊目前程式：architecture、data-model、requirements、interfaces §1–§3、ai、protocol、client-ui、game-rules §6、expedition、deployment | — | 每份規格描述的模組、資料表、訊息、需求都在程式中存在 | ✅ |
 
 ## M4
 

@@ -588,6 +588,6 @@ def test_disconnect_does_not_pause_and_reconnect_resends_world(seasons):
 
 
 def drop_fog_requests(g):
-    """開島時的 generate_fog 請求（expedition.md §4.1）和這裡要測的判定無關，先拿掉。"""
+    """開島時的 generate_fog 請求（expedition.md §12.1）和這裡要測的判定無關，先拿掉。"""
     reqs = g.take_ai_requests()
     assert reqs and all(r.kind == "generate_fog" for r in reqs)

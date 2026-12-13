@@ -1,4 +1,4 @@
-"""島嶼探險：開島時以 AI 產生迷霧講法（specs/expedition.md §4.1、specs/ai.md §1 generate_fog）。"""
+"""島嶼探險：開島時以 AI 產生迷霧講法（specs/expedition.md §12.1、specs/ai.md §1 generate_fog）。"""
 from __future__ import annotations
 
 import random

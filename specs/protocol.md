@@ -61,7 +61,7 @@
   ```
 
 - **請求與回應**：Client 送出的每則訊息帶遞增的 `req_id`；Server 以 `RESULT`（成功）或 `ERROR`（失敗）回覆並帶相同 `req_id`。Server 主動推送的訊息 `req_id` 為 `null`。
-- **認證**：連線後第一則必須是 `AUTH`；5 秒內未認證或失敗則關閉連線（關閉碼 1008）。token 不放在 URL。
+- **認證**：連線後第一則必須是 `AUTH`；5 秒內未認證或失敗則關閉連線（關閉碼 1008）。token 不放在 URL。同帳號在別處登入時，舊連線收到 `KICKED` 後以關閉碼 4000 關閉。
 - **連線偵測**：Server 採 uvicorn 的 WebSocket ping（20 秒間隔、20 秒逾時）；Client 每 15 秒送 ping，30 秒未收到 pong 視為斷線。
 - **重連**：Client 以同一 token 重新連線並 `AUTH`；token 失效（例如 Server 重啟）則先 `POST /auth/login`。若仍在場次中，Server 認證成功後推送 `SESSION_SYNC`。
 - **私有資訊**：押注、燈塔提示、迷霧講法的標示、指派的重點、個人報告只送給本人。
@@ -78,7 +78,7 @@
 
 **每日一橋（`daily`）**：`DAILY`（玩家送 `RECALL`；AI 判定，沒有 AI 時自動比對；全部題目有結果 → `SUMMARY`）。
 
-推進：完成條件達成時自動推進；建立者可送 `ADVANCE` 強制推進。等待 AI 時的步驟是 `AI_PENDING`；結束後是 `SUMMARY`。
+推進：完成條件達成時自動推進；建立者可送 `ADVANCE` 強制推進。結束後是 `SUMMARY`。等待 AI 時不換步驟（只廣播 `AI_STATUS`）；`AI_PENDING` 是 v8 留下的保留值，目前沒有模式會送出。
 
 ## 5. Client → Server 訊息
 
@@ -116,7 +116,7 @@
 | `LOBBY_STATUS` | 場次成員 | 大廳狀態（`fib`） | `mode`、`teams:{A:[...],B:[...]}`、`capacity`、**`missing`**、`can_start`；`fib` 另有 `ai_fill`、`ai_seats`（開始時會補上的 AI 船長數） |
 | `GAME_START` | 全場 | 開始 | `mode`、`concepts:[{concept_id, title, point_count}]`、`teams`（`fib` 含 AI 船長）；`fib` 另有 `bots:[名字]` |
 | `STEP` | 全場 | 目前步驟 | `concept_id`、`step`、`actors` |
-| `AI_STATUS` | 全場 | AI 處理狀態 | `request_id`、`kind`、`attempt`、`state`（`working`／`retrying`／`fallback`） |
+| `AI_STATUS` | 全場 | 玩家在等的 AI 請求（講解判定）重試或改用備案 | `request_id`、`kind`、`attempt`、`state`（`retrying`／`fallback`；`working` 是保留值，目前不送）。背景請求（開島的 `generate_fog`、AI 船長的 `fib_bluff`）不送 |
 | `SCORE_REPORT` | 全場＋本人 | 結算 | 本人：`xp`；`daily`：`xp`、`grid`；`fib`：`xp`、`rounds`、`truth_hits`、`fooled`、`ranking:[{name, bot, me, truth_hits, fooled, points}]`（只列本人與 AI 船長，v11） |
 | `DAILY_ITEMS` | 本人 | 每日一橋題目 | `items:[{item_id, kind:"lesson"|"concept"|"practice", concept_id, point_id, prompt}]` |
 | `RECALL_RESULT` | 本人 | 該題結果 | `item_id`、`verdict`、`correction`、`points`、`judge`（`ai`／`auto`）；`auto` 另有 `feedback`（一句原因） |
@@ -130,7 +130,7 @@
 | `PEER_DISCONNECTED`／`PEER_RECONNECTED` | 全場 | 成員離線／重連 | `user` |
 | `SESSION_SYNC` | 重連者 | 還原完整狀態 | 場次、目前步驟、已公開內容、本人私有資訊 |
 | `SESSION_END` | 全場 | 場次結束 | `reason`（`NORMAL`／`CREATOR_LEFT`／`ABANDONED`） |
-| `KICKED` | 舊連線 | 同帳號在別處登入 | — |
+| `KICKED` | 舊連線 | 同帳號在別處登入；送出後 Server 以關閉碼 4000 關閉舊連線 | — |
 | `BOAT_UPDATE` | 港口裡的其他人 | 某人的船出現（進入港口） | `user`、`x`、`z`、`heading`、`joined: true` |
 | `BOAT_BATCH` | 港口裡的所有人（含自己） | 每 0.1 秒一次，這段時間內有人移動時才送 | `boats`：動過的船，每艘 `user`、`x`、`z`、`heading`；Client 略過自己的船 |
 | `BOAT_LEFT` | 港口裡的其他人 | 某人的船消失（`HARBOR_LEAVE`、建立或加入場次成功、離線） | `user` |
@@ -153,7 +153,7 @@
 | `NOT_YOUR_TURN` | 你不是這一步的可動作者 |
 | `ALREADY_SUBMITTED` | 這一步已送出過 |
 | `SESSION_PAUSED` | 場次暫停中 |
-| `AI_UNAVAILABLE` | AI 暫時無法使用（已切換備案） |
+| `AI_UNAVAILABLE` | 保留：目前不會送出（AI 失敗一律改用備案，以 `AI_STATUS {state: fallback}` 通知） |
 | `TOO_CLOSE` | 真假大考驗的假說法太接近正確答案 |
 | `RATE_LIMITED` | 防濫用：訊息、登入或註冊太頻繁（REST 回 HTTP 429；specs/deployment.md「資安與防濫用」） |
 | `TOO_FAR`／`LOCKED`／`BUSY` | 島嶼探險：離遭遇點太遠／區域或關主還沒解鎖／遭遇正被使用或自己在別的遭遇中（expedition.md §11） |
