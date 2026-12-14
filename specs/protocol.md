@@ -343,7 +343,7 @@ sequenceDiagram
 | action | 額外欄位 | 規則 |
 | --- | --- | --- |
 | `join` | 無（**不帶** `rev`） | 只在 `forming` 加入 |
-| `start` | 無 | 發起人開始（離開時依加入順序遞補；發起人在 `forming` 閒置 ≥ `lab_control_idle_s` 時任一組員可開始），凍結名單；只有 1 人時照單人規則 |
+| `start` | 無 | 發起人開始（離開時依加入順序遞補）；第二位組員加入後 `lab_start_open_s` 15 秒起，任一在線組員可開始，不自動開局。名單只凍結一次，同時開始的後到者回 `WRONG_STEP`；只有 1 人時照單人規則。`EXP_LAB.lab.start = {initiator, open_in_ms}` 只在 `forming` |
 | `predict` | `choice_id`、`level: 1..3`、`use_charm?: bool` | 只鎖定本人首答，不結算；回本人 `stage: locked` |
 | `observe` | 無 | 這輪先看；不判錯、不扣體力 |
 | `leave` | 無 | 離組；不撤銷已鎖首答 |

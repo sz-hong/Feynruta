@@ -89,7 +89,8 @@
 | P22 | `retry_later` × `EXP_INTERACT`，`variant_left` = 0 | `retry_later` | — | — ；畫面「換一座島再試」 | 本人 |
 | P23 | `evidence`、`variant` × `EXP_INTERACT`（任一 path） | 不變，開單人續做實例（`phase: revealed`） | 距離、解鎖同 P01 | — | 本人 |
 | P24 | `locked`（已離組、原組未揭曉）× `EXP_INTERACT` | `locked` + 個人續做實例（`path: solo_lab`、`phase: operate`、`continues: attempt_id`，本人是 `holder`） | 距離、解鎖同 P01 | — ；畫面「原組還沒揭曉，你可以自己轉到正午看結果」（§5.5） | 本人 |
-| P30 | `locked`（個人續做實例）× `move` 到正午 | `evidence` | 同 L09 | **個人提前揭曉**：本人的燈火、體力、錯題、日誌立即結算，只送本人；本人對**全島燈火、區域燈火與開門**的貢獻暫存，併入原組揭曉或關閉時的那一則 `EXP_SHARED`（§2.3）。原組之後結算時以 `attempt_id` 跳過本人。若體力歸零，`_knock_out` 的位置跳回延到原組揭曉或關閉時執行（避免組員從位置推知答錯）；期間本人可繼續證據與變式，但不能進其他遭遇 | 本人 |
+| P30 | `locked`（個人續做實例）× `move` 到正午 | `evidence` | 同 L09 | **個人提前揭曉**：本人的燈火、體力、錯題、日誌立即結算，只送本人；本人對**全島燈火、區域燈火與開門**的貢獻暫存，在**收尾點**推送（§2.5）。原組之後結算時以 `attempt_id` 跳過本人。若體力歸零，`_knock_out` 的位置跳回在本人**離開續做實例時**執行，不會在別的任務中途發生；期間本人可繼續證據與變式，但不能進其他遭遇 | 本人 |
+| P31 | 個人續做實例 × 收尾點（§2.5） | 不變 | 本人尚未收尾 | 推送暫存的全島貢獻（一則 `EXP_SHARED`）；若體力歸零且本人正離開實例，同一筆交易執行 `_knock_out`：回入口、體力回滿 | 本人；全島 |
 | P25 | `idle` × 文字入口 `EXP_ANSWER`（`talk`） | `ok` → `done`；`wrong`／`partial` → `variant` | 沿用 `_on_exp_answer`（`game.py:479`） | 沿用 §5 立即結算（`_apply`，`game.py:778`）。這就是首答 | 沿用 |
 | P26 | 非 `idle` × 文字入口 `EXP_ANSWER` | 不變 | `ALREADY_SUBMITTED` | — | 本人 |
 | P27 | `predicting` × `EXP_USE_ITEM {item: hint}` | `predicting` | 本題未用過（`WRONG_STEP`，同 `game.py:562-566`） | 提示卷 −1；`assist` 加 `hint`；顯示活動的 `hint_pre`，不顯示重點原 `hint` | 本人 |
@@ -110,7 +111,7 @@
 | `done` | 結算**不**給 `done`。`done` 在 P15、P19 才給。 |
 | 日誌、校準 | 一筆首答日誌與 `visit` 校準。欄位與動詞見 [SPEC-EVENT](learning-events.md)。 |
 | 冪等 | 每個 `attempt_id` 只結算一次；離組或離島者的結算方式見 SPEC-EXP-SYNC「延後結算」。 |
-| 個人提前揭曉（P30） | 個人部分立即結算；對全島的貢獻掛在原組的 `departed_shared`，原組揭曉或關閉時與其他人合併成一則 `EXP_SHARED`。原組若已不存在（全員離開後關閉），在 P30 的同一筆交易推送。 |
+| 個人提前揭曉（P30、P31） | 個人部分立即結算；對全島的貢獻掛在原組的 `departed_shared`，在收尾點推送（§2.5）。原組若在收尾點之前揭曉或關閉，就併入那一則 `EXP_SHARED`；原組若已不存在，在 P30 的同一筆交易推送。 |
 
 ### 2.4 規則補充
 
@@ -123,6 +124,31 @@
 - **單人也是先操作再揭曉**　單人沒有預測窗口。鎖定後自己就是控制者，轉到正午才揭曉並結算。
 - **探針**（PM Q4）　本人在這座島第一次對此重點走到 `done` 或 `retry_later` 時，在**原回饋卡**提供一次可選的「換個情境試試」（SPEC-PACK §1.10），可直接回島。文字版與操作版兩組用同一題、無提示、不計分、不占修正變式次數；略過不算錯，另報作答率。
 - **台詞**　每個回饋事件至多一句範本台詞（`template_id`，SPEC-PACK §1.2），放在既有結果卡的回饋區。可略過（點擊或 `Esc`），略過不送任何訊息。揭曉前只能用 `after_reveal_only: false` 的範本。
+
+### 2.5 離組續做的收尾（PM 第三輪）
+
+原組可能長期掛機，個人提前揭曉（P30）的暫存項目不能一直懸著。**收尾點**取下列最早者，到了就一次處理完，之後與原組再無關聯：
+
+| 收尾點 | 觸發 |
+| --- | --- |
+| ① 原組揭曉或關閉 | L15、L16。暫存貢獻併入原組那一則 `EXP_SHARED` |
+| ② 本人離開續做實例 | 完成證據或變式後離開、按離開、走遠、去打關主、體力歸零後離開。**位置跳回只在這裡發生** |
+| ③ 本人離島 | 主動離開、斷線寬限期滿（`remove_player`）。體力歸零時，存檔直接寫成回到入口、體力回滿 |
+| ④ 掛機上限 | P30 後 `lab_departed_hold_s` 120 秒，本人仍停在實例內：只推送暫存的全島貢獻，**不**跳回位置（位置仍等 ②） |
+
+| 暫存項目 | 收尾時的處理 | 本人提示 |
+| --- | --- | --- |
+| 全島燈火、區域燈火、開門 | 推送一則 `EXP_SHARED`；若因此達到門檻，照常觸發 `boss_ready` | 結果卡：「你的燈火已記下，島上的燈會在你離開這裡時點亮。」收尾後不再提示 |
+| 體力歸零 | ② 或 ③ 時執行 `_knock_out`：回區域入口、體力回滿。實例內不能進其他遭遇（P30），所以**不會在下一個任務中途被送回** | 結果卡：「體力耗盡：離開這位村民時會回到區域入口並回滿體力。」離開按鈕改為「回到入口」 |
+| 原組結算 | 原組之後揭曉或關閉時以 `attempt_id` 跳過本人，不重算、不再推送 | 無 |
+
+**為什麼提前推送仍不洩答**　收尾點 ②–④ 可能早於原組揭曉，這時原組成員會看到全島燈火增加，或看到本人回到入口。這只透露「本人答對或答錯」，而本人的選項從未送給任何人，所以**仍無法推回答案**，符合 Q8「揭曉前不得從燈火推回答案」。島上其他人同時也在得分，增量本身也不具名。
+
+**重連**
+
+- 收尾前斷線、寬限內回來：回到續做實例，`stage` 與暫存項目不變，提示再顯示一次；仍依 ② 收尾。
+- 寬限期滿：依 ③ 收尾，暫存貢獻在 `remove_player` 的同一筆交易推送。
+- 重啟：P30 已 commit 的個人結算原樣保留。暫存的全島貢獻尚未推送，在本人存檔的 `pending.shared_hold` 中，登島時依 SPEC-EXP-SYNC §3.2 套用一次（以 `effect_id` 去重），不另提示。
 
 ## 3. 小組狀態機（`lab.phase`）
 
@@ -138,6 +164,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | `members[]` | `{user, status, online}`，`status ∈ joined / predicting / locked / observing / working`（前四個同 SPEC-EXP-SYNC §7） | **不得**帶 `choice_id`、`level`、`use_charm`、判定、`stage`、燈火、`assist`。揭曉後一律 `working`，避免由「在做變式」反推答錯。 |
 | `controls.sun` | `{holder, value_id, rev, idle_ms, noon_any}` | `idle_since` 只留 Server。快照帶 `idle_ms`，Client 自行倒數「可接手」（SPEC-EXP-SYNC §8，閒置不設計時器）。`noon_any` 由截止時間計時器在跨過門檻時推送 |
 | `predict_left_s` | 預測窗口剩餘秒數 | 只在多人（2–4 人）`predict` |
+| `start` | `{initiator, open_in_ms}`：目前發起人，與距離任一組員可開始的毫秒數（0 = 已開放；`null` = 只有 1 人） | 只在 `forming`。Client 依快照倒數並顯示「甲可以開始；12 秒後大家都能開始」，不另推送 |
 | `shadows[]` | 目前角度下各桿 `{pole_id, length}` | `predict` 只有 `std` 的早晨影子；高桿揭曉後才出現 |
 | `observations[]` | `{obs_id, length}`，如 `std@a30` | 只在 `revealed`，供挑證據 |
 | `chat` | `[{user, text}]`，島上最近 `CHAT_KEEP` 30 則 | 只在進入 `revealed` 或 `closed` 的那一則（§3.5） |
@@ -149,7 +176,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | L01 | （無）× `EXP_INTERACT {path: group_lab}` | `forming` | 該遭遇沒有 `forming / predict / operate` 的組；否則轉 L02 自動加入 | 本人；全島 `EXP_SCENE` |
 | L02 | `forming` × `join` 或 `EXP_INTERACT group_lab` | `forming` | 未滿 `lab_group_max` 4 人（`BUSY`）；個人守衛見 P02 | 本人；組員；全島 |
 | L03 | `predict / operate / revealed` × `join` | — | `BUSY`（名單已凍結）；Client 提示「自己試」 | 本人 |
-| L04 | `forming` × `start`（**發起人**，PM 第二輪） | `predict` | 是目前的發起人（`NOT_YOUR_TURN`）。發起人在 `forming` 閒置 ≥ `lab_control_idle_s` 時，任一組員皆可 `start`（技術部補充，避免發起人掛機卡住全組）。凍結名單與題目；2–4 人時全組共用一個 `predict_deadline = now + lab_predict_window_s`，全員表態即提前結束；開始時只有 1 人則照單人規則（無窗口、無 `observe`）。名單凍結後到的人可「自己試」 | 組員；全島 `EXP_SCENE`（`joinable: false`） |
+| L04 | `forming` × `start`（**發起人**，PM 第二輪） | `predict` | 是目前的發起人，或已過開放時刻 `start_open_at` 且本人在線（否則 `NOT_YOUR_TURN`）。`start_open_at` = 第二位組員加入、可以開始的時刻 + `lab_start_open_s` 15 秒（PM 第三輪同意）；人數回到 1 人時清除，再有人加入時重新起算。到時**不自動開局**，由在線組員主動按開始。多人同時 `start` 時先被處理的成功、名單**只凍結一次**，其餘回 `WRONG_STEP`（組已在 `predict`，Client 以已收到的 `EXP_LAB` 為準）。凍結名單與題目；2–4 人時全組共用一個 `predict_deadline = now + lab_predict_window_s`，全員表態即提前結束；開始時只有 1 人則照單人規則（無窗口、無 `observe`）。名單凍結後到的人可「自己試」 | 組員；全島 `EXP_SCENE`（`joinable: false`） |
 | L05 | `forming` × 組員 `leave` 或斷線 | `forming`；沒人時 `closed` | 發起人離開或斷線時，依**加入順序**遞補發起人 | 組員；全島 |
 | L06 | `predict` × `predict`／`observe`／窗口到期／組員離組 | 見右 | 全部組員都是 `locked` 或 `observing` 時：至少一人 `locked` → `operate`；沒有人 `locked` → `closed`（不結算任何人，`departed` 除外） | 組員 |
 | L07 | `predict` × 組員斷線 | `predict` | 窗口照走 | 組員 |
@@ -191,7 +218,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | 聊天 | 依 SPEC-EXP-SYNC §7.5：實例在 `predict / operate`（含單人）時，**任何人**的 `EXP_CHAT` 都不送給仍在組內的成員；成員自己送的聊天只廣播給組外的人，組內同伴收不到。揭曉或關組時，那則 `EXP_LAB` 的 `chat` 附島上最近 `CHAT_KEEP` 30 則（`game.py:46`），不逐則補送；重連快照的 `EXP_WORLD.chat` 同樣過濾為空陣列。Client 照舊收起聊天室（`explore.js:1584`）。互問邀請回 `BUSY`。 |
 | 燈火與開門 | 結算延後，揭曉前沒有任何 `EXP_SHARED`、`zone_lights`、`boss_ready` 因本組改變。 |
 | 組員投影 | 只用 §3.1 白名單。 |
-| 已知、可接受的揭曉後推論（PM Q8） | 揭曉時 `EXP_SHARED.total` 的增量是全組正增量之和；兩人組時對方可由自己的增量推回，3–4 人時只能推知合計。體力歸零者的位置跳回入口。比照關主 `alive`，列為已接受的有限推知。**揭曉前**不得從燈火、就緒、重連或重播推回答案；**揭曉後**也不公開個人信心、選項與判定。個人提前揭曉（P30）的全島貢獻延到原組揭曉才推送，不會讓仍在組內的人提前推知。 |
+| 已知、可接受的揭曉後推論（PM Q8） | 揭曉時 `EXP_SHARED.total` 的增量是全組正增量之和；兩人組時對方可由自己的增量推回，3–4 人時只能推知合計。體力歸零者的位置跳回入口。比照關主 `alive`，列為已接受的有限推知。**揭曉前**不得從燈火、就緒、重連或重播推回答案；**揭曉後**也不公開個人信心、選項與判定。個人提前揭曉（P30）的全島貢獻在收尾點推送（§2.5）；可能早於原組揭曉，但只透露離組者的對錯，不含其選項，無法推回答案。 |
 
 ### 3.6 占用規則與 `busy`
 
@@ -224,6 +251,8 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | --- | --- | --- |
 | `lab_predict_window_s` | 30 | PM A3、第二輪。從多人組（2–4 人）`start` 起算，全組共用一次，全員表態即提前結束；單人不限時 |
 | `lab_control_idle_s` | 15 | PM A3。只在 `operate` 計時 |
+| `lab_start_open_s` | 15 | PM 第三輪。第二位組員加入後多久，任一在線組員都可開始；不自動開局 |
+| `lab_departed_hold_s` | 120 | PM 第三輪。個人提前揭曉後，暫存的全島貢獻最長保留秒數（§2.5 收尾點 ④） |
 | `boss_invite_timeout_s` | 30 | PM A3 |
 | `lab_reconnect_grace_s` | 60 | 沿用 `Settings.grace_sec`（`backend/config.py:13`），由 `main.py:258-269` 計時；不另設值 |
 | `lab_noon_any_s` | 45 | **新增（情境 b）**。從 `operate` 起算。轉完 `path` 最多 3 步；45 = 閒置 15 秒的 3 倍，控制者正常操作不會碰到 |
@@ -353,10 +382,18 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | --- | --- | --- | --- | --- |
 | 20 | 甲 `leave` | `RESULT {private: {stage: locked}}`，畫面「原組還沒揭曉」 | `EXP_LAB {members: [乙, 丙]}` | `lab.departed = [甲]` |
 | 30 | 甲走回村民按 Enter | `RESULT {lab: {lab_id: S1, path: solo_lab, phase: operate, continues: 甲的 attempt_id, controls: {sun: {holder: 甲}}}}` | **無**（`EXP_SCENE.labs` 多一筆 S1，只有 `members: [甲]`、`joinable: false`） | 甲的首答不變，不能改答 |
-| 33 | 甲轉到正午 | `RESULT {phase: revealed, private: {stage: evidence, result}}`、`EXP_STATE {lights}` | **無**；乙、丙仍收不到任何聊天 | P30：甲個人部分結算；全島貢獻掛在 L1 `departed_shared`；L1 結算時跳過甲 |
-| 60 | 乙終於轉到正午 | — | 各自 `result`；全島**一則** `EXP_SHARED`，含甲的暫存貢獻 | L1 揭曉 |
+| 33 | 甲轉到正午 | `RESULT {phase: revealed, private: {stage: evidence, result}}`、`EXP_STATE {lights}`；結果卡「你的燈火已記下，島上的燈會在你離開這裡時點亮」 | **無**；乙、丙仍收不到任何聊天 | P30：甲個人部分結算；全島貢獻掛在 L1 `departed_shared`；L1 結算時跳過甲 |
+| 45 | 甲證據完成並離開實例（收尾點 ②） | `RESULT {stage: done}` | 全島一則 `EXP_SHARED`（含甲的貢獻） | P31 |
+| 50 | 甲去下一位村民 | 正常 | — | 甲已收尾，與 L1 無關 |
+| 600 | 乙終於轉到正午 | — | 各自 `result`；全島一則 `EXP_SHARED`，**只**含乙、丙 | L1 揭曉，跳過甲 |
 
-為什麼不洩漏：甲已不是 L1 組員，收不到 L1 的 `EXP_LAB`；甲的結果只送本人；燈火、開門、`EXP_SHARED` 都延到 L1 揭曉；L1 組員在 `predict / operate` 期間收不到任何聊天，甲說什麼都傳不到；甲若體力歸零，位置跳回也延後（P30）。L1 若之後關閉而非揭曉，同樣在那筆交易推送。
+**分支 (e1)：甲體力歸零**　第 33 秒體力 0，結果卡改顯示「離開這位村民時會回到區域入口並回滿體力」。第 45 秒離開時同一筆交易回入口、體力回滿，再推 `EXP_SHARED`。第 34–44 秒甲送 `EXP_INTERACT` 到別的村民回 `BUSY`。
+
+**分支 (e2)：甲停在實例內不動**　第 153 秒（P30 + 120 秒）推送甲的全島貢獻；甲仍在實例內，位置不變。甲之後離開時不再推送。
+
+**分支 (e3)：甲在收尾前斷線**　寬限內回來：回到 S1、提示再顯示，仍依 ② 收尾。寬限期滿：存檔寫入（體力歸零時直接寫成入口、體力回滿），同一筆交易推送全島貢獻。
+
+為什麼不洩漏：甲已不是 L1 組員，收不到 L1 的 `EXP_LAB`；甲的結果與選項只送本人；L1 組員在 `predict / operate` 期間收不到任何聊天，甲說什麼都傳不到。收尾時的燈火增加或位置跳回只透露甲的對錯，不含選項（§2.5）。
 
 ### 5.6 1–4 人參數化矩陣（PM 第二輪）
 
@@ -405,10 +442,13 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | AC-LAB-25 | 情境 (b) 分支 (b3) | 依 §5.2 | 乙寬限期滿前組仍 `operate`；期滿時 `closed`，兩人各一筆首答結算，甲收到 `stage: evidence`；`EXP_SCENE.labs` 不再有此組。 |
 | AC-LAB-26 | 情境 (c) | 依 §5.3 | 第 20 秒窗口提前結束、乙為控制者；第 15 秒丁的 `EXP_SHARED` 增量只含丁的 2；揭曉時一則 `EXP_SHARED`，增量為甲乙合計；丙燈火、體力、錯題不變且 `assist` 含 `seen_solution`；丁全程沒收到 `EXP_LAB`；甲重連只結算一次，燈火 7。 |
 | AC-LAB-27 | 情境 (d) | 依 §5.4 | 第 20 秒 `holder: null`；第 21 秒恰一人 `RESULT {holder}`、另一人 `STALE_REVISION` 附快照；揭曉一筆交易四筆結算、一則 `EXP_SHARED`；丙第 35 秒離開不影響乙、丁；丁的示範模式不送給他人。 |
-| AC-LAB-28 | 情境 (e) | 依 §5.5 | 甲第 30 秒取得個人續做實例且首答不可改（再送 `predict` 回 `ALREADY_SUBMITTED`）；第 33 秒甲燈火已變、乙丙收到的訊息逐則與「甲未續做」的對照執行相同（正規化後）；第 60 秒 `EXP_SHARED` 一則，總增量含甲；L1 結算不重算甲；甲體力歸零時，位置在第 60 秒才跳回入口。 |
+| AC-LAB-28 | 情境 (e) | 依 §5.5 | 甲第 30 秒取得個人續做實例且首答不可改（再送 `predict` 回 `ALREADY_SUBMITTED`）；第 33–44 秒乙丙收到的訊息逐則與「甲未續做」的對照執行相同（正規化後）；第 45 秒恰一則 `EXP_SHARED`，增量為甲的貢獻；第 600 秒 L1 揭曉的 `EXP_SHARED` 不含甲；甲的燈火與日誌各只結算一次；乙丙收到的任何訊息都不含甲的 `choice_id`。 |
 | AC-LAB-29 | §5.6 | M1–M8 各 × N = 1–4 | 各列「必須觀察到」全部成立；同一劇本 N 不同時只有人數相關欄位改變。 |
-| AC-LAB-30 | 三人 `forming`，甲發起、乙丙依序加入 | 乙送 `start`；甲 `leave`；丙送 `start`；乙送 `start` | 依序 `NOT_YOUR_TURN`；發起人改為乙；丙 `NOT_YOUR_TURN`；成功進 `predict`。另一組：甲閒置 `lab_control_idle_s` 後乙 `start` 成功。 |
+| AC-LAB-30 | 三人 `forming`：甲建立（t=0），乙 t=2 加入，丙 t=4 加入 | 乙 t=16 送 `start`；乙 t=17 送 `start`。另一組同設定：甲 t=5 `leave`；丙 t=6 送 `start`；乙 t=6 送 `start`。第三組：t=17 乙、丙在同一處理輪送 `start`。第四組：乙 t=3 `leave`、丁 t=10 加入 | 第一組：乙 t=2 收到 `start.open_in_ms = 15000`，t=16 收到 `NOT_YOUR_TURN`（T−1），t=17 成功（T）；到 t=17 前組仍 `forming`，不自動開局。第二組：t=5 發起人改為乙（`EXP_LAB.start.initiator = 乙`）；丙 `NOT_YOUR_TURN`；乙成功。第三組：恰一人成功，另一人 `WRONG_STEP`；名單只凍結一次，`attempt_id` 每人恰一個，`predict_deadline` 只設一次。第四組：t=3 人數回到 1 人、`open_in_ms = null`；t=10 重新起算，開放時刻為 t=25 |
 | AC-LAB-31 | 單人首答後到 `done` | 回饋卡出現「換個情境試試」；一次略過、一次作答（文字版與操作版各一組） | 每人每島每重點只出現一次；不計分、不改燈火、不占 `variant_left`；略過不記錯；兩組題目 ID 相同、無提示；各有一筆 `probe_offered`，`probe_outcome` 分別為 `skipped`、`answered`（SPEC-EVENT）；作答的那次另有 `predicted`。 |
+| AC-LAB-32 | 情境 (e) 分支 (e1) | 依 §5.5 | 第 33 秒結果卡帶「離開這位村民時會回到區域入口」提示，位置不變；第 34–44 秒甲對別的村民 `EXP_INTERACT` 回 `BUSY`；第 45 秒離開時同一筆交易：位置為區域入口、體力回滿、`EXP_SHARED` 一則；之後原組揭曉時甲的位置與體力不再變動。 |
+| AC-LAB-33 | 情境 (e) 分支 (e2)；原組到第 900 秒才揭曉 | 甲第 33 秒後停在實例內 | 第 152 秒沒有 `EXP_SHARED`；第 153 秒恰一則，含甲的貢獻，甲位置不變；甲之後離開不再推送；若此貢獻讓區域達門檻，第 153 秒觸發 `boss_ready`；第 900 秒 L1 揭曉不含甲。 |
+| AC-LAB-34 | 情境 (e) 分支 (e3)；另測重啟 | 甲第 35 秒斷線，(i) 第 50 秒重連；(ii) 寬限期滿；(iii) 第 35 秒重建 Hub 後甲登島 | (i) 第一則私人訊息即 `stage: evidence` 與相同提示，仍在 S1，尚未推送；(ii) 期滿時同一筆交易存檔（體力歸零時寫為入口、體力回滿）並推送一則 `EXP_SHARED`；(iii) P30 的個人結算保留，`pending.shared_hold` 依 `effect_id` 只套用一次，再登島一次不重複。各分支甲的燈火、日誌、全島增量都恰一次。 |
 
 **與原案例的對應**
 
@@ -416,4 +456,4 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | --- | --- | --- |
 | AC-EAI-03（押 2 選外圈、修正並通過桅杆題、重送） | **取代**。「外圈」改為選項 `outside`；「首答扣 1 燈火及 1 體力」改在揭曉時發生；桅杆題改為竹竿變式，船桅數值版改當探針題（SPEC-PACK §1.10）；重送改用 `duplicate: true` 驗證 | AC-LAB-01（主案例）、AC-LAB-14（重送）、AC-LAB-02、03、05、06、07 補分支 |
 | AC-EAI-12（同時開盤、丙不受影響、丁揭曉後加入、接手與舊角度、乙重連不重扣） | **取代**。P0 沒有分流，「甲可獨立完成」改為揭曉後各自在 `evidence` 完成 | 同時建立：AC-LAB-10；丙不受影響：AC-LAB-10、16、26；丁：AC-LAB-11；接手與舊版次：AC-LAB-12、23、27；首人提交時燈火不變：AC-LAB-13；重連不重扣：AC-LAB-20、21、26；1–4 人：AC-LAB-29 |
-| AC-EXT-05a、05b（SPEC-COOP） | P0 版改指向本表，四角色版本列 P1 | AC-LAB-10、12、13、20、23、26–29 |
+| AC-EXT-05a、05b（SPEC-COOP） | P0 版改指向本表；四角色與動態分工版本**原案例保留**，由 [SPEC-DELIVERY](game-delivery.md) G09 承接 | AC-LAB-10、12、13、20、23、26–29 |

@@ -235,6 +235,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | 內層鍵 | `item_id`（主題包的題目 ID） |
 | 何時寫入 | 第一次 `locked` 或 `observing` 時寫入；`predicting` 不寫（沒有可保存的事實） |
 | `stage` | 只存 `locked | observing | evidence | variant | done | retry_later` |
+| `shared_hold` | 個人提前揭曉（SPEC-EXP-LAB P30）後尚未推送的全島貢獻 `{effect_id, zone, lights}`；收尾時於同一筆交易清除。登島時若仍存在（重啟遺留），以 `effect_id` 去重套用一次後清除 |
 | `locked_at`、`locked_t_ms` | 鎖定時刻與當時的 `t_ms`；結算事件的 `occurred_at`、`t_ms` 取這兩個值（SPEC-EVENT：結算事件取鎖定時刻） |
 | `settled`、`awarded` | 結算交易設 `settled = true`；`awarded` 記已給過的獎勵標籤（`lights`、`hp`、`done`、`item:hint`），重試時不重給 |
 | 大小 | 每個鍵最多 32 題；超過時拒絕建立新組（`BUSY`） |
@@ -575,6 +576,8 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `exp_ai_enabled` | `false` | §5 |
 | `lab_predict_window_s` | 30 | 多人組（2–4 人）共用預測窗口（SPEC-EXP-LAB） |
 | `lab_control_idle_s` | 15 | 控制閒置多久可被接手 |
+| `lab_start_open_s` | 15 | 第二位組員加入後多久任一在線組員可開始（SPEC-EXP-LAB L04） |
+| `lab_departed_hold_s` | 120 | 個人提前揭曉後全島貢獻的最長保留（SPEC-EXP-LAB §2.5） |
 | `lab_noon_any_s` | 45 | 進入 `operate` 多久後任一組員可直接轉到正午（SPEC-EXP-LAB §4） |
 | `lab_group_max` | 4 | 一組人數上限（PM 第二輪修訂 A1）；滿員 `join` 回 `BUSY` |
 | `lab_evidence_tries` | 2 | 挑證據次數，用完展示答案（SPEC-EXP-LAB P18） |
