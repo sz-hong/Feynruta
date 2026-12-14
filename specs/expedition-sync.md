@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS expedition_evidence (
     pack_revision   TEXT    NOT NULL,
     encounter_id    TEXT,
     lab_id          TEXT,
-    group_size      INTEGER,                        -- 1、2；start 時凍結
+    group_size      INTEGER,                        -- 1–4；start 時凍結
     path            TEXT,                           -- solo_lab、group_lab、talk
     concept_id      TEXT,
     point_id        TEXT,
@@ -350,7 +350,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 `ExpeditionGame.on_reconnect`（現行 `game.py:279-284`）在擴充房對**重連者本人**依序送：
 
-1. `EXP_WORLD`（含 `exp_ai`、`effects`、公開的 `labs`；本人在 `predict`／`operate` 組內時 `chat` 為 `[]`，§7.5 第 4 點）
+1. `EXP_WORLD`（含 `exp_ai`、`effects`、公開的 `labs`；本人在 `predict`／`operate` 組內時 `chat` 為 `[]`，§7.5 第 4 點；本人所在組仍在 `predict` 時，離組者的位置用凍結值、`shared` 不含暫緩的貢獻，§7.4 第 6 點）
 2. `EXP_LAB`（只在本人是某個未關閉組的名單成員時）
 3. `EXP_STATE`（含 `private`）
 4. `EXP_GUIDE`（P1 才有；P0 不送）
@@ -406,7 +406,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 3. 對全島送**一則** `EXP_SHARED`。
 4. 區域燈火改變影響關主門檻時，依現行 `_states_others` 更新其他人的 `EXP_STATE`。
 5. 離線者重連時依 §6.1 取得結果。
-6. **離組者提前揭曉的發布閘門**（SPEC-EXP-LAB §2.5）：原組仍在 `predict` 且有組員是 `predicting` 時，P30 的共享變化留在 `lab.departed_shared`，不送 `EXP_SHARED`、`zone_lights`、`boss_ready`。對這些組員過濾離組者的 `EXP_PLAYERS` 位置更新，§6.1 重連快照也用離組當下的凍結位置；`EXP_WORLD.shared` 本來就不含暫緩的貢獻。原組離開 `predict` 的同一處理步驟內，發布暫緩的變化並補送目前位置。發布內容只含全島合計、門與位置，不帶使用者名稱或判定。
+6. **離組者提前揭曉的發布閘門**（SPEC-EXP-LAB §2.5）：原組仍在 `predict` 且有組員是 `predicting` 時，P30 的共享變化留在 `lab.departed_shared`，不送 `EXP_SHARED`、`zone_lights`、`boss_ready`。對原組所有仍在組內的成員（含觀摩者）過濾離組者的 `EXP_PLAYERS` 位置更新，§6.1 重連快照也用離組當下的凍結位置；`EXP_WORLD.shared` 本來就不含暫緩的貢獻。原組離開 `predict` 的同一處理步驟內，發布暫緩的變化並補送目前位置。發布內容只含全島合計、門與位置，不帶使用者名稱或判定。
 
 ### 7.5 揭曉前的聊天
 
@@ -435,7 +435,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 - `ExpeditionGame.next_deadline() -> float | None`（用 `self.clock`，`game.py:202`，測試可注入）與 `on_timer(now) -> list[LabPlan | Outbound]`。
 - Hub 每個擴充房一個截止時間 task：每次 dispatch 後重新設定；到期時取房鎖、呼叫 `on_timer`，`LabPlan` 走 ADR-0001 的交易，失敗依 ADR-0001 §5.4 重試。
-- 需要截止時間的：預測窗口 `lab_predict_window_s`、直接看正午 `lab_noon_any_s`（到期推 `noon_any: true`，L14）、關主邀請 `boss_invite_timeout_s`、交易重試 `storage_retry_s`。只改公開布林的轉移不寫資料庫，不需交易。
+- 需要截止時間的：預測窗口 `lab_predict_window_s`（到期時一併發布離組者暫緩的共享變化，§7.4 第 6 點）、直接看正午 `lab_noon_any_s`（到期推 `noon_any: true`，L14）、離組續做的掛機上限 `lab_departed_hold_s`（SPEC-EXP-LAB §2.5 收尾點 ④）、關主邀請 `boss_invite_timeout_s`、交易重試 `storage_retry_s`。開放開始 `lab_start_open_s` 與控制閒置一樣不設截止時間、不推送，`start` 時由 Server 判定。只改公開布林的轉移不寫資料庫，不需交易。
 - **控制閒置不設截止時間、不推送**（SPEC-EXP-LAB L13）：快照帶 `idle_ms`，Client 自行倒數；`take` 時 Server 以注入時鐘判定 `clock() − idle_since ≥ lab_control_idle_s`（未滿回 `BUSY`）。
 - 房間銷毀時取消這個 task（§10 的取消規則）。
 

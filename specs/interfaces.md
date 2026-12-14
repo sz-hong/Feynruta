@@ -918,8 +918,9 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 | `backend/game/expedition/lab.py · project_shadow(height, altitude_deg) -> float` | 高度須正，角度範圍 (0, 90]。90° 回 0，超界拋 `ValueError`。判定用原值，呈現才四捨五入。 |
 | `ExpeditionGame._on_exp_lab(user, pl) -> LabPlan` | 依 SPEC-EXP-SYNC §4.1 的順序驗證；失敗拋 `ProtocolError`（含選填 `detail`）。成功回 `LabPlan`，**呼叫後正式狀態不變**（AC-SYNC-00a）。組員推送逐一 `to_user`，不可用 ALL。 |
 | `LabPlan {reply, writes(tx), apply(), outbound()}` | ADR-0001 §5.2。`apply` 只做指派、不拋例外；`outbound` 在 `apply` 之後才組裝。 |
-| `ExpeditionGame.plan_settlement(lab, now) -> LabPlan` | 揭曉或全組關閉時一次結算全部已鎖首答（SPEC-EXP-SYNC §7.3）；已結算時回空的 plan。 |
-| `ExpeditionGame.next_deadline() -> float \| None`、`on_timer(now) -> list[LabPlan \| Outbound]` | 預測窗口、控制閒置、直接看正午、關主邀請、斷線寬限、交易重試的截止時間（SPEC-EXP-SYNC §8）。用注入的 `clock`。 |
+| `ExpeditionGame.plan_settlement(lab, now) -> LabPlan` | 揭曉或全組關閉時一次結算全部已鎖首答（SPEC-EXP-SYNC §7.3），跳過已提前揭曉的 `attempt_id`；已結算時回空的 plan。 |
+| `ExpeditionGame.plan_early_reveal(solo, now) -> LabPlan`、`plan_departed_release(lab, user, now) -> LabPlan` | 離組者個人提前揭曉（SPEC-EXP-LAB P30）只結算本人；收尾（P31）依 §2.5 的發布閘門推送暫緩的共享變化、補送位置，體力歸零時在離開實例的同一筆交易執行 `_knock_out`。皆以 `attempt_id` 與 `effect_id` 冪等。 |
+| `ExpeditionGame.next_deadline() -> float \| None`、`on_timer(now) -> list[LabPlan \| Outbound]` | 預測窗口（含發布離組者暫緩的共享變化）、直接看正午、離組續做掛機上限、關主邀請、斷線寬限、交易重試的截止時間（SPEC-EXP-SYNC §8）；控制閒置與開放開始不設截止時間。用注入的 `clock`。 |
 | `Hub.kick(user)`（探險房） | REST 重新登入踢掉舊連線後，比照斷線呼叫 `game.on_disconnect(user)` 並啟動寬限計時；WebSocket 直接取代舊連線時維持現行（SPEC-EXP-SYNC §6.2）。 |
 | `Database.transaction()`（async context manager，`UnitOfWork`） | 緩衝語句，離開時一次 `BEGIN IMMEDIATE … COMMIT`；失敗拋 `StorageError`，guard 命中拋 `Duplicate`；區塊內不能讀（ADR-0001 §5.1）。既有公開方法簽名不變。 |
 | 去重：`game.action_ledger` 與 `exp_lab_actions` | 鍵 `(session_id, username, action_id)`；雜湊為 JCS 正規化後 payload 的 SHA-256（SPEC-EXP-SYNC §4）。只記成功動作。 |

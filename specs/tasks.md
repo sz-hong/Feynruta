@@ -192,7 +192,7 @@ PM 回覆後，P0 收斂為「一位村民、一個日影盤，每組 1–4 人�
 - **不以 P0 結案**：P0 通過只勾選已驗收的部分；EAI-03、EAI-12、EXT-05 等整列要等承接模組的剩餘驗收與 AC-FLOW-01–04 都通過才打勾（PM 第三輪）。
 - **前置缺陷**：sz-hong/Feynruta#73（D1／D7 輪次）、sz-hong/Feynruta#74（`learner_model` 讀截斷日誌）納入學習分析的回歸，應在 EAI-13 之前修正。
 - **P1／P2，不在 P0**：AC-EAI-01、02、05、06、08（P1）、09（P2）；AC-EXT-03a/b、05a/b、06a/b、08a/b；以及 ai.md §8 的 `exp_dialogue` 前置條件。
-- 編號 AC-LAB-19、AC-AI-22 保留未用。
+- 編號 AC-LAB-19 保留未用。（AC-AI-22 已於 [AI 契約](ai.md) 定義，屬 P1。）
 
 
 規格見 [玩法與 AC-EAI-01 至 10、12](expedition-ai.md)、[分析與 AC-EAI-11、13](expedition-learning.md) 和 [介面 §15](interfaces.md)。本表列將來的實作任務，尚未撰寫新測試或實作。每項先提交會因缺少指定行為而失敗的測試，再實作至通過，最後重構並重跑回歸。測試檔名可在實作時按模組拆分。
