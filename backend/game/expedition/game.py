@@ -571,6 +571,10 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             public["question"] = q
         cur["public"] = public
         p.current = cur
+        item = self.activity_of(enc.encounter_id) if self.exp_ai else None
+        if item is not None:                            # P25：活動村民的文字入口，不寫 busy（§3.6），首答 attempt_id 在出題時核發
+            cur.update(lab_text=item, attempt_id=self._new_id("att"), asked_at=self._iso(), asked_t_ms=self._t_ms(p))
+            return {"encounter": public}, []
         self.busy[enc.encounter_id] = user
         return {"encounter": public}, [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {
             "encounter_id": enc.encounter_id, "busy_by": user}))]
@@ -583,6 +587,8 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
 
     def _on_exp_answer(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
+        if self.exp_ai:
+            self.lab_check_text_answer(p, pl.encounter_id)    # P26：已有首答 → ALREADY_SUBMITTED
         cur = self._current(p, pl.encounter_id)
         if cur.get("awaiting"):
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
@@ -594,6 +600,8 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
         qtype, answer = cur["qtype"], pl.answer
         cur.update(level=pl.level, use_charm=pl.use_charm)
+        if cur.get("lab_text"):
+            cur["answered_at"] = self._iso()            # SPEC-EVENT：answered 的 occurred_at 是送出時刻
         if qtype == "talk":
             if not isinstance(answer, str):
                 raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer must be text")
@@ -971,6 +979,8 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         out: list[Outbound] = list(shared_out)
         if "battle" in cur:
             out += self._battle_round(p, cur, verdict, level, result)
+        if cur.get("lab_text") and qtype == "talk":
+            self.lab_text_settled(p, cur, verdict, detail)   # P25：文字首答 → done／variant、answered 事件
         else:
             out += self._encounter_outcome(p, cur, enc, verdict, first_try, result)
             if enc.kind == "villager" and p.hp > 0:      # 講完之後：再講一次（◐／✖）或村民反問（§4.2）

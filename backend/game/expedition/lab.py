@@ -1635,6 +1635,44 @@ class LabMixin:
         reply = {**leave.reply, "rally": {"encounter_id": enc.encounter_id}}
         return LabPlan(reply=reply, writes=leave.writes, apply=apply, outbound=out)
 
+    # ------------------------------------------------------------------ 文字入口（P25、P26）
+
+    def lab_check_text_answer(self, p, encounter_id: str) -> None:
+        item = self.activity_of(encounter_id)
+        if item is None:
+            return
+        stage = self._rec_ro(p, self._pkey(), item).get("stage", "idle")
+        if stage not in ("idle", "predicting"):
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "first answer already given")
+
+    def lab_text_settled(self, p, cur: dict, verdict: str, detail: dict) -> None:
+        """P25：沿用 _apply 立即結算之後，把文字首答記進個人紀錄（ok → done，否則 → variant），寫 answered。
+        舊路徑（非 LabPlan）：紀錄隨 _saves 存檔，事件進 event_buf 併入下一筆交易。"""
+        item = cur["lab_text"]
+        s = self._solar(item)
+        r = self._rec(p, item)                           # 舊路徑：直接改正式玩家
+        att = cur["attempt_id"]
+        assist = ["hint"] if cur.get("hint_used") else []
+        r.update(attempt_id=att, root_id=att, path="talk", group_size=1, encounter_id=cur["encounter_id"],
+                 settled=True, first_verdict=verdict, awarded=["lights", "hp"], assist=sorted(set(r.get("assist", []))
+                                                                                          | set(assist)))
+        if verdict == "ok":
+            r["stage"] = "done"
+            r["awarded"] += ["done", "item:hint"]            # _encounter_outcome 已給 done 與提示卷
+        else:
+            nxt = s.next_variant(r.get("seen_variants", []))
+            r["stage"], r["variant_id"] = ("variant", nxt) if nxt else ("retry_later", None)
+            r["seen_variants"] = r.get("seen_variants", []) + ([nxt] if nxt else [])
+        f = self._item_fields(item)
+        enc_id = cur["encounter_id"]
+        judge = "ai" if detail.get("judge") == "ai" else "auto"
+        self._buffer_event(p, "answered", occurred_at=cur.get("answered_at"), settled_at=self._iso(), path="talk",
+                           encounter_id=enc_id, item_id=item, context_id=s.activity.context_id, origin="pack",
+                           attempt_id=att, root_id=att, qtype="talk", modality="text", stage="idle",
+                           stage_after=r["stage"], choice_ids=[], confidence=cur.get("level", 1),
+                           assistance=assist, verdict=verdict, judge=judge, repair_offered=verdict != "ok",
+                           concept_id=f["concept_id"], point_id=f["point_id"])
+
     # ------------------------------------------------------------------ 學習分析與試玩指標（SPEC-EXP-LEARN）
 
     def analysis_for(self, p) -> Optional[dict]:
