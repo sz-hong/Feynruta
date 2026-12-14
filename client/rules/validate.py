@@ -122,15 +122,15 @@ def _lab(p: dict) -> Optional[str]:
     if action not in LAB_ACTIONS_P0:
         return "沒有這個實驗動作。"
     required, optional = _LAB_FIELDS[action]
-    given = {k for k, v in p.items() if v is not None} - {"lab_id", "action_id", "action"}
-    if given - required - optional or required - given:
+    present = set(p) - {"lab_id", "action_id", "action"}       # 寫成 null 也算帶了（SPEC-EXP-SYNC §4.2）
+    if present - required - optional or any(p.get(k) is None for k in required):
         return "這個動作的內容不正確。"           # 例如 join 帶 rev（AC-SYNC-14）
     if action == "predict":
         if not _short_id(p["choice_id"]):
             return "請先放旗。"
         if isinstance(p["level"], bool) or p["level"] not in (1, 2, 3):
             return "請先選信心（1–3）。"
-        if "use_charm" in p and not isinstance(p["use_charm"], bool):
+        if p.get("use_charm") is not None and not isinstance(p["use_charm"], bool):   # null 視為 false
             return "護符要選用或不用。"
     if action in ("move", "take"):
         if p["control_id"] != "sun":

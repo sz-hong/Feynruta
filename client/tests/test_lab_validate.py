@@ -118,3 +118,22 @@ def test_ui71_interact_path(payload, ok):
 def test_rally_skip_needs_encounter(payload, ok):
     """SPEC-EXP-LAB §3.7：先不參戰送 `EXP_RALLY_SKIP {encounter_id}`。"""
     assert (validate_expedition("EXP_RALLY_SKIP", payload, True) is None) is ok
+
+
+@pytest.mark.parametrize("payload,ok", [
+    ({"lab_id": "L1", "action_id": "a", "action": "join", "rev": None}, False),
+    ({"lab_id": "L1", "action_id": "a", "action": "predict", "choice_id": "inside", "level": 2, "choice_ids": None}, False),
+    ({"lab_id": "L1", "action_id": "a", "action": "move", "control_id": "sun", "value_id": "a45", "rev": 1,
+      "item_id": None}, False),
+    ({"lab_id": "L1", "action_id": "a", "action": "take", "control_id": "sun", "rev": None}, False),
+    ({"lab_id": "L1", "action_id": "a", "action": "predict", "choice_id": "inside", "level": 2, "use_charm": None}, True),
+])
+def test_sync42_explicit_null_counts_as_present(payload, ok):
+    """AC-SYNC-14、SPEC-EXP-SYNC §4.2：寫成 null 的欄位也算帶了；不屬於該 action 的欄位要省略，不能送 null。
+    predict 的 use_charm: null 仍視為 false。結果與協定模型一致。"""
+    assert (validate_expedition("EXP_LAB", payload, True) is None) is ok
+    if ok:
+        CLIENT_PAYLOADS["EXP_LAB"].model_validate(payload)
+    else:
+        with pytest.raises(ValidationError):
+            CLIENT_PAYLOADS["EXP_LAB"].model_validate(payload)
