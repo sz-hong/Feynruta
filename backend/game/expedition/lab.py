@@ -1608,6 +1608,33 @@ class LabMixin:
         lab = self._lab_of(user)
         return lab is not None and lab.phase in PRE_REVEAL
 
+    def lab_then_rally(self, p, enc) -> LabPlan:
+        """實驗中的人走到關主集合（AC-LAB-15、AC-SYNC-34）：同一筆交易先離組（已鎖首答保留，P09），
+        apply 之後加入集合。加入的檢查先做，apply 不會失敗。"""
+        from .coop import RALLY_REACH as _RR, REACH as _R
+        lab = self._lab_of(p.user)
+        if not self._unlocked(p, enc):
+            raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
+        if enc.encounter_id in self.opened:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already defeated")
+        if enc.encounter_id in self.battles:
+            raise ProtocolError(ErrorCode.BUSY, "a battle is in progress")
+        if enc.zone >= 0 and not self._boss_ready(p, enc.zone):
+            raise ProtocolError(ErrorCode.LOCKED, "complete more encounters in this zone first")
+        if math.hypot(p.x - enc.x, p.z - enc.z) > (_RR if enc.encounter_id in self.rallies else _R):
+            raise ProtocolError(ErrorCode.TOO_FAR)
+        leave = self._lab_leave(p, lab)
+        joined: dict = {}
+
+        def apply() -> None:
+            leave.apply()
+            joined["reply"], joined["out"] = self._rally_join(self.players[p.user], enc)
+
+        def out() -> list[Outbound]:
+            return leave.outbound() + joined.get("out", [])
+        reply = {**leave.reply, "rally": {"encounter_id": enc.encounter_id}}
+        return LabPlan(reply=reply, writes=leave.writes, apply=apply, outbound=out)
+
     # ------------------------------------------------------------------ 學習分析與試玩指標（SPEC-EXP-LEARN）
 
     def analysis_for(self, p) -> Optional[dict]:

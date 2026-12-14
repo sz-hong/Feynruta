@@ -514,6 +514,10 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         p = self._player(user)
         if self.exp_ai and self._lab_route(p, pl):
             return self.lab_interact(user, pl)          # 回 LabPlan（ADR-0001）
+        if self.exp_ai and p.current and p.current.get("lab"):
+            enc = self.world.encounters.get(pl.encounter_id)
+            if enc is not None and enc.kind == "boss":
+                return self.lab_then_rally(p, enc)      # SYNC §9.3、AC-SYNC-34：走到集合＝離組再加入
         res = self._interact(p, user, pl)               # 檢查都通過、真的開始遭遇，才結束村民的下一步（§4.2）
         p.talk = None
         return res
@@ -683,10 +687,15 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         return self.lab_action(user, pl)
 
     def next_deadline(self) -> Optional[float]:
-        return self.lab_next_deadline() if self.exp_ai else None
+        if not self.exp_ai:
+            return None
+        ds = [d for d in (self.lab_next_deadline(), self.rally_next_deadline()) if d is not None]
+        return min(ds) if ds else None
 
     def on_timer(self, now: float) -> list:
-        return self.lab_on_timer(now) if self.exp_ai else []
+        if not self.exp_ai:
+            return []
+        return self.rally_on_timer(now) + self.lab_on_timer(now)
 
     def on_timer_giveup(self, now: float) -> list[Outbound]:
         return self.lab_timer_giveup(now) if self.exp_ai else []
@@ -987,6 +996,10 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         leveled = p.level > level_before
         if leveled:
             p.hp = min(p.hp_max, p.hp + 1)
+        cur = p.current
+        if self.exp_ai and actual > 0 and cur and isinstance(cur.get("battle"), dict):
+            cur["battle"]["shared_pending"] = cur["battle"].get("shared_pending", 0) + actual   # SYNC §9.2
+            return actual, leveled, []
         return actual, leveled, (self._shared_add(actual) if actual > 0 else [])
 
     # ------------------------------------------------------------------ 全島共同燈火（§7.1）
