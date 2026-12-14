@@ -1,6 +1,7 @@
 """送出前的合法性檢查（課程 Client 4；specs/interfaces.md §3.1、§6.9）。純函式，不依賴 Qt。"""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -39,6 +40,8 @@ def validate(action: str, payload: dict, ctx: ValidationContext) -> Optional[str
 # ---------------------------------------------------------------------- 島嶼探險（specs/expedition.md §11）
 
 EXP_ITEMS = {"hint", "map", "honey"}
+# SPEC-UI §7.1：EXP_LAB 的 P0 動作清單（同 shared/protocol.LAB_ACTIONS）
+LAB_ACTIONS_P0 = ("join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer")
 
 
 def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional[str]:
@@ -52,9 +55,13 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
         if len(text) > 100:
             return "訊息最多 100 個字。"
         return None
-    if action in ("EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"):
+    if action == "EXP_LAB":
+        return _lab(payload)
+    if action in ("EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"):
         if not isinstance(payload.get("encounter_id"), str) or not payload["encounter_id"]:
             return "沒有指定遭遇。"
+    if action == "EXP_INTERACT" and "path" in payload and payload["path"] not in LAB_PATHS:
+        return "沒有這種實驗方式。"           # SPEC-UI §7.1：path ∈ {solo_lab, group_lab}
     if action == "EXP_ANSWER":
         if payload.get("level") not in (1, 2, 3):
             return "請先選信心（1–3）。"
@@ -84,6 +91,62 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
         return "沒有這個道具。"
     if action.startswith("EXP_PEER_"):
         return _peer(action, payload)
+    return None
+
+
+LAB_PATHS = ("solo_lab", "group_lab")
+_LAB_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# action -> (必填, 選填)；同 shared/protocol._LAB_FIELDS（SPEC-PROTO EAI「EXP_LAB 的 action」表）
+_LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {
+    "join": (frozenset(), frozenset()), "start": (frozenset(), frozenset()), "observe": (frozenset(), frozenset()),
+    "leave": (frozenset(), frozenset()), "yield": (frozenset(), frozenset()),
+    "predict": (frozenset({"choice_id", "level"}), frozenset({"use_charm"})),
+    "move": (frozenset({"control_id", "value_id", "rev"}), frozenset()),
+    "take": (frozenset({"control_id", "rev"}), frozenset()),
+    "evidence": (frozenset({"item_id", "choice_ids"}), frozenset()),
+    "transfer": (frozenset({"item_id", "choice_ids"}), frozenset()),
+}
+
+
+def _short_id(v, n: int = 40) -> bool:
+    return isinstance(v, str) and 1 <= len(v) <= n
+
+
+def _lab(p: dict) -> Optional[str]:
+    """EXP_LAB（SPEC-UI §7.1 validate 列；SPEC-EXP-SYNC §4.1 格式）：不合法就不送。"""
+    if not isinstance(p.get("lab_id"), str) or not _LAB_ID.match(p["lab_id"]):
+        return "沒有進行中的實驗。"
+    if not isinstance(p.get("action_id"), str) or not _LAB_ID.match(p["action_id"]):
+        return "動作編號不正確。"
+    action = p.get("action")
+    if action not in LAB_ACTIONS_P0:
+        return "沒有這個實驗動作。"
+    required, optional = _LAB_FIELDS[action]
+    given = {k for k, v in p.items() if v is not None} - {"lab_id", "action_id", "action"}
+    if given - required - optional or required - given:
+        return "這個動作的內容不正確。"           # 例如 join 帶 rev（AC-SYNC-14）
+    if action == "predict":
+        if not _short_id(p["choice_id"]):
+            return "請先放旗。"
+        if isinstance(p["level"], bool) or p["level"] not in (1, 2, 3):
+            return "請先選信心（1–3）。"
+        if "use_charm" in p and not isinstance(p["use_charm"], bool):
+            return "護符要選用或不用。"
+    if action in ("move", "take"):
+        if p["control_id"] != "sun":
+            return "沒有這個控制項。"
+        rev = p["rev"]
+        if not isinstance(rev, int) or isinstance(rev, bool) or not 0 <= rev <= 2 ** 31 - 1:
+            return "版次不正確。"
+        if action == "move" and not _short_id(p["value_id"]):
+            return "沒有這個角度。"
+    if action in ("evidence", "transfer"):
+        ids = p["choice_ids"]
+        if not _short_id(p["item_id"]):
+            return "沒有指定題目。"
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 8 or not all(_short_id(c) for c in ids) \
+                or len(set(ids)) != len(ids):
+            return "請選 1–8 個不重複的卡片。"
     return None
 
 
