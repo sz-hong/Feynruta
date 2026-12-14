@@ -44,7 +44,7 @@ class FakeTx:
         self.saves.append((user, state))
 
     def add_evidence(self, row):
-        if any(r["event_id"] == row["event_id"] for r in self.evidence):
+        if any((r["username"], r["event_id"]) == (row["username"], row["event_id"]) for r in self.evidence):  # PK
             raise AssertionError(f"duplicate event_id {row['event_id']}")
         self.evidence.append(row)
 
@@ -109,9 +109,9 @@ class Box:
         self.deliver(outs)
         return reply
 
-    def lab(self, user, action, lab_id=None, **kw):
+    def lab(self, user, action, lab_id=None, action_id=None, **kw):
         lab_id = lab_id or self.lab_id(user)
-        pl = ExpLabPayload(lab_id=lab_id, action_id=f"a{next(self._aid)}", action=action, **kw)
+        pl = ExpLabPayload(lab_id=lab_id, action_id=action_id or f"a{next(self._aid)}", action=action, **kw)
         return self.run(self.g.handle(user, "EXP_LAB", pl))
 
     def leave(self, user):
@@ -174,7 +174,8 @@ class Box:
         return [m for u, m in self.sent if u == user and (mtype is None or m["type"] == mtype)]
 
     def events(self, verb=None) -> list[dict]:
-        rows = [r for tx in self.txs for r in tx.evidence]
+        """寫入的 evidence 列，detail 攤平回事件欄位。"""
+        rows = [{**{k: v for k, v in r.items() if k != "detail"}, **r.get("detail", {})} for tx in self.txs for r in tx.evidence]
         return [r for r in rows if verb is None or r["verb"] == verb]
 
     def clear_sent(self):
