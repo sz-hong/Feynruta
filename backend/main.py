@@ -200,9 +200,7 @@ class Hub:
         """主題包有 P0 活動（solar_shadow）才能開擴充房；沒有就降為一般房（SPEC-EXP-SYNC §5）。"""
         if pack is None:
             return False
-        acts = list(getattr(pack, "activities", None) or [])
-        for c in getattr(pack, "concepts", None) or []:
-            acts += list(getattr(c, "activities", None) or [])
+        acts = [a for c in getattr(pack, "concepts", None) or [] for a in (getattr(c, "activities", None) or [])]
         return any((a.get("model") if isinstance(a, dict) else getattr(a, "model", None)) == LAB_MODEL for a in acts)
 
     def auth_payload(self, user: str) -> dict:
