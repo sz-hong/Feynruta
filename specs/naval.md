@@ -1,5 +1,7 @@
 # 海上砲戰（naval）
 
+> 2026-12-15 · 海戰草案 v0.1 · [海戰擴充草案](naval-learning.md)另列新增模式與學習互動，本文仍是經典模式基線。
+
 > 競爭模式，取代原本的寶藏競速島：探險裡大家一起打關主、一起拼遺跡；海上砲戰則是兩隊各坐一艘船互相開砲，**答對題目才能開砲**。
 > 實作：`backend/game/naval.py`（狀態機）、`backend/main.py`（時鐘）、`client/web/js/screens/naval.js`（3D 畫面）。
 
