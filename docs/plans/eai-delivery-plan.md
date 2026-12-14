@@ -69,3 +69,8 @@ W2 起各 Agent 依此實作，不再重開。
 - 新錯題的 `created_at` 用報告的 `now`；`model_version` 資料庫存整數、讀出轉字串（SPEC-EVENT 為字串）。
 - 個人分析沒有分層，不需遮蔽；`playtest_summary` 對外輸出仍須經 `suppress_small`。
 - `record_report` 回 None 時不送 `LEARNING_UPDATE`；探險 XP 必須在同一筆交易內（`extra`），由 backend-core 接入 `main.py`。
+
+**G01 W2（報告寫入）**
+- 遊戲把本趟事件放在 `report["events"]`、`report["visit_id"]`（ADR-0001 §10）；Hub 取出後傳給 `record_report`，不存進 `report_json`。
+- 報告寫入失敗時不送 `STORAGE_RETRY`（玩家已離島、無請求可回），留在佇列重試，成功後才送 `LEARNING_UPDATE`。
+- 超過 `storage_retry_max` 只升為 CRITICAL 並持續重試，不丟報告；W3 壓測需確認佇列在持續故障下的記憶體上限。
