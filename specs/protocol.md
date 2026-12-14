@@ -343,11 +343,11 @@ sequenceDiagram
 | action | 額外欄位 | 規則 |
 | --- | --- | --- |
 | `join` | 無（**不帶** `rev`） | 只在 `forming` 加入 |
-| `start` | 無 | 發起者開始，凍結名單 |
+| `start` | 無 | 任一組員開始，凍結名單 |
 | `predict` | `choice_id`、`level: 1..3`、`use_charm?: bool` | 只鎖定本人首答，不結算；回本人 `stage: locked` |
 | `observe` | 無 | 這輪先看；不判錯、不扣體力 |
 | `leave` | 無 | 離組；不撤銷已鎖首答 |
-| `move` | `control_id`、`value_id`、`rev` | 只有 holder；`value_id` 為已定義的離散角度 ID；移到正午值即揭曉 |
+| `move` | `control_id`、`value_id`、`rev` | 只有 holder（`noon_any` 時任一組員可直接移到正午值）；`value_id` 為已定義的離散角度 ID；`predict` 階段不可移動；移到正午值即揭曉 |
 | `yield` | 無 | 讓出本人握有的控制項 |
 | `take` | `control_id`、`rev` | 控制項無人、holder 離線，或閒置滿 `lab_control_idle_s` |
 | `evidence` | `item_id`、`choice_ids`（1–8 個不同的公開選項 ID） | 只判定本人當前證據 |
@@ -357,9 +357,9 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 
 ### 推送與快照
 
-1. `EXP_LAB`（只送該組名單成員，逐一 `to_user`，不用 ALL）：`lab = {lab_id, encounter_id, phase, members: [{user, status}], controls: {sun: {holder, value_id, rev, idle_ms}}}`。`phase` 為 `forming / predict / operate / revealed / closed`；成員 `status` 為 `deciding / locked / observing / left`，不含任何人的選項或信心。揭曉時另帶揭曉值與最近的島上聊天。
+1. `EXP_LAB`（只送該組名單成員，逐一 `to_user`，不用 ALL）：`lab = {lab_id, encounter_id, path, phase, members: [{user, status, online}], controls: {sun: {holder, value_id, rev, takeable, noon_any}}, predict_left_s?, shadows[]}`（白名單以 SPEC-EXP-LAB §3.1 為準）。`phase` 為 `forming / predict / operate / revealed / closed`；成員 `status` 為 `joined / reading / flagged / watching / working`，不含任何人的選項、信心或判定。`takeable`、`noon_any` 跨過門檻時主動推送。揭曉時另帶揭曉值，之後依原順序補送揭曉前暫扣的島上聊天。
 2. `EXP_STATE` 增加 `private = {lab_id, attempt_id, stage, item, locked, result}`，只給本人，空值為 null。`stage` 為 `idle / predicting / locked / observing / evidence / variant / done / retry_later`。
-3. `EXP_SCENE {effects: [effect_id], labs: [{lab_id, encounter_id, joinable}]}`（ALL）：只有公開場景，不含題目、答案或成員狀態。
+3. `EXP_SCENE {effects: [effect_id], labs: [{lab_id, encounter_id, path, members: [user], joinable}]}`（ALL；`EXP_WORLD.labs` 同格式）：只有公開場景，不含題目、答案或成員狀態。
 4. **重連順序**（擴充房）：`EXP_WORLD → EXP_LAB → EXP_STATE（含 private）→ EXP_GUIDE`（`EXP_GUIDE` 為 P1，P0 不送）。探險不送 `SESSION_SYNC`。同帳號被踢下線的處理見 SPEC-EXP-SYNC §6.2。
 5. **AI 來源標示**：`EXP_INTERACT` 回覆的 `question`、`EXP_ANSWER` 的 `result` 與推送 `EXP_RESULT` 增加 `origin: "pack" | "ai"`（[AI 契約 §1.1](ai.md)）。所有模式都帶；主題包題目為 `pack`。
 6. **`AI_STATUS`**：擴充房只送請求者本人，不再以全場廣播（[AI 契約 §9.1](ai.md)；現行 `backend/game/base.py:157-159`）。
@@ -368,7 +368,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 
 - `predict`、`observe` 只寫本人存檔中的首答鎖，**不改**燈火、體力、區域燈火、全島燈火、`done`，也不產生 `EXP_SHARED`。
 - 揭曉（holder 把 `sun` 移到正午值）或全組關閉時，在單一交易內一次結算全部已鎖首答（含已離組、離線者），交易成功後才送：觸發者 `RESULT` → 每位在線名單成員 `EXP_LAB`、`EXP_STATE` → 全島**一則** `EXP_SHARED`。
-- 揭曉前，島上的 `EXP_CHAT` 不送給組內成員；互問邀請回 `BUSY`。
+- 揭曉前，組內成員送 `EXP_CHAT` 回 `WRONG_STEP`；島上其他人的 `EXP_CHAT` 暫不送給組內成員，揭曉或關閉時依原順序補送（最多 30 則）；互問邀請回 `BUSY`。
 - 細節與驗收見 SPEC-EXP-SYNC §7。
 
 ### 重送、舊版次與錯誤
@@ -380,7 +380,8 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 | `move`、`take` 的 `rev` 不是目前值 | `ERROR STALE_REVISION {control_id, rev}`（`rev` 為目前值），再推 `EXP_LAB` |
 | 交易失敗 | `ERROR STORAGE_RETRY {action_id}`；狀態不變，可用同一 `action_id` 重送 |
 | 新 `action_id` 再 `predict` 已鎖的題 | `ALREADY_SUBMITTED` |
-| 非成員、不是 holder、holder 閒置未滿 | `NOT_YOUR_TURN` |
+| 非成員、`move` 時不是 holder | `NOT_YOUR_TURN` |
+| `take` 時 holder 在線且閒置未滿 | `BUSY` |
 | 組已關閉或階段不允許 | `WRONG_STEP`（不再用於版次衝突） |
 | 越界選項、未定義的 `value_id` | `INVALID_MESSAGE` |
 | 距離、占用、未解鎖 | `TOO_FAR` / `BUSY` / `LOCKED` |

@@ -912,8 +912,8 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 | `ExpeditionGame._on_exp_lab(user, pl) -> LabPlan` | 依 SPEC-EXP-SYNC §4.1 的順序驗證；失敗拋 `ProtocolError`（含選填 `detail`）。成功回 `LabPlan`，**呼叫後正式狀態不變**（AC-SYNC-00a）。組員推送逐一 `to_user`，不可用 ALL。 |
 | `LabPlan {reply, writes(tx), apply(), outbound()}` | ADR-0001 §5.2。`apply` 只做指派、不拋例外；`outbound` 在 `apply` 之後才組裝。 |
 | `ExpeditionGame.plan_settlement(lab, now) -> LabPlan` | 揭曉或全組關閉時一次結算全部已鎖首答（SPEC-EXP-SYNC §7.3）；已結算時回空的 plan。 |
-| `ExpeditionGame.next_deadline() -> float \| None`、`on_timer(now) -> list[LabPlan \| Outbound]` | 預測窗口、關主邀請、交易重試的截止時間（SPEC-EXP-SYNC §8）。用注入的 `clock`。 |
-| `ExpeditionGame.on_session_replaced(user) -> list[Outbound]` | 同帳號新連線取代舊連線時釋放控制項；不送 `EXP_PLAYER_LEFT`（SPEC-EXP-SYNC §6.2）。 |
+| `ExpeditionGame.next_deadline() -> float \| None`、`on_timer(now) -> list[LabPlan \| Outbound]` | 預測窗口、控制閒置、直接看正午、關主邀請、交易重試的截止時間（SPEC-EXP-SYNC §8）。用注入的 `clock`。 |
+| `Hub.kick(user)`（探險房） | REST 重新登入踢掉舊連線後，比照斷線呼叫 `game.on_disconnect(user)` 並啟動寬限計時；WebSocket 直接取代舊連線時維持現行（SPEC-EXP-SYNC §6.2）。 |
 | `Database.transaction()`（async context manager，`UnitOfWork`） | 緩衝語句，離開時一次 `BEGIN IMMEDIATE … COMMIT`；失敗拋 `StorageError`，guard 命中拋 `Duplicate`；區塊內不能讀（ADR-0001 §5.1）。既有公開方法簽名不變。 |
 | 去重：`game.action_ledger` 與 `exp_lab_actions` | 鍵 `(session_id, username, action_id)`；雜湊為 JCS 正規化後 payload 的 SHA-256（SPEC-EXP-SYNC §4）。只記成功動作。 |
 | `Player.extra`、`Player.save()`、`Player.load()` | 未知頂層鍵與 `eai_v1` 未知子鍵原樣寫回；`eai_v1.pending` 以 `"{session_id}:{island_seed}:{pack_revision}"` 為鍵（SPEC-EXP-SYNC §3）。 |

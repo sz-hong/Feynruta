@@ -104,7 +104,7 @@
               {"card_id": "c_shadow_longer", "text": "影子比較長"}
             ]
           },
-          "variant_ids": ["sa-p2-mast", "sa-p2-two-poles"],
+          "variant_ids": ["sa-p2-bamboo", "sa-p2-two-poles"],
           "rubric_id": "shadow_comparison_v1",
           "hint_pre": "比較影子前，先確認量的是同一根桿子，並從桿底量到影子尖端。",
           "spoiler_refs": {"scenario_ids": ["s1"], "quiz_ids": [], "fog_ids": ["f2"]},
@@ -118,7 +118,7 @@
             {"template_id": "ev_same_angle", "event": "ev_same_angle", "after_reveal_only": true, "text": "這兩次太陽一樣高，看得出太陽的影響嗎？"},
             {"template_id": "ev_sequence", "event": "ev_sequence", "after_reveal_only": true, "text": "先改變的是太陽，還是影子？"},
             {"template_id": "ev_ok", "event": "ev_ok", "after_reveal_only": true, "text": "同一根桿子、太陽變高，影子就變短。"},
-            {"template_id": "variant_ok", "event": "variant_ok", "after_reveal_only": true, "text": "換成船桅你也看得出來！"},
+            {"template_id": "variant_ok", "event": "variant_ok", "after_reveal_only": true, "text": "換成竹竿你也看得出來！"},
             {"template_id": "variant_wrong", "event": "variant_wrong", "after_reveal_only": true, "text": "沒關係，下一座島再試一次。"}
           ],
           "effect_id": "builder-awning",
@@ -151,22 +151,23 @@
         ]
       },
       "variants": {
-        "sa-p2-mast": {"answer": ["m_a"], "correction": "桅杆一樣高時，影子越短表示太陽越高，越接近正午。", "source": "課本 第 2 章"},
+        "sa-p2-bamboo": {"answer": ["b_09"], "correction": "同一根竹竿，影子越短表示太陽越高，越接近正午。", "source": "課本 第 2 章"},
+        "sa-p2-probe-mast": {"answer": ["m_a"], "correction": "桅杆一樣高時，影子越短表示太陽越高，越接近正午。", "source": "課本 第 2 章"},
         "sa-p2-two-poles": {"answer": ["t_height"], "correction": "兩根桿子高度不同，影長不同可能只是因為桿高，不能拿來比太陽高低。", "source": "課本 第 2 章"}
       }
     }
   ],
   "variants": [
     {
-      "variant_id": "sa-p2-mast",
+      "variant_id": "sa-p2-bamboo",
       "concept_id": "solar-altitude",
       "point_id": "p2",
       "variant_kind": ["reverse", "numeric"],
-      "prompt": "港口兩根一樣高（1 公尺）的船桅，同一天不同時刻拍了兩張照片。甲照片的桅影長 0.8 公尺，乙照片的桅影長 1.5 公尺。哪一張比較接近正午？",
+      "prompt": "曬穀場的同一根竹竿，同一天量了三次影長：0.9 公尺、1.6 公尺、2.4 公尺。哪一次最接近正午？",
       "choices": [
-        {"choice_id": "m_a", "text": "甲（0.8 公尺）"},
-        {"choice_id": "m_b", "text": "乙（1.5 公尺）"},
-        {"choice_id": "m_same", "text": "看不出來"}
+        {"choice_id": "b_09", "text": "0.9 公尺那次"},
+        {"choice_id": "b_16", "text": "1.6 公尺那次"},
+        {"choice_id": "b_24", "text": "2.4 公尺那次"}
       ],
       "source": "課本 第 2 章"
     },
@@ -180,6 +181,20 @@
         {"choice_id": "t_yes", "text": "對"},
         {"choice_id": "t_height", "text": "不對，兩根桿子不一樣高，不能這樣比"},
         {"choice_id": "t_noon", "text": "不對，因為現在不是正午"}
+      ],
+      "source": "課本 第 2 章"
+    },
+    {
+      "variant_id": "sa-p2-probe-mast",
+      "probe": true,
+      "concept_id": "solar-altitude",
+      "point_id": "p2",
+      "variant_kind": ["reverse", "numeric"],
+      "prompt": "港口兩根一樣高（1 公尺）的船桅，同一天不同時刻拍了兩張照片。甲照片的桅影長 0.8 公尺，乙照片的桅影長 1.5 公尺。哪一張比較接近正午？",
+      "choices": [
+        {"choice_id": "m_a", "text": "甲（0.8 公尺）"},
+        {"choice_id": "m_b", "text": "乙（1.5 公尺）"},
+        {"choice_id": "m_same", "text": "看不出來"}
       ],
       "source": "課本 第 2 章"
     }
@@ -243,12 +258,12 @@
 
 | `variant_kind` | 意義 | 範例 |
 | --- | --- | --- |
-| `reverse` | 推理方向相反：由結果反推原因 | 由桅影長短反推哪張照片較接近正午（`sa-p2-mast`） |
+| `reverse` | 推理方向相反：由結果反推原因 | 由同一根竹竿的三次影長反推哪次最接近正午（`sa-p2-bamboo`） |
 | `control` | 換掉被比較或需要控制的變因 | 兩根不同高的桿子，判斷能不能比太陽高低（`sa-p2-two-poles`） |
-| `numeric` | 使用原題沒出現過的數值，須用數值比較才能作答 | 0.8 對 1.5 |
+| `numeric` | 使用原題沒出現過的數值，須用數值比較才能作答 | 0.9、1.6、2.4 |
 
 - 只有 `numeric`，或只換場景、名詞、模型外觀（例如旗桿改碼頭旗幟），**不算**實質變式，載入時拒絕。這與 [AC-EXT-01a](activity-system.md)「只換外觀不記遷移」一致。
-- 原題的船桅變式（「改看船桅，判斷哪個影子更接近太陽正午」）改寫為上方的數值版 `sa-p2-mast`：兩根桅杆等高，只給影長 0.8 與 1.5，要反推時刻。
+- 原題的船桅變式（「改看船桅，判斷哪個影子更接近太陽正午」）改寫為數值版 `sa-p2-probe-mast`：兩根桅杆等高，只給影長 0.8 與 1.5，要反推時刻。因為 PM 指定以這一題比較文字版與操作版，它改當**探針題**（§1.10），不再當變式，以免答錯的人先練過而汙染比較；變式改用同為 `reverse` 的竹竿題。
 - 變式的選項 ID 不得與活動的 `predict_choices` 相同，題幹不得與活動或原包題目逐字相同。
 
 ### 1.7 回饋台詞範本（P0）
@@ -284,6 +299,18 @@ P1 的句框、槽位與詞庫白名單 schema 見 [SPEC-AI §8.1](ai.md)，P0 �
 5. **場景成果**：`effect_id` 的美術不得畫出正午影長與早晨影長的對照（例如改成點亮遮陽棚的燈）。
 6. **已知限制**：開島的 AI 迷霧段落（`origin: "ai"`）可能寫出相同事實，無法逐字審查。P0 接受，由 [SPEC-AI §1.1](ai.md) 的「不作評量依據」處理。
 
+### 1.10 探針題（`probe: true`）
+
+PM 要用「同一個無提示新情境」比較文字版與操作版（[SPEC-EXP-LEARN](expedition-learning.md) 的探針正確率）。包層 `variants` 的項目可標 `probe: true`（預設 false）：
+
+| 規則 | 內容 |
+| --- | --- |
+| 內容 | 同概念、同重點；`variant_kind` 含 `reverse` 或 `control`；`context_id` 與題幹不得與任何活動、變式或原包題目相同。答案與更正照樣只放判準 |
+| 不得重用 | 不得出現在任何活動的 `variant_ids`、寶箱、奇花或關主題庫；載入時檢查 |
+| 出現時機 | 本人在這座島上**第一次**對該重點的委託走到 `done` 或 `retry_later` 之後（文字入口與操作入口相同），回到探索前出現一次。可略過，略過記為未作答 |
+| 作答 | 沒有日影盤、沒有提示卷、沒有台詞；三選一加信心 1–3，以單人實例的 `EXP_LAB predict` 送出，立即判定 |
+| 計分 | 不改燈火、體力、錯題與 `done`，只寫學習事件（`predicted`，`item_id` 為探針）。每人每個探針終身一次，跨島不再出現 |
+
 ## 2. 後續分檔與編輯器
 
 分檔是編輯方式，執行時只讀同一份正規化資料。後續載入器同時掃描根目錄單檔及下一層的 `manifest.json`。固定對應如下。
@@ -307,3 +334,5 @@ P1 的句框、槽位與詞庫白名單 schema 見 [SPEC-AI §8.1](ai.md)，P0 �
 | --- | --- | --- |
 | AC-EXT-02a | 載入原版 `jh-science-seasons.json`、新版單檔及等價分檔 | 原版三區與舊房行為不變。兩種新版的活動、摘要與固定種子選題一致，修改判準會改變摘要。 |
 | AC-EXT-02b | 分別注入同名包、錯誤重點、循環變式、未知模型、越界路徑與未知格式 | 各自報出相應位置，沒有半份題庫、舊存檔寫入或未審核內容執行。 |
+| AC-EXT-02c | 載入 §1.2 範例；再分別注入：判準 `answer: outside`、`|L − R|` 落在 (ε, 3ε)、`predict.partial_rule` 非 null、只有 `numeric` 的變式、變式換了重點、`fair_pairs` 引用不存在的觀察、揭曉前台詞含「短」、`hint_pre` 含「內」、迷霧段落寫 `origin: "ai"`、探針出現在 `variant_ids` | 範例載入成功，`std@a30`、`std@a60` 影長與 `1/tan` 誤差 ≤ 0.01，未寫 `elite`、`review` 的段落為 `false`、`approved`。每個注入各自 `PackError` 並指出欄位路徑，伺服器不以該包開房。 |
+| AC-EXT-02d | 擴充房固定種子，島上有掛活動的村民；同種子的一般房 | 列出 `solar-altitude` 區所有寶箱、迷霧怪輪替與每回合關主題；在 `predicting` 用提示卷 | 擴充房不出現 `s1`、`f2`，提示為 `hint_pre`；一般房題目與現行完全相同。沒抽到該村民的種子兩邊也相同。 |

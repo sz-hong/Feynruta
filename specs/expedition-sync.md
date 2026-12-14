@@ -212,7 +212,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 1. **格式**：pydantic `extra="forbid"`。失敗回 `INVALID_MESSAGE`（不查去重）。
 2. **房間版本**：一般房回 `WRONG_STEP`。
 3. **去重**：以 `(session_id, username, action_id)` 查 `game.action_ledger`。雜湊 = SHA-256（十六進位）of JCS（RFC 8785）正規化後的 `payload`；payload 先經 pydantic 驗證並以 `model_dump(mode="json")` **補齊預設值**，再剔除 `req_id`（若誤放在 payload 內）。外層的 `req_id` 本來就不在 payload，不影響雜湊。
-4. **驗證**（依序，第一個失敗即回）：組存在且未關閉（否則 `WRONG_STEP`）→ 是名單成員（`NOT_YOUR_TURN`）→ 組階段允許這個 action（`WRONG_STEP`）→ 控制項版次（`move`、`take`：`rev` ≠ 目前值 → `STALE_REVISION`）→ 控制權（`move`：不是 holder；`take`：holder 在線且閒置未滿 → `NOT_YOUR_TURN`）→ 值域（`INVALID_MESSAGE`）→ 首答（已鎖再 `predict` → `ALREADY_SUBMITTED`）→ 距離、占用、解鎖（`TOO_FAR`／`BUSY`／`LOCKED`）。
+4. **驗證**（依序，第一個失敗即回）：組存在且未關閉（否則 `WRONG_STEP`）→ 是名單成員（`NOT_YOUR_TURN`）→ 組階段允許這個 action（`WRONG_STEP`）→ 控制項版次（`move`、`take`：`rev` ≠ 目前值 → `STALE_REVISION`）→ 控制權（`move`：不是 holder 回 `NOT_YOUR_TURN`，但 `noon_any` 為真且移到正午值時任一組員皆可；`take`：holder 在線且未讓出、閒置未滿 `lab_control_idle_s` 回 `BUSY`，同 SPEC-EXP-LAB L09、L11）→ 值域（`INVALID_MESSAGE`）→ 首答（已鎖再 `predict` → `ALREADY_SUBMITTED`）→ 距離、占用、解鎖（`TOO_FAR`／`BUSY`／`LOCKED`）。
 5. **plan → commit → apply**（ADR-0001）。交易失敗回 `STORAGE_RETRY`。
 6. 送 `RESULT`，再送通知。
 
@@ -298,20 +298,20 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 | 路徑 | 現況 | P0 改為 |
 | --- | --- | --- |
-| 新連線 `AUTH` 時舊連線還在 | `old.kicked = True` 後關閉舊連線（`main.py:274-279`）；舊連線的 `on_disconnected` 因 `kicked` 直接返回（`main.py:289`）；接著對新連線 `on_reconnect` | 在 `on_reconnect` 之前呼叫 `game.on_session_replaced(user)`：釋放本人握有的控制項（`rev + 1`），對同組其他成員送 `EXP_LAB`；**不**送 `EXP_PLAYER_LEFT`。之後依 §6.1 |
+| 新連線 `AUTH` 時舊連線還在 | `old.kicked = True` 後關閉舊連線（`main.py:274-279`）；舊連線的 `on_disconnected` 因 `kicked` 直接返回（`main.py:289`）；接著對新連線 `on_reconnect` | 維持現行：不送 `EXP_PLAYER_LEFT`，**不**釋放控制權（控制者仍是同一使用者，閒置規則照舊，同 SPEC-EXP-LAB §3.3）；新連線依 §6.1 取得快照 |
 | REST 登入踢掉舊連線（`main.py:568-570` → `kick`，`main.py:314-322`） | 舊連線收到 `KICKED`，從 `connections` 移除；玩家仍留在島上、不在 `disconnected`，若新裝置一直不連線就成為「在線幽靈」，關主集合的 `need` 永遠等他 | 探險房改成與斷線相同：`kick` 後呼叫 `game.on_disconnect(user)` 並啟動寬限計時（同 `main.py:302-304`）；之後的 `AUTH` 取消計時並 `on_reconnect`（`main.py:280-286`）。其他模式維持 protocol §8.7「不算離線、不暫停」 |
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |
 | AC-SYNC-22 | 雙人組 `operate`，甲已鎖首答 | 甲斷線後在寬限內重新 `AUTH` | 甲收到的訊息類型依序以 `RESULT`、`EXP_WORLD`、`EXP_LAB`、`EXP_STATE` 開頭，`EXP_STATE.private.stage = locked`；沒有 `SESSION_SYNC` |
-| AC-SYNC-23 | 甲握有 `sun`（`rev = 2`），乙同組 | 甲從另一條 WebSocket 以同一 token `AUTH` | 乙收到 `EXP_LAB`（holder null、`rev = 3`），沒有收到 `EXP_PLAYER_LEFT`；甲的新連線收到 §6.1 順序 |
+| AC-SYNC-23 | 甲握有 `sun`（`rev = 2`），乙同組 | 甲從另一條 WebSocket 以同一 token `AUTH` | 乙沒有收到 `EXP_PLAYER_LEFT`，`sun` 的 holder 仍是甲、`rev = 2`；甲的新連線收到 §6.1 順序 |
 | AC-SYNC-24 | 同上 | 甲在別處 `POST /auth/login`，之後不再連線 | 舊連線收到 `KICKED`；乙收到 `EXP_PLAYER_LEFT` 與 `EXP_LAB`（holder null）；`grace_sec` 後甲離島，存檔的 `pending` 仍在 |
 
 ## 7. 延後結算的伺服器實作
 
 ### 7.1 鎖定只記錄
 
-`predict`、`observe` 成功時，單一交易只寫：`exp_lab_actions`、`events`（`EXP_LAB`）、本人存檔（`pending` 新項）。**不改**燈火、`peak`、體力、區域燈火、全島燈火、`attempts`、`log`、`visit`、錯題、`done`，也不產生 `EXP_SHARED`。組員收到的 `EXP_LAB` 只把本人的成員狀態改成 `locked` 或 `observing`，不含 `choice_id`、`level`。
+`predict`、`observe` 成功時，單一交易只寫：`exp_lab_actions`、`events`（`EXP_LAB`）、本人存檔（`pending` 新項）。**不改**燈火、`peak`、體力、區域燈火、全島燈火、`attempts`、`log`、`visit`、錯題、`done`，也不產生 `EXP_SHARED`。唯一的道具變化是 `use_charm` 時預扣護符 1 個（SPEC-EXP-LAB P04），與首答鎖同一筆交易。組員收到的 `EXP_LAB` 只把本人的成員 `status` 改成 `flagged` 或 `watching`，不含 `choice_id`、`level`。
 
 ### 7.2 結算時機
 
@@ -337,14 +337,14 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 ### 7.4 結算後的通知（commit 與 apply 之後）
 
 1. 對觸發揭曉的 holder 送 `RESULT {lab, private, result}`。
-2. 對每位在線的名單成員（含已離組但仍在島上的人）依序送 `EXP_LAB`（`phase = revealed`，含揭曉值，並附最近 `CHAT_KEEP` 則聊天）→ `EXP_STATE`（`private.result` 只含本人）。
+2. 對每位在線的名單成員（含已離組但仍在島上的人）依序送 `EXP_LAB`（`phase = revealed`，含揭曉值）→ 補送揭曉前暫扣的 `EXP_CHAT`（依原順序，最多 `CHAT_KEEP` 30 則）→ `EXP_STATE`（`private.result` 只含本人）。
 3. 對全島送**一則** `EXP_SHARED`。
 4. 區域燈火改變影響關主門檻時，依現行 `_states_others` 更新其他人的 `EXP_STATE`。
 5. 離線者重連時依 §6.1 取得結果。
 
 ### 7.5 揭曉前的聊天
 
-組在 `predict`、`operate` 時，`EXP_CHAT` 不送給名單中仍在組內的成員（`recipients` 過濾）；他們送出的 `EXP_CHAT` 照常廣播給組外的人（組內同伴收不到）。互問邀請以 `BUSY` 拒絕。揭曉時以第 7.4 點第 2 項補上最近的聊天。
+組在 `predict`、`operate` 時（含單人，同 SPEC-EXP-LAB §3.5）：組內成員送 `EXP_CHAT` 回 `WRONG_STEP`；全島其他人的 `EXP_CHAT` 由 `recipients` 過濾，不送給組內成員，改存在該成員的暫扣佇列（最多 `CHAT_KEEP` 則，`game.py:46`）；揭曉或關閉時依原順序補送（§7.4 第 2 點）。互問邀請以 `BUSY` 拒絕。
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |
@@ -352,7 +352,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-26 | 甲錯誤信心 3、乙正確信心 2 都已鎖；乙握 `sun` | 乙 `move` 到正午 | 恰好 1 筆交易，含 2 筆 `predicted` 證據；甲燈火 −3、體力 −3，乙燈火 +2；全島恰好 1 則 `EXP_SHARED`（總數 +2），且在交易之後送出；丙只收到 `EXP_SHARED` |
 | AC-SYNC-27 | 甲已鎖後 `leave`；乙鎖定 | 乙揭曉 | 甲在同一筆交易結算一次；甲（在線）收到 `EXP_LAB` 與 `EXP_STATE`；之後甲再觸發任何計時器，結算筆數不變 |
 | AC-SYNC-28 | 甲、乙都已鎖 | 兩人都 `leave` | 組關閉時結算一次；再次觸發關閉不增加證據列 |
-| AC-SYNC-29 | 甲、乙在 `predict`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；之後乙揭曉 | 揭曉前甲、乙沒有收到該則 `EXP_CHAT`；揭曉的 `EXP_LAB` 帶有該則聊天 |
+| AC-SYNC-29 | 甲、乙在 `predict`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；之後乙揭曉 | 揭曉前甲、乙沒有收到該則 `EXP_CHAT`，乙自己送 `EXP_CHAT` 回 `WRONG_STEP`；揭曉時兩人在 `EXP_LAB` 之後收到該則 `EXP_CHAT` |
 | AC-SYNC-30 | 甲、乙都已鎖；注入下一筆交易失敗 | 乙 `move` 到正午；移除注入後以同一 `action_id` 重送 | 第一次 `STORAGE_RETRY`，`sun` 角度不變、沒有 `EXP_SHARED`；重送後結算一次 |
 
 ## 8. 計時器
@@ -361,8 +361,8 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 - `ExpeditionGame.next_deadline() -> float | None`（用 `self.clock`，`game.py:202`，測試可注入）與 `on_timer(now) -> list[LabPlan | Outbound]`。
 - Hub 每個擴充房一個截止時間 task：每次 dispatch 後重新設定；到期時取房鎖、呼叫 `on_timer`，`LabPlan` 走 ADR-0001 的交易，失敗依 ADR-0001 §5.4 重試。
-- 需要截止時間的：預測窗口 `lab_predict_window_s`、關主邀請 `boss_invite_timeout_s`、SPEC-EXP-LAB 第 2 情境的參數、交易重試 `storage_retry_s`。
-- **控制閒置不用計時器**：`take` 時檢查 `now − idle_since ≥ lab_control_idle_s`。快照帶 `idle_ms`，Client 自行倒數顯示「可接手」。
+- 需要截止時間的：預測窗口 `lab_predict_window_s`、控制閒置 `lab_control_idle_s`（到期推 `takeable: true`，不改 `rev`，SPEC-EXP-LAB L13）、直接看正午 `lab_noon_any_s`（到期推 `noon_any: true`，L14）、關主邀請 `boss_invite_timeout_s`、交易重試 `storage_retry_s`。只改公開布林的轉移不寫資料庫，不需交易。
+- `take` 時仍以 `now − idle_since ≥ lab_control_idle_s` 判定，不依賴推送是否已送出。
 - 房間銷毀時取消這個 task（§10 的取消規則）。
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
@@ -486,6 +486,7 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `exp_ai_enabled` | `false` | §5 |
 | `lab_predict_window_s` | 30 | 雙人預測窗口（SPEC-EXP-LAB） |
 | `lab_control_idle_s` | 15 | 控制閒置多久可被接手 |
+| `lab_noon_any_s` | 45 | 進入 `operate` 多久後任一組員可直接轉到正午（SPEC-EXP-LAB §4） |
 | `boss_invite_timeout_s` | 30 | §9.3 |
 | `lab_reconnect_grace_s` | = `grace_sec`（60，`backend/config.py:13`） | 斷線寬限，沿用現行 |
 | `storage_retry_s`／`storage_retry_max` | 1／30 | ADR-0001 §5.4 |
