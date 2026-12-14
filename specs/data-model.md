@@ -1,6 +1,7 @@
 # 規格：資料模型
 
 > 規格編號：SPEC-DATA · 版本：1.1（2026-12-13，記憶體狀態與資料表改成目前的程式）· 狀態：**已核可**
+> 文件修訂 1.3（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。
 
 ## 目錄
 
@@ -108,3 +109,12 @@ Server 只開 1 個程序，大廳、港口、進行中的場次、token、限�
 | `scenarios` | 選填；應用情境題，格式同 `quiz`（寶箱、砲戰） |
 
 驗證規則在 `backend/packs/schema.py`；違反任何一條，Server 無法啟動。
+
+## 4. EAI 草案　教具、同島狀態與個人證據
+
+- **教材**　[主題包格式](content-pack.md)定義版本、模型參數、判準及舊檔相容。版本 2 的 `Concept` 選填 `activities`，預設空陣列。每項有唯一 `item_id`、`point_id`、`context_id`、`npc_id`、`model`、可操作刻度、預測選項、證據順序、變式題參照、`effect_id`、出處及核可台詞句框與詞庫。迷霧段落可標 `elite`，預設 false。載入時檢查重點、變式與證據 ID、模型白名單、合法刻度、非空出處及反例對應的迷思卡。變式須同重點、不同情境。主題包版本以內容摘要區分。公開題目僅含必要操作資訊，不含標準答案與私有評量。
+- **島內記憶體**　每個 `ExpeditionGame` 有獨立的 `scene_revision, effects, labs`。每組保存身分、名單、角色、版本、鎖定狀態和控制值。共用效果按 `(session_id, effect_id)` 去重。私人答案另存本人，禁止直接序列化整個狀態機。演出、鎖與 AI 快取不跨島。
+- **個人存檔**　沿用 `expedition_saves` 的本人與主題包鍵，加選填 `eai_v1`。`companion` 按概念及重點存習得階段，`npcs` 按穩定角色 ID 存最後情境、成果 ID 與已教重點。`pending` 保存本島未完成的題號、內容版本、已鎖首答、階段及已給獎標記。換島重設 pending，保留角色記憶。教材變更時捨棄無法解析的未完成題、保留已結算紀錄。記憶隔離與跨包引用見[跨島進度](world-progression.md)。舊存檔缺欄位用空值，`fresh` 行為見 SPEC-EXP-AI §4。
+- **證據**　預計新增 SQLite `expedition_evidence`，主鍵 `(username, event_id)`；以 `(username, session_id, visit_id)` 及 `(username, pack_id, concept_id, point_id, occurred_at)` 查詢。每筆有 `schema_version=1, attempt_id, root_id, item_id, context_id, stage, qtype, modality, role, assistance[], verdict?, level?, judge?, occurred_at`。計時使用相對毫秒，另存必要的到期窗口與操作類別。另帶[學習事件 §1](learning-events.md)的動詞、教材、模型、策略與判準版本。不同人的同一實驗不得共用個人鍵。多人結果只記事實和本人的角色。
+- **一致性**　正式首答以本人、場次、遭遇與題目實例唯一，關主另含回合。事件、已處理動作鍵、個人進度及待結算標記同交易寫入。每趟報告依本人和 `visit_id` 去重，失敗重試不能重記 XP 或複習。`session_results.report_json` 存版本化摘要及日誌，歷史查詢按 [分析規格](expedition-learning.md) 去重。無版本報告保留原義。不得將舊資料補為獨立首答。
+- **隱私**　角色記憶、分析事件與快取不存原始回答或聲音，個人航海日誌照原規則保存必要答題文字。分析證據與個人報告適用相同的授權、保留與刪除規則。

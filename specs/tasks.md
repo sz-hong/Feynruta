@@ -1,6 +1,7 @@
 # 規格：實作任務
 
 > 規格編號：SPEC-TASKS · 版本：1.2（2026-12-13）
+> 文件修訂 1.5（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。
 > M0–M3 的任務表是當時的紀錄；築橋對戰、速橋、AI 學徒、申訴與 3D 揭曉已在 v9 移除（expedition.md §15），對應任務保留 ✅ 作為歷史。
 > 每個任務對應需求編號；**完成條件**通過才能打勾。修改規格時，同步更新這份任務表。
 
@@ -171,6 +172,56 @@
 | S1 `generate_fog` 接回島嶼探險：開島時每區請求一段，和主題包段落輪流出，背景進行、失敗不通知 | expedition §12.1；ai §1；IFACE §14 | `backend/tests/test_expedition_ai_fog.py`：請求內容、檢查不合格丟掉、重試換 AI 段落、關主戰可用、失敗不廣播 | ✅ |
 | S2 Client 互問問題卡與協定一致（加上比較、如果） | expedition §7；IFACE §3.1 | `client/tests/test_expedition_client.py`：`PEER_CARDS` 等於協定的 `card` | ✅ |
 | S3 規格對齊目前程式：architecture、data-model、requirements、interfaces §1–§3、ai、protocol、client-ui、game-rules §6、expedition、deployment | — | 每份規格描述的模組、資料表、訊息、需求都在程式中存在 | ✅ |
+
+## EAI：島嶼探險 AI 擴充、同島合作與學習分析（待審閱）
+
+規格見 [玩法與 AC-EAI-01 至 10、12](expedition-ai.md)、[分析與 AC-EAI-11、13](expedition-learning.md) 和 [介面 §15](interfaces.md)。本表列將來的實作任務，尚未撰寫新測試或實作。每項先提交會因缺少指定行為而失敗的測試，再實作至通過，最後重構並重跑回歸。測試檔名可在實作時按模組拆分。
+
+| 任務 | 需求與驗收 | 先寫的測試及完成條件 | 狀態 |
+| --- | --- | --- | --- |
+| EAI-01 隨行學徒 | FR-EAI-01 / AC-EAI-01 | `test_expedition_companion.py` 驗證未學、練習中、可示範，收起、換人、求助及無模型通關。 | ⬜ |
+| EAI-02 反問 | FR-EAI-02 / AC-EAI-02 | 擴充 `test_expedition_talk.py`，測三種意圖、跳過、加成上限、備案及遲到回覆。 | ⬜ |
+| EAI-03 日影委託 | FR-EAI-03 / AC-EAI-03 | `test_expedition_lab.py` 先測角度邊界、預測鎖定、修正、替代文字途徑、道具與歸零。Client 測低畫質、鍵盤、離開復原、無文字完成。 | ⬜ |
+| EAI-04 NPC 與世界 | FR-EAI-04 / AC-EAI-04 | `test_expedition_memory.py` 讀舊檔、同時完成、晚到、重連、新島與 fresh。伺服器重啟不帶回失效的鎖。 | ⬜ |
+| EAI-05 支線變化 | FR-EAI-05 / AC-EAI-05 | `test_packs.py` 與 `test_expedition_quests.py` 驗證錯誤引用、無候選、種子重現、情境去重與題目凍結。 | ⬜ |
+| EAI-06 證據攻防 | FR-EAI-06 / AC-EAI-06 | 擴充 `test_expedition_ai_fog.py`，保留初次用原題、重試換段，驗證反問上限、更正、跳過及單次結算。 | ⬜ |
+| EAI-07 合作關主 | FR-EAI-07 / AC-EAI-07 | `test_expedition_coop.py` 參數化一般房和擴充房，測同型異題、提前勝利、重連投影、退出與回合上限。舊房保留原斷言。 | ⬜ |
+| EAI-08 導演 | FR-EAI-08 / AC-EAI-08 | `test_expedition_director.py` 用假時鐘與固定種子，測優先序、閒置例外、候選空集合、同島不同建議與關卡不變。 | ⬜ |
+| EAI-09 語音選用 | FR-EAI-09 / AC-EAI-09 | `client/tests/test_expedition_voice.py` 注入假裝置，測拒絕、取消、斷線、靜音、確認及只傳一次文字，CI 無麥克風可跑。 | ⬜ |
+| EAI-10 AI 及版本相容 | FR-EAI-10 / AC-EAI-10 | `test_protocol.py`、`test_api_ai.py`、`test_security.py` 測版本協商、清檔前拒絕、跨玩家快取、注入與限額。背景逾時仍可從登入走到通關。 | ⬜ |
+| EAI-11 節奏與試玩 | FR-EAI-11 / AC-EAI-11a、11b | `test_expedition_metrics.py` 驗證計時、接觸人次去重、自發與指定回訪。實際試玩另存報告，不以 CI 代替。 | ⬜ |
+| EAI-12 多人教具 | FR-EAI-12 / AC-EAI-12 | `test_expedition_lab_coop.py`、`test_expedition_api.py`、`client/tests/test_e2e.py` 覆蓋 1–4 人、搶占、舊版次、重送、接手、分流、觀摩、離線、復原及兩組同時操作。檢查每人實收訊息。 | ⬜ |
+| EAI-13 學習分析 | FR-EAI-13 / AC-EAI-13a–13e | `test_expedition_analysis.py`、`test_learning_review.py` 及 Client 測試覆蓋數值、空值、跨趟去重、部分正確、雙來源複習、舊檔、越權及結算一致性。 | ⬜ |
+
+**交付次序**　依[完整遊戲交付表](game-delivery.md)安排。跨批次任務逐項保留驗收，通過第一批不代表整列完成。
+
+**回歸**　CI 沿用 `QT_QPA_PLATFORM=offscreen FEYNRUTA_AI=fake pytest -q`。另以 AI 關閉、正常、逾時三種環境驗收同一委託；單人、雙人真 Client 及四人 WebSocket 各走一次。三種環境都要能完成並產生個人報告。一般房、其他模式、舊存檔與原有學習歷程不可退化。
+
+## EXT：島嶼探險擴展性（待審閱）
+
+對應 [需求 §5.12](requirements.md)。EXT 是 EAI 實作時要驗證的共用行為，不另建第二套房間、導演或計分。每一階段先補會失敗的案例，再做最小實作，重構後重跑 EAI 回歸。下列為規劃中的測試，未實作維持 ⬜。
+
+| 任務 | 需求與驗收 | 先寫的測試及完成條件 | 狀態 |
+| --- | --- | --- | --- |
+| EXT-01 活動 | FR-EXT-01 / [AC-EXT-01a、01b](activity-system.md) | `test_activity_registry.py` 用替身測登錄、重複、非法狀態及模型隔離，沿用 EAI-03 的雙端回歸。 | ⬜ |
+| EXT-02 教材 | FR-EXT-02 / [AC-EXT-02a、02b](content-pack.md) | `test_packs.py` 對照原包、版本 2、參照失敗與摘要。P1 再加入分檔等價及目錄隔離測試。 | ⬜ |
+| EXT-03 策略 | FR-EXT-03 / [AC-EXT-03a、03b](teaching-strategies.md) | `test_expedition_director.py` 注入不同策略和假模型，固定種子與時鐘，比對選擇、回退及計分。 | ⬜ |
+| EXT-04 事件 | FR-EXT-04 / [AC-EXT-04a、04b](learning-events.md) | `test_learning_events.py` 驗證分母、異質判準、未知事件、重送及舊重播，重跑 EAI-13。 | ⬜ |
+| EXT-05 分工 | FR-EXT-05 / [AC-EXT-05a、05b](cooperation-modes.md) | `test_expedition_lab_coop.py` 以兩套角色設定跑 1–4 人、離線、接手、分流與可見範圍。後續模式分別補單人替代測試。 | ⬜ |
+| EXT-06 記憶 | FR-EXT-06 / [AC-EXT-06a、06b](world-progression.md) | `test_expedition_memory.py` 測換島、同名隔離與舊檔。P1 才啟用雙向映射，測來源清除後不可再讀。 | ⬜ |
+| EXT-07 服務 | FR-EXT-07 / [AC-EXT-07a、07b](architecture.md) | `test_expedition_services.py` 對兩種儲存注入交易失敗與重送，以受控佇列驗證兩房互不阻塞。另留壓測紀錄。 | ⬜ |
+| EXT-08 跨科 | FR-EXT-08 / [AC-EXT-08a、08b](activity-system.md) | `test_expedition_cross_pack.py` 及 Client 端到端測試使用同一建置跑自然與港史教材，核對獨立首答、合作、遷移與無 AI 完成。 | ⬜ |
+
+### 完整遊戲整合任務
+
+依[模組依賴與案例](game-delivery.md)先寫失敗測試，個別模組完成後仍須通過下表。時程調整要列出移往哪一批和剩餘驗收條件，不能直接刪除功能或演出。
+
+| 任務 | 模組與需求 | 驗收 | 狀態 |
+| --- | --- | --- | --- |
+| FLOW-01 同島委託 | G01–G04，FR-EAI-03、12、FR-EXT-05 | AC-FLOW-01 | ⬜ |
+| FLOW-02 探索到回訪 | G01–G10，FR-EAI-01、04、06、07、08、13 | AC-FLOW-02 | ⬜ |
+| FLOW-03 跨科及語音 | G05、G09–G11，FR-EAI-09、10、FR-EXT-08 | AC-FLOW-03 | ⬜ |
+| FLOW-04 全模式回歸 | G01、G03、G10，FR-EAI-13、FR-EXT-04、07 | AC-FLOW-04 | ⬜ |
 
 ## M4
 
