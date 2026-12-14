@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from . import badges as badge_rules
 from .review import INTERVALS, REVIEW_XP, challenge, d1_end_of, lesson_candidates, lesson_due, next_mastery
 from .stages import next_stage
+from .stats import SKILLS, VERDICT_SCORE, report_tallies  # noqa: F401  （SKILLS、VERDICT_SCORE 沿用原名匯出）
 
 LONG_INTERVAL_LEVEL = INTERVALS.index(14)
 
@@ -178,8 +179,6 @@ async def history(db, user: str) -> list[dict]:
     return await db.history(user)
 
 
-SKILLS = ("talk", "fog", "chain", "quiz", "scenario", "peer")
-VERDICT_SCORE = {"ok": 1.0, "partial": 0.5}
 
 
 def mastery_level(answered: int, rate: float, interval_level: int) -> str:
@@ -196,33 +195,30 @@ def mastery_level(answered: int, rate: float, interval_level: int) -> str:
 async def learner_model(db, user: str, now: datetime) -> dict:
     """圖書塔的學習者模型（expedition §9.2）：每個概念的掌握度，與六種題型各自的答對率。
 
-    概念：探險每一題（航海日誌）與其他模式每個重點的成敗加總；答對 1、部分答對 0.5。
-    題型：只看探險的航海日誌（講、拆、因果鏈、快問快答、應用、互問）。"""
+    概念：探險每一題與其他模式每個重點的成敗加總；答對 1、部分答對 0.5。
+    題型：探險的六種題型（講、拆、因果鏈、快問快答、應用、互問）。
+    來源（SPEC-EXP-LEARN §5.1，#74）：新版報告讀不截斷的 stats；舊報告讀 log，並以 legacy、
+    legacy_log_capped 標示「含舊版紀錄」與「舊報告超過 200 題的部分無法回補」。"""
     pack_of = {h["session_id"]: h["pack_id"] for h in await db.history(user)}
     concepts: dict[tuple[str, str], dict] = {}
     skills = {q: [0, 0.0] for q in SKILLS}
+    legacy_keys: set[tuple[str, str]] = set()
+    capped = False
 
-    def tally(pack_id, cid, score):
-        c = concepts.setdefault((pack_id, cid), {"answered": 0, "correct": 0.0})
-        c["answered"] += 1
-        c["correct"] += score
-
+    # SPEC-EXP-LEARN §5.1（#74）：有版本讀 stats（W2 起加 evidence），無版本才讀 log；每份報告只走一條路徑
     for r in await db.reports(user):
         pack_id = (r.get("expedition") or {}).get("pack_id") or pack_of.get(r["session_id"], "")
-        if r.get("log") is not None:
-            for v in r["log"]:
-                if v.get("qtype") in ("retell", "followup"):   # 村民的再講一次與反問（expedition §4.2）：不算進答對率
-                    continue
-                score = VERDICT_SCORE.get(v.get("verdict"), 0.0)
-                if v.get("qtype") in skills:
-                    skills[v["qtype"]][0] += 1
-                    skills[v["qtype"]][1] += score
-                if v.get("concept_id"):
-                    tally(pack_id, v["concept_id"], score)
-        else:
-            for c in r.get("concepts", []):
-                for pt in c.get("points", []):
-                    tally(pack_id, c["concept_id"], 1.0 if pt.get("success") else 0.0)
+        t = report_tallies(r)
+        capped = capped or t["capped"]
+        for cid, (n, score) in t["concepts"].items():
+            c = concepts.setdefault((pack_id, cid), {"answered": 0, "correct": 0.0})
+            c["answered"] += n
+            c["correct"] += score
+            if t["legacy"]:
+                legacy_keys.add((pack_id, cid))
+        for q, (n, score) in t["skills"].items():
+            skills[q][0] += n
+            skills[q][1] += score
     mastery = {(m["pack_id"], m["concept_id"]): m for m in await db.mastery_list(user)}
     open_lessons: dict[tuple[str, str], int] = {}
     for e in await db.lessons(user):
@@ -238,8 +234,8 @@ async def learner_model(db, user: str, now: datetime) -> dict:
         out.append({"pack_id": key[0], "concept_id": key[1], "answered": c["answered"], "rate": rate,
                     "interval_level": lvl, "next_due": m["next_due"].isoformat() if m else None,
                     "due": bool(m and m["next_due"] <= now), "open_lessons": open_lessons.get(key, 0),
-                    "level": mastery_level(c["answered"], rate, lvl)})
-    return {"concepts": out,
+                    "level": mastery_level(c["answered"], rate, lvl), "legacy": key in legacy_keys})
+    return {"concepts": out, "legacy_log_capped": capped,
             "skills": [{"qtype": q, "answered": n, "rate": round(sc / n, 2) if n else None}
                        for q, (n, sc) in skills.items()]}
 
