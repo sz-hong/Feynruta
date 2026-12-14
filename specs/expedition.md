@@ -237,7 +237,7 @@
   - 錯題本：押 2–3 卻答錯、而且還沒在老學者那裡修正的題目，第 1、7 天出現在每日一橋。**同一個重點只會有一筆**：再答錯時更新成最新一次的答案與押注，不重複加入；學習紀錄的錯題本也一樣，這個重點已經有還沒解決的錯題時不再新增。
   - 這一趟的燈火、等級、探索度、已答題數；通關時另外顯示星等。
   - 日誌最多保留最近 200 題。
-- 圖書塔（學習紀錄）的歷程中，探險的場次可以打開「航海日誌」：列出本人在這座島上的每一趟（時間、是否通關與星等、探索度、燈火）與每一題。探險沒有整場的重播，`GET /api/learning/replay/{session_id}` 對探險場次回傳 `{mode: "expedition", visits: [{ended_at, stars, xp, expedition, log}]}`，只含本人的紀錄。
+- 圖書塔（學習紀錄）的歷程中，探險的場次可以打開「航海日誌」：列出本人在這座島上的每一趟（時間、是否通關與星等、探索度、燈火）與每趟最後 200 筆紀錄。探險沒有整場的重播，`GET /api/learning/replay/{session_id}` 對探險場次回傳 `{mode: "expedition", visits: [{ended_at, stars, xp, expedition, log}]}`，只含本人的紀錄。
 
 ### 9.1 回饋句（解釋性回饋）
 
@@ -261,8 +261,10 @@
 - **下一步**：答對率最低、還沒掌握的概念，以及答過 ≥ 3 題、答對率最低且低於 70% 的題型。
 - **題型雷達**：講、拆、因果鏈、快問快答、應用、互問六種題型各自的答對率與題數；答過三種以上才畫出形狀。
 - 資料：`GET /me/profile` 多一個 `learner_model`：
-  - `concepts: [{pack_id, concept_id, answered, rate, interval_level, next_due, due, open_lessons, level}]`，`level` 為 `new`／`sprout`／`growing`／`mastered`。答題數與答對率來自所有學習報告：探險看航海日誌的每一題（答對 1、部分正確 0.5），其他模式看每個重點的成敗；吹牛大會（v12）的學習報告多一份 `log`（每一輪有沒有押中航海日誌，`qtype: fib`），概念地圖照它算，不動間隔複習、錯題本與經驗值。重講與反問（§4.2）不算。
-  - `skills: [{qtype, answered, rate}]`，只看探險的航海日誌；沒答過的題型 `rate` 為 `null`。
+  - `concepts: [{pack_id, concept_id, answered, rate, interval_level, next_due, due, open_lessons, level}]`，`level` 為 `new`／`sprout`／`growing`／`mastered`。概念地圖合計探險整趟的作答、吹牛大會每輪的押注結果（`log` 中的 `qtype: fib`）與其他模式每個重點的成敗。吹牛大會不改變間隔複習、錯題本與經驗值。
+  - `skills: [{qtype, answered, rate}]`，只計探險的六種題型，沒答過的題型 `rate` 為 `null`。
+- 探險報告從整趟正式作答（`visit`）產生 `answer_summary`。其中 `concepts` 以概念 ID、`skills` 以題型為鍵，各記錄題數 `answered` 和得分 `correct`（答對 1、部分正確 0.5、答錯 0）。重講與反問（§4.2）不計入。跨趟合計題數與得分後才算答對率。
+- 新報告的 `log` 僅用於顯示。缺少摘要的舊報告沿用日誌統計，超過 200 筆而遭截斷的部分無法回補。
 - 只有本人看得到，不作為成績。
 
 ## 10. 存檔

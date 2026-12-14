@@ -439,19 +439,36 @@ class FibGame(BaseGame):
             return out + self._enter_write()
         return out + self._summary()
 
+    def recipients(self, outbound: Outbound) -> set[str]:
+        return super().recipients(outbound) & self.active
+
+    def on_leave(self, user: str) -> list[Outbound]:
+        """多人主動離場時直接結算，避免按斷線逾時流程推進未完成的回合。"""
+        if self.finished or user not in self.active_humans():
+            return []
+        if len(self.active_humans()) == 1:
+            return super().on_leave(user)
+        self.active.discard(user)
+        out = [Outbound(ALL, server_message("PEER_DISCONNECTED", {"user": user}))]
+        if self.paused:
+            self.paused = False
+            self.disconnected.clear()
+            out.append(Outbound(ALL, server_message("SESSION_RESUMED", {})))
+        return out + self._summary()
+
     def _summary(self) -> list[Outbound]:
         self.step = Step.SUMMARY
         self.finished = True
-        self.score_public = {"rounds": len(self.questions)}
+        self.score_public = {"rounds": len(self.history)}
         xp = self.final_xp()
         out = [self._step_msg()]
-        for user in self.humans:
+        for user in self.active_humans():
             # 排行只列自己和 AI 船長（不公開其他真人的成績，game-rules §5.5）
             ranking = sorted(({"name": u, "bot": u in self.bots, "me": u == user, "truth_hits": self.truth_hits[u],
                                "fooled": self.fooled[u], "points": 2 * self.truth_hits[u] + self.fooled[u]}
                               for u in [user, *self.bots]), key=lambda r: (-r["points"], r["bot"]))
             out.append(Outbound(to_user(user), server_message("SCORE_REPORT", {
-                "xp": xp[user], "rounds": len(self.questions), "truth_hits": self.truth_hits[user],
+                "xp": xp[user], "rounds": len(self.history), "truth_hits": self.truth_hits[user],
                 "fooled": self.fooled[user], "ranking": ranking})))
         return out
 
@@ -473,7 +490,7 @@ class FibGame(BaseGame):
         return {u: {"mode": self.mode, "stars": 0, "xp": xp[u], "concepts": [], "calibration": [], "flags": [],
                     "log": list(self.notes[u]),
                     "counts": {"fog_hits": self.truth_hits[u], "fib_fooled": self.fooled[u]},
-                    "fib": {"rounds": len(self.questions), "truth_hits": self.truth_hits[u], "fooled": self.fooled[u]}}
+                    "fib": {"rounds": len(self.history), "truth_hits": self.truth_hits[u], "fooled": self.fooled[u]}}
                 for u in self.humans}
 
     def replay_data(self) -> dict:

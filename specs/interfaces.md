@@ -474,11 +474,15 @@ def next_mastery(level: int | None, success: bool, now: datetime) -> tuple[int, 
     # 第一次（level None）：成功 → 0，失敗 → 0；之後成功 → min(level+1, 4)，失敗 → 0；next_due = now + INTERVALS[新 level] 天
 def lesson_candidates(report: dict) -> list[dict]
     # bet_pre ≥ 2 且 success=False 的重點：{concept_id, point_id, quote: wrong_text, correction, bet_level: bet_pre}
+def lesson_due(entry: dict, now: datetime) -> str
+    # 已解決或未到 due_d1 → waiting。未解決且 now ≥ due_d7 → d7。
+    # 否則只有未做過第 1 天且 now < created_at + 7 天才是 d1，其餘為 waiting。
+    # review、daily_items、challenge 共用此判定。結算時的 now 沿用報告寫入時間。
 def challenge(entry: dict, success: bool, now: datetime) -> dict
     # entry 有 created_at、due_d1、due_d7、d1_done、resolved_at。回傳要更新的欄位與 {"xp": int, "flipped": bool}：
-    # now < due_d1 → 不變、xp 0；due_d1 ≤ now < due_d7 且未做過第 1 天 → d1_done=True，成功 xp 4；
-    # now ≥ due_d7 → 成功：resolved_at=now、xp 4、flipped=True；失敗：due_d7 = now + 7 天、xp 0
-    # 第 1 天已做過且 now < due_d7、或已解決 → 不變、xp 0
+    # waiting → 不變、xp 0。d1 → d1_done=True，成功 xp 4，失敗 xp 0。
+    # d7 成功 → resolved_at=now、xp 4、flipped=True。失敗只更新 due_d7 = now + 7 天、xp 0，
+    # 不會重開第 1 天的複習窗口，也不補記 d1_done。
 
 # stages.py
 STAGES = ["novice", "transition", "expert"]
@@ -526,6 +530,9 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
     # 給複習光點（xp_ledger，reason "review"）；更新章節階段（probe 通過：probe 場且所有 sampled 都 success → probe_passed=True）；
     # 計算獎章並存新得到的；存 replay。回傳 user -> LEARNING_UPDATE payload。
 async def history(db, user) -> list[dict]       # [{session_id, pack_id, mode, stars, xp, ended_at}]，新到舊
+async def learner_model(db, user, now) -> dict
+    # 探險報告的 answer_summary 依概念與題型保存整趟的 answered、correct（部分正確計 0.5）。
+    # 僅缺少摘要時才讀 log，舊報告遭截斷的作答無法回補。吹牛大會讀 log，其餘模式讀 concepts[].points。
 async def profile(db, user, now) -> dict        # {total_xp, xp_by_reason, calibration_curve:[{session_id, ended_at, average}],
                                                 #  badges: progress(), stages:[{pack_id, chapter_id, stage, probe_passed}], due_reviews: int,
                                                 #  learner_model: {concepts:[...], skills:[...]}（expedition.md §9.2）}
@@ -656,7 +663,7 @@ DailyGame(pack, player: str, items: list[dict], judge="manual"|"ai", rng=None, g
 
 - `stages.next_stage(stage, recent) -> str`（移除 `probe_passed` 參數）：不足 3 筆 → 不變（`transition` 視為 `novice`）；`rate < 0.5` → `novice`；`rate ≥ 0.7` → `expert`；其他不變。`STAGES = ["novice", "expert"]`。
 - `review.lesson_candidates(report)`：`bet ≥ 2` 且 `success=False` 的重點（欄位 `bet_level` 取 `bet`）。`next_mastery`、`challenge` 不變。
-- `service.daily_items(db, pack, user, now, rng) -> list[dict]`：依序取（最多 5 題）錯題本中該主題包未解決且到期（`due_d1 ≤ now` 且未做第 1 天，或 `due_d7 ≤ now`）的錯題（`kind="lesson"`、`lesson_id`）→ 到期概念（`next_due ≤ now`，每個概念從其重點中以 `rng` 抽 1 條，`kind="concept"`）→ 不足 3 題時，從使用者玩過的該主題包概念（沒有則全部概念）隨機補 `kind="practice"`。`item_id` 依序為 `d1`、`d2`…。
+- `service.daily_items(db, pack, user, now, rng) -> list[dict]`：依序取（最多 5 題）錯題本中該主題包到期（§5.4 `lesson_due` 為 `d1` 或 `d7`）的錯題（`kind="lesson"`、`lesson_id`）→ 到期概念（`next_due ≤ now`，每個概念從其重點中以 `rng` 抽 1 條，`kind="concept"`）→ 不足 3 題時，從使用者玩過的該主題包概念（沒有則全部概念）隨機補 `kind="practice"`。`item_id` 依序為 `d1`、`d2`…。
 - `service.record_session`：依 `report["mode"]`：
   - `bridge`／`solo`：同 §5.6（概念紀錄、間隔複習、錯題再挑戰與新增、複習加給、階段）。
   - `hunt`：只存結果與獎章。
@@ -705,6 +712,7 @@ too_close(fake: str, truth: str) -> bool        # 模組層級函式
 - `FIB_RESULT.options[].votes` 為票數；不揭露作者與投票者。
 - `ADVANCE`（建立者）：`FIB_WRITE` 中強制進入投票（沒寫的人該輪沒有選項）；`FIB_VOTE` 中強制公布（沒投的人該輪 0 分）。
 - 斷線、暫停、寬限逾時同 §6.2；放棄的玩家不再被等待。
+- 場上有至少兩位真人時，任一真人主動離開（`LEAVE_ROOM`）即結算。只計已公布的輪次，未完成的輪次不計分、不進重播。保留每位真人已取得的分數和學習紀錄，只有留場者收到結算和學習更新。只剩一位真人時離開則以 `ABANDONED` 結束，AI 船長不計入人數。
 - `learning_report()`：`{"mode": "fib", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "counts": {"fog_hits": truth_hits, "fib_fooled": fooled}, "fib": {"rounds", "truth_hits", "fooled"}}`。`replay_data()`：`{"mode": "fib", "rounds": [{round, point_id, prompt, correction, options(含 is_truth、votes)}]}`（不含作者與投票者）。
 
 ### 7.3 大廳、Hub、學習紀錄
