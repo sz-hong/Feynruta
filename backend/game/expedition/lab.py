@@ -982,6 +982,7 @@ class LabMixin:
                 r["stage"] = "idle"
         for hold in list(g.departed_shared):                                # §2.5 收尾點 ①：併入這一則
             positive += self._w_publish_hold(w, g, hold)
+        g.departed = []                                                      # 延後結算完成（SYNC §7.3）
         self._w_shared_add(w, positive)
 
     def _w_revealed(self, w: _Work, g: LabGroup, c, as_: str) -> None:
