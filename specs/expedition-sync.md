@@ -406,6 +406,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 3. 對全島送**一則** `EXP_SHARED`。
 4. 區域燈火改變影響關主門檻時，依現行 `_states_others` 更新其他人的 `EXP_STATE`。
 5. 離線者重連時依 §6.1 取得結果。
+6. **離組者提前揭曉的發布閘門**（SPEC-EXP-LAB §2.5）：原組仍在 `predict` 且有組員是 `predicting` 時，P30 的共享變化留在 `lab.departed_shared`，不送 `EXP_SHARED`、`zone_lights`、`boss_ready`。對這些組員過濾離組者的 `EXP_PLAYERS` 位置更新，§6.1 重連快照也用離組當下的凍結位置；`EXP_WORLD.shared` 本來就不含暫緩的貢獻。原組離開 `predict` 的同一處理步驟內，發布暫緩的變化並補送目前位置。發布內容只含全島合計、門與位置，不帶使用者名稱或判定。
 
 ### 7.5 揭曉前的聊天
 
@@ -425,6 +426,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-28 | 甲、乙都已鎖 | 兩人都 `leave` | 組關閉時結算一次；再次觸發關閉不增加證據列 |
 | AC-SYNC-29 | 甲、乙在 `predict`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；甲送 `EXP_CHAT "我選內圈"`；之後乙揭曉 | 甲的聊天成功（不是錯誤），丙與甲本人收到、乙收不到；揭曉前甲、乙都沒有收到丙的那則；揭曉時甲、乙的 `EXP_LAB`（`phase = revealed`）`chat` 依原順序含這兩則；揭曉後沒有逐則補送的 `EXP_CHAT`（同 AC-LAB-13） |
 | AC-SYNC-42 | 甲、乙在 `operate`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；乙斷線後重連；之後乙揭曉 | 乙重連收到的 `EXP_WORLD.chat` 為 `[]`，重連快照中沒有任何訊息含 "答案是外圈"；丙重連時 `EXP_WORLD.chat` 照常含該則；揭曉時乙的 `EXP_LAB.chat` 含該則 |
+| AC-SYNC-43 | 甲、乙、丁同組在 `predict`；甲已鎖後離組，P30 答對 +2，並離開實例走到別處；乙 `predicting`；丁斷線 | 丁在窗口內重連；乙鎖定使預測關閉 | 丁重連收到的 `EXP_WORLD`：`shared` 不含 +2、甲的座標等於離組當下、沒有 `boss_ready`；第三者戊（不在組內）在同一時刻的快照含 +2 與甲的新座標。預測關閉的同一處理步驟內，乙與丁恰收到一則 `EXP_SHARED` 與甲的 `EXP_PLAYERS` 新位置；所有訊息不含甲的 `choice_id`、`level`、`verdict` |
 | AC-SYNC-30 | 甲、乙都已鎖；注入下一筆交易失敗 | 乙 `move` 到正午；移除注入後以同一 `action_id` 重送 | 第一次 `STORAGE_RETRY`，`sun` 角度不變、沒有 `EXP_SHARED`；重送後結算一次 |
 
 ## 8. 計時器
