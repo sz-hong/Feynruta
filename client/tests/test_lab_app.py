@@ -1,0 +1,326 @@
+"""擴充房實驗的 Python 層（client/app.py）：SPEC-UI §7.1「兩端的範圍」、錯誤訊息；SPEC-EXP-SYNC §1、§4、§5、§6。
+
+Server 訊息一律用 shared.protocol.server_message 建立（類型在 SERVER_TYPES 內），Client 送出的 payload
+一律再經 shared.protocol.client_message 驗證，fixture 不會和協定漂移。
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from shared.protocol import client_message, error, ErrorCode, result, server_message
+
+pytest.importorskip("PySide6")
+
+WORLD = {"pack_id": "p", "title": "T", "zones": [], "encounters": [], "exp_ai": 1,
+         "me": {"user": "alice", "x": 0, "z": 28, "heading": 0}}
+CANARY = "CANARY-a7f3"
+
+
+class FakeWs:
+    def __init__(self):
+        self.sent, self.fired = [], []
+
+    def send(self, t, payload=None, cb=None):
+        client_message(t, payload or {})          # 協定也要接受
+        self.sent.append((t, payload, cb))
+        return len(self.sent)
+
+    def fire(self, t, payload=None):
+        self.fired.append((t, payload))
+        return True
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def win(qtbot):
+    from client.app import MainWindow
+
+    w = MainWindow(load_page=False)
+    qtbot.addWidget(w)
+    w.ws = FakeWs()
+    w.state.user = "alice"
+    return w
+
+
+def lab(**kw):
+    base = {"lab_id": "L1", "encounter_id": "z2-villager-1", "path": "group_lab", "phase": "predict",
+            "members": [{"user": "alice", "status": "predicting", "online": True},
+                        {"user": "bob", "status": "locked", "online": True}],
+            "controls": {"sun": {"holder": None, "value_id": "a30", "rev": 0, "idle_ms": None, "noon_any": False}},
+            "predict_left_s": 23, "shadows": [{"pole_id": "std", "length": 1.73}]}
+    base.update(kw)
+    return base
+
+
+def on_island(w):
+    w._on_message(server_message("EXP_WORLD", WORLD))
+    w._on_message(server_message("EXP_STATE", {"hp": 10, "private": None}))
+
+
+def toasts(w):
+    return [e["text"] for e in w.bridge.sent if e["kind"] == "toast"]
+
+
+def replies(w, action="EXP_LAB"):
+    return [e for e in w.bridge.sent if e["kind"] == "reply" and e["action"] == action]
+
+
+PREDICT = {"lab_id": "L1", "action_id": "act-1", "action": "predict", "choice_id": "inside", "level": 2}
+
+
+# ---------------------------------------------------------------------- SPEC-UI §7.1 app.py:24 EXP_ACTIONS
+
+@pytest.mark.parametrize("action,payload", [
+    ("EXP_LAB", PREDICT),
+    ("EXP_RALLY_SKIP", {"encounter_id": "z1-boss"}),
+    ("EXP_INTERACT", {"encounter_id": "z2-villager-1", "path": "group_lab"}),
+])
+def test_ui71_lab_actions_go_through_expedition_path(win, action, payload):
+    on_island(win)
+    assert win.send(action, dict(payload)) is None
+    assert win.ws.sent[-1][:2] == (action, payload)
+
+
+def test_ui71_malformed_lab_action_is_not_sent(win):
+    on_island(win)
+    problem = win.send("EXP_LAB", {**PREDICT, "level": 7})
+    assert problem and not win.ws.sent
+
+
+# ---------------------------------------------------------------------- SPEC-EXP-SYNC §5 版本協商（AC-SYNC-19–21 Client 部分）
+
+def auth(w, features=None):
+    p = {"user": "alice"}
+    if features is not None:
+        p["features"] = features
+    w._on_message(result(0, p))
+
+
+def test_sync19_21_declares_exp_ai_v1_only_when_server_offers_it(win):
+    auth(win, ["exp_ai_v1"])
+    win.start_expedition({"pack_id": "jh", "team_size": 1})
+    assert win.ws.sent[-1][1]["exp_ai_v1"] is True
+    win.start_expedition({"code": "AB12"})
+    assert win.ws.sent[-1][:2] == ("JOIN_ROOM", {"code": "AB12", "team": "A", "fresh": False, "exp_ai_v1": True})
+    win.rooms = [{"code": "CD34", "mode": "expedition", "exp_ai": 1}]
+    win._join_room("CD34", "B")
+    assert win.ws.sent[-1][1].get("exp_ai_v1") is True
+
+
+def test_sync21_old_server_without_features_gets_no_flag(win):
+    auth(win)                                     # 舊 Server／開關關：沒有 features
+    win.start_expedition({"pack_id": "jh", "team_size": 1})
+    win.start_expedition({"code": "AB12"})
+    assert all("exp_ai_v1" not in p for _, p, _ in win.ws.sent)
+
+
+def test_sync5_features_reset_on_new_auth(win):
+    auth(win, ["exp_ai_v1"])
+    auth(win)                                     # 重連到退回舊版的 Server
+    win.start_expedition({"pack_id": "jh", "team_size": 1})
+    assert "exp_ai_v1" not in win.ws.sent[-1][1]
+
+
+def test_sync5_naval_fib_never_send_flag(win):
+    auth(win, ["exp_ai_v1"])
+    win.create_room({"mode": "fib", "pack_id": "jh", "concept_ids": ["c1"]})
+    win.create_room({"mode": "naval", "pack_id": "jh"})
+    assert all("exp_ai_v1" not in p for _, p, _ in win.ws.sent)
+
+
+def test_sync5_room_downgraded_tells_player(win):
+    """SPEC-EXP-SYNC §5：建立時帶 exp_ai_v1、主題包沒有活動 → RESULT {code, exp_ai: 0}，Client 提示。"""
+    auth(win, ["exp_ai_v1"])
+    win.start_expedition({"pack_id": "jh", "team_size": 1})
+    win.ws.sent[-1][2](result(1, {"code": "AB12", "exp_ai": 0}))
+    assert "這個主題包沒有實驗委託" in " ".join(toasts(win))
+
+
+def test_sync5_upgraded_room_no_hint(win):
+    auth(win, ["exp_ai_v1"])
+    win.start_expedition({"pack_id": "jh", "team_size": 1})
+    win.ws.sent[-1][2](result(1, {"code": "AB12", "exp_ai": 1}))
+    assert not toasts(win)
+
+
+def test_ui71_client_outdated_text(win):
+    win.start_expedition({"code": "AB12"})
+    win.ws.sent[-1][2](error(1, ErrorCode.CLIENT_OUTDATED))
+    assert toasts(win) == ["這個房間需要新版遊戲，請更新後再加入。"]
+
+
+# ---------------------------------------------------------------------- SPEC-UI §7.1 錯誤訊息
+
+def test_ui71_stale_revision_is_silent_and_forwarded(win):
+    """STALE_REVISION 不顯示，直接重新同步（Server 之後推 EXP_LAB）；回覆帶 control_id、rev 給畫面自動重送正午。"""
+    on_island(win)
+    mv = {"lab_id": "L1", "action_id": "mv-1", "action": "move", "control_id": "sun", "value_id": "a60", "rev": 9}
+    win.send("EXP_LAB", mv)
+    win.ws.sent[-1][2](error(5, ErrorCode.STALE_REVISION, detail={"control_id": "sun", "rev": 10}))
+    assert not toasts(win)
+    r = replies(win)[-1]
+    assert r["ok"] is False and r["payload"]["code"] == "STALE_REVISION" and r["payload"]["rev"] == 10
+    assert r["request"] == mv                      # 畫面知道是哪一個動作被拒
+
+
+def test_ui71_storage_retry_resends_same_action_id_then_shows_busy(win):
+    """STORAGE_RETRY 不顯示；以同一 action_id 重送，3 次仍失敗才顯示「存檔忙碌，請再試一次」。"""
+    on_island(win)
+    win.send("EXP_LAB", dict(PREDICT))
+    for i in range(2):
+        win.ws.sent[-1][2](error(1, ErrorCode.STORAGE_RETRY, detail={"action_id": "act-1"}))
+        assert not toasts(win) and not replies(win)
+        assert len(win.ws.sent) == i + 2 and win.ws.sent[-1][:2] == ("EXP_LAB", PREDICT)
+    win.ws.sent[-1][2](error(1, ErrorCode.STORAGE_RETRY, detail={"action_id": "act-1"}))
+    assert len(win.ws.sent) == 3
+    assert toasts(win) == ["存檔忙碌，請再試一次"]
+    assert replies(win)[-1]["ok"] is False
+
+
+def test_ui71_storage_retry_then_success(win):
+    on_island(win)
+    win.send("EXP_LAB", dict(PREDICT))
+    win.ws.sent[-1][2](error(1, ErrorCode.STORAGE_RETRY, detail={"action_id": "act-1"}))
+    win.ws.sent[-1][2](result(2, {"lab": lab(), "private": {"stage": "locked"}}))
+    assert not toasts(win) and replies(win)[-1]["ok"] is True
+
+
+@pytest.mark.parametrize("action,payload", [
+    ("EXP_LAB", {"lab_id": "L1", "action_id": "j1", "action": "join"}),
+    ("EXP_INTERACT", {"encounter_id": "z2-villager-1", "path": "group_lab"}),
+])
+def test_ui71_busy_for_group_suggests_solo(win, action, payload):
+    on_island(win)
+    win.send(action, payload)
+    win.ws.sent[-1][2](error(1, ErrorCode.BUSY))
+    assert toasts(win) == ["這組已經開始或已滿，可以選「自己試」。"]
+
+
+def test_ui71_busy_while_knocked_out_continuation(win):
+    """SPEC-UI §7.1 表末列：體力歸零、尚未離開，對別的村民互動回 BUSY。"""
+    on_island(win)
+    win._on_message(server_message("EXP_STATE", {"hp": 0, "private": {"stage": "evidence", "lab_id": "S1"}}))
+    win.send("EXP_INTERACT", {"encounter_id": "z2-villager-2"})
+    win.ws.sent[-1][2](error(1, ErrorCode.BUSY))
+    assert toasts(win) == ["先離開這位村民，才能接新的委託"]
+
+
+# ---------------------------------------------------------------------- 快取與重新載入（SPEC-UI §7.1 app.py push_all）
+
+def test_ui71_lab_and_scene_cached_and_replayed(win):
+    on_island(win)
+    win._on_message(server_message("EXP_SCENE", {"effects": [], "labs": []}))
+    win._on_message(server_message("EXP_LAB", {"lab": lab()}))
+    win.bridge.sent.clear()
+    win.push_all()
+    types = [e["type"] for e in win.bridge.sent if e["kind"] == "exp"]
+    assert types == ["EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE"]     # SPEC-EXP-SYNC §6.1 順序
+
+
+def test_ui71_result_lab_updates_cache(win):
+    on_island(win)
+    win.send("EXP_INTERACT", {"encounter_id": "z2-villager-1", "path": "solo_lab"})
+    win.ws.sent[-1][2](result(1, {"lab": lab(path="solo_lab", members=[{"user": "alice", "status": "predicting",
+                                                                         "online": True}]),
+                                  "private": {"stage": "predicting", "lab_id": "L1"}}))
+    assert win.exp["EXP_LAB"]["lab"]["path"] == "solo_lab"
+    assert win.exp["EXP_STATE"]["private"]["stage"] == "predicting"
+
+
+def test_sync61_new_world_drops_stale_lab(win):
+    """重連順序 EXP_WORLD → EXP_LAB → EXP_STATE：不在組內時不會再收到 EXP_LAB，舊快取不能留。"""
+    on_island(win)
+    win._on_message(server_message("EXP_LAB", {"lab": lab()}))
+    win._on_message(server_message("EXP_WORLD", WORLD))
+    assert "EXP_LAB" not in win.exp
+
+
+def test_ui71_closed_lab_not_replayed(win):
+    on_island(win)
+    win._on_message(server_message("EXP_LAB", {"lab": lab(phase="closed", chat=[])}))
+    assert "EXP_LAB" not in win.exp
+
+
+def test_leave_room_clears_lab(win):
+    on_island(win)
+    win._on_message(server_message("EXP_LAB", {"lab": lab()}))
+    win._leave_room()
+    assert win.exp == {}
+
+
+# ---------------------------------------------------------------------- 縱深防禦：他人私人欄位不轉給畫面（SPEC-EXP-LAB §3.1、§3.5）
+
+def test_lab31_private_fields_of_others_are_stripped(win):
+    on_island(win)
+    leaky = lab(members=[{"user": "bob", "status": "locked", "online": True, "choice_id": CANARY, "level": 3,
+                          "use_charm": True, "verdict": "ok", "stage": "locked", "lights": 7, "assist": ["hint"]}],
+                answer=CANARY, rubric={"answer": CANARY})
+    leaky["controls"]["sun"]["idle_since"] = CANARY
+    win._on_message(server_message("EXP_LAB", {"lab": leaky, "secret": CANARY}))
+    sent = json.dumps([e for e in win.bridge.sent if e["kind"] == "exp"], ensure_ascii=False)
+    assert CANARY not in sent and json.dumps(win.exp, ensure_ascii=False).count(CANARY) == 0
+    m = win.exp["EXP_LAB"]["lab"]["members"][0]
+    assert set(m) == {"user", "status", "online"}
+
+
+def test_lab31_revealed_members_always_working(win):
+    """揭曉後一律 working，不由狀態推回對錯；Server 送錯也不轉給畫面。"""
+    on_island(win)
+    win._on_message(server_message("EXP_LAB", {"lab": lab(phase="revealed", members=[
+        {"user": "bob", "status": "locked", "online": True}], observations=[{"obs_id": "std@a30", "length": 1.73}])}))
+    assert win.exp["EXP_LAB"]["lab"]["members"][0]["status"] == "working"
+
+
+def test_lab36_scene_labs_whitelist(win):
+    on_island(win)
+    win._on_message(server_message("EXP_SCENE", {"effects": ["builder-awning"], "labs": [
+        {"lab_id": "L1", "encounter_id": "z2-villager-1", "path": "group_lab", "members": ["bob", {"user": CANARY}],
+         "joinable": True, "phase": CANARY, "item": CANARY}]}))
+    labs = win.exp["EXP_SCENE"]["labs"]
+    assert labs == [{"lab_id": "L1", "encounter_id": "z2-villager-1", "path": "group_lab", "members": ["bob"],
+                     "joinable": True}]
+
+
+def test_lab35_chat_from_reveal_is_plain_entries(win):
+    on_island(win)
+    win._on_message(server_message("EXP_LAB", {"lab": lab(phase="revealed", chat=[
+        {"user": "carol", "text": "<script>alert(1)</script>", "choice_id": CANARY}])}))
+    assert win.exp["EXP_LAB"]["lab"]["chat"] == [{"user": "carol", "text": "<script>alert(1)</script>"}]
+
+
+def test_lab31_own_private_kept_but_not_others(win):
+    """EXP_STATE.private 是本人的（SPEC-PROTO EAI 推送 2）；只留協定列出的欄位。"""
+    on_island(win)
+    win._on_message(server_message("EXP_STATE", {"hp": 10, "private": {
+        "lab_id": "L1", "attempt_id": "t1", "stage": "locked", "item": None,
+        "locked": {"choice_id": "inside", "level": 2, "use_charm": False}, "result": None, "assist": [],
+        "variant_left": 2, "guide": None, "others": {"bob": CANARY}}}))
+    priv = win.exp["EXP_STATE"]["private"]
+    assert priv["locked"]["choice_id"] == "inside" and "others" not in priv
+
+
+# ---------------------------------------------------------------------- SPEC-EXP-SYNC §1：斷線後以同一 action_id 重送
+
+def test_sync1_inflight_lab_action_resent_after_reconnect(win):
+    on_island(win)
+    win.send("EXP_LAB", dict(PREDICT))
+    win._on_status("reconnecting")
+    win._on_status("connected")
+    assert [s[:2] for s in win.ws.sent] == [("EXP_LAB", PREDICT), ("EXP_LAB", PREDICT)]
+    win.ws.sent[-1][2](result(2, {"lab": lab(), "private": {"stage": "locked"}, "duplicate": True}))
+    win._on_status("reconnecting")
+    win._on_status("connected")
+    assert len(win.ws.sent) == 2                    # 已回覆的不再重送
+
+
+def test_sync1_answered_actions_not_resent(win):
+    on_island(win)
+    win.send("EXP_LAB", dict(PREDICT))
+    win.ws.sent[-1][2](error(1, ErrorCode.ALREADY_SUBMITTED))
+    win._on_status("reconnecting")
+    win._on_status("connected")
+    assert len(win.ws.sent) == 1
