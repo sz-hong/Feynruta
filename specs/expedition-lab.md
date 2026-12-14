@@ -137,6 +137,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | `predict_left_s` | 預測窗口剩餘秒數 | 只在雙人 `predict` |
 | `shadows[]` | 目前角度下各桿 `{pole_id, length}` | `predict` 只有 `std` 的早晨影子；高桿揭曉後才出現 |
 | `observations[]` | `{obs_id, length}`，如 `std@a30` | 只在 `revealed`，供挑證據 |
+| `chat` | `[{user, text}]`，島上最近 `CHAT_KEEP` 30 則 | 只在進入 `revealed` 或 `closed` 的那一則（§3.5） |
 
 ### 3.2 轉移表
 
@@ -156,7 +157,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | L12 | `operate` × `holder` 斷線或離組 | `operate` | 立即 `holder = null`、`rev` +1（不等 15 秒） | 組員 |
 | L13 | `operate` × 閒置達 `lab_control_idle_s` | `operate` | 不推送；Client 依快照的 `idle_ms` 倒數後亮「接手」，`take` 時 Server 再驗 | — |
 | L14 | `operate` × `now − operate_since ≥ lab_noon_any_s` | `operate` | `noon_any = true` | 組員 |
-| L15 | `operate` × 最後一位組員離組（含寬限期滿） | `closed` | 對所有 `locked`（含 `departed`）結算 | 有在線者各自本人；全島 `EXP_SHARED` |
+| L15 | `operate` × 最後一位組員離組（含寬限期滿） | `closed` | 對所有 `locked`（含 `departed`）結算；仍在線的名單成員收到的 `EXP_LAB` 附 `chat`（§3.5） | 有在線者各自本人；全島 `EXP_SHARED` |
 | L16 | `revealed` 進入 | `revealed` | 結算全部 `locked`（含 `departed`）；`holder = null`；送 `observations`；`EXP_LAB` 附最近 `CHAT_KEEP` 則聊天（§3.5） | 組員；本人各自 `EXP_STATE`；全島一則 `EXP_SHARED` |
 | L17 | `revealed` × `evidence`／`transfer` | `revealed` | 個人轉移見 §2 | 本人 |
 | L18 | `revealed` × `move / take / yield` | — | `WRONG_STEP` | 本人 |
@@ -184,7 +185,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 
 | 管道 | 規則 |
 | --- | --- |
-| 聊天 | 依 SPEC-EXP-SYNC §7.5：實例在 `predict / operate`（含單人）時，**任何人**的 `EXP_CHAT` 都不送給仍在組內的成員；成員自己送的聊天只廣播給組外的人，組內同伴收不到。揭曉時 `EXP_LAB` 附最近 `CHAT_KEEP` 30 則（`game.py:46`）。Client 照舊收起聊天室（`explore.js:1584`）。互問邀請回 `BUSY`。 |
+| 聊天 | 依 SPEC-EXP-SYNC §7.5：實例在 `predict / operate`（含單人）時，**任何人**的 `EXP_CHAT` 都不送給仍在組內的成員；成員自己送的聊天只廣播給組外的人，組內同伴收不到。揭曉或關組時，那則 `EXP_LAB` 的 `chat` 附島上最近 `CHAT_KEEP` 30 則（`game.py:46`），不逐則補送；重連快照的 `EXP_WORLD.chat` 同樣過濾為空陣列。Client 照舊收起聊天室（`explore.js:1584`）。互問邀請回 `BUSY`。 |
 | 燈火與開門 | 結算延後，揭曉前沒有任何 `EXP_SHARED`、`zone_lights`、`boss_ready` 因本組改變。 |
 | 組員投影 | 只用 §3.1 白名單。 |
 | 已知、可接受的揭曉後推論 | 雙人組揭曉時 `EXP_SHARED.total` 的增量是兩人正增量之和，對方可由自己的增量推回；體力歸零者的位置跳回入口。比照關主 `alive` 的處理，列為已知洩漏，不承諾匿名。 |

@@ -195,7 +195,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |
 | AC-SYNC-06a | 版本 0 的資料庫，錯題 L：`created_at` 12/01、`due_d7` 12/20（曾 D7 失敗延期） | 啟動新版 | `user_version = 1`；L 的 `round_due = 12/20`、`due_d7 = 12/08`，字串格式與 `_iso()` 相同；`lesson_attempts` 為空；再啟動一次，值不變 |
-| AC-SYNC-06b | 錯題 L 在 D1 窗口；甲同時有一場每日一橋（錯題題目 `d2`，答對）與一場探險（同重點合格首答，答對） | 兩邊的 `record_report` 交錯執行，每日一橋先 commit | `lesson_attempts` 恰好 1 列 `(L, 1, d1)`，`source = daily`、`source_key = {session_id}:甲:d2`；複習 XP 恰好 +4 一次；探險報告其他部分照常寫入 |
+| AC-SYNC-06b | 錯題 L 在 D1 窗口；甲同時有一場每日一橋（錯題題目 `d2`，答對）與一場探險（同重點合格首答，答對） | 每日一橋的 `record_report` 交易與探險揭曉的結算交易（§7.3，探險端在這筆交易內寫 `lesson_attempts`）交錯執行，每日一橋先 commit | `lesson_attempts` 恰好 1 列 `(L, 1, d1)`，`source = daily`、`source_key = {session_id}:甲:d2`；探險的結算交易回滾後重做一次，重做時不寫 `lesson_attempts`，該首答只算一般練習；複習 XP 恰好 +4 一次；探險結算的其他部分（燈火、證據、`EXP_SHARED`）照常寫入且只一次 |
 
 ## 3. 存檔：個人首答鎖
 
@@ -339,7 +339,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 `ExpeditionGame.on_reconnect`（現行 `game.py:279-284`）在擴充房對**重連者本人**依序送：
 
-1. `EXP_WORLD`（含 `exp_ai`、`effects`、公開的 `labs`）
+1. `EXP_WORLD`（含 `exp_ai`、`effects`、公開的 `labs`；本人在 `predict`／`operate` 組內時 `chat` 為 `[]`，§7.5 第 4 點）
 2. `EXP_LAB`（只在本人是某個未關閉組的名單成員時）
 3. `EXP_STATE`（含 `private`）
 4. `EXP_GUIDE`（P1 才有；P0 不送）
@@ -391,14 +391,20 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 ### 7.4 結算後的通知（commit 與 apply 之後）
 
 1. 對觸發揭曉的 holder 送 `RESULT {lab, private, result}`。
-2. 對每位在線的名單成員（含已離組但仍在島上的人）依序送 `EXP_LAB`（`phase = revealed`，含揭曉值）→ 補送揭曉前暫扣的 `EXP_CHAT`（依原順序，最多 `CHAT_KEEP` 30 則）→ `EXP_STATE`（`private.result` 只含本人）。
+2. 對每位在線的名單成員（含已離組但仍在島上的人）依序送 `EXP_LAB`（`phase = revealed`，含揭曉值與 `chat` = 島上最近 `CHAT_KEEP` 30 則，§7.5）→ `EXP_STATE`（`private.result` 只含本人）。
 3. 對全島送**一則** `EXP_SHARED`。
 4. 區域燈火改變影響關主門檻時，依現行 `_states_others` 更新其他人的 `EXP_STATE`。
 5. 離線者重連時依 §6.1 取得結果。
 
 ### 7.5 揭曉前的聊天
 
-組在 `predict`、`operate` 時（含單人，同 SPEC-EXP-LAB §3.5）：組內成員送 `EXP_CHAT` 回 `WRONG_STEP`；全島其他人的 `EXP_CHAT` 由 `recipients` 過濾，不送給組內成員，改存在該成員的暫扣佇列（最多 `CHAT_KEEP` 則，`game.py:46`）；揭曉或關閉時依原順序補送（§7.4 第 2 點）。互問邀請以 `BUSY` 拒絕。
+組在 `predict`、`operate` 時（含單人，同 SPEC-EXP-LAB §3.5 與 L16）：
+
+1. **組員送出**：`EXP_CHAT` 照常成功、照常寫入 `game.chat`（最近 `CHAT_KEEP` 則，`game.py:46`、`:540`），但收件人改為「組外的人 + 本人回顯」，不送其他組員（現行 `_on_exp_chat` 以 ALL 廣播，`game.py:530-541`，要改為 `recipients` 過濾）。
+2. **組員收到**：任何人（含組外的人、同組組員）的 `EXP_CHAT` 都不送給仍在組內的成員。不另設暫扣佇列。
+3. **補送**：組進入 `revealed` 或 `closed` 時，給每位在線名單成員的那則 `EXP_LAB` 帶 `chat` = 當下 `game.chat`（最近 `CHAT_KEEP` 30 則，依原順序；§7.4 第 2 點）。不再逐則補送 `EXP_CHAT`。
+4. **重連快照**：重連者若是 `predict` 或 `operate` 組的名單成員，§6.1 的 `EXP_WORLD.chat` 依第 2 點過濾，送空陣列 `[]`；揭曉或關組時再由第 3 點補上。
+5. 互問邀請以 `BUSY` 拒絕。
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |
@@ -406,7 +412,8 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-26 | 甲錯誤信心 3、乙正確信心 2 都已鎖；乙握 `sun` | 乙 `move` 到正午 | 恰好 1 筆交易，含 2 筆 `predicted` 證據；甲燈火 −3、體力 −3，乙燈火 +2；全島恰好 1 則 `EXP_SHARED`（總數 +2），且在交易之後送出；丙只收到 `EXP_SHARED` |
 | AC-SYNC-27 | 甲已鎖後 `leave`；乙鎖定 | 乙揭曉 | 甲在同一筆交易結算一次；甲（在線）收到 `EXP_LAB` 與 `EXP_STATE`；之後甲再觸發任何計時器，結算筆數不變 |
 | AC-SYNC-28 | 甲、乙都已鎖 | 兩人都 `leave` | 組關閉時結算一次；再次觸發關閉不增加證據列 |
-| AC-SYNC-29 | 甲、乙在 `predict`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；之後乙揭曉 | 揭曉前甲、乙沒有收到該則 `EXP_CHAT`，乙自己送 `EXP_CHAT` 回 `WRONG_STEP`；揭曉時兩人在 `EXP_LAB` 之後收到該則 `EXP_CHAT` |
+| AC-SYNC-29 | 甲、乙在 `predict`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；甲送 `EXP_CHAT "我選內圈"`；之後乙揭曉 | 甲的聊天成功（不是錯誤），丙與甲本人收到、乙收不到；揭曉前甲、乙都沒有收到丙的那則；揭曉時甲、乙的 `EXP_LAB`（`phase = revealed`）`chat` 依原順序含這兩則；揭曉後沒有逐則補送的 `EXP_CHAT`（同 AC-LAB-13） |
+| AC-SYNC-42 | 甲、乙在 `operate`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；乙斷線後重連；之後乙揭曉 | 乙重連收到的 `EXP_WORLD.chat` 為 `[]`，重連快照中沒有任何訊息含 "答案是外圈"；丙重連時 `EXP_WORLD.chat` 照常含該則；揭曉時乙的 `EXP_LAB.chat` 含該則 |
 | AC-SYNC-30 | 甲、乙都已鎖；注入下一筆交易失敗 | 乙 `move` 到正午；移除注入後以同一 `action_id` 重送 | 第一次 `STORAGE_RETRY`，`sun` 角度不變、沒有 `EXP_SHARED`；重送後結算一次 |
 
 ## 8. 計時器
@@ -415,8 +422,8 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 - `ExpeditionGame.next_deadline() -> float | None`（用 `self.clock`，`game.py:202`，測試可注入）與 `on_timer(now) -> list[LabPlan | Outbound]`。
 - Hub 每個擴充房一個截止時間 task：每次 dispatch 後重新設定；到期時取房鎖、呼叫 `on_timer`，`LabPlan` 走 ADR-0001 的交易，失敗依 ADR-0001 §5.4 重試。
-- 需要截止時間的：預測窗口 `lab_predict_window_s`、控制閒置 `lab_control_idle_s`（到期推 `takeable: true`，不改 `rev`，SPEC-EXP-LAB L13）、直接看正午 `lab_noon_any_s`（到期推 `noon_any: true`，L14）、關主邀請 `boss_invite_timeout_s`、交易重試 `storage_retry_s`。只改公開布林的轉移不寫資料庫，不需交易。
-- `take` 時仍以 `now − idle_since ≥ lab_control_idle_s` 判定，不依賴推送是否已送出。
+- 需要截止時間的：預測窗口 `lab_predict_window_s`、直接看正午 `lab_noon_any_s`（到期推 `noon_any: true`，L14）、關主邀請 `boss_invite_timeout_s`、交易重試 `storage_retry_s`。只改公開布林的轉移不寫資料庫，不需交易。
+- **控制閒置不設截止時間、不推送**（SPEC-EXP-LAB L13）：快照帶 `idle_ms`，Client 自行倒數；`take` 時 Server 以注入時鐘判定 `clock() − idle_since ≥ lab_control_idle_s`（未滿回 `BUSY`）。
 - 房間銷毀時取消這個 task（§10 的取消規則）。
 
 **斷線寬限也走注入的時鐘**（學習分析的 `visit_ended`、`encounter_left`、L15 的「寬限期滿關組」都依賴它）
