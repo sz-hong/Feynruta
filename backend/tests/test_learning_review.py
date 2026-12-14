@@ -210,3 +210,14 @@ def test_challenge_d7_failure_postpones():
     assert res["xp"] == 0
     assert res["flipped"] is False
     assert res.get("resolved_at") is None
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_postponed_d7_never_reopens_skipped_d1(success):
+    e = _entry()
+    assert challenge(e, True, D7 - timedelta(microseconds=1))["d1_done"]
+    e.update(_changed(e, challenge(e, False, D7)))
+    assert e["due_d7"] == D7 + timedelta(days=7)
+    for now in (D7, D7 + timedelta(days=3), e["due_d7"] - timedelta(microseconds=1)):
+        assert challenge(e, success, now) == {"xp": 0, "flipped": False}
+    assert challenge(e, True, e["due_d7"]) == {"resolved_at": e["due_d7"], "xp": 4, "flipped": True}

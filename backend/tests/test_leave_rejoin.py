@@ -77,3 +77,24 @@ def test_leave_multiplayer_does_not_pause_others(players):
     assert "SESSION_PAUSED" not in _types_after(bob, b0)
     alice.w.request("LIST_ROOMS", {})
     assert not ROOM_SCOPED & set(_types_after(alice, a0))
+
+
+def test_fib_member_leave_ends_game_without_sending_room_messages_to_leaver(players):
+    alice, bob = players("alice"), players("bob")
+    _fib_room(alice, bob)
+    for p in (alice, bob):
+        p.w.wait(lambda m: m["type"] == "FIB_ROUND")
+    alice.w.request("FIB_WRITE", {"round": 1, "text": "月亮其實會自己發光"})
+    a0, b0 = len(alice.w.all), len(bob.w.all)
+    bob.w.request("LEAVE_ROOM")
+    alice.w.request("LIST_ROOMS")
+    bob.w.request("LIST_ROOMS")
+    assert "SCORE_REPORT" in _types_after(alice, a0)
+    assert alice.w.step("SUMMARY")
+    score = alice.w.wait(lambda m: m["type"] == "SCORE_REPORT")["payload"]
+    assert score["rounds"] == score["xp"] == 0
+    assert "LEARNING_UPDATE" in _types_after(alice, a0)
+    assert not {"FIB_OPTIONS", "FIB_RESULT", "FIB_ROUND"} & set(_types_after(alice, a0))
+    assert _types_after(bob, b0) == ["RESULT", "RESULT"]
+    bob.w.request("CREATE_ROOM", DAILY)
+    bob.w.step("DAILY")

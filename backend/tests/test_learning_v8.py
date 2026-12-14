@@ -482,6 +482,18 @@ async def test_daily_lesson_d7_not_ok_postpones(db, pack, verdict):
     assert l["resolved_at"] is None and as_dt(l["due_d7"]) == NOW + 7 * DAY
 
 
+async def test_postponed_d7_waits_in_review_and_daily_items(db, pack):
+    lid = await add_lesson(db, NOW - 8 * DAY)
+    rep = daily_report([("d1", "lesson", "c1", "p1", lid, "wrong")])
+    await record(db, pack, "daily", {"alice": rep})
+    assert not (await lesson_by_id(db, lid))["d1_done"]
+    for now, due in [(NOW + 2 * DAY, "waiting"), (NOW + 7 * DAY, "d7")]:
+        review = await service.review(db, "alice", now)
+        assert review["lessons"][0]["due"] == due
+        items = await service.daily_items(db, pack, "alice", now, random.Random(0))
+        assert [i["lesson_id"] for i in items if i["kind"] == "lesson"] == ([lid] if due == "d7" else [])
+
+
 async def test_daily_concept_due_ok(db, pack):
     await db.set_mastery("alice", "test-pack", "c2", 1, NOW - DAY)
     rep = daily_report([("d1", "concept", "c2", "p3", None, "ok")])

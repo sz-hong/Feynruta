@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from backend.game.expedition import ExpeditionGame
 from backend.learning.service import SKILLS, learner_model, mastery_level
 from backend.tests.test_api_m3 import (VILLAGER, client, clock, enter, hdr, leave, players,  # noqa: F401
                                        settings, talk)
@@ -63,6 +64,28 @@ async def test_model_counts_log_and_points():
     assert sk["fog"] == {"qtype": "fog", "answered": 2, "rate": 0.25}
     assert sk["talk"]["rate"] == 1.0 and sk["peer"]["rate"] == 1.0
     assert sk["chain"] == {"qtype": "chain", "answered": 0, "rate": None}
+
+
+@pytest.mark.parametrize("n,first,score", [(250, "wrong", 249), (100, "partial", 99.5)])
+async def test_model_counts_full_visit_even_when_log_is_truncated(pack, n, first, score):
+    game = ExpeditionGame(pack, "alice")
+    game.add_player("alice")
+    player = game.players["alice"]
+    for i in range(n):
+        player.visit.append({"concept_id": "c1", "qtype": "quiz", "level": 1,
+                             "verdict": first if i == 0 else "ok", "calibration": 0})
+    if n == 100:  # 再講與反問也會把前面的正式作答擠出日誌
+        player.talks = [{"after": n, "qtype": q, "concept_id": "c1", "verdict": "wrong"}
+                        for _ in range(60) for q in ("retell", "followup")]
+    game.remove_player("alice")
+    [(_, report)] = game.take_reports()
+    assert len(report["log"]) == 200
+    assert report["expedition"]["answers"] == n
+    model = await learner_model(FakeDB([report]), "alice", NOW)
+    [concept] = model["concepts"]
+    assert (concept["answered"], concept["rate"]) == (n, round(score / n, 2))
+    quiz = next(s for s in model["skills"] if s["qtype"] == "quiz")
+    assert (quiz["answered"], quiz["rate"]) == (n, round(score / n, 2))
 
 
 async def test_model_empty():

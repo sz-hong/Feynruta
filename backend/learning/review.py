@@ -28,13 +28,23 @@ def lesson_candidates(report: dict) -> list[dict]:
     return list(out.values())
 
 
+def lesson_due(entry: dict, now: datetime) -> str:
+    """第 1 天的窗口固定在建立後的第一週，第 7 天失敗只延後下一次挑戰。"""
+    if entry.get("resolved_at") is not None or now < entry["due_d1"]:
+        return "waiting"
+    if now >= entry["due_d7"]:
+        return "d7"
+    if not entry.get("d1_done") and now < entry["created_at"] + timedelta(days=7):
+        return "d1"
+    return "waiting"
+
+
 def challenge(entry: dict, success: bool, now: datetime) -> dict:
     """回傳要更新的欄位，外加 xp 與 flipped。"""
-    if entry.get("resolved_at") is not None or now < entry["due_d1"]:
+    due = lesson_due(entry, now)
+    if due == "waiting":
         return {"xp": 0, "flipped": False}
-    if now < entry["due_d7"]:
-        if entry.get("d1_done"):
-            return {"xp": 0, "flipped": False}
+    if due == "d1":
         return {"d1_done": True, "xp": REVIEW_XP if success else 0, "flipped": False}
     if success:
         return {"resolved_at": now, "xp": REVIEW_XP, "flipped": True}

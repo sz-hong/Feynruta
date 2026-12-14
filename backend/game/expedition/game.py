@@ -17,6 +17,7 @@ from shared.protocol import ErrorCode, ProtocolError, Step, server_message
 
 from pydantic import ValidationError
 
+from ...learning.answers import answer_summary
 from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
@@ -962,13 +963,14 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
                     for cid, pts in by_concept.items()]
         counts = {k: v for k, v in p.counts.items() if isinstance(v, int) and k != "stars"}
         keep = ("kind", "qtype", "concept_id", "prompt", "answer", "level", "verdict", "lights", "hp_loss", "correction", "source")
-        # 學習歷程裡看得到這一趟的每一題；再講一次與反問（§4.2）依時間插在它接著的那一題後面
+        # 日誌只顯示最近 LOG_MAX 筆，整趟統計另從完整的 visit 產生。
         rows = [(i, 0, {k: v.get(k) for k in keep}) for i, v in enumerate(p.visit)]
         rows += [(t["after"] - 1, 1, {k: t.get(k) for k in keep + ("original", "repaired")}) for t in p.talks]
         log = [r for _, _, r in sorted(rows, key=lambda x: (x[0], x[1]))][-LOG_MAX:]
         return {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": max(0, p.visit_lights),
                 "concepts": concepts, "calibration": [v["calibration"] for v in p.visit],
                 "flags": list(p.counts.get("boss_bet3", [])), "counts": counts, "log": log,
+                "answer_summary": answer_summary(p.visit),
                 "expedition": {"pack_id": self.pack.pack_id, "cleared": p.cleared, "answers": len(p.visit),
                                "exploration": self.exploration(p), "feedback": self.feedback(p)}}
 

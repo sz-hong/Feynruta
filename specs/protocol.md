@@ -74,6 +74,8 @@
 
 **真假大考驗（`fib`）**：`FIB_WRITE`（每位真人送 `FIB_WRITE` → 全員送出；AI 船長在這一步開始時就寫好，不用等）→ `FIB_VOTE`（每位真人送 `FIB_VOTE` → 全員投完，送 `FIB_RESULT`）→ 下一輪 `FIB_WRITE`；最後一輪後 `SUMMARY`。
 
+有兩位以上真人在場時，任一真人主動送出 `LEAVE_ROOM`，其餘玩家收到 `PEER_DISCONNECTED`（若暫停中則接著收到 `SESSION_RESUMED`），直接進入 `SUMMARY`。`SCORE_REPORT.rounds` 為已公布結果的輪數，可能為 0。離場者只收到請求回覆。
+
 **海上砲戰（`naval`）**：`NAVAL`（船長開船、所有人同時拿題作答；Server 每秒推進時間並自動開火，打沉一艘船或 8 分鐘到 → `SUMMARY`）。不送 `STEP`，Client 收到 `SEA_START` 就切換畫面。
 
 **每日一橋（`daily`）**：`DAILY`（玩家送 `RECALL`；AI 判定，沒有 AI 時自動比對；全部題目有結果 → `SUMMARY`）。

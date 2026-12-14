@@ -211,7 +211,8 @@ class Hub:
     async def _record_learning(self, room: Room, game: BaseGame) -> None:
         updates = await learning.record_session(self.db, self.packs[room.pack_id], game, room.session_id, self.clock())
         for user, payload in updates.items():
-            await self.send_to(user, server_message("LEARNING_UPDATE", payload))
+            if user in game.active:
+                await self.send_to(user, server_message("LEARNING_UPDATE", payload))
 
     async def _run_ai(self, room: Room, game: BaseGame, req: AIRequest) -> None:
         """背景呼叫 AI（specs/ai.md §2）；結果交回狀態機，由狀態機確認請求編號。"""
