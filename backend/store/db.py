@@ -16,7 +16,6 @@ import shutil
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -375,6 +374,25 @@ class UnitOfWork:
                      "ON CONFLICT (lesson_id, round_no, window) DO NOTHING", params)
 
 
+class _Transaction:
+    def __init__(self, db: "Database") -> None:
+        self._db = db
+        self._token = None
+
+    async def __aenter__(self) -> UnitOfWork:
+        if _in_tx.get():
+            raise RuntimeError("nested transaction")
+        self._token = _in_tx.set(True)
+        self._tx = UnitOfWork(self._db)
+        return self._tx
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        _in_tx.reset(self._token)
+        if exc_type is None:
+            await asyncio.to_thread(self._db._commit, self._tx.ops)
+        return False
+
+
 _SAVE_EXPEDITION = ("INSERT INTO expedition_saves (username, pack_id, state, updated_at) VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(username, pack_id) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at")
 
@@ -448,21 +466,12 @@ class Database:
 
     # ------------------------------------------------------------------ 交易（ADR-0001 §5.1）
 
-    @asynccontextmanager
-    async def transaction(self):
+    def transaction(self) -> "_Transaction":
         """`async with db.transaction() as tx:` — 區塊正常結束時一次 BEGIN IMMEDIATE → 依序執行 → COMMIT。
 
         失敗：sqlite3.Error → StorageError；guard 命中 → Duplicate；require 命中 → Conflict（都已 ROLLBACK）。
         區塊內拋例外：一條語句都不執行，原例外照拋。同一個 task 內巢狀 → RuntimeError。"""
-        if _in_tx.get():
-            raise RuntimeError("nested transaction")
-        token = _in_tx.set(True)
-        tx = UnitOfWork(self)
-        try:
-            yield tx
-        finally:
-            _in_tx.reset(token)
-        await asyncio.to_thread(self._commit, tx.ops)
+        return _Transaction(self)
 
     def _commit(self, ops: list[tuple[str, str, tuple]]) -> None:
         with self._lock:
