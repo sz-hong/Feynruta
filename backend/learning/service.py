@@ -5,7 +5,7 @@ import random
 from datetime import datetime, timedelta
 
 from . import badges as badge_rules
-from .review import INTERVALS, REVIEW_XP, challenge, lesson_candidates, next_mastery
+from .review import INTERVALS, REVIEW_XP, challenge, d1_end_of, lesson_candidates, lesson_due, next_mastery
 from .stages import next_stage
 
 LONG_INTERVAL_LEVEL = INTERVALS.index(14)
@@ -31,8 +31,7 @@ async def daily_items(db, pack, user: str, now: datetime, rng: random.Random) ->
             break
         if e["pack_id"] != pack.pack_id or e["resolved_at"] is not None or e["concept_id"] not in known:
             continue
-        due = (e["due_d1"] <= now and not e["d1_done"]) or e["due_d7"] <= now
-        if due and (e["concept_id"], e["point_id"]) not in used:
+        if lesson_due(e, now) and (e["concept_id"], e["point_id"]) not in used:
             add("lesson", e["concept_id"], e["point_id"], e["id"])
     for m in await db.mastery_list(user):
         if len(items) >= MAX_DAILY:
@@ -282,9 +281,9 @@ async def review(db, user: str, now: datetime) -> dict:
     for e in await db.lessons(user):
         if e["resolved_at"] is not None:
             continue
-        due = "waiting" if now < e["due_d1"] else ("d1" if now < e["due_d7"] else "d7")
-        if due == "d1" and e["d1_done"]:
-            due = "waiting"
+        # data-model §2.1：D1 窗口的上界是不變的 d1_end；輪次之間的空檔為 waiting
+        due = ("waiting" if not lesson_due(e, now) else "d7" if now >= e["due_d7"]
+               else "d1" if now < d1_end_of(e) else "waiting")
         lessons.append({"id": e["id"], "pack_id": e["pack_id"], "concept_id": e["concept_id"],
                         "point_id": e["point_id"], "quote": e["quote"], "correction": e["correction"],
                         "bet_level": e["bet_level"], "due": due,
