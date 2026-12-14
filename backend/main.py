@@ -695,6 +695,7 @@ class Hub:
             return
         if room.game.finished:
             self.lobby.leave_room(conn.user)
+            self._check_room_gone(room)
             return
         async with self._room_lock(room):
             await self.dispatch(room, room.game.on_disconnect(conn.user))
