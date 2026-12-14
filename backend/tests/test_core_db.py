@@ -495,3 +495,20 @@ async def test_low_disk_check(db, monkeypatch):
     assert db.storage_low(100) is True
     monkeypatch.setattr(dbmod, "_free_bytes", lambda path: 101 * 1024 * 1024)
     assert db.storage_low(100) is False
+
+
+async def test_revealed_and_visit_verbs_are_30_day_events(db):
+    """§2.5（技術主管裁定 5）：只有 predicted／answered／revised／provided_evidence 保留 365 天；
+    revealed、skipped、visit_started、first_action、gate_reached 等一律 30 天。"""
+    now = datetime(2027, 12, 31, tzinfo=timezone.utc)
+    verbs = ["revealed", "skipped", "visit_started", "visit_ended", "first_action", "gate_reached"]
+    async with db.transaction() as tx:
+        for v in verbs:
+            tx.add_evidence(_ev(f"x:{v}", v, now - timedelta(days=31)))
+            tx.add_evidence(_ev(f"y:{v}", v, now - timedelta(days=29)))
+        for v in sorted(dbmod.SETTLED_VERBS):
+            tx.add_evidence(_ev(f"z:{v}", v, now - timedelta(days=200)))
+    await db.purge(now=now.timestamp())
+    left = {r["event_id"] for r in await db.evidence("alice")}
+    assert left == {f"y:{v}" for v in verbs} | {f"z:{v}" for v in dbmod.SETTLED_VERBS}
+    assert dbmod.SETTLED_VERBS == {"predicted", "answered", "revised", "provided_evidence"}
