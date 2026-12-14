@@ -72,45 +72,58 @@ CREATE INDEX IF NOT EXISTS ix_exp_lab_actions_session ON exp_lab_actions (sessio
 ```sql
 CREATE TABLE IF NOT EXISTS expedition_evidence (
     username        TEXT    NOT NULL,
-    event_id        TEXT    NOT NULL,
+    event_id        TEXT    NOT NULL,               -- §1「event_id 組成」
     schema_version  INTEGER NOT NULL DEFAULT 1,
     session_id      INTEGER NOT NULL,
     visit_id        TEXT    NOT NULL,
-    lab_id          TEXT,
-    attempt_id      TEXT    NOT NULL,
-    root_id         TEXT    NOT NULL,
     verb            TEXT    NOT NULL,
+    occurred_at     TEXT    NOT NULL,               -- ISO 8601 UTC 毫秒；結算事件取鎖定或送出時刻
+    t_ms            INTEGER NOT NULL,               -- 距本趟 visit_started，同一時鐘
+    settled_at      TEXT,                           -- 結算事件必填
     pack_id         TEXT    NOT NULL,
     pack_revision   TEXT    NOT NULL,
-    concept_id      TEXT    NOT NULL,
-    point_id        TEXT    NOT NULL,
-    item_id         TEXT    NOT NULL,
+    encounter_id    TEXT,
+    lab_id          TEXT,
+    group_size      INTEGER,                        -- 1、2；start 時凍結
+    path            TEXT,                           -- solo_lab、group_lab、talk
+    concept_id      TEXT,
+    point_id        TEXT,
+    item_id         TEXT,
     context_id      TEXT,
-    model           TEXT,
-    model_version   INTEGER,
-    strategy_id     TEXT,
-    rubric_id       TEXT,
-    stage           TEXT,
+    origin          TEXT,                           -- pack、ai
+    attempt_id      TEXT,                           -- 曝光、趟次、參與類為 NULL
+    root_id         TEXT,
     qtype           TEXT,
     modality        TEXT,
-    role            TEXT,
-    assistance_json TEXT    NOT NULL DEFAULT '[]',
+    stage           TEXT,                           -- 事件被接受之前
+    stage_after     TEXT,
+    choice_ids      TEXT,                           -- JSON 陣列
+    confidence      INTEGER,                        -- 1–3；協定欄位 predict.level 寫入時改名
+    assistance      TEXT,                           -- JSON 陣列，去重後排序；結算事件可為 '[]'
     verdict         TEXT,
-    level           INTEGER,
     judge           TEXT,
-    effect_id       TEXT,
-    occurred_at     TEXT    NOT NULL,       -- ISO 8601 UTC
-    elapsed_ms      INTEGER,                -- 相對該 attempt 進入 predicting
-    due_window      TEXT,
+    repair_offered  INTEGER,                        -- answered 專用，0／1
+    covers_item_ids TEXT,                           -- JSON 陣列，曝光事件
+    model           TEXT,
+    model_version   INTEGER,
+    rubric_id       TEXT,
+    strategy_id     TEXT,                           -- P1；P0 為 NULL
+    effect_id       TEXT,                           -- 本規格擴充：套用場景效果時（§1）
+    detail          TEXT,                           -- JSON 物件：動詞專屬欄位（entry_source、arm、end_reason、resume、left_reason、zone、answer_kind、revealed_as、ready_at、skip_reason、control_id、value_id）
     PRIMARY KEY (username, event_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_evidence_visit ON expedition_evidence (username, session_id, visit_id);
 CREATE INDEX IF NOT EXISTS ix_evidence_point ON expedition_evidence (username, pack_id, concept_id, point_id, occurred_at);
+CREATE INDEX IF NOT EXISTS ix_evidence_item  ON expedition_evidence (username, item_id, occurred_at) WHERE item_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at);
 ```
 
-- 列舉值（`verb`、`stage`、`qtype`、`modality`、`role`、`assistance`、`verdict`、`judge`）由 [SPEC-EVENT](learning-events.md) 與 SPEC-EXP-LEARN 定義。資料庫不加 `CHECK`，由寫入端驗證，避免列舉擴充時要改表。
-- 證據列**不可更新**。結算時才寫正式的 `predicted`（§7）；鎖定時只寫存檔。
+- 欄位、型別與必填條件以 [SPEC-EVENT §2、§3](learning-events.md) 為準；本表只決定儲存方式。陣列欄位存 JSON 文字；`text[]` 欄位在 Supabase 對應 `jsonb`（deployment.md）。
+- 動詞專屬欄位放 `detail`，不各開一欄：它們只在單一動詞出現，讀取端不以它們做索引查詢。`repair_offered` 例外，依學習分析 Agent 要求獨立成欄。
+- 舊草案欄位對照：`level` → `confidence`；`role` → `group_size` + `path`；`elapsed_ms` → `t_ms`（基準改為本趟 `visit_started`）；`assistance_json` → `assistance`；`due_window` **刪除**，D1／D7 窗口改由 `lesson_attempts` 記錄（data-model §2.1）。
+- `ix_evidence_item` 供 SPEC-EVENT §4 的 `seen_before`、`is_first` 查詢。
+- 列舉值（`verb`、`stage`、`qtype`、`modality`、`path`、`origin`、`assistance`、`verdict`、`judge`）由 [SPEC-EVENT](learning-events.md) 定義。資料庫不加 `CHECK`，由寫入端驗證，避免列舉擴充時要改表。
+- 證據列**不可更新**。結算時才寫正式的 `predicted`（§7）；鎖定時只寫存檔。`occurred_at` 取鎖定時刻（存於 `pending.locked_at`），`settled_at` 取結算交易的時刻。
 - 估算：每列含索引約 0.7 KB；P0 每人每題實例 ≤ 12 列，約 8 KB。
 
 ### 2.3 `session_results` 去重
@@ -133,8 +146,14 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 2. 讀 `PRAGMA user_version`。
 3. 小於 `SCHEMA_VERSION`（P0 = 1）時：若磁碟可用空間 ≥ 檔案大小 × 2 + 50 MB，先 `VACUUM INTO '<db>.pre-v{目標}'` 備份；不夠就記警告並略過（Render 硬碟快照兜底）。
 4. `BEGIN IMMEDIATE` → 依序執行 `MIGRATIONS[現版 + 1 … 目標]` → `PRAGMA user_version = 目標` → `COMMIT`。任一條失敗就 `ROLLBACK`，Server 不啟動（同主題包驗證失敗）。
-5. 遷移 1 的內容：建立 §2.1、§2.2 的表與索引；`ALTER TABLE session_results ADD COLUMN visit_id TEXT NOT NULL DEFAULT ''`；建立 `ux_session_results_visit`；建立 `ix_session_results_user ON session_results (username, ended_at)`（`history`、`reports` 查詢用，`db.py:274-286`）。
-6. `user_version` 大於 `SCHEMA_VERSION`（被較新版寫過）：記警告、照常啟動。為此**遷移只能新增表、欄位與索引**，不得改名、刪欄或改語意，舊版才能退回執行。
+5. 遷移 1 的內容（`MIGRATIONS[1]` 是一個 Python 函式，在同一連線、同一交易內執行）：
+   1. 建立 §2.1、§2.2 的表與索引。
+   2. `ALTER TABLE session_results ADD COLUMN visit_id TEXT NOT NULL DEFAULT ''`；建立 `ux_session_results_visit`；建立 `ix_session_results_user ON session_results (username, ended_at)`（`history`、`reports` 查詢用，`db.py:274-286`）。
+   3. 建立 `lesson_attempts`（DDL 以 [data-model §2.1](data-model.md) 為準），另建 `ix_lesson_attempts_lesson ON lesson_attempts (lesson_id, window, success)`，供「`k` = 1 + D7 失敗筆數」查詢。
+   4. `ALTER TABLE lesson_book ADD COLUMN round_due TEXT`（可為 NULL，舊版 Server 新增錯題時不會寫它）。
+   5. 逐列回填：`round_due = due_d7`，`due_d7 = created_at + 7 天`。用 Python 的 `_dt`／`_iso`（`db.py:125-134`）換算，不用 SQLite 的日期函式，以保持現有 `isoformat()` 格式。只處理 `round_due IS NULL` 的列，所以重跑無害。
+   6. 讀取端遇到 `round_due IS NULL`（退版期間舊版新增的列）視同 `round_due = due_d7`。
+6. `user_version` 大於 `SCHEMA_VERSION`（被較新版寫過）：記警告、照常啟動。為此**遷移只能新增表、欄位與索引**，不得改名、刪欄或改語意，舊版才能退回執行。**唯一例外**是第 5.5 步改寫 `due_d7`（data-model §2.1 的決定）：退版後，舊版把 `due_d7` 當本輪到期，曾在 D7 失敗的錯題會提早出現在每日一橋，新版寫在 `round_due` 的延期也看不到。影響只是多出複習題，不丟資料；退版時在 README 註明。
 7. 備份檔在下一次成功啟動且已過 7 天時刪除。
 
 ### 2.5 保留與刪除（正式環境 1 GB 硬碟）
@@ -159,6 +178,25 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-05 | 已遷移的資料庫 | 用舊版的 `save_session_result`（不帶 `visit_id`）寫同一場次兩趟 | 兩次都成功 |
 | AC-SYNC-06 | 注入時鐘；某場次 `ended_at = T`，有 5 筆 `exp_lab_actions` | 在 `T + 24h − 1s`、`T + 24h + 1s` 各跑一次清除 | 第一次 5 筆；第二次 0 筆；其他場次的列不變 |
 
+### 2.6 `lesson_attempts` 的寫入與 `source_key`
+
+規則與 DDL 屬 [data-model §2.1](data-model.md)；這裡只定鍵與交易。
+
+| 來源 | `source` | `source_key` | `occurred_at` | 寫在哪筆交易 |
+| --- | --- | --- | --- | --- |
+| 探險 | `expedition` | 合格結算事件的 `event_id`（`{attempt_id}:predicted:1` 或 `{attempt_id}:answered:1`）。`attempt_id` 全域唯一，所以不必加帳號 | 該事件的 `occurred_at`（鎖定或送出時刻） | 寫入該事件的結算交易（§7.3） |
+| 每日一橋 | `daily` | `{session_id}:{username}:{item_id}`，`item_id` 為 `DailyGame` 的 `d1…dN`（`service.py:25`），每場內唯一 | `record_report` 的 `now`（現行報告沒有逐題時刻） | `record_report` 的單一交易（§2.3） |
+
+- 一筆作答只寫一列：`challenge()`（SPEC-IFACE §5.4）決定 `(round_no, window)` 或不寫。
+- 主鍵 `(lesson_id, round_no, window)` 撞到既有列（例如每日一橋與探險同時命中同一輪）：該語句以 `tx.require` 執行，0 列就丟 `Conflict`，**整筆交易回滾**；呼叫端在 `Hub._user_lock(user)` 內重讀一次再重做，重做時 `challenge()` 看到既有嘗試，回「不寫」，這一題只算一般練習。最多重做 1 次，仍衝突就記錯誤並回 `STORAGE_RETRY`。
+- `UNIQUE (source, source_key)` 撞到：表示同一事件重送，視同 `Duplicate`，不重發 XP。
+- 海上砲戰、吹牛大會的報告**不再**呼叫 `challenge()`：它們不是 data-model §2.1 定義的合格作答。⚠️ 這是行為改變（現行 `service.py:91-99` 對所有帶 `concepts` 的報告都會挑戰錯題），需 PM 確認。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-06a | 版本 0 的資料庫，錯題 L：`created_at` 12/01、`due_d7` 12/20（曾 D7 失敗延期） | 啟動新版 | `user_version = 1`；L 的 `round_due = 12/20`、`due_d7 = 12/08`，字串格式與 `_iso()` 相同；`lesson_attempts` 為空；再啟動一次，值不變 |
+| AC-SYNC-06b | 錯題 L 在 D1 窗口；甲同時有一場每日一橋（錯題題目 `d2`，答對）與一場探險（同重點合格首答，答對） | 兩邊的 `record_report` 交錯執行，每日一橋先 commit | `lesson_attempts` 恰好 1 列 `(L, 1, d1)`，`source = daily`、`source_key = {session_id}:甲:d2`；複習 XP 恰好 +4 一次；探險報告其他部分照常寫入 |
+
 ## 3. 存檔：個人首答鎖
 
 ### 3.1 `eai_v1` 結構
@@ -173,7 +211,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
         "shadow-noon-1": {
           "lab_id": "lab_…", "attempt_id": "att_…", "root_id": "att_…",
           "stage": "locked", "choice_id": "inside", "level": 2, "use_charm": false,
-          "locked_at": "2026-12-14T08:00:00+00:00", "seq": 0,
+          "locked_at": "2026-12-14T08:00:00.000Z", "locked_t_ms": 41250, "seq": 0,
           "settled": false, "awarded": []
         }
       }
@@ -188,6 +226,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | 內層鍵 | `item_id`（主題包的題目 ID） |
 | 何時寫入 | 第一次 `locked` 或 `observing` 時寫入；`predicting` 不寫（沒有可保存的事實） |
 | `stage` | 只存 `locked | observing | evidence | variant | done | retry_later` |
+| `locked_at`、`locked_t_ms` | 鎖定時刻與當時的 `t_ms`；結算事件的 `occurred_at`、`t_ms` 取這兩個值（SPEC-EVENT：結算事件取鎖定時刻） |
 | `settled`、`awarded` | 結算交易設 `settled = true`；`awarded` 記已給過的獎勵標籤（`lights`、`hp`、`done`、`item:hint`），重試時不重給 |
 | 大小 | 每個鍵最多 32 題；超過時拒絕建立新組（`BUSY`） |
 
@@ -196,7 +235,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 - **未知欄位原樣保留**：`Player.load`（`game.py:157-178`）把不認得的頂層鍵存進 `Player.extra`；`Player.save`（`game.py:149-155`）回傳 `{**extra, **已知欄位}`。`eai_v1` 內不認得的子鍵也照抄。一般房同樣適用：在一般房玩過不會丟掉 `eai_v1`。
 - **登島（擴充房）**：`pending` 中鍵 ≠ 目前 `(session_id, island_seed, pack_revision)` 的項目：
   - `settled = true`：直接移除（證據已寫）。
-  - `settled = false` 且 `stage = locked`（例如 Server 重啟、組沒有結算）：寫一筆正式 `predicted` 證據，`judge = "closed_restart"`，**不補扣燈火與體力**，然後移除。
+  - `settled = false` 且 `stage = locked`（例如 Server 重啟、組沒有結算）：寫一筆正式 `predicted` 證據（`judge = "rule"`，`detail = {"closed": "restart"}`；`occurred_at`、`t_ms` 取 `locked_at`、`locked_t_ms`，`settled_at` 取本次登島時刻），**不補扣燈火與體力**，然後移除。`judge` 不另立列舉值，以免違反 SPEC-EVENT §2。
   - 這些清理與存檔在同一筆交易（ADR-0001 §4.1 階段 1 ②）。
 - **登島（一般房）**：`pending` 不動。
 - **`fresh: true`**：照舊刪除整份存檔（`main.py:203-204`），含 `eai_v1`。正式結果已在證據表，未結算的鎖隨之作廢。
@@ -214,7 +253,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |
-| AC-SYNC-07 | 擴充房，甲 `predict {choice_id: inside, level: 2}` 成功 | 以同一個資料庫重建 Hub（模擬重啟），甲登上新開的擴充島 | 重建前存檔有 `stage = locked`、`settled = false`；登島後該項移除，證據表多 1 筆 `predicted`、`judge = closed_restart`；甲的燈火、體力與重建前相同 |
+| AC-SYNC-07 | 擴充房，甲 `predict {choice_id: inside, level: 2}` 成功 | 以同一個資料庫重建 Hub（模擬重啟），甲登上新開的擴充島 | 重建前存檔有 `stage = locked`、`settled = false`；登島後該項移除，證據表多 1 筆 `predicted`、`judge = rule`、`detail.closed = restart`、`confidence = 2`、`occurred_at` 等於鎖定時刻；甲的燈火、體力與重建前相同 |
 | AC-SYNC-08 | 甲的存檔含頂層 `zzz: 1` 與 `eai_v1.future_x: [1]` | 甲進一般房，走動、答一題、離開 | 寫回的存檔兩欄原樣存在 |
 | AC-SYNC-09 | 甲握有 `sun` 並已鎖首答 | 重建 Hub 後甲登入 | 沒有任何組與 holder；`pending` 仍在並依 §3.2 處理 |
 
