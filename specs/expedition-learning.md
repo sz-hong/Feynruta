@@ -158,6 +158,7 @@ PM 的問題：「不用打字，玩家會不會願意再試一題？」先分�
 | 接觸後首次提交率 | 歸為「提交」的接觸數 | 接觸數 | `encounter_entered`、`predicted`（鎖定時刻）、`answered` |
 | 首次有效操作時間 | 中位數與 p90：接觸到第一個有效動作的停留秒數。有效動作＝鎖定預測、`manipulated`、`observed`、文字送出 | 至少有一個有效動作的接觸。沒有動作的不補 0 | `encounter_entered`／`left`、`predicted.occurred_at`、`manipulated`、`observed`、`answered.occurred_at` |
 | 首次回饋時間 | 中位數與 p90：接觸到第一個結果回饋的停留秒數。回饋＝`revealed {locked}` 或文字判定送達（`answered.settled_at`） | 有回饋的接觸 | 同上，加 `revealed` |
+| 離組續做的恢復等待 | 中位數與 p90：已鎖定後離組者，從本人可開續做實例（P24）到能開始下一個任務（收尾點 ② 或 ③）的停留秒數；另列「從本人提前揭曉到收尾」的秒數 | 有離組續做的成員 | `encounter_entered`（`resume`）、`revealed`、`encounter_left` |
 | 等待隊友秒數 | 中位數與 p90：本人鎖定到全組都已表態（`revealed.ready_at` 或組關閉），只算停留時間 | 多人組（2–4 人）中已鎖定的成員 | `predicted.occurred_at`、`revealed.ready_at`、`encounter_left` |
 | 未提交離開率 | 歸為「未提交離開」的接觸數 | 接觸數 | 接觸、提交事件，以及沒有 `skipped` |
 | 逾時轉觀摩人數 | `skip_reason = predict_timeout` 的人次；另列 `chose_observe` | 多人組（2–4 人）的接觸數（也列比例） | `skipped` |
