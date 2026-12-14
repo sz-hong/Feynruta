@@ -104,3 +104,12 @@ def test_labplan_noop():
     assert plan.reply == {} and plan.outbound() == [] and plan.is_noop
     plan.writes(None)
     plan.apply()
+
+
+def test_payload_hash_is_over_the_default_filled_dump():
+    """§4.1 第 3 點：雜湊對象是 model_dump(mode="json")「補齊預設值」後的 payload（未送的欄位以預設值 null 參與）。"""
+    pl = parse_client_message({"type": "EXP_LAB", "payload": {
+        "lab_id": "lab_1", "action_id": "a1", "action": "take", "control_id": "sun", "rev": 2}}).payload
+    full = pl.model_dump(mode="json")
+    assert full["choice_id"] is None and full["level"] is None
+    assert payload_hash(pl) == hashlib.sha256(jcs(full).encode("utf-8")).hexdigest()
