@@ -1,13 +1,26 @@
-"""SQLite 存取（specs/interfaces.md §2.4、§5.5）。所有方法為 async，內部以 asyncio.to_thread 執行。"""
+"""SQLite 存取（specs/interfaces.md §2.4、§5.5）。所有方法為 async，內部以 asyncio.to_thread 執行。
+
+EAI 基礎（G01）：
+- 交易 `Database.transaction()`（ADR-0001 §5.1）：語句先緩衝，離開區塊時一次 `BEGIN IMMEDIATE … COMMIT`。
+- 遷移 `PRAGMA user_version` 與 `MIGRATIONS`（SPEC-EXP-SYNC §2.4）。
+- 保留與清除 `purge()`、低水位 `storage_low()`（SPEC-EXP-SYNC §2.5）。
+"""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
+import logging
+import os
+import shutil
 import sqlite3
 import threading
 import time
-from datetime import datetime, timezone
-from typing import Any
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+
+log = logging.getLogger("feynruta.db")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -119,7 +132,254 @@ CREATE TABLE IF NOT EXISTS user_badges (
 );
 """
 
-_LESSON_TIMES = ("created_at", "due_d1", "due_d7", "resolved_at")
+# ---------------------------------------------------------------------- 遷移（SPEC-EXP-SYNC §2.4）
+
+SCHEMA_VERSION = 1
+BACKUP_KEEP_S = 7 * 86400        # 備份檔在下一次成功啟動且已過 7 天時刪除（§2.4 第 7 點）
+D1_SPAN = timedelta(days=7)      # d1_end = created_at + 7 天（data-model §2.1）
+
+# 遷移 1 的語句，依序在同一連線、同一交易內執行（§2.4 第 5 點）。字串是 SQL；callable 收到連線。
+M1_STEPS: list = [
+    # 1. §2.1 已處理動作表
+    """CREATE TABLE IF NOT EXISTS exp_lab_actions (
+        session_id   INTEGER NOT NULL,
+        username     TEXT    NOT NULL,
+        action_id    TEXT    NOT NULL,
+        lab_id       TEXT    NOT NULL,
+        action       TEXT    NOT NULL,
+        payload_hash TEXT    NOT NULL,
+        result_json  TEXT    NOT NULL,
+        created_at   REAL    NOT NULL,
+        PRIMARY KEY (session_id, username, action_id)
+    ) WITHOUT ROWID""",
+    "CREATE INDEX IF NOT EXISTS ix_exp_lab_actions_session ON exp_lab_actions (session_id)",
+    # 1. §2.2 證據表
+    """CREATE TABLE IF NOT EXISTS expedition_evidence (
+        username        TEXT    NOT NULL,
+        event_id        TEXT    NOT NULL,
+        schema_version  INTEGER NOT NULL DEFAULT 1,
+        session_id      INTEGER NOT NULL,
+        visit_id        TEXT    NOT NULL,
+        verb            TEXT    NOT NULL,
+        occurred_at     TEXT    NOT NULL,
+        t_ms            INTEGER NOT NULL,
+        settled_at      TEXT,
+        pack_id         TEXT    NOT NULL,
+        pack_revision   TEXT    NOT NULL,
+        encounter_id    TEXT,
+        lab_id          TEXT,
+        group_size      INTEGER,
+        path            TEXT,
+        concept_id      TEXT,
+        point_id        TEXT,
+        item_id         TEXT,
+        context_id      TEXT,
+        origin          TEXT,
+        attempt_id      TEXT,
+        root_id         TEXT,
+        qtype           TEXT,
+        modality        TEXT,
+        stage           TEXT,
+        stage_after     TEXT,
+        choice_ids      TEXT,
+        confidence      INTEGER,
+        assistance      TEXT,
+        verdict         TEXT,
+        judge           TEXT,
+        repair_offered  INTEGER,
+        covers_item_ids TEXT,
+        model           TEXT,
+        model_version   INTEGER,
+        rubric_id       TEXT,
+        strategy_id     TEXT,
+        effect_id       TEXT,
+        detail          TEXT,
+        PRIMARY KEY (username, event_id)
+    ) WITHOUT ROWID""",
+    "CREATE INDEX IF NOT EXISTS ix_evidence_visit ON expedition_evidence (username, session_id, visit_id)",
+    "CREATE INDEX IF NOT EXISTS ix_evidence_point ON expedition_evidence (username, pack_id, concept_id, point_id, occurred_at)",
+    "CREATE INDEX IF NOT EXISTS ix_evidence_item ON expedition_evidence (username, item_id, occurred_at) WHERE item_id IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS ix_evidence_time ON expedition_evidence (occurred_at)",
+    # 2. §2.3 session_results 去重
+    "ALTER TABLE session_results ADD COLUMN visit_id TEXT NOT NULL DEFAULT ''",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_session_results_visit ON session_results (session_id, username, visit_id) "
+    "WHERE visit_id <> ''",
+    "CREATE INDEX IF NOT EXISTS ix_session_results_user ON session_results (username, ended_at)",
+    # 3. data-model §2.1 複習輪次
+    """CREATE TABLE IF NOT EXISTS lesson_attempts (
+        lesson_id   INTEGER NOT NULL REFERENCES lesson_book(id),
+        round_no    INTEGER NOT NULL,
+        window      TEXT    NOT NULL CHECK (window IN ('d1', 'd7')),
+        success     INTEGER NOT NULL,
+        occurred_at TEXT    NOT NULL,
+        source      TEXT    NOT NULL CHECK (source IN ('daily', 'expedition', 'naval', 'bluff')),
+        source_key  TEXT    NOT NULL,
+        xp          INTEGER NOT NULL,
+        recorded_at TEXT    NOT NULL,
+        PRIMARY KEY (lesson_id, round_no, window),
+        UNIQUE (source, source_key)
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_lesson_attempts_lesson ON lesson_attempts (lesson_id, window, success)",
+    # 4–5. lesson_book.d1_end 與回填（不改寫 due_d7 或其他欄位）
+    "ALTER TABLE lesson_book ADD COLUMN d1_end TEXT",
+    lambda c: _backfill_d1_end(c),
+]
+
+
+def _backfill_d1_end(c: sqlite3.Connection) -> None:
+    """逐列回填 d1_end = created_at + 7 天；用 Python 的 _dt／_iso 換算以保持 isoformat() 格式。只處理 NULL，重跑無害。"""
+    rows = c.execute("SELECT id, created_at FROM lesson_book WHERE d1_end IS NULL").fetchall()
+    c.executemany("UPDATE lesson_book SET d1_end = ? WHERE id = ? AND d1_end IS NULL",
+                  [(_iso(_dt(r[1]) + D1_SPAN), r[0]) for r in rows])
+
+
+def _migrate_1(c: sqlite3.Connection) -> None:
+    for step in M1_STEPS:
+        if callable(step):
+            step(c)
+        else:
+            c.execute(step)
+
+
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {1: lambda c: _migrate_1(c)}
+
+
+def _free_bytes(path: str) -> int:
+    return shutil.disk_usage(os.path.dirname(os.path.abspath(path)) or ".").free
+
+
+# ---------------------------------------------------------------------- 交易（ADR-0001 §5.1）
+
+class StorageError(Exception):
+    """交易沒有寫入（含磁碟滿、I/O 錯誤、注入的失敗）。呼叫端回 STORAGE_RETRY，記憶體不變。"""
+
+
+class Duplicate(Exception):
+    """guard 命中（影響 0 列）：這筆工作已經寫過；整筆交易沒有寫入。"""
+
+
+class Conflict(Exception):
+    """require 命中（影響 0 列）：別的交易先寫了同一列；整筆沒有寫入，呼叫端重讀後重做一次。"""
+
+
+_in_tx: contextvars.ContextVar[bool] = contextvars.ContextVar("feynruta_in_tx", default=False)
+
+# 證據表可寫的欄位（§2.2）；陣列與物件欄位存 JSON 文字
+EVIDENCE_COLUMNS = (
+    "username", "event_id", "schema_version", "session_id", "visit_id", "verb", "occurred_at", "t_ms", "settled_at",
+    "pack_id", "pack_revision", "encounter_id", "lab_id", "group_size", "path", "concept_id", "point_id", "item_id",
+    "context_id", "origin", "attempt_id", "root_id", "qtype", "modality", "stage", "stage_after", "choice_ids",
+    "confidence", "assistance", "verdict", "judge", "repair_offered", "covers_item_ids", "model", "model_version",
+    "rubric_id", "strategy_id", "effect_id", "detail")
+EVIDENCE_REQUIRED = ("username", "event_id", "session_id", "visit_id", "verb", "occurred_at", "t_ms",
+                     "pack_id", "pack_revision")
+_EVIDENCE_JSON = ("choice_ids", "assistance", "covers_item_ids", "detail")
+SETTLED_VERBS = frozenset({"predicted", "answered", "revised", "provided_evidence"})   # §1「結算」事件
+PARTICIPATION_VERBS = frozenset({"manipulated", "observed"})   # 列數超限時停止寫入的動詞（§2.5）
+RESULT_MAX_BYTES = 8 * 1024                                    # exp_lab_actions.result_json ≤ 8 KB（§2.1）
+
+
+class UnitOfWork:
+    """一筆交易的語句清單（ADR-0001 §5.1）。tx.* 只把語句記下來，不碰資料庫；區塊內不能讀。
+
+    guard：影響 0 列 → 整筆放棄並拋 Duplicate。require：影響 0 列 → 整筆放棄並拋 Conflict。
+    與公開方法同名的語句建構器簽名相同（save_expedition、add_xp、log_event…）。"""
+
+    def __init__(self, db: "Database") -> None:
+        self._db = db
+        self.ops: list[tuple[str, str, tuple]] = []
+
+    # ---- 基本語句
+    def execute(self, sql: str, params: tuple | list = ()) -> None:
+        self.ops.append(("execute", sql, tuple(params)))
+
+    def guard(self, sql: str, params: tuple | list = ()) -> None:
+        self.ops.append(("guard", sql, tuple(params)))
+
+    def require(self, sql: str, params: tuple | list = ()) -> None:
+        self.ops.append(("require", sql, tuple(params)))
+
+    # ---- 與公開方法同名的建構器
+    def save_expedition(self, username: str, pack_id: str, state: dict) -> None:
+        self.execute(_SAVE_EXPEDITION, (username, pack_id, json.dumps(state, ensure_ascii=False),
+                                        datetime.now(timezone.utc).isoformat()))
+
+    def delete_expedition_save(self, username: str, pack_id: str) -> None:
+        self.execute("DELETE FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id))
+
+    def add_xp(self, username: str, session_id: int | None, amount: int, reason_code: str) -> None:
+        self.execute("INSERT INTO xp_ledger (username, session_id, amount, reason_code, ts) VALUES (?, ?, ?, ?, ?)",
+                     (username, session_id, amount, reason_code, self._db.clock()))
+
+    def log_event(self, session_id: int, username: str | None, type: str, payload: dict) -> None:
+        self.execute(
+            "INSERT INTO events (session_id, seq, ts, username, type, payload_json) "
+            "SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ? FROM events WHERE session_id = ?",
+            (session_id, self._db.clock(), username, type,
+             json.dumps(payload, ensure_ascii=False, default=str), session_id))
+
+    def save_session_result(self, session_id: int, username: str, mode: str, report: dict, stars: int, xp: int,
+                            ended_at: datetime, visit_id: str = "") -> None:
+        """§2.3：visit_id 非空時是 guard（同一趟第二次 → Duplicate，整筆不寫）；空字串時照舊直接寫。"""
+        sql = ("INSERT INTO session_results (session_id, username, mode, report_json, stars, xp, ended_at, visit_id) "
+               "VALUES (?,?,?,?,?,?,?,?)")
+        params = (session_id, username, mode, json.dumps(report, ensure_ascii=False), stars, xp, _iso(ended_at), visit_id)
+        if visit_id:
+            self.guard(sql + " ON CONFLICT (session_id, username, visit_id) WHERE visit_id <> '' DO NOTHING", params)
+        else:
+            self.execute(sql, params)
+
+    def record_lab_action(self, session_id: int, username: str, action_id: str, lab_id: str, action: str,
+                          payload_hash: str, result: dict) -> None:
+        """§2.1 已處理動作：guard（同鍵第二次 → Duplicate）。只記成功的動作；result 是原 RESULT payload，≤ 8 KB。"""
+        text = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
+        if len(text.encode("utf-8")) > RESULT_MAX_BYTES:
+            raise ValueError("result_json exceeds 8 KB")
+        self.guard("INSERT INTO exp_lab_actions (session_id, username, action_id, lab_id, action, payload_hash, "
+                   "result_json, created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                   (session_id, username, action_id, lab_id, action, payload_hash, text, self._db.clock()))
+
+    def add_evidence(self, row: dict) -> None:
+        """§2.2 一列證據（不可更新：同 (username, event_id) 第二次 → Duplicate）。
+
+        只接受表上的欄位；必填欄位缺漏、group_size 不在 1–4 時拋 ValueError（列舉值由寫入端驗證，表上不加 CHECK）。
+        陣列、物件欄位自動轉成 JSON 文字。列數超過上限時（purge 設 evidence_capped）參與類動詞略過不寫。"""
+        unknown = set(row) - set(EVIDENCE_COLUMNS)
+        if unknown:
+            raise ValueError(f"unknown evidence columns: {sorted(unknown)}")
+        missing = [k for k in EVIDENCE_REQUIRED if row.get(k) is None]
+        if missing:
+            raise ValueError(f"missing evidence columns: {missing}")
+        gs = row.get("group_size")
+        if gs is not None and not (isinstance(gs, int) and 1 <= gs <= 4):
+            raise ValueError("group_size must be 1-4")
+        if self._db.evidence_capped and row["verb"] in PARTICIPATION_VERBS:
+            return
+        values = dict(row)
+        for k in _EVIDENCE_JSON:
+            if values.get(k) is not None and not isinstance(values[k], str):
+                values[k] = json.dumps(values[k], ensure_ascii=False, separators=(",", ":"))
+        cols = list(values)
+        self.guard(f"INSERT INTO expedition_evidence ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
+                   "ON CONFLICT DO NOTHING", tuple(values[k] for k in cols))
+
+    def add_lesson_attempt(self, lesson_id: int, round_no: int, window: str, success: bool, occurred_at: datetime,
+                           source: str, source_key: str, xp: int, recorded_at: datetime) -> None:
+        """data-model §2.1、SPEC-EXP-SYNC §2.6：同 (source, source_key) 已存在 → Duplicate（同一事件重送）；
+        同 (lesson_id, round_no, window) 已存在 → Conflict（別的來源先寫了這一輪）。"""
+        params = (lesson_id, round_no, window, int(success), _iso(occurred_at), source, source_key, xp, _iso(recorded_at))
+        self.guard("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM lesson_attempts WHERE source = ? AND source_key = ?)",
+                   (source, source_key))
+        self.require("INSERT INTO lesson_attempts (lesson_id, round_no, window, success, occurred_at, source, "
+                     "source_key, xp, recorded_at) VALUES (?,?,?,?,?,?,?,?,?) "
+                     "ON CONFLICT (lesson_id, round_no, window) DO NOTHING", params)
+
+
+_SAVE_EXPEDITION = ("INSERT INTO expedition_saves (username, pack_id, state, updated_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(username, pack_id) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at")
+
+
+_LESSON_TIMES = ("created_at", "due_d1", "due_d7", "resolved_at", "d1_end")
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -137,35 +397,242 @@ def _dt(value: str | None) -> datetime | None:
 def _lesson(row) -> dict:
     d = dict(row)
     for k in _LESSON_TIMES:
-        d[k] = _dt(d[k])
+        if k in d:
+            d[k] = _dt(d[k])
     d["d1_done"] = bool(d["d1_done"])
     return d
 
 
+def lesson_d1_end(lesson: dict) -> datetime:
+    """D1 窗口上界；d1_end 為 NULL（退版期間舊版新增的列）時讀作 created_at + 7 天（SPEC-EXP-SYNC §2.4 第 5.6 點）。"""
+    return lesson.get("d1_end") or lesson["created_at"] + D1_SPAN
+
+
 class Database:
-    def __init__(self, path: str) -> None:
+    """clock：Unix 秒（測試注入），用於新表的時間欄位、清除期限與備份到期。
+    fault：接下來幾筆 transaction() 在 COMMIT 前失敗（ADR-0001 §5.1「測試注入」）；也可呼叫 inject_fault()。"""
+
+    def __init__(self, path: str, clock: Optional[Callable[[], float]] = None, fault: int = 0) -> None:
         self.path = path
+        self.clock = clock or time.time
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
+        self._fault = fault
+        self.evidence_capped = False      # §2.5：列數超限，停止寫入參與類動詞
+
+    def inject_fault(self, count: int = 1) -> None:
+        self._fault += count
 
     def _connect(self) -> sqlite3.Connection:
         if self._conn is None:
-            self._conn = sqlite3.connect(self.path, check_same_thread=False)
+            # isolation_level=None：由我們明確下 BEGIN／COMMIT（ADR-0001 §5.1「連線模式」）
+            self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
             self._conn.row_factory = sqlite3.Row
         return self._conn
 
     async def _run(self, fn, *args):
+        """既有公開方法：每次呼叫是一筆只含這些語句的交易。"""
         def task():
             with self._lock:
                 conn = self._connect()
-                out = fn(conn, *args)
-                conn.commit()
+                conn.execute("BEGIN")
+                try:
+                    out = fn(conn, *args)
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                conn.execute("COMMIT")
                 return out
 
         return await asyncio.to_thread(task)
 
+    # ------------------------------------------------------------------ 交易（ADR-0001 §5.1）
+
+    @asynccontextmanager
+    async def transaction(self):
+        """`async with db.transaction() as tx:` — 區塊正常結束時一次 BEGIN IMMEDIATE → 依序執行 → COMMIT。
+
+        失敗：sqlite3.Error → StorageError；guard 命中 → Duplicate；require 命中 → Conflict（都已 ROLLBACK）。
+        區塊內拋例外：一條語句都不執行，原例外照拋。同一個 task 內巢狀 → RuntimeError。"""
+        if _in_tx.get():
+            raise RuntimeError("nested transaction")
+        token = _in_tx.set(True)
+        tx = UnitOfWork(self)
+        try:
+            yield tx
+        finally:
+            _in_tx.reset(token)
+        await asyncio.to_thread(self._commit, tx.ops)
+
+    def _commit(self, ops: list[tuple[str, str, tuple]]) -> None:
+        with self._lock:
+            c = self._connect()
+            try:
+                c.execute("BEGIN IMMEDIATE")
+            except sqlite3.Error as exc:
+                raise StorageError(str(exc)) from exc
+            try:
+                for kind, sql, params in ops:
+                    cur = c.execute(sql, params)
+                    if kind == "guard" and not _affected(cur):
+                        raise Duplicate(sql.split("(")[0].strip())
+                    if kind == "require" and not _affected(cur):
+                        raise Conflict(sql.split("(")[0].strip())
+                if self._fault > 0:
+                    self._fault -= 1
+                    raise sqlite3.OperationalError("injected storage fault")
+                c.execute("COMMIT")
+            except (Duplicate, Conflict):
+                c.execute("ROLLBACK")
+                raise
+            except sqlite3.Error as exc:
+                with _suppress():
+                    c.execute("ROLLBACK")
+                raise StorageError(str(exc)) from exc
+            except BaseException:
+                with _suppress():
+                    c.execute("ROLLBACK")
+                raise
+
+    # ------------------------------------------------------------------ 啟動與遷移（SPEC-EXP-SYNC §2.4）
+
     async def init(self) -> None:
-        await self._run(lambda c: c.executescript(_SCHEMA))
+        await asyncio.to_thread(self._init_sync)
+
+    def _init_sync(self) -> None:
+        with self._lock:
+            fresh = not os.path.exists(self.path) or os.path.getsize(self.path) == 0 if self.path != ":memory:" else True
+            c = self._connect()
+            if fresh:
+                c.execute("PRAGMA auto_vacuum = INCREMENTAL")      # 新建資料庫才設（§2.5）
+            c.executescript(_SCHEMA)                               # 版本 0 的表
+            current = c.execute("PRAGMA user_version").fetchone()[0]
+            if current > SCHEMA_VERSION:
+                log.warning("database user_version %s is newer than this server (%s); starting anyway",
+                            current, SCHEMA_VERSION)
+            elif current < SCHEMA_VERSION:
+                if not fresh:
+                    self._backup(c, SCHEMA_VERSION)
+                c.execute("BEGIN IMMEDIATE")
+                try:
+                    for v in range(current + 1, SCHEMA_VERSION + 1):
+                        MIGRATIONS[v](c)
+                    c.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
+                    c.execute("COMMIT")
+                except BaseException:
+                    c.execute("ROLLBACK")
+                    raise
+            self._expire_backups()
+
+    def _backup(self, c: sqlite3.Connection, target: int) -> None:
+        """遷移前 VACUUM INTO '<db>.pre-v{目標}'；可用空間不足（< 檔案大小 × 2 + 50 MB）就記警告並略過。"""
+        if self.path == ":memory:":
+            return
+        dest = f"{self.path}.pre-v{target}"
+        need = os.path.getsize(self.path) * 2 + 50 * 1024 * 1024
+        if _free_bytes(self.path) < need:
+            log.warning("skipping pre-migration backup %s: not enough free disk", dest)
+            return
+        if os.path.exists(dest):
+            os.remove(dest)
+        c.execute("VACUUM INTO ?", (dest,))
+
+    def _expire_backups(self) -> None:
+        if self.path == ":memory:":
+            return
+        folder = os.path.dirname(os.path.abspath(self.path))
+        prefix = os.path.basename(self.path) + ".pre-v"
+        for name in os.listdir(folder):
+            full = os.path.join(folder, name)
+            if name.startswith(prefix) and self.clock() - os.path.getmtime(full) > BACKUP_KEEP_S:
+                with _suppress():
+                    os.remove(full)
+
+    # ------------------------------------------------------------------ 保留與清除（SPEC-EXP-SYNC §2.5）
+
+    def storage_low(self, min_free_mb: float) -> bool:
+        """資料庫所在磁碟可用空間低於 min_free_mb → True（Hub 據此拒絕建立新組並記警告）。"""
+        if self.path == ":memory:":
+            return False
+        return _free_bytes(self.path) < min_free_mb * 1024 * 1024
+
+    async def purge(self, now: Optional[float] = None, *, action_keep_h: float = 24, evidence_keep_days: float = 365,
+                    event_keep_days: float = 30, evidence_max_rows: int = 250_000,
+                    unended_after_h: float = 48) -> dict:
+        """§2.5 的清除；啟動時與每小時由 Hub 呼叫一次。回傳統計。
+
+        - exp_lab_actions：場次結束 action_keep_h 後刪除；未結束但開始超過 unended_after_h 的場次，
+          以「開始 + unended_after_h」為結束時刻（重啟遺留）。
+        - expedition_evidence：結算動詞保留 evidence_keep_days，其他動詞 event_keep_days。
+        - 列數超過 evidence_max_rows：先刪 180 天以前；仍超過則設 evidence_capped（停止寫入參與類動詞）並記警告。
+        - 新建資料庫（auto_vacuum = INCREMENTAL）清除後執行 incremental_vacuum(1000)；不做完整 VACUUM。"""
+        now = self.clock() if now is None else now
+
+        def iso(ts: float) -> str:
+            return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+
+        settled = tuple(sorted(SETTLED_VERBS))
+        marks = ",".join("?" * len(settled))
+
+        def fn(c):
+            stats = {}
+            cur = c.execute(
+                "DELETE FROM exp_lab_actions WHERE session_id IN (SELECT id FROM sessions WHERE "
+                "COALESCE(ended_at, CASE WHEN started_at < ? THEN started_at + ? END) < ?)",
+                (now - unended_after_h * 3600, unended_after_h * 3600, now - action_keep_h * 3600))
+            stats["actions_deleted"] = cur.rowcount
+            n = c.execute(f"DELETE FROM expedition_evidence WHERE verb IN ({marks}) AND julianday(occurred_at) < julianday(?)",
+                          (*settled, iso(now - evidence_keep_days * 86400))).rowcount
+            n += c.execute(f"DELETE FROM expedition_evidence WHERE verb NOT IN ({marks}) "
+                           "AND julianday(occurred_at) < julianday(?)",
+                           (*settled, iso(now - event_keep_days * 86400))).rowcount
+            rows = c.execute("SELECT COUNT(*) FROM expedition_evidence").fetchone()[0]
+            if rows > evidence_max_rows:
+                n += c.execute("DELETE FROM expedition_evidence WHERE julianday(occurred_at) < julianday(?)",
+                               (iso(now - 180 * 86400),)).rowcount
+                rows = c.execute("SELECT COUNT(*) FROM expedition_evidence").fetchone()[0]
+            stats["evidence_deleted"] = n
+            stats["evidence_rows"] = rows
+            return stats
+
+        stats = await self._run(fn)
+        self.evidence_capped = stats["evidence_rows"] > evidence_max_rows
+        if self.evidence_capped:
+            log.warning("expedition evidence has %s rows (limit %s); participation verbs are no longer written",
+                        stats["evidence_rows"], evidence_max_rows)
+
+        def vacuum():
+            with self._lock:
+                c = self._connect()
+                if c.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+                    return False
+                c.execute("PRAGMA incremental_vacuum(1000)").fetchall()
+                return True
+
+        stats["incremental_vacuum"] = await asyncio.to_thread(vacuum)
+        return stats
+
+    # ------------------------------------------------------------------ EAI 讀取
+
+    async def get_lab_action(self, session_id: int, username: str, action_id: str) -> Optional[dict]:
+        """已處理動作（§2.1）；Hub 在 guard 命中但記憶體帳本沒有時讀回原結果。"""
+        row = await self._run(lambda c: c.execute(
+            "SELECT lab_id, action, payload_hash, result_json, created_at FROM exp_lab_actions "
+            "WHERE session_id=? AND username=? AND action_id=?", (session_id, username, action_id)).fetchone())
+        if row is None:
+            return None
+        return {"lab_id": row["lab_id"], "action": row["action"], "payload_hash": row["payload_hash"],
+                "result": json.loads(row["result_json"]), "created_at": row["created_at"]}
+
+    async def evidence(self, username: str) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT * FROM expedition_evidence WHERE username=? ORDER BY occurred_at, event_id", (username,)).fetchall())
+        return [dict(r) for r in rows]
+
+    async def lesson_attempts(self, lesson_id: int) -> list[dict]:
+        rows = await self._run(lambda c: c.execute(
+            "SELECT * FROM lesson_attempts WHERE lesson_id=? ORDER BY round_no, window", (lesson_id,)).fetchall())
+        return [dict(r) for r in rows]
 
     async def close(self) -> None:
         def task():
@@ -348,9 +815,9 @@ class Database:
         def task(c):
             cur = c.execute(
                 "INSERT INTO lesson_book (username, pack_id, concept_id, point_id, quote, correction, bet_level, "
-                "created_at, due_d1, due_d7) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "created_at, due_d1, due_d7, d1_end) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (username, pack_id, concept_id, point_id, quote, correction, bet_level,
-                 _iso(created_at), _iso(due_d1), _iso(due_d7)))
+                 _iso(created_at), _iso(due_d1), _iso(due_d7), _iso(created_at + D1_SPAN)))
             return cur.lastrowid
         return await self._run(task)
 
@@ -399,13 +866,7 @@ class Database:
     async def save_expedition(self, username: str, pack_id: str, state: dict) -> None:
         text = json.dumps(state, ensure_ascii=False)
         now = datetime.now(timezone.utc).isoformat()
-
-        def run(c):
-            c.execute("INSERT INTO expedition_saves (username, pack_id, state, updated_at) VALUES (?, ?, ?, ?) "
-                      "ON CONFLICT(username, pack_id) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at",
-                      (username, pack_id, text, now))
-            c.commit()
-        await self._run(run)
+        await self._run(lambda c: c.execute(_SAVE_EXPEDITION, (username, pack_id, text, now)))
 
     async def list_expedition_saves(self, username: str) -> list[dict]:
         rows = await self._run(lambda c: c.execute(
@@ -414,13 +875,26 @@ class Database:
         return [{"pack_id": r["pack_id"], "state": json.loads(r["state"]), "updated_at": r["updated_at"]} for r in rows]
 
     async def delete_expedition_save(self, username: str, pack_id: str) -> None:
-        def run(c):
-            c.execute("DELETE FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id))
-            c.commit()
-        await self._run(run)
+        await self._run(lambda c: c.execute(
+            "DELETE FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id)))
 
     async def add_session_member(self, session_id: int, username: str, team: str = "A") -> None:
         """探險可以中途加入：把新成員記到場次裡（歷史與重播用）。"""
         await self._run(lambda c: c.execute(
             "INSERT OR IGNORE INTO session_members (session_id, username, team) VALUES (?, ?, ?)",
             (session_id, username, team)))
+
+
+def _affected(cur: sqlite3.Cursor) -> bool:
+    """寫入語句：影響 ≥ 1 列。guard／require 也可以是 SELECT：有一列結果才算成立（rowcount 對 SELECT 恆為 -1）。"""
+    if cur.description is not None:
+        return cur.fetchone() is not None
+    return cur.rowcount > 0
+
+
+class _suppress:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return exc[0] is not None and issubclass(exc[0], Exception)
