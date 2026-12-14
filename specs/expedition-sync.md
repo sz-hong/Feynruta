@@ -172,7 +172,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |
-| AC-SYNC-02 | `user_version = 0` 的資料庫，含同一探險場次、`visit_id` 空白的兩筆舊報告 | 啟動 Server 兩次 | 第一次後 `user_version = 1`，兩張新表與 4 個新索引存在，兩筆舊報告仍在；第二次啟動不再執行遷移 |
+| AC-SYNC-02 | `user_version = 0` 的資料庫，含同一探險場次、`visit_id` 空白的兩筆舊報告 | 啟動 Server 兩次 | 第一次後 `user_version = 1`，三張新表（含 `lesson_attempts`）、§2.4 第 5 點列出的索引與 `lesson_book.round_due` 存在，兩筆舊報告仍在；第二次啟動不再執行遷移 |
 | AC-SYNC-03 | 同上；注入遷移 1 的第 3 條語句失敗 | 啟動 | 啟動失敗；`user_version` 仍為 0；沒有任何新表或新欄位 |
 | AC-SYNC-04 | 擴充房，甲有一份 `visit_id = v_1` 的報告 | 對同一份報告呼叫兩次寫入（模擬重試） | `session_results` 1 列；`xp_ledger`、`lesson_book`、`concept_results` 都只多一次；第二次沒有 `LEARNING_UPDATE` |
 | AC-SYNC-05 | 已遷移的資料庫 | 用舊版的 `save_session_result`（不帶 `visit_id`）寫同一場次兩趟 | 兩次都成功 |
@@ -418,6 +418,24 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 - 需要截止時間的：預測窗口 `lab_predict_window_s`、控制閒置 `lab_control_idle_s`（到期推 `takeable: true`，不改 `rev`，SPEC-EXP-LAB L13）、直接看正午 `lab_noon_any_s`（到期推 `noon_any: true`，L14）、關主邀請 `boss_invite_timeout_s`、交易重試 `storage_retry_s`。只改公開布林的轉移不寫資料庫，不需交易。
 - `take` 時仍以 `now − idle_since ≥ lab_control_idle_s` 判定，不依賴推送是否已送出。
 - 房間銷毀時取消這個 task（§10 的取消規則）。
+
+**斷線寬限也走注入的時鐘**（學習分析的 `visit_ended`、`encounter_left`、L15 的「寬限期滿關組」都依賴它）
+
+現行 `_grace_timer` 直接 `await asyncio.sleep(self.settings.grace_sec)`（`main.py:258-269`），測試只能真的等 60 秒或改設定。P0 改為：
+
+| 項目 | 規格 |
+| --- | --- |
+| 時鐘來源 | `Hub(clock: Callable[[], float] = time.monotonic, sleep_until: Callable[[float], Awaitable[None]] | None = None)`。房間內的 `ExpeditionGame.clock`（`game.py:202`）由 Hub 建立遊戲時傳入同一個 `clock`，兩者不得各自取時間 |
+| 截止時間 | `on_disconnected` 記 `grace_deadline[user] = clock() + grace_sec`（取代只存 task）。`AUTH` 重連或 REST 踢除後重連時刪除 |
+| 觸發 | 擴充房：寬限到期併入上面的房間截止時間 task，`ExpeditionGame.next_deadline()` 回傳 `min(實驗截止, 斷線者的寬限截止)`，`on_timer(now)` 對到期者執行現行 `on_grace_expired` 與離島流程（`main.py:262-267`）。其他房：保留每人一個 task，但等待改用 `sleep_until(deadline)`，醒來後再以 `clock() ≥ deadline` 確認 |
+| 測試介面 | 假時鐘 `FakeClock` 提供 `advance(s)`；`sleep_until` 由它實作成「時鐘到達才完成」的 future。`await fake.advance(61)` 後，所有到期的寬限與實驗計時都已在房鎖內處理完，不需真的等待 |
+| 順序 | 同一時刻多個到期：先寬限（離組會改變名單），再實驗截止；同類依 `user` 字典序，結果可重現 |
+| 交易 | 寬限期滿造成的關組結算與 `visit_ended`、離島存檔同一筆交易（ADR-0001）；失敗依 `storage_retry_s` 重試，期間玩家仍算離線、不在名單計時內重複觸發 |
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-31a | `FakeClock`；甲、乙同組，甲已鎖、乙握 `sun`；`grace_sec = 60` | 乙斷線；`advance(59)`；`advance(2)` | 59 秒時乙仍在名單、沒有 `visit_ended`；61 秒時乙離島，同一筆交易寫入乙的 `encounter_left (left_reason = visit_ended)` 與 `visit_ended (end_reason = grace_expired)`；甲收到的 `EXP_LAB.members` 不再有乙；整個測試實際耗時 < 1 秒 |
+| AC-SYNC-31b | 同上 | 乙斷線；`advance(30)`；乙重新 `AUTH`；`advance(60)` | 乙沒有離島；沒有 `visit_ended`；`visit_id` 不變 |
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |

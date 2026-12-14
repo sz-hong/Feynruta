@@ -80,9 +80,11 @@
 ```python
 class StorageError(Exception): ...   # 交易沒有寫入（含磁碟滿、I/O 錯誤）
 class Duplicate(Exception): ...      # guard 命中：這筆工作已經寫過
+class Conflict(Exception): ...       # require 命中：別的交易先寫了同一列（例如 lesson_attempts 主鍵）
 
 async with db.transaction() as tx:   # tx: UnitOfWork
     tx.guard(sql, params)            # 影響 0 列 → 整筆放棄並拋 Duplicate
+    tx.require(sql, params)          # 影響 0 列 → 整筆放棄並拋 Conflict；呼叫端重讀後重做一次
     tx.execute(sql, params)
     tx.save_expedition(user, pack_id, state)   # 與公開方法同名的語句建構器
     tx.add_xp(user, session_id, amount, reason)
@@ -92,7 +94,7 @@ async with db.transaction() as tx:   # tx: UnitOfWork
 | --- | --- |
 | 緩衝 | `tx.*` 只把語句記在清單，不碰資料庫。區塊內**不能讀**；需要的資料在 plan 之前讀好 |
 | 提交 | 正常離開區塊時，一次 `asyncio.to_thread`：取 `_lock` → `BEGIN IMMEDIATE` → 依序執行 → `COMMIT` |
-| 失敗 | 任何 `sqlite3.Error` → `ROLLBACK` → 拋 `StorageError`；guard 命中 → `ROLLBACK` → 拋 `Duplicate` |
+| 失敗 | 任何 `sqlite3.Error` → `ROLLBACK` → 拋 `StorageError`；guard 命中 → `ROLLBACK` → 拋 `Duplicate`；require 命中 → `ROLLBACK` → 拋 `Conflict`（SPEC-EXP-SYNC §2.6） |
 | 區塊內例外 | 一條語句都不執行，原例外照拋 |
 | 巢狀 | 不允許，拋 `RuntimeError` |
 | 連線模式 | 連線改用 `isolation_level=None`，由 UoW 明確下 `BEGIN`／`COMMIT`。`save_expedition`、`delete_expedition_save` 內部的 `c.commit()`（`db.py:407`、`:419`）移除 |

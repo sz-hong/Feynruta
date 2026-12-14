@@ -475,11 +475,17 @@ def next_mastery(level: int | None, success: bool, now: datetime) -> tuple[int, 
     # 第一次（level None）：成功 → 0，失敗 → 0；之後成功 → min(level+1, 4)，失敗 → 0；next_due = now + INTERVALS[新 level] 天
 def lesson_candidates(report: dict) -> list[dict]
     # bet_pre ≥ 2 且 success=False 的重點：{concept_id, point_id, quote: wrong_text, correction, bet_level: bet_pre}
-def challenge(entry: dict, success: bool, now: datetime) -> dict
-    # entry 有 created_at、due_d1、due_d7、d1_done、resolved_at。回傳要更新的欄位與 {"xp": int, "flipped": bool}：
-    # now < due_d1 → 不變、xp 0；due_d1 ≤ now < due_d7 且未做過第 1 天 → d1_done=True，成功 xp 4；
-    # now ≥ due_d7 → 成功：resolved_at=now、xp 4、flipped=True；失敗：due_d7 = now + 7 天、xp 0
-    # 第 1 天已做過且 now < due_d7、或已解決 → 不變、xp 0
+def challenge(entry: dict, attempts: list[dict], success: bool, occurred_at: datetime) -> dict | None
+    # 〔EAI 草案，取代原契約；data-model §2.1、SPEC-EXP-SYNC §2.6〕
+    # entry：lesson_book 列（created_at、due_d1、due_d7、round_due、d1_done、resolved_at）；round_due 為 None 時視同 due_d7
+    # attempts：該錯題已有的 lesson_attempts 列 [{round_no, window, success}]；窗口一律以 occurred_at 判定，不用 now
+    # 回傳 None＝不寫嘗試、不發 XP：已結案；occurred_at < due_d1；D1 窗口內已有 (1,'d1')；due_d7 ≤ t < round_due
+    # 否則 {"attempt": {"round_no", "window", "success", "xp"}, "fields": {要更新的 lesson_book 快取}, "flipped": bool}：
+    #   due_d1 ≤ t < due_d7（原本的 due_d7）且沒有 (1,'d1') → (1,'d1')；xp = 4 if success else 0；fields {d1_done: 1}
+    #   t ≥ round_due → k = 1 + attempts 中 window='d7' 且 success=0 的筆數；(k,'d7')
+    #     成功：xp 4、fields {resolved_at: t}、flipped True；失敗：xp 0、fields {round_due: t + 7 天}
+    # 呼叫端：attempt 以 tx.require 寫入（主鍵衝突 → Conflict → 重讀重做一次），fields 與 XP 同一交易
+    # 只有探險合格結算事件與每日一橋的錯題題目呼叫；海上砲戰、吹牛大會不再呼叫（待 PM 確認）
 
 # stages.py
 STAGES = ["novice", "transition", "expert"]
@@ -912,12 +918,14 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 | `ExpeditionGame._on_exp_lab(user, pl) -> LabPlan` | 依 SPEC-EXP-SYNC §4.1 的順序驗證；失敗拋 `ProtocolError`（含選填 `detail`）。成功回 `LabPlan`，**呼叫後正式狀態不變**（AC-SYNC-00a）。組員推送逐一 `to_user`，不可用 ALL。 |
 | `LabPlan {reply, writes(tx), apply(), outbound()}` | ADR-0001 §5.2。`apply` 只做指派、不拋例外；`outbound` 在 `apply` 之後才組裝。 |
 | `ExpeditionGame.plan_settlement(lab, now) -> LabPlan` | 揭曉或全組關閉時一次結算全部已鎖首答（SPEC-EXP-SYNC §7.3）；已結算時回空的 plan。 |
-| `ExpeditionGame.next_deadline() -> float \| None`、`on_timer(now) -> list[LabPlan \| Outbound]` | 預測窗口、控制閒置、直接看正午、關主邀請、交易重試的截止時間（SPEC-EXP-SYNC §8）。用注入的 `clock`。 |
+| `ExpeditionGame.next_deadline() -> float \| None`、`on_timer(now) -> list[LabPlan \| Outbound]` | 預測窗口、控制閒置、直接看正午、關主邀請、斷線寬限、交易重試的截止時間（SPEC-EXP-SYNC §8）。用注入的 `clock`。 |
 | `Hub.kick(user)`（探險房） | REST 重新登入踢掉舊連線後，比照斷線呼叫 `game.on_disconnect(user)` 並啟動寬限計時；WebSocket 直接取代舊連線時維持現行（SPEC-EXP-SYNC §6.2）。 |
 | `Database.transaction()`（async context manager，`UnitOfWork`） | 緩衝語句，離開時一次 `BEGIN IMMEDIATE … COMMIT`；失敗拋 `StorageError`，guard 命中拋 `Duplicate`；區塊內不能讀（ADR-0001 §5.1）。既有公開方法簽名不變。 |
 | 去重：`game.action_ledger` 與 `exp_lab_actions` | 鍵 `(session_id, username, action_id)`；雜湊為 JCS 正規化後 payload 的 SHA-256（SPEC-EXP-SYNC §4）。只記成功動作。 |
 | `Player.extra`、`Player.save()`、`Player.load()` | 未知頂層鍵與 `eai_v1` 未知子鍵原樣寫回；`eai_v1.pending` 以 `"{session_id}:{island_seed}:{pack_revision}"` 為鍵（SPEC-EXP-SYNC §3）。 |
-| `backend/learning/service.py · record_report` | 所有寫入合成單一交易，第一條為 `session_results` 的 guard，以 `visit_id` 去重（SPEC-EXP-SYNC §2.3）。 |
+| `backend/learning/service.py · record_report` | 所有寫入合成單一交易，第一條為 `session_results` 的 guard，以 `visit_id` 去重（SPEC-EXP-SYNC §2.3）。錯題挑戰改用新 `challenge()`（§5.4）並寫 `lesson_attempts`（SPEC-EXP-SYNC §2.6）。 |
+| 報告新欄位（擴充房探險） | `summary_version: 1`；`stats: {by_concept: {concept_id: {answered, ok, partial, wrong}}, by_qtype: {qtype: {…同上}}, ai_practice}`，不截斷，只彙總原六種題型、排除 `origin = ai`（SPEC-EXP-LEARN §5）；`kind: "report" \| "participation"`。`participation`：本趟有事件但沒有作答，XP 0、星 0、沒有 `concepts`，`record_report` 只寫 `session_results`（guard 照常），略過概念、間隔、錯題、XP 與獎章。舊報告沒有 `kind`，視為 `report` |
+| `Hub(clock, sleep_until)` | 注入時鐘；`ExpeditionGame.clock` 用同一個。斷線寬限改以截止時間觸發，擴充房併入 `next_deadline()`（SPEC-EXP-SYNC §8）。測試用 `FakeClock.advance(s)` |
 | `backend/learning/service.py · expedition_analysis(events, now) -> dict` | 純函式；契約與摘要欄位由 [SPEC-EXP-LEARN](expedition-learning.md) 定義，本表只保留名稱。 |
 | `client/rules/validate.py · validate_expedition` 與 `GameBridge` | 保留現有入口；`EXP_ACTIONS` 白名單加入 `EXP_LAB`、`EXP_RALLY_SKIP`。新動作先做格式及在島檢查，狀態與權限以 Server 為準。佇列重送沿用原 `action_id`。 |
 
