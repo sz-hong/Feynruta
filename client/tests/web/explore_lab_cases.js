@@ -74,7 +74,10 @@ const CASES = {
     await page.click(".lab-root [data-tab=leave]");
     await page.waitForFunction(() => !document.querySelector(".exp-panel"), null, { timeout: 5000 });
     const p0 = await me(page);
-    await page.keyboard.down("s"); await page.waitForTimeout(500); await page.keyboard.up("s");
+    // 負載高時影格少：按住直到真的走動（最多 5 秒），而不是只按固定 500 ms
+    await page.keyboard.down("s");
+    await page.waitForFunction(p0 => { const m = APP.screens.explore.debug().me; return Math.hypot(m.x - p0.x, m.z - p0.z) > 0.3; }, p0, { timeout: 5000 }).catch(() => {});
+    await page.keyboard.up("s");
     const p1 = await me(page);
     const st = await page.evaluate(() => ({ focus: document.body.classList.contains("exp-focus"), lab: APP.screens.explore.debug().labOpen }));
     return [Math.hypot(p1.x - p0.x, p1.z - p0.z) > 0.3 && !st.focus && !st.lab, { p0, p1, st }];
