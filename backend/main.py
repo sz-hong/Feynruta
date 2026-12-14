@@ -108,6 +108,18 @@ class RoomTimer:
     retry_n: int = 0
 
 
+@dataclass(eq=False)
+class AIJob:
+    """一個已准入的 AI 請求（SPEC-EXP-SYNC §10）。waiting：玩家在等（meta.user），否則是背景請求。"""
+    room: Room
+    game: BaseGame
+    req: AIRequest
+    waiting: bool
+    state: str = "queued"                 # queued → running → done
+    task: Optional[asyncio.Task] = None
+    timeout_task: Optional[asyncio.Task] = None
+
+
 @dataclass
 class HubStats:
     storage_retry: int = 0
@@ -134,6 +146,9 @@ class Hub:
         self.stats = HubStats()
         self.maintenance_task: Optional[asyncio.Task] = None
         self._user_locks: dict[str, asyncio.Lock] = {}
+        self._ai_jobs: list[AIJob] = []                 # 進行中＋排隊中（§10）
+        self._ai_queue: list[AIJob] = []                # 排隊中，先到先跑
+        self._ai_timeouts: set[asyncio.Task] = set()
         self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（每日一橋的題目）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
@@ -241,9 +256,9 @@ class Hub:
             if self.ai is None or not self.ai_budget.allow(_actor.get()):   # 沒有 AI 或額度用完：改用備案
                 await self.dispatch(room, game.on_ai_failed(req.request_id))
                 continue
-            task = asyncio.create_task(self._run_ai(room, game, req))
-            self.ai_tasks.add(task)
-            task.add_done_callback(self.ai_tasks.discard)
+            await self._ai_admit(room, game, req)
+        if game.finished:
+            self._cancel_room_ai(room)
         if game.finished and room.session_id is not None and not getattr(room, "_persisted", False):
             room._persisted = True
             totals = game.final_xp()   # 只含真人
@@ -290,7 +305,108 @@ class Hub:
         for user, payload in updates.items():
             await self.send_to(user, server_message("LEARNING_UPDATE", payload))
 
-    async def _run_ai(self, room: Room, game: BaseGame, req: AIRequest) -> None:
+    # ------------------------------------------------------------ AI 佇列（SPEC-EXP-SYNC §10）
+
+    def ai_queue_depth(self) -> tuple[int, int]:
+        """(進行中, 排隊中)。"""
+        running = sum(1 for j in self._ai_jobs if j.state == "running")
+        return running, len(self._ai_queue)
+
+    async def _ai_admit(self, room: Room, game: BaseGame, req: AIRequest) -> None:
+        """准入：本房達 ai_room_pending_max 或全站達 ai_queue_max → 立即備案（queue_full）；
+        全站滿載時，玩家在等的請求可淘汰一個排隊中、尚未開始的背景請求。"""
+        st = self.settings
+        waiting = game.ai_request_user(req.request_id) is not None
+        if sum(1 for j in self._ai_jobs if j.room is room) >= st.ai_room_pending_max:
+            await self._ai_reject(room, AIJob(room, game, req, waiting), "queue_full", room)
+            return
+        if len(self._ai_jobs) >= st.ai_queue_max:
+            victim = next((j for j in self._ai_queue if not j.waiting), None) if waiting else None
+            if victim is None:
+                await self._ai_reject(room, AIJob(room, game, req, waiting), "queue_full", room)
+                return
+            self._ai_forget(victim)
+            await self._ai_reject(victim.room, victim, "queue_full", room)
+        job = AIJob(room, game, req, waiting)
+        self._ai_jobs.append(job)
+        if self.ai_queue_depth()[0] < st.ai_concurrency:
+            self._ai_start(job)
+            return
+        self._ai_queue.append(job)
+        if waiting:                                   # 玩家在等：排隊超過 ai_queue_wait_s 走備案（timeout）
+            job.timeout_task = asyncio.create_task(self._ai_queue_timeout(job, self.mono_clock() + st.ai_queue_wait_s))
+            self._ai_timeouts.add(job.timeout_task)
+            job.timeout_task.add_done_callback(self._ai_timeouts.discard)
+
+    def _ai_start(self, job: AIJob) -> None:
+        job.state = "running"
+        job.task = asyncio.create_task(self._run_ai(job.room, job.game, job.req, job))
+        self.ai_tasks.add(job.task)
+        job.task.add_done_callback(self.ai_tasks.discard)
+
+    def _ai_forget(self, job: AIJob) -> None:
+        if job in self._ai_queue:
+            self._ai_queue.remove(job)
+        if job in self._ai_jobs:
+            self._ai_jobs.remove(job)
+        if job.timeout_task is not None and job.timeout_task is not asyncio.current_task():
+            job.timeout_task.cancel()
+        job.state = "done"
+
+    def _ai_finish(self, job: AIJob) -> None:
+        self._ai_forget(job)
+        while self._ai_queue and self.ai_queue_depth()[0] < self.settings.ai_concurrency:
+            nxt = self._ai_queue.pop(0)
+            if nxt.timeout_task is not None:
+                nxt.timeout_task.cancel()
+            self._ai_start(nxt)
+
+    async def _ai_queue_timeout(self, job: AIJob, deadline: float) -> None:
+        _actor.set(None)
+        while self.mono_clock() < deadline:
+            await self.sleep_until(deadline)
+        if job.state != "queued":
+            return
+        self._ai_forget(job)
+        await self._ai_reject(job.room, job, "timeout", None)
+
+    async def _ai_reject(self, room: Room, job: AIJob, reason: str, locked_room: Optional[Room]) -> None:
+        """備案並記 reject_reason（ai.md §8.4）。呼叫端持有 locked_room 的房鎖；其他房另取房鎖。"""
+        self.stats.reject_reason[reason] = self.stats.reject_reason.get(reason, 0) + 1
+        if room.session_id is not None:
+            await self.db.log_event(room.session_id, None, "AI_FALLBACK", {
+                "request_id": job.req.request_id, "kind": job.req.kind, "result": None, "reject_reason": reason})
+        if room.game is not job.game or job.game.finished:
+            return
+        if locked_room is room:
+            await self.dispatch(room, job.game.on_ai_failed(job.req.request_id))
+            return
+        async with self._room_lock(room):
+            if room.game is job.game:
+                await self.dispatch(room, job.game.on_ai_failed(job.req.request_id))
+
+    def _cancel_room_ai(self, room: Room) -> None:
+        """房間銷毀或場次結束：取消該房所有排隊與進行中的 AI 任務（記 stale）；結果不套用、不退額度。"""
+        for job in [j for j in self._ai_jobs if j.room is room]:
+            self.stats.reject_reason["stale"] = self.stats.reject_reason.get("stale", 0) + 1
+            task = job.task
+            self._ai_forget(job)
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+        self._ai_finish_queue()
+
+    def _ai_finish_queue(self) -> None:
+        while self._ai_queue and self.ai_queue_depth()[0] < self.settings.ai_concurrency:
+            self._ai_start(self._ai_queue.pop(0))
+
+    async def _run_ai(self, room: Room, game: BaseGame, req: AIRequest, job: Optional[AIJob] = None) -> None:
+        try:
+            await self._run_ai_inner(room, game, req)
+        finally:
+            if job is not None:
+                self._ai_finish(job)
+
+    async def _run_ai_inner(self, room: Room, game: BaseGame, req: AIRequest) -> None:
         """背景呼叫 AI（specs/ai.md §2）；結果交回狀態機，由狀態機確認請求編號。"""
         _actor.set(None)              # AI 回覆後若又觸發 AI，只算全站額度
 
@@ -508,9 +624,6 @@ class Hub:
                 self._cancel_grace(user)
         self._cancel_room_ai(room)
 
-    def _cancel_room_ai(self, room: Room) -> None:
-        """由 AI 佇列實作覆寫（§10 取消規則）。"""
-        return None
 
     # ------------------------------------------------------------ 維護（SPEC-EXP-SYNC §2.5）
 
@@ -544,7 +657,8 @@ class Hub:
 
     async def shutdown(self) -> None:
         """關閉 Server：取消所有背景工作（AI、計時器、寬限、維護）並關閉資料庫。"""
-        tasks = list(self.ai_tasks) + list(self.tick_tasks) + list(self.grace_tasks.values())
+        tasks = (list(self.ai_tasks) + list(self.tick_tasks) + list(self.grace_tasks.values())
+                 + list(self._ai_timeouts))
         for room in list(self.lobby.rooms.values()):
             t = self.room_timer_task(room)
             if t is not None:
