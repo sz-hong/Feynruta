@@ -159,6 +159,9 @@ class LabMixin:
         self._solar_cache: dict[str, SolarLab] = {}
         self._pack_rev: Optional[str] = None
         self.effects: list[str] = []
+        self.learning_ctx: dict[str, dict] = {}            # Hub 在登島前讀好：{user: {history, due_points}}（見報告的請求）
+        self._leave_pairs: list[tuple[str, str]] = []      # SPEC-EXP-LEARN §7.2 離開回應延遲（收到離開, 解除）
+        self._continuation_labs: set[str] = set()          # §7.2 continuation_stats 用的續做實例 lab_id
 
     def _new_id(self, prefix: str) -> str:
         if self.id_factory is not None:
@@ -587,6 +590,7 @@ class LabMixin:
                        roster=[p.user], status={p.user: "locked" if stage == "locked" else "joined"},
                        value_id=s.model.morning if phase == "operate" else s.model.noon)
         if stage == "locked":                                            # P24
+            w.assign.append(lambda lid=lab.lab_id: self._continuation_labs.add(lid))
             lab.continues = r.get("attempt_id")
             lab.origin_lab = r.get("lab_id")
             lab.holder, lab.idle_since, lab.operate_since = p.user, now, now
@@ -1109,6 +1113,8 @@ class LabMixin:
         c = w.p(p.user)
         g = w.lab(lab.lab_id)
         result = self._w_leave(w, g, c, now, reason="leave")
+        received = self._iso()
+        w.assign.append(lambda: self._leave_pairs.append((received, self._iso())))   # 解除＝交易提交後 apply 的時刻
         r = self._rec(c, g.item_id)
         reply = {"lab": None, "private": self._w_private(c, g.item_id)}
         if result:
@@ -1601,6 +1607,28 @@ class LabMixin:
     def in_pre_reveal(self, user: str) -> bool:
         lab = self._lab_of(user)
         return lab is not None and lab.phase in PRE_REVEAL
+
+    # ------------------------------------------------------------------ 學習分析與試玩指標（SPEC-EXP-LEARN）
+
+    def analysis_for(self, p) -> Optional[dict]:
+        """EXP_LOG／EXP_CLEAR 的 analysis：本人歷史（Hub 登島前讀好）＋本趟事件，指標只計本趟。"""
+        if not self.exp_ai:
+            return None
+        from ...learning.analysis import build_analysis, pack_items, point_order
+        ctx = self.learning_ctx.get(p.user) or {}
+        try:
+            return build_analysis(list(ctx.get("history", ())) + list(p.events_mem), items=pack_items(self.pack),
+                                  point_order=point_order(self.pack), due_points=ctx.get("due_points", ()),
+                                  pack_id=self.pack.pack_id, visit_id=p.visit_id or None)
+        except Exception:                      # 分析失敗不影響遊戲（不記原始答案）
+            log.exception("lab: analysis failed")
+            return None
+
+    def playtest_inputs(self) -> dict:
+        """§7.2 試玩指標的輸入：leave_latency(pairs, never_left) 與 continuation_stats(events, continuation_labs)。"""
+        never_left = sum(1 for lab in self.labs.values() if lab.continues and lab.members)
+        return {"leave_pairs": list(self._leave_pairs), "never_left": never_left,
+                "continuation_labs": set(self._continuation_labs)}
 
     # ------------------------------------------------------------------ game.py 的掛鉤
 

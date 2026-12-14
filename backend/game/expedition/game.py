@@ -27,6 +27,7 @@ from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
 from .questions import LINES, followup_question, grade, make_question
 from .world import World, build_world, new_seed
+from ...learning.stats import SUMMARY_VERSION, build_stats
 
 START_HP = 10
 LIGHTS_OK = {1: 1, 2: 2, 3: 3}
@@ -557,7 +558,9 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             qtype = KIND_QTYPE[enc.kind]
             attempt = p.attempts.get(enc.encounter_id, 0)
             q, key = make_question(self.pack, qtype, enc.concept_id, enc.ref, attempt, self.rng,
-                                   ai_fogs=self.ai_fogs.get(enc.concept_id, ()))
+                                   ai_fogs=self._live_ai_fogs(enc.concept_id))
+            if qtype == "fog":
+                key = {**key, "origin": key.get("origin") or self._fog_origin(enc.concept_id, key)}
             cur.update(qtype=qtype, key=key)
             name = q.get("point_name", "")
             public["line"] = LINES[enc.kind].format(name=name)
@@ -647,7 +650,8 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         return {"log": p.log[-LOG_MAX:], "mistakes": [m for m in p.mistakes if not m.get("repaired")],
                 "lights": p.lights, "level": p.level, "exploration": self.exploration(p), "cleared": p.cleared,
                 "stars": p.counts.get("stars") if p.cleared else None,
-                "visit": {"answers": len(p.visit), "lights": p.visit_lights}, "feedback": self.feedback(p)}, []
+                "visit": {"answers": len(p.visit), "lights": p.visit_lights}, "feedback": self.feedback(p),
+                **({"analysis": self.analysis_for(p)} if self.exp_ai else {})}, []
 
     def _on_exp_use_item(self, user, pl):
         p = self._player(user)
@@ -734,7 +738,7 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         n = len(self.ai_fogs.get(c.concept_id, [])) + 1
         try:
             seg = FogSegment(
-                fog_id=f"ai-{c.concept_id}-{n}", stage="novice",
+                fog_id=f"ai-{c.concept_id}-{n}", stage="novice", origin="ai",
                 sentences=[FogSentence(id=f"s{i + 1}", text=t, is_error=bool(x["is_error"]),
                                        misconception=x.get("misconception") if x["is_error"] else None)
                            for i, (t, x) in enumerate(zip(texts, sentences))],
@@ -744,8 +748,21 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             return None
         if len(seg.reason_choices) != 3 or any(not r for r in seg.reason_choices):
             return None
+        if not self.world.screen_ai_fogs(c.concept_id, [seg]):    # §1.9.6、SPEC-AI §1.1 第 8 條：含 spoiler_terms 不出
+            return None
         self.ai_fogs.setdefault(c.concept_id, []).append(seg)
         return []
+
+    def _live_ai_fogs(self, concept_id: str) -> list:
+        """出題時再篩一次（活動所在的島，§1.9.6）；沒有活動的島原樣回傳。"""
+        return self.world.screen_ai_fogs(concept_id, self.ai_fogs.get(concept_id, ()))
+
+    def _fog_origin(self, concept_id: str, key: dict) -> str:
+        """迷霧題的來源（SPEC-EVENT origin）：錯句出自 AI 段落就是 ai。questions.make_question 的 key 尚未帶 origin。"""
+        for seg in self.ai_fogs.get(concept_id, ()):
+            if any(x.is_error and x.text == key.get("wrong_text") for x in seg.sentences):
+                return "ai"
+        return "pack"
 
     def on_ai_retry(self, request_id, attempt):
         if self._ai_open.get(request_id, ("",))[0] == FOG:
@@ -928,6 +945,8 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
                  "point_id": key.get("point_id"), "prompt": self._prompt_text(cur), "answer": cur.get("text") or cur.get("answer_text"),
                  "level": level, "verdict": verdict, "lights": gained, "hp_loss": hp_loss,
                  "correction": key.get("correction"), "source": key.get("source", "")}
+        if key.get("origin") == "ai":                       # SPEC-EXP-LEARN：stats 把 AI 練習另計
+            entry["origin"] = "ai"
         p.log.append(entry)
         p.visit.append({**entry, "calibration": calibration_points(level, success)})
         result = {"encounter_id": enc.encounter_id, "verdict": verdict, "detail": detail, "lights": gained,
@@ -1071,6 +1090,8 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         payload = {"stars": stars, "exploration": exp, "lights": p.lights, "level": p.level,
                    "log": p.log[-200:], "mistakes": [m for m in p.mistakes if not m.get("repaired")],
                    "feedback": self.feedback(p)}
+        if self.exp_ai:                                   # SPEC-EXP-LEARN：EXP_CLEAR 帶本趟的 analysis
+            payload["analysis"] = self.analysis_for(p)
         return [Outbound(to_user(p.user), server_message("EXP_CLEAR", payload))]
 
     # ------------------------------------------------------------------ 學習紀錄（Hub 寫入資料庫）
@@ -1082,13 +1103,13 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
                 continue
             by_concept.setdefault(v["concept_id"], []).append({
                 "point_id": v["point_id"], "bet": v["level"], "success": v["verdict"] == "ok",
-                "wrong_text": v["answer"], "correction": v["correction"]})
+                "wrong_text": v["answer"], "correction": v["correction"], **self._point_extra(v)})
         # 非重點題（拆、因果、快問、應用）押 2–3 答錯：也進錯題本（對應到最接近的重點）
         for v in p.visit:
             if v["qtype"] not in ("talk", "peer") and v["verdict"] == "wrong" and v["level"] >= 2 and v.get("concept_id"):
                 by_concept.setdefault(v["concept_id"], []).append({
                     "point_id": v["point_id"], "bet": v["level"], "success": False,
-                    "wrong_text": v["prompt"][:120], "correction": v["correction"]})
+                    "wrong_text": v["prompt"][:120], "correction": v["correction"], **self._point_extra(v)})
         concepts = [{"concept_id": cid, "chapter_id": self.chapter_of.get(cid, ""), "points": pts}
                     for cid, pts in by_concept.items()]
         counts = {k: v for k, v in p.counts.items() if isinstance(v, int) and k != "stars"}
@@ -1097,11 +1118,33 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         rows = [(i, 0, {k: v.get(k) for k in keep}) for i, v in enumerate(p.visit)]
         rows += [(t["after"] - 1, 1, {k: t.get(k) for k in keep + ("original", "repaired")}) for t in p.talks]
         log = [r for _, _, r in sorted(rows, key=lambda x: (x[0], x[1]))][-LOG_MAX:]
-        return {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": max(0, p.visit_lights),
-                "concepts": concepts, "calibration": [v["calibration"] for v in p.visit],
-                "flags": list(p.counts.get("boss_bet3", [])), "counts": counts, "log": log,
-                "expedition": {"pack_id": self.pack.pack_id, "cleared": p.cleared, "answers": len(p.visit),
-                               "exploration": self.exploration(p), "feedback": self.feedback(p)}}
+        report = {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": max(0, p.visit_lights),
+                  "concepts": concepts, "calibration": [v["calibration"] for v in p.visit],
+                  "flags": list(p.counts.get("boss_bet3", [])), "counts": counts, "log": log,
+                  "expedition": {"pack_id": self.pack.pack_id, "cleared": p.cleared, "answers": len(p.visit),
+                                 "exploration": self.exploration(p), "feedback": self.feedback(p)},
+                  # SPEC-EXP-LEARN §5.1（#74）：新報告一律帶版本與不截斷的統計摘要
+                  "summary_version": SUMMARY_VERSION, "stats": build_stats(p.visit)}
+        if self.exp_ai:
+            # ADR-0001 §10：visit_id 是 session_results 的 guard；events 由 Hub 取出交給 record_report(evidence=)
+            report["visit_id"] = p.visit_id
+            report["events"] = self._visit_events(p)
+            if not p.visit:                              # §5.2：有事件、沒有作答 → 參與摘要
+                report.update(kind="participation", xp=0, stars=0, concepts=[])
+        return report
+
+    def _point_extra(self, v: dict) -> dict:
+        """learning W2：報告的每個重點帶 verdict、origin。只在擴充房加，一般房報告維持原樣。"""
+        return {"verdict": v["verdict"], "origin": v.get("origin", "pack")} if self.exp_ai else {}
+
+    def _visit_events(self, p: Player) -> list[dict]:
+        seen, out = set(), []
+        for e in p.events_mem:
+            k = (e["username"], e["event_id"])
+            if k not in seen and e.get("visit_id") == p.visit_id:
+                seen.add(k)
+                out.append(dict(e))
+        return out
 
     def feedback(self, p: Player) -> list[str]:
         """這一趟的說明性回饋（§9；Hattie & Timperley, 2007；Deci et al., 1999）：

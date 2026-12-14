@@ -179,13 +179,17 @@ class CoopMixin:
 
     def _battle_questions(self, b: dict) -> None:
         """這一回合：每位在場的人各一題（同一種題型、不同題目）。"""
-        cid, qtype = boss_round_type(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng)
+        exclude = self.world.excluded or None              # SPEC-PACK §1.9：擴充房的洩答排除（一般房為空）
+        cid, qtype = boss_round_type(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng,
+                                     exclude=exclude)
         b["last_type"] = qtype
         pub = self._battle_public(b)
         for i, u in enumerate(b["alive"]):
             cur = self.players[u].current
+            # 擴充房：關主戰不用 AI 迷霧段落（W1 決議）；一般房維持原行為
             q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i,
-                                         ai_fogs=self.ai_fogs.get(cid, ()))
+                                         ai_fogs=() if self.exp_ai else self.ai_fogs.get(cid, ()),
+                                         exclude=exclude)
             cur.update(qtype=qtype, key=key, question=q, awaiting=None, hint_used=False)
             cur["public"].update(question=q, battle=pub)
 
