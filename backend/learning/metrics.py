@@ -36,7 +36,9 @@ def _derived(events: Iterable[Mapping], items) -> list[dict]:
     return derive_flags(events, items or {})
 
 
-def _in_scope(e: Mapping, pack_id, concept_id, point_id, since, until) -> bool:
+def _in_scope(e: Mapping, pack_id, concept_id, point_id, since, until, visit_id=None) -> bool:
+    if visit_id is not None and e.get("visit_id") != visit_id:
+        return False
     if pack_id is not None and e.get("pack_id") != pack_id:
         return False
     if concept_id is not None and e.get("concept_id") != concept_id:
@@ -114,7 +116,7 @@ OVERLAP: dict[tuple[str, str], str] = {
 
 def personal_metrics(events: Iterable[Mapping], items: Mapping | None = None, *, pack_id: str | None = None,
                      concept_id: str | None = None, point_id: str | None = None,
-                     since=None, until=None) -> dict:
+                     since=None, until=None, visit_id: str | None = None) -> dict:
     """本人的 first／supported／repair／transfer／sure_wrong（§3.2）。
 
     events：本人的全部事件（衍生旗標需要完整歷史）；篩選條件套在「進分母的那筆事件」上
@@ -122,7 +124,7 @@ def personal_metrics(events: Iterable[Mapping], items: Mapping | None = None, *,
     derived = _derived(events, items)
     member = _memberships(derived)
     scope = [e for e in derived if e["event_id"] in member
-             and _in_scope(e, pack_id, concept_id, point_id, since, until)]
+             and _in_scope(e, pack_id, concept_id, point_id, since, until, visit_id)]
     by_root: dict[str, list[dict]] = {}
     for e in derived:
         if e["verb"] == "revised":
@@ -154,7 +156,7 @@ def personal_metrics(events: Iterable[Mapping], items: Mapping | None = None, *,
     tr = [e for e in scope if has(e, "transfer")]
     tr_out = ratio(sum(e["verdict"] == "ok" for e in tr), len(tr))
     tr_out["assisted"] = sum(1 for e in derived if e["flags"]["transfer_assisted"]
-                             and _in_scope(e, pack_id, concept_id, point_id, since, until))
+                             and _in_scope(e, pack_id, concept_id, point_id, since, until, visit_id))
 
     sw = [e for e in scope if has(e, "sure_wrong")]
     sw_out = ratio(sum(e["verdict"] == "wrong" for e in sw), len(sw))

@@ -12,7 +12,8 @@ from . import badges as badge_rules
 from .review import INTERVALS, REVIEW_XP, challenge, d1_end_of, lesson_candidates, lesson_due, next_mastery
 from .stages import next_stage
 from .events import order_key, parse_time
-from .metrics import review_outcome
+from .analysis import build_analysis, load_history, pack_items, point_order
+from .metrics import metric_membership, review_outcome
 from .stats import SKILLS, VERDICT_SCORE, report_tallies  # noqa: F401  （SKILLS、VERDICT_SCORE 沿用原名匯出）
 
 LONG_INTERVAL_LEVEL = INTERVALS.index(14)
@@ -79,7 +80,7 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
-async def _read_state(db, pack_id: str, user: str, chapters: list[str]) -> dict:
+async def _read_state(db, pack_id: str, user: str, chapters: list[str], with_history: bool = False) -> dict:
     """交易前讀好 record_report 需要的一切（SPEC-EXP-SYNC §2.3「讀取」）。交易區塊內不能讀。"""
     lessons = await db.lessons(user)
     attempts = {e["id"]: await db.lesson_attempts(e["id"]) for e in lessons if e["resolved_at"] is None}
@@ -89,7 +90,8 @@ async def _read_state(db, pack_id: str, user: str, chapters: list[str]) -> dict:
         stages[ch] = (await db.get_stage(user, pack_id, ch))[0]
         recent[ch] = await db.recent_concept_results(user, pack_id, ch, 3)
     return {"lessons": lessons, "attempts": attempts, "mastery_list": await db.mastery_list(user),
-            "stages": stages, "recent": recent, "badges": await db.badges(user), "reports": await db.reports(user)}
+            "stages": stages, "recent": recent, "badges": await db.badges(user), "reports": await db.reports(user),
+            "history": await load_history(db, user) if with_history else []}
 
 
 def _retrieval_events(evidence) -> list[dict]:
@@ -109,6 +111,13 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
     ops: list = []
     update = {"xp_awarded": [], "new_badges": [], "lesson_added": 0, "stage_changes": []}
     xp = update["xp_awarded"]
+    if evidence is not None and report.get("summary_version") is not None and visit_id:
+        # §6：本趟的 analysis 存進報告的 expedition（重播保留當時結果；只有本人讀得到自己的報告）
+        due = {(e["concept_id"], e["point_id"]) for e in st["lessons"]
+               if e["pack_id"] == pid_pack and lesson_due(e, now)}
+        analysis = build_analysis(list(st.get("history", ())) + list(evidence), items=pack_items(pack),
+                                  point_order=point_order(pack), due_points=due, visit_id=visit_id)
+        report = {**report, "expedition": {**(report.get("expedition") or {}), "analysis": analysis}}
     ops.append(lambda tx: tx.save_session_result(session_id, user, report["mode"], report, report["stars"],
                                                  report["xp"], now, visit_id))
     if report.get("kind") == "participation":          # §5.2：參與摘要只寫報告本身
@@ -266,7 +275,7 @@ async def record_report(db, pack, user: str, report: dict, session_id: int, now:
     chapters = list(dict.fromkeys(c["chapter_id"] for c in report.get("concepts", [])))
     async with (lock if lock is not None else contextlib.nullcontext()):
         for attempt in range(2):
-            st = await _read_state(db, pack.pack_id, user, chapters)
+            st = await _read_state(db, pack.pack_id, user, chapters, with_history=evidence is not None)
             ops, update = _plan_report(pack, user, report, session_id, now, st, visit_id=visit_id,
                                        expansion=expansion, evidence=evidence)
             try:
@@ -327,7 +336,7 @@ def mastery_level(answered: int, rate: float, interval_level: int) -> str:
     return "sprout"
 
 
-async def learner_model(db, user: str, now: datetime) -> dict:
+async def learner_model(db, user: str, now: datetime, packs: Optional[dict] = None) -> dict:
     """圖書塔的學習者模型（expedition §9.2）：每個概念的掌握度，與六種題型各自的答對率。
 
     概念：探險每一題與其他模式每個重點的成敗加總；答對 1、部分答對 0.5。
@@ -339,11 +348,17 @@ async def learner_model(db, user: str, now: datetime) -> dict:
     skills = {q: [0, 0.0] for q in SKILLS}
     legacy_keys: set[tuple[str, str]] = set()
     capped = False
+    # SPEC-EVENT §5：該趟有 evidence 就讀 evidence（只讀本人的列）
+    history = await load_history(db, user) if hasattr(db, "evidence") else []
+    by_visit: dict[str, list[dict]] = {}
+    for e in history:
+        by_visit.setdefault(e["visit_id"], []).append(e)
+    first_ids = {k for k, v in metric_membership(history).items() if "first" in v} if history else set()
 
     # SPEC-EXP-LEARN §5.1（#74）：有版本讀 stats（W2 起加 evidence），無版本才讀 log；每份報告只走一條路徑
     for r in await db.reports(user):
         pack_id = (r.get("expedition") or {}).get("pack_id") or pack_of.get(r["session_id"], "")
-        t = report_tallies(r)
+        t = report_tallies(r, by_visit.get(r.get("visit_id") or ""), first_ids)
         capped = capped or t["capped"]
         for cid, (n, score) in t["concepts"].items():
             c = concepts.setdefault((pack_id, cid), {"answered": 0, "correct": 0.0})
@@ -370,12 +385,21 @@ async def learner_model(db, user: str, now: datetime) -> dict:
                     "interval_level": lvl, "next_due": m["next_due"].isoformat() if m else None,
                     "due": bool(m and m["next_due"] <= now), "open_lessons": open_lessons.get(key, 0),
                     "level": mastery_level(c["answered"], rate, lvl), "legacy": key in legacy_keys})
-    return {"concepts": out, "legacy_log_capped": capped,
+    # 跨趟、依概念的個人分析（§6 GET /me/profile 的 expedition_analysis）：完整明細、不截斷
+    analysis = {}
+    lessons = await db.lessons(user)
+    for pk in sorted({e["pack_id"] for e in history}):
+        pack = (packs or {}).get(pk)
+        due = {(e["concept_id"], e["point_id"]) for e in lessons if e["pack_id"] == pk and lesson_due(e, now)}
+        analysis[pk] = build_analysis(history, items=pack_items(pack) if pack else None,
+                                      point_order=point_order(pack) if pack else None, due_points=due,
+                                      pack_id=pk, max_bytes=None)
+    return {"concepts": out, "legacy_log_capped": capped, "expedition_analysis": analysis,
             "skills": [{"qtype": q, "answered": n, "rate": round(sc / n, 2) if n else None}
                        for q, (n, sc) in skills.items()]}
 
 
-async def profile(db, user: str, now: datetime) -> dict:
+async def profile(db, user: str, now: datetime, packs: Optional[dict] = None) -> dict:
     curve = []
     for r in await db.reports(user):
         cal = r.get("calibration", [])
@@ -394,7 +418,7 @@ async def profile(db, user: str, now: datetime) -> dict:
         "badges": badge_rules.progress(await user_stats(db, user)),
         "stages": await db.stages(user),
         "due_reviews": sum(1 for e in rv["lessons"] if e["due"] != "waiting") + len(rv["concepts_due"]),
-        "learner_model": await learner_model(db, user, now),
+        "learner_model": await learner_model(db, user, now, packs),
         "expedition_saves": [_save_summary(r) for r in await db.list_expedition_saves(user)],
     }
 
