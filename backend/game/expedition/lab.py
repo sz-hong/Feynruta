@@ -1011,7 +1011,6 @@ class LabMixin:
             reply = {"lab": self._lab_public(g, chat=True), "private": self._w_private(c, g.item_id)}
             if r.get("result"):
                 reply["result"] = r["result"]
-        gained = w.shared_gain
 
         def out():
             lab_now = self.labs.get(g.lab_id) or g
@@ -1056,8 +1055,6 @@ class LabMixin:
         result["leave_notice"] = NOTICE_LEAVE
         self._w_shared_add(w, published)
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
-        gained = w.shared_gain
-        del gained
         return self._plan(w, reply, lambda: [self._state_msg(self.players[c.user])])
 
     def _w_apply_hold(self, w: _Work, c, hold: dict) -> int:
@@ -1115,11 +1112,9 @@ class LabMixin:
         result = self._w_leave(w, g, c, now, reason="leave")
         received = self._iso()
         w.assign.append(lambda: self._leave_pairs.append((received, self._iso())))   # 解除＝交易提交後 apply 的時刻
-        r = self._rec(c, g.item_id)
         reply = {"lab": None, "private": self._w_private(c, g.item_id)}
         if result:
             reply["result"] = result
-        gained_before = w.shared_gain
 
         def out():
             msgs: list[Outbound] = []
@@ -1129,7 +1124,6 @@ class LabMixin:
             msgs.append(self._state_msg(self.players[p.user]))
             msgs.append(self._scene_msg())
             return msgs
-        del gained_before, r
         return self._plan(w, reply, out)
 
     def _w_leave(self, w: _Work, g: LabGroup, c, now: float, reason: str) -> Optional[dict]:
@@ -1455,7 +1449,6 @@ class LabMixin:
                     touched.append(g)
         if not touched and not w.events:
             return None
-        gained = w.shared_gain
 
         def out():
             msgs: list[Outbound] = []
@@ -1479,7 +1472,6 @@ class LabMixin:
             if g.status.get(u) == "predicting":
                 self._w_observe(w, g, w.p(u), "predict_timeout")
         self._w_declared(w, g, now)
-        gained = w.shared_gain
         roster = list(g.roster)
 
         def out():
@@ -1505,8 +1497,6 @@ class LabMixin:
         h["timed_out"] = True
         if not self._gate_active(g):
             self._w_shared_add(w, self._w_publish_hold(w, g, h))
-        gained = w.shared_gain
-        del gained
         return self._plan(w, {}, lambda: [])
 
     def _flush_plan(self) -> LabPlan:

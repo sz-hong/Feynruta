@@ -115,8 +115,8 @@ def test_ac_lab_13_isolation_canary_choice_never_reaches_teammate_and_chat_is_he
     for m in b.got("ben", "EXP_LAB"):
         for mem in m["payload"]["lab"]["members"]:
             assert set(mem) == {"user", "status", "online"}
-    r = b.lab("ben", "predict", choice_id="inside", level=1)
-    r = b.noon("amy")
+    b.lab("ben", "predict", choice_id="inside", level=1)
+    b.noon("amy")
     reveal = [m for m in b.got("ben", "EXP_LAB") if m["payload"]["lab"]["phase"] == "revealed"][-1]
     assert any(c["text"] == "cal-says-hi" for c in reveal["payload"]["lab"]["chat"])
     for u in ("ben", "cal"):

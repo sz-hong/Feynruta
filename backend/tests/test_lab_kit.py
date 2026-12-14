@@ -16,7 +16,7 @@ from backend.game.base import ALL
 from backend.game.expedition.game import ExpeditionGame
 from backend.game.plan import LabPlan
 from backend.packs.loader import load_packs
-from shared.protocol import EmptyPayload, ExpEncounterPayload, ExpInteractPayload, ExpLabPayload, ExpUseItemPayload, ProtocolError
+from shared.protocol import EmptyPayload, ExpInteractPayload, ExpLabPayload, ProtocolError
 
 ROOT = Path(__file__).resolve().parents[2]
 PACK = load_packs(str(ROOT / "content" / "packs"))["jh-science-seasons"]
