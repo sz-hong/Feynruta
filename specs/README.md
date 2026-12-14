@@ -1,8 +1,10 @@
 # 規格（Spec-Driven Development）
 
-> 索引修訂 1.1（2026-12-14）· EAI 與 EXT 均待審閱
+> 索引修訂 1.2（2026-12-14）· EAI 與 EXT 均待審閱
 
 本專案採**規格驅動開發**：規格是唯一依據，程式依規格實作。要改功能，先改規格、再改任務、最後寫程式。
+
+先讀[完整遊戲交付與模組依賴](game-delivery.md)。P0、P1、P2 表示開發先後，完整交付需涵蓋全部模組及跨模式驗收。
 
 ## 島嶼探險 AI 擴充（2026-12-14，待審閱）
 
@@ -19,11 +21,11 @@
 
 | 規格 | P0 首版 | P1 後續 |
 | --- | --- | --- |
-| [SPEC-ACT](activity-system.md) | 活動登錄、日影盤與共用證據卡 | 港史島驗證跨科重用 |
+| [SPEC-ACT](activity-system.md) | 日影盤與教具介面 | 活動登錄、共用證據卡與港史島 |
 | [SPEC-PACK](content-pack.md) | 教材驗證、版本與舊檔相容 | 分檔匯入及教師編輯器的匯出格式 |
-| [SPEC-STRATEGY](teaching-strategies.md) | 區分學習摘要、導演、教學策略和敘事 | 增加策略並比較成效 |
+| [SPEC-STRATEGY](teaching-strategies.md) | 學習摘要與規則回饋 | 導演、策略、生成敘事與成效比較 |
 | [SPEC-EVENT](learning-events.md) | 行為、評量、分母與版本相容 | 跨科資料驗證 |
-| [SPEC-COOP](cooperation-modes.md) | 自由探索、可合併的分工 | 線索、同步、互教及集體決策 |
+| [SPEC-COOP](cooperation-modes.md) | 1–4 人自由探索與單一控制權 | 動態分工、線索、同步、互教及集體決策 |
 | [SPEC-WORLD](world-progression.md) | 本島、本人與存檔邊界 | 雙方主題包認可的角色回憶 |
 
 儲存及背景服務見[架構 §12](architecture.md)與[介面 §16](interfaces.md)。新增活動若超出現有訊息能力，須先修訂協定並補齊兩端測試。
