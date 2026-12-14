@@ -165,11 +165,11 @@ class ExpLabPayload(_Strict):
     @model_validator(mode="after")
     def _check(self):
         required, optional = _LAB_FIELDS[self.action]
-        given = {k for k in self.model_fields_set if getattr(self, k) is not None} - _LAB_COMMON
-        extra = given - required - optional
+        present = set(self.model_fields_set) - _LAB_COMMON          # 寫成 null 也算帶了這個欄位（§4.2）
+        extra = present - required - optional
         if extra:
             raise ValueError(f"fields not allowed for {self.action}: {sorted(extra)}")
-        missing = required - given
+        missing = {k for k in required if getattr(self, k) is None}
         if missing:
             raise ValueError(f"missing fields for {self.action}: {sorted(missing)}")
         if self.choice_ids is not None:

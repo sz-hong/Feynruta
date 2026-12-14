@@ -26,6 +26,7 @@ class LabStub(TimedExpedition):
         self.handled = 0
         self.conflicts = 0          # 前幾次 plan 的 writes 以 require 失敗（模擬 lesson_attempts 撞鍵）
         self.apply_raises = False
+        self.bad_write = False      # plan.writes 內一條語句失敗（驗證 Hub 寫的帳本與事件和 plan 同一筆交易）
 
     def handle(self, user, msg_type, payload):
         if msg_type == "EXP_INTERACT" and payload.path:
@@ -57,12 +58,15 @@ class LabStub(TimedExpedition):
         conflict = self.conflicts > 0
         if conflict:
             self.conflicts -= 1
+        bad = self.bad_write
 
         def writes(tx):
             if save is not None:
                 tx.save_expedition(user, self.pack.pack_id, save)
             if conflict:
                 tx.require("UPDATE lesson_book SET d1_done = 1 WHERE id = -1")
+            if bad:
+                tx.execute("INSERT INTO no_such_table VALUES (1)")
 
         def outbound():
             return [Outbound(to_user(u), server_message("EXP_LAB", {"lab": {"members": sorted(self.locked)}}))
@@ -160,6 +164,8 @@ async def test_ac_sync_10_resend_after_lost_result_is_duplicate(lab):
     room = await lab.island()
     first = await lab.send("alice", "EXP_LAB", predict())
     rows = [await count(lab, t) for t in ("exp_lab_actions", "events", "expedition_evidence")]
+    assert rows[0] == 1                                       # 第一次成功已寫入已處理動作
+    assert len([e for e in await lab.hub.db.events(room.session_id) if e["type"] == "EXP_LAB"]) == 1
     n_alice, n_bob = len(lab.sent("alice")), len(lab.sent("bob"))
     again = await lab.send("alice", "EXP_LAB", predict())
     assert again["payload"] == {**first["payload"], "duplicate": True} and again["req_id"] != first["req_id"]
@@ -240,6 +246,23 @@ async def test_ac_sync_16_storage_retry_keeps_state_and_peers_silent(lab):
     assert r["type"] == "RESULT" and "duplicate" not in r["payload"]
     assert [m["type"] for m in after(lab, "bob", n_bob)] == ["EXP_LAB"]
     assert lab.hub.stats.storage_retry == 1
+
+
+async def test_ac_sync_16_ledger_and_event_are_atomic_with_plan_writes(lab):
+    """AC-SYNC-16、ADR-0001 §5.3：已處理動作與 EXP_LAB 事件和 plan.writes 在同一筆交易；
+    plan.writes 的語句失敗 → STORAGE_RETRY，帳本列、事件、存檔都沒有寫入，記憶體帳本也沒有記錄。"""
+    room = await lab.island()
+    events_before = await count(lab, "events")
+    room.game.bad_write = True
+    r = await lab.send("alice", "EXP_LAB", predict("a3"))
+    assert r["payload"]["code"] == "STORAGE_RETRY" and r["payload"]["action_id"] == "a3"
+    assert await count(lab, "exp_lab_actions") == 0
+    assert await count(lab, "events") == events_before
+    assert await lab.hub.db.get_expedition_save("alice", "test-pack") is None
+    assert len(room.game.action_ledger) == 0 and room.game.locked == {}
+    room.game.bad_write = False
+    r = await lab.send("alice", "EXP_LAB", predict("a3"))
+    assert r["type"] == "RESULT" and "duplicate" not in r["payload"]
 
 
 async def test_ac_sync_17_result_lost_after_commit_still_notifies_peers(lab):
