@@ -325,7 +325,7 @@ def test_ac_ext_02a_v2_general_room_unchanged():
 
 def _split(d: dict, root: Path) -> Path:
     """把單檔拆成 §2 的分檔：manifest、concepts、misconceptions、activities、assessment。"""
-    root.mkdir()
+    root.mkdir(parents=True)
     d = copy.deepcopy(d)
     manifest = {k: d[k] for k in ("format_version", "pack_id", "title", "status", "chapters")}
     mis, acts = {}, {}

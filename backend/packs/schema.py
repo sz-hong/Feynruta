@@ -1,13 +1,49 @@
-"""主題包 JSON 格式（specs/data-model.md §3）。"""
+"""主題包 JSON 格式（specs/data-model.md §3；版本 2 見 specs/content-pack.md §1）。
+
+版本 1（無 `format_version`）照舊。版本 2 新增概念層的 `activities`、包層的 `rubrics` 與 `variants`，
+以及迷霧段落的 `origin`、`review`、`source`、`elite`（§1.8）。跨欄位的一致性檢查在 `Pack._check_v2`，
+錯誤訊息一律以欄位路徑開頭（例如 `concepts[2].activities[0].variant_ids[0]: ...`），由 loader 轉成 PackError。
+"""
 from __future__ import annotations
 
-from typing import Optional
+import math
+from itertools import combinations
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, field_validator, model_validator
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+# 版本 2 的 ID：只允許英數、底線、連字號，擋掉路徑（/、..）、URL（:）與空白（§3 越界路徑、外部 URL）
+Id = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
+ObsId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}@[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
+Text = Annotated[str, StringConstraints(min_length=1, max_length=300)]
+Source = Annotated[str, StringConstraints(min_length=1, max_length=120)]
+
+FORMAT_VERSIONS = (1, 2)
+MODELS = {"solar_shadow": (1,)}                                   # P0 只有 solar_shadow 版本 1（§1.1），不做登錄表
+INTERACTIONS = ("manipulate", "simulate", "compare", "sequence", "teach")   # SPEC-ACT §2 已登錄者
+STRATEGIES = ("probe", "teach_back", "peer", "inquiry", "retrieval", "spaced")  # SPEC-STRAT §2
+OFFLINE_STRATEGIES = ("inquiry",)                                 # P0 確定能在關閉 AI 時完成者（SPEC-STRAT §1 P0 對應）
+COOPERATIONS = ("solo", "single_control")                         # P0 只接受這兩種（§1.1）
+PREDICT_CHOICE_IDS = ("inside", "on", "outside")                  # §1.3 固定三個
+LINE_EVENTS = ("locked", "reveal_ok", "reveal_wrong", "observe_reveal", "ev_confounded", "ev_same_angle",
+               "ev_sequence", "ev_ok", "variant_ok", "variant_wrong")
+PRE_REVEAL_EVENTS = ("locked",)                                   # §1.7：P0 揭曉前的事件只有 locked
+VARIANT_KINDS = ("reverse", "control", "numeric")
+TRANSFER_KINDS = ("reverse", "control")                           # §1.6：至少含其一才算實質變式
+
+
+def _dups(values) -> list:
+    seen, out = set(), []
+    for v in values:
+        if v in seen and v not in out:
+            out.append(v)
+        seen.add(v)
+    return out
 
 
 class Chapter(_Model):
@@ -45,6 +81,11 @@ class FogSegment(_Model):
     sentences: list[FogSentence] = Field(min_length=3, max_length=4)
     reason_choices: list[str] = Field(default_factory=list)
     correct_choice: Optional[int] = None
+    # §1.8：來源、審核與精英。舊檔缺欄位用預設值；review 缺省時由 Pack 依 status 補上
+    origin: Literal["pack", "ai"] = "pack"
+    review: Optional[Literal["approved", "pending"]] = None
+    source: str = ""
+    elite: bool = False
 
     @model_validator(mode="after")
     def _check(self):
@@ -98,6 +139,255 @@ class InterleaveItem(_Model):
     prompt: str
 
 
+
+# ---------------------------------------------------------------------- 版本 2：活動（§1.1–§1.7）
+
+class Pole(_Model):
+    pole_id: Id
+    label: Annotated[str, StringConstraints(min_length=1, max_length=20)]
+    height: float = Field(gt=0, allow_inf_nan=False)
+    show_from: Literal["predict", "revealed"] = "predict"
+
+
+class AngleStep(_Model):
+    angle_id: Id
+    deg: float = Field(gt=0, lt=90, allow_inf_nan=False)
+
+
+class SolarShadowParams(_Model):
+    """`solar_shadow` 的參數（§1.3）。幾何判定在 backend/game/expedition/solar.py。"""
+    poles: list[Pole] = Field(min_length=1, max_length=3)
+    angles: list[AngleStep] = Field(min_length=1)
+    subject_pole: Id
+    morning: Id
+    noon: Id
+    path: list[Id] = Field(min_length=1)
+    on_tolerance: float = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if _dups(p.pole_id for p in self.poles):
+            raise ValueError(f"parameters.poles: duplicate pole_id {_dups(p.pole_id for p in self.poles)}")
+        if _dups(a.angle_id for a in self.angles):
+            raise ValueError(f"parameters.angles: duplicate angle_id {_dups(a.angle_id for a in self.angles)}")
+        degs = [a.deg for a in self.angles]
+        if any(b <= a for a, b in zip(degs, degs[1:])):
+            raise ValueError("parameters.angles: deg must be strictly increasing")
+        poles = {p.pole_id: p for p in self.poles}
+        if self.subject_pole not in poles:
+            raise ValueError(f"parameters.subject_pole: unknown pole {self.subject_pole!r}")
+        if poles[self.subject_pole].show_from != "predict":
+            raise ValueError("parameters.subject_pole: subject pole must have show_from 'predict'")
+        deg = {a.angle_id: a.deg for a in self.angles}
+        for name in ("morning", "noon"):
+            if getattr(self, name) not in deg:
+                raise ValueError(f"parameters.{name}: unknown angle {getattr(self, name)!r}")
+        for i, aid in enumerate(self.path):
+            if aid not in deg:
+                raise ValueError(f"parameters.path[{i}]: unknown angle {aid!r}")
+        if deg[self.morning] >= deg[self.noon]:
+            raise ValueError("parameters.morning: morning must be lower than noon")
+        if any(deg[b] <= deg[a] for a, b in zip(self.path, self.path[1:])):
+            raise ValueError("parameters.path: must be strictly increasing")
+        if self.morning not in self.path:
+            raise ValueError("parameters.path: must contain morning")
+        if self.path[-1] != self.noon:
+            raise ValueError("parameters.path: last angle must be noon")
+        # §1.4：答案不是 on 時要求 |L − R| ≥ 3ε，避免畫面上看起來模糊
+        from ..game.expedition.solar import SolarShadow   # 延後匯入：solar 是純模組，這裡只借用同一套幾何
+        m = SolarShadow(self)
+        gap = abs(m.length(self.subject_pole, self.noon) - m.radius)
+        if m.epsilon < gap < 3 * m.epsilon:
+            raise ValueError(f"parameters.on_tolerance: |L - R| = {gap:.3f} falls in (eps, 3*eps) = "
+                             f"({m.epsilon:.3f}, {3 * m.epsilon:.3f}); the answer would look ambiguous")
+        return self
+
+    def pole(self, pole_id: str) -> Pole:
+        for p in self.poles:
+            if p.pole_id == pole_id:
+                return p
+        raise KeyError(pole_id)
+
+    def angle(self, angle_id: str) -> AngleStep:
+        for a in self.angles:
+            if a.angle_id == angle_id:
+                return a
+        raise KeyError(angle_id)
+
+
+class Choice(_Model):
+    choice_id: Id
+    text: Annotated[str, StringConstraints(min_length=1, max_length=60)]
+
+
+class EvidenceCard(_Model):
+    card_id: Id
+    text: Annotated[str, StringConstraints(min_length=1, max_length=40)]
+
+
+class EvidenceSpec(_Model):
+    item_id: Id
+    prompt: Text
+    observation_ids: list[ObsId] = Field(min_length=2, max_length=8)
+    cards: list[EvidenceCard] = Field(min_length=2, max_length=8)
+
+
+class Line(_Model):
+    """回饋台詞範本（§1.7）：純文字 1–40 字，不含佔位符。"""
+    template_id: Id
+    event: Literal[LINE_EVENTS]
+    after_reveal_only: bool
+    text: Annotated[str, StringConstraints(min_length=1, max_length=40)]
+
+    @field_validator("text")
+    @classmethod
+    def _plain(cls, v: str) -> str:
+        if any(ch in v for ch in "{}<>$%"):
+            raise ValueError("line text must be plain text without placeholders or markup")
+        return v
+
+
+class SpoilerRefs(_Model):
+    scenario_ids: list[str] = Field(default_factory=list)
+    quiz_ids: list[str] = Field(default_factory=list)
+    fog_ids: list[str] = Field(default_factory=list)
+
+
+class Activity(_Model):
+    """概念層的一筆活動（§1.1–§1.3）。P0 只有 solar_shadow 版本 1。"""
+    item_id: Id
+    point_id: str
+    context_id: Id
+    npc_id: Id
+    model: Literal[tuple(MODELS)]
+    model_version: Literal[MODELS["solar_shadow"]]
+    cooperation: Literal[COOPERATIONS]
+    interactions: list[Literal[INTERACTIONS]] = Field(min_length=1)
+    strategy_ids: list[Literal[STRATEGIES]] = Field(min_length=1)
+    prompt: Text
+    parameters: SolarShadowParams
+    predict_choices: list[Choice] = Field(min_length=3, max_length=3)
+    evidence: EvidenceSpec
+    variant_ids: list[Id] = Field(min_length=1)
+    rubric_id: Id
+    hint_pre: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    spoiler_refs: SpoilerRefs = Field(default_factory=SpoilerRefs)
+    spoiler_terms: list[Annotated[str, StringConstraints(min_length=1, max_length=20)]] = Field(default_factory=list)
+    lines: list[Line] = Field(default_factory=list)
+    effect_id: Id
+    source: Source
+
+    @model_validator(mode="after")
+    def _check(self):
+        if _dups(self.interactions):
+            raise ValueError("interactions: duplicate ids")
+        if _dups(self.strategy_ids):
+            raise ValueError("strategy_ids: duplicate ids")
+        if not set(self.strategy_ids) & set(OFFLINE_STRATEGIES):
+            raise ValueError(f"strategy_ids: need at least one strategy usable with AI off {list(OFFLINE_STRATEGIES)}")
+        if sorted(c.choice_id for c in self.predict_choices) != sorted(PREDICT_CHOICE_IDS):
+            raise ValueError(f"predict_choices: choice ids must be exactly {list(PREDICT_CHOICE_IDS)}")
+        poles = {p.pole_id for p in self.parameters.poles}
+        angles = {a.angle_id for a in self.parameters.angles}
+        for i, oid in enumerate(self.evidence.observation_ids):
+            pole, angle = oid.split("@")
+            if pole not in poles or angle not in angles:
+                raise ValueError(f"evidence.observation_ids[{i}]: unknown pole or angle in {oid!r}")
+        if _dups(self.evidence.observation_ids):
+            raise ValueError("evidence.observation_ids: duplicate ids")
+        if _dups(c.card_id for c in self.evidence.cards):
+            raise ValueError(f"evidence.cards: duplicate card_id {_dups(c.card_id for c in self.evidence.cards)}")
+        if _dups(self.variant_ids):
+            raise ValueError("variant_ids: duplicate ids")
+        for term in self.spoiler_terms:
+            if term in self.hint_pre:
+                raise ValueError(f"hint_pre: contains spoiler term {term!r}")
+        seen: set[str] = set()
+        for i, ln in enumerate(self.lines):
+            if ln.event in seen:
+                raise ValueError(f"lines[{i}]: duplicate event {ln.event!r} (at most one line per event)")
+            seen.add(ln.event)
+            if not ln.after_reveal_only:
+                if ln.event not in PRE_REVEAL_EVENTS:
+                    raise ValueError(f"lines[{i}].after_reveal_only: event {ln.event!r} happens after reveal; must be true")
+                for term in self.spoiler_terms:
+                    if term in ln.text:
+                        raise ValueError(f"lines[{i}].text: pre-reveal line contains spoiler term {term!r}")
+        if _dups(ln.template_id for ln in self.lines):
+            raise ValueError("lines: duplicate template_id")
+        return self
+
+    def line(self, template_id: str) -> Optional[Line]:
+        return next((ln for ln in self.lines if ln.template_id == template_id), None)
+
+
+class Variant(_Model):
+    """包層的變式或探針（§1.6、§1.10）。不能再引用變式（不遞迴）。答案只在判準。"""
+    variant_id: Id
+    probe: bool = False
+    concept_id: str
+    point_id: str
+    context_id: Optional[Id] = None
+    variant_kind: list[Literal[VARIANT_KINDS]] = Field(min_length=1)
+    prompt: Text
+    choices: list[Choice] = Field(min_length=2, max_length=4)
+    source: Source
+
+    @model_validator(mode="after")
+    def _check(self):
+        if _dups(self.variant_kind):
+            raise ValueError("variant_kind: duplicate kinds")
+        if not set(self.variant_kind) & set(TRANSFER_KINDS):
+            raise ValueError("variant_kind: must contain 'reverse' or 'control' (numeric or a new look alone "
+                             "is not a substantive variant)")
+        if _dups(c.choice_id for c in self.choices):
+            raise ValueError("choices: duplicate choice_id")
+        return self
+
+
+class PredictKey(_Model):
+    answer: Id
+    partial_rule: Optional[str] = None
+    correction: Source
+    source: Source
+
+    @field_validator("partial_rule")
+    @classmethod
+    def _no_partial(cls, v):
+        if v is not None:
+            raise ValueError("P0 predictions have no partial credit; partial_rule must be null")
+        return v
+
+
+class Distractor(_Model):
+    pair: tuple[ObsId, ObsId]
+    kind: Literal["confounded", "same_angle"]
+    template_id: Id
+
+
+class EvidenceKey(_Model):
+    item_id: Id
+    fair_pairs: list[tuple[ObsId, ObsId]] = Field(min_length=1)
+    sequence: list[Id] = Field(min_length=2, max_length=2)
+    partial_rule: Optional[Literal["fair_pair_only"]] = None
+    distractors: list[Distractor] = Field(default_factory=list)
+
+
+class VariantKey(_Model):
+    answer: list[Id] = Field(min_length=1)
+    correction: Source
+    source: Source
+
+
+class Rubric(_Model):
+    rubric_id: Id
+    version: int = Field(ge=1)
+    item_id: Id
+    predict: PredictKey
+    evidence: EvidenceKey
+    variants: dict[Id, VariantKey] = Field(default_factory=dict)
+
+
 class Concept(_Model):
     concept_id: str
     chapter_id: str
@@ -113,6 +403,7 @@ class Concept(_Model):
     causal_steps: list[list[str]] = Field(default_factory=list)      # 遺跡（因果鏈）：每組是正確順序的 3–5 句
     quiz: list[QuizItem] = Field(default_factory=list)
     scenarios: list[Scenario] = Field(default_factory=list)
+    activities: list[Activity] = Field(default_factory=list)          # 版本 2（§1.1）
 
     @model_validator(mode="after")
     def _check(self):
@@ -135,14 +426,275 @@ class Concept(_Model):
 
 
 class Pack(_Model):
+    format_version: Literal[FORMAT_VERSIONS] = 1
     pack_id: str
     title: str
     status: str = "reviewed"
     chapters: list[Chapter] = Field(default_factory=list)
     concepts: list[Concept] = Field(min_length=1)
+    rubrics: list[Rubric] = Field(default_factory=list)        # 版本 2（§1.1）
+    variants: list[Variant] = Field(default_factory=list)      # 版本 2（§1.6、§1.10）
+    _revision: Optional[str] = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _check(self):
+        for ci, c in enumerate(self.concepts):
+            for fi, f in enumerate(c.fog):
+                if f.origin != "pack":     # §1.8、SPEC-AI §1.1 第 1 條：只有 Server 能標 ai
+                    raise ValueError(f"concepts[{ci}].fog[{fi}].origin: pack files may not set origin "
+                                     f"{f.origin!r} (fog_id {f.fog_id!r})")
+                if f.review is None:
+                    f.review = "approved" if self.status == "reviewed" else "pending"
+        has_v2 = self.rubrics or self.variants or any(c.activities for c in self.concepts)
+        if has_v2 and self.format_version < 2:
+            raise ValueError("format_version: activities, rubrics and variants need format_version 2")
+        if has_v2:
+            _check_v2(self)
+        return self
 
     def concept(self, concept_id: str) -> Concept:
         for c in self.concepts:
             if c.concept_id == concept_id:
                 return c
         raise KeyError(concept_id)
+
+    # ---------------------------------------------------------------- 版本 2 查詢
+    def activities(self) -> list[tuple[Concept, Activity]]:
+        return [(c, a) for c in self.concepts for a in c.activities]
+
+    def activity(self, item_id: str) -> Activity:
+        for _, a in self.activities():
+            if a.item_id == item_id:
+                return a
+        raise KeyError(item_id)
+
+    def activity_for(self, concept_id: str, point_id: str) -> Optional[Activity]:
+        """該概念該重點的活動（P0 每個重點至多一個；有多個時取第一個）。"""
+        for c, a in self.activities():
+            if c.concept_id == concept_id and a.point_id == point_id:
+                return a
+        return None
+
+    def rubric(self, rubric_id: str) -> Rubric:
+        for r in self.rubrics:
+            if r.rubric_id == rubric_id:
+                return r
+        raise KeyError(rubric_id)
+
+    def variant(self, variant_id: str) -> Variant:
+        for v in self.variants:
+            if v.variant_id == variant_id:
+                return v
+        raise KeyError(variant_id)
+
+
+def _check_v2(pack: Pack) -> None:
+    """跨欄位一致性（§1.3、§1.5–§1.7、§1.10）。訊息以欄位路徑開頭。"""
+    concepts = {c.concept_id: c for c in pack.concepts}
+    variants = {}
+    for vi, v in enumerate(pack.variants):
+        if v.variant_id in variants:
+            raise ValueError(f"variants[{vi}].variant_id: duplicate {v.variant_id!r}")
+        variants[v.variant_id] = (vi, v)
+    rubrics = {}
+    for ri, r in enumerate(pack.rubrics):
+        if r.rubric_id in rubrics:
+            raise ValueError(f"rubrics[{ri}].rubric_id: duplicate {r.rubric_id!r}")
+        rubrics[r.rubric_id] = (ri, r)
+
+    # 題號、情境與 NPC 在包內唯一（§1.1、§1.3）
+    item_ids: dict[str, str] = {}
+    def claim(item_id: str, where: str) -> None:
+        if item_id in item_ids:
+            raise ValueError(f"{where}: duplicate item id {item_id!r} (also at {item_ids[item_id]})")
+        item_ids[item_id] = where
+    contexts: dict[str, str] = {}
+    npcs: dict[str, str] = {}
+    for ci, c in enumerate(pack.concepts):
+        for ai, a in enumerate(c.activities):
+            base = f"concepts[{ci}].activities[{ai}]"
+            claim(a.item_id, f"{base}.item_id")
+            claim(a.evidence.item_id, f"{base}.evidence.item_id")
+            for table, key, val in ((contexts, "context_id", a.context_id), (npcs, "npc_id", a.npc_id)):
+                if val in table:
+                    raise ValueError(f"{base}.{key}: duplicate {val!r} (also at {table[val]})")
+                table[val] = f"{base}.{key}"
+    for vi, v in enumerate(pack.variants):
+        claim(v.variant_id, f"variants[{vi}].variant_id")
+        if v.context_id is not None:
+            if v.context_id in contexts:
+                raise ValueError(f"variants[{vi}].context_id: duplicate {v.context_id!r} (also at {contexts[v.context_id]})")
+            contexts[v.context_id] = f"variants[{vi}].context_id"
+
+    # 原包題目與活動題幹（變式、探針不得逐字相同，§1.6、§1.10）
+    originals: dict[str, str] = {}
+    for ci, c in enumerate(pack.concepts):
+        for i, sc in enumerate(c.scenarios):
+            originals.setdefault(sc.prompt, f"concepts[{ci}].scenarios[{i}]")
+        for i, q in enumerate(c.quiz):
+            originals.setdefault(q.prompt, f"concepts[{ci}].quiz[{i}]")
+        for i, it in enumerate(c.interleave):
+            originals.setdefault(it.prompt, f"concepts[{ci}].interleave[{i}]")
+        for ai, a in enumerate(c.activities):
+            originals.setdefault(a.prompt, f"concepts[{ci}].activities[{ai}].prompt")
+            originals.setdefault(a.evidence.prompt, f"concepts[{ci}].activities[{ai}].evidence.prompt")
+    seen_prompts: dict[str, str] = {}
+    for vi, v in enumerate(pack.variants):
+        where = f"variants[{vi}]"
+        if v.concept_id not in concepts:
+            raise ValueError(f"{where}.concept_id: unknown concept {v.concept_id!r}")
+        if v.point_id not in {p.point_id for p in concepts[v.concept_id].points}:
+            raise ValueError(f"{where}.point_id: unknown point {v.point_id!r} in concept {v.concept_id!r}")
+        if v.prompt in originals:
+            raise ValueError(f"{where}.prompt: copies {originals[v.prompt]} word for word")
+        if v.prompt in seen_prompts:
+            raise ValueError(f"{where}.prompt: copies {seen_prompts[v.prompt]} word for word")
+        seen_prompts[v.prompt] = where
+        if v.probe:   # §1.10：探針不得與寶箱、奇花題號相同
+            c = concepts[v.concept_id]
+            if v.variant_id in {sc.scenario_id for sc in c.scenarios} | {q.quiz_id for q in c.quiz}:
+                raise ValueError(f"{where}.variant_id: probe id {v.variant_id!r} reuses a chest or flower id")
+
+    used_rubrics: set[str] = set()
+    covered: dict[str, str] = {}                                  # variant_id → rubric_id
+    for ci, c in enumerate(pack.concepts):
+        points = {p.point_id for p in c.points}
+        for ai, a in enumerate(c.activities):
+            base = f"concepts[{ci}].activities[{ai}]"
+            if a.point_id not in points:
+                raise ValueError(f"{base}.point_id: unknown point {a.point_id!r} in concept {c.concept_id!r}")
+            _check_spoiler_refs(c, a, base)
+            predict_ids = {ch.choice_id for ch in a.predict_choices}
+            for i, vid in enumerate(a.variant_ids):
+                at = f"{base}.variant_ids[{i}]"
+                if vid not in variants:
+                    raise ValueError(f"{at}: unknown variant {vid!r}")
+                vi, v = variants[vid]
+                if v.probe:
+                    raise ValueError(f"{at}: {vid!r} is a probe and may not be used as a variant")
+                if (v.concept_id, v.point_id) != (c.concept_id, a.point_id):
+                    raise ValueError(f"{at}: variant {vid!r} must have the same concept and point as the activity "
+                                     f"({c.concept_id}/{a.point_id}), got {v.concept_id}/{v.point_id}")
+                clash = predict_ids & {ch.choice_id for ch in v.choices}
+                if clash:
+                    raise ValueError(f"variants[{vi}].choices: reuses activity choice ids {sorted(clash)}")
+            if a.rubric_id not in rubrics:
+                raise ValueError(f"{base}.rubric_id: unknown rubric {a.rubric_id!r}")
+            ri, r = rubrics[a.rubric_id]
+            if r.item_id != a.item_id:
+                raise ValueError(f"rubrics[{ri}].item_id: {r.item_id!r} does not match activity {a.item_id!r}")
+            if a.rubric_id in used_rubrics:
+                raise ValueError(f"{base}.rubric_id: rubric {a.rubric_id!r} already used by another activity")
+            used_rubrics.add(a.rubric_id)
+            _check_rubric(pack, c, a, r, ri, variants, covered)
+            _check_lines(pack, a, r, base, variants)
+    for ri, r in enumerate(pack.rubrics):
+        if r.rubric_id not in used_rubrics:
+            raise ValueError(f"rubrics[{ri}].item_id: no activity {r.item_id!r} uses rubric {r.rubric_id!r}")
+    for vi, v in enumerate(pack.variants):
+        if v.variant_id not in covered:
+            raise ValueError(f"variants[{vi}]: no rubric gives the answer for {v.variant_id!r}")
+    for _, a in pack.activities():
+        for vid in a.variant_ids:      # §1.10：探針不得出現在任何活動的 variant_ids（上面已擋），這裡確認變式不跨活動重用答案
+            if covered[vid] != a.rubric_id:
+                raise ValueError(f"rubrics: variant {vid!r} answered by {covered[vid]!r}, not by the activity's rubric")
+
+
+def _check_spoiler_refs(c: Concept, a: Activity, base: str) -> None:
+    known = {
+        "scenario_ids": {sc.scenario_id for sc in c.scenarios},
+        # 奇花題號：主題包 quiz，加上 questions.auto_quiz 由重點與迷思產生的 auto-<id>
+        "quiz_ids": {q.quiz_id for q in c.quiz} | {f"auto-{p.point_id}" for p in c.points}
+                    | {f"auto-{m.id}" for m in c.misconceptions},
+        "fog_ids": {f.fog_id for f in c.fog},
+    }
+    for key, ids in known.items():
+        for i, rid in enumerate(getattr(a.spoiler_refs, key)):
+            if rid not in ids:
+                raise ValueError(f"{base}.spoiler_refs.{key}[{i}]: unknown id {rid!r} in concept {c.concept_id!r}")
+
+
+def _check_rubric(pack: Pack, c: Concept, a: Activity, r: Rubric, ri: int, variants: dict, covered: dict) -> None:
+    from ..game.expedition.solar import SolarShadow   # 延後匯入，同 SolarShadowParams._check
+    at = f"rubrics[{ri}]"
+    model = SolarShadow(a.parameters)
+    if r.predict.answer not in {ch.choice_id for ch in a.predict_choices}:
+        raise ValueError(f"{at}.predict.answer: {r.predict.answer!r} is not a predict choice")
+    computed = model.predict_answer()
+    if r.predict.answer != computed:
+        raise ValueError(f"{at}.predict.answer: {r.predict.answer!r} disagrees with the model ({computed!r})")
+    ev = r.evidence
+    if ev.item_id != a.evidence.item_id:
+        raise ValueError(f"{at}.evidence.item_id: {ev.item_id!r} does not match activity evidence {a.evidence.item_id!r}")
+    obs = set(a.evidence.observation_ids)
+    cards = {cd.card_id for cd in a.evidence.cards}
+
+    def split(o: str) -> tuple[str, float]:
+        pole, angle = o.split("@")
+        return pole, a.parameters.angle(angle).deg
+
+    seen: dict[frozenset, str] = {}
+    def take(pair, where):
+        for o in pair:
+            if o not in obs:
+                raise ValueError(f"{where}: unknown observation {o!r}")
+        if pair[0] == pair[1]:
+            raise ValueError(f"{where}: a pair needs two different observations")
+        key = frozenset(pair)
+        if key in seen:
+            raise ValueError(f"{where}: pair {list(pair)} already listed at {seen[key]}")
+        seen[key] = where
+        return split(pair[0]), split(pair[1])
+
+    for i, pair in enumerate(ev.fair_pairs):
+        (p1, d1), (p2, d2) = take(pair, f"{at}.evidence.fair_pairs[{i}]")
+        if p1 != p2 or d1 == d2:     # §1.5：只有一個變因（太陽高度）不同
+            raise ValueError(f"{at}.evidence.fair_pairs[{i}]: a fair pair is the same pole at two angles")
+    for i, dis in enumerate(ev.distractors):
+        (p1, d1), (p2, d2) = take(dis.pair, f"{at}.evidence.distractors[{i}].pair")
+        kind = "same_angle" if d1 == d2 and p1 != p2 else "confounded" if p1 != p2 else None
+        if kind != dis.kind:
+            raise ValueError(f"{at}.evidence.distractors[{i}].kind: pair {list(dis.pair)} is {kind or 'fair'}, "
+                             f"not {dis.kind!r}")
+        if a.line(dis.template_id) is None:
+            raise ValueError(f"{at}.evidence.distractors[{i}].template_id: no activity line {dis.template_id!r}")
+    missing = [sorted(p) for p in combinations(sorted(obs), 2) if frozenset(p) not in seen]
+    if missing:
+        raise ValueError(f"{at}.evidence: pairs {missing} are neither fair_pairs nor distractors")
+    for i, cid in enumerate(ev.sequence):
+        if cid not in cards:
+            raise ValueError(f"{at}.evidence.sequence[{i}]: unknown card {cid!r}")
+    if ev.sequence[0] == ev.sequence[1]:
+        raise ValueError(f"{at}.evidence.sequence: cards must differ")
+
+    for vid in a.variant_ids:
+        if vid not in r.variants:
+            raise ValueError(f"{at}.variants: missing answer for variant {vid!r}")
+    for vid, key in r.variants.items():
+        where = f"{at}.variants.{vid}"
+        if vid not in variants:
+            raise ValueError(f"{where}: unknown variant {vid!r}")
+        _, v = variants[vid]
+        if vid not in a.variant_ids and not (v.probe and (v.concept_id, v.point_id) == (c.concept_id, a.point_id)):
+            raise ValueError(f"{where}: rubric may only answer the activity's variants or a probe of the same point")
+        ids = {ch.choice_id for ch in v.choices}
+        for i, ans in enumerate(key.answer):
+            if ans not in ids:
+                raise ValueError(f"{where}.answer[{i}]: unknown choice {ans!r}")
+        if _dups(key.answer):
+            raise ValueError(f"{where}.answer: duplicate choice ids")
+        if vid in covered:
+            raise ValueError(f"{where}: variant already answered by rubric {covered[vid]!r}")
+        covered[vid] = r.rubric_id
+
+
+def _check_lines(pack: Pack, a: Activity, r: Rubric, base: str, variants: dict) -> None:
+    """§1.7：台詞不得寫出預測正解或變式正解的選項文字。"""
+    answers = [ch.text for ch in a.predict_choices if ch.choice_id == r.predict.answer]
+    for vid, key in r.variants.items():
+        _, v = variants[vid]
+        answers += [ch.text for ch in v.choices if ch.choice_id in key.answer]
+    for i, ln in enumerate(a.lines):
+        for text in answers:
+            if text in ln.text:
+                raise ValueError(f"{base}.lines[{i}].text: line spells out an answer choice {text!r}")
