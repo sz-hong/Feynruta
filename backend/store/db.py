@@ -278,6 +278,19 @@ PARTICIPATION_VERBS = frozenset({"manipulated", "observed"})   # 列數超限時
 RESULT_MAX_BYTES = 8 * 1024                                    # exp_lab_actions.result_json ≤ 8 KB（§2.1）
 
 
+_ADD_LESSON = ("INSERT INTO lesson_book (username, pack_id, concept_id, point_id, quote, correction, bet_level, "
+               "created_at, due_d1, due_d7, d1_end) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+_LESSON_UPDATABLE = ("d1_done", "due_d7", "resolved_at", "due_d1")
+
+
+def _update_lesson_sql(lesson_id: int, fields: dict) -> tuple[str, tuple]:
+    items = [(k, v) for k, v in fields.items() if k in _LESSON_UPDATABLE]
+    if not items:
+        return "", ()
+    values = [(_iso(v) if isinstance(v, datetime) else int(v) if isinstance(v, bool) else v) for _, v in items]
+    return "UPDATE lesson_book SET " + ", ".join(f"{k}=?" for k, _ in items) + " WHERE id=?", (*values, lesson_id)
+
+
 class UnitOfWork:
     """一筆交易的語句清單（ADR-0001 §5.1）。tx.* 只把語句記下來，不碰資料庫；區塊內不能讀。
 
@@ -372,6 +385,35 @@ class UnitOfWork:
         self.require("INSERT INTO lesson_attempts (lesson_id, round_no, window, success, occurred_at, source, "
                      "source_key, xp, recorded_at) VALUES (?,?,?,?,?,?,?,?,?) "
                      "ON CONFLICT (lesson_id, round_no, window) DO NOTHING", params)
+
+    # ---- learning（record_report）用：與 Database 的同名公開方法同簽名、寫出同樣的列
+    def add_concept_result(self, username: str, session_id: int, pack_id: str, chapter_id: str,
+                           concept_id: str, assigned: int, first_ok: int, played_at: datetime) -> None:
+        self.execute("INSERT INTO concept_results VALUES (?,?,?,?,?,?,?,?)",
+                     (username, session_id, pack_id, chapter_id, concept_id, assigned, first_ok, _iso(played_at)))
+
+    def set_mastery(self, username: str, pack_id: str, concept_id: str, level: int, next_due: datetime) -> None:
+        self.execute("INSERT OR REPLACE INTO concept_mastery VALUES (?,?,?,?,?)",
+                     (username, pack_id, concept_id, level, _iso(next_due)))
+
+    def set_stage(self, username: str, pack_id: str, chapter_id: str, stage: str, probe_passed: bool) -> None:
+        self.execute("INSERT OR REPLACE INTO chapter_stage VALUES (?,?,?,?,?)",
+                     (username, pack_id, chapter_id, stage, int(probe_passed)))
+
+    def set_badge(self, username: str, code: str, tier: str, earned_at: datetime) -> None:
+        self.execute("INSERT OR REPLACE INTO user_badges VALUES (?,?,?,?)", (username, code, tier, _iso(earned_at)))
+
+    def add_lesson(self, username: str, pack_id: str, concept_id: str, point_id: str, quote: str | None,
+                   correction: str | None, bet_level: int | None, created_at: datetime,
+                   due_d1: datetime, due_d7: datetime) -> None:
+        """同 Database.add_lesson（d1_end = created_at + D1_SPAN），但交易內拿不到新列的 id。"""
+        self.execute(_ADD_LESSON, (username, pack_id, concept_id, point_id, quote, correction, bet_level,
+                                   _iso(created_at), _iso(due_d1), _iso(due_d7), _iso(created_at + D1_SPAN)))
+
+    def update_lesson(self, lesson_id: int, fields: dict) -> None:
+        sql, values = _update_lesson_sql(lesson_id, fields)
+        if sql:
+            self.execute(sql, values)
 
 
 class _Transaction:
@@ -823,8 +865,7 @@ class Database:
                          due_d1: datetime, due_d7: datetime) -> int:
         def task(c):
             cur = c.execute(
-                "INSERT INTO lesson_book (username, pack_id, concept_id, point_id, quote, correction, bet_level, "
-                "created_at, due_d1, due_d7, d1_end) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                _ADD_LESSON,
                 (username, pack_id, concept_id, point_id, quote, correction, bet_level,
                  _iso(created_at), _iso(due_d1), _iso(due_d7), _iso(created_at + D1_SPAN)))
             return cur.lastrowid
@@ -837,13 +878,9 @@ class Database:
         return [_lesson(r) for r in rows]
 
     async def update_lesson(self, lesson_id: int, fields: dict) -> None:
-        allowed = {"d1_done", "due_d7", "resolved_at", "due_d1"}
-        items = [(k, v) for k, v in fields.items() if k in allowed]
-        if not items:
-            return
-        values = [(_iso(v) if isinstance(v, datetime) else int(v) if isinstance(v, bool) else v) for _, v in items]
-        sql = "UPDATE lesson_book SET " + ", ".join(f"{k}=?" for k, _ in items) + " WHERE id=?"
-        await self._run(lambda c: c.execute(sql, (*values, lesson_id)))
+        sql, values = _update_lesson_sql(lesson_id, fields)
+        if sql:
+            await self._run(lambda c: c.execute(sql, values))
 
     async def lessons(self, username: str) -> list[dict]:
         rows = await self._run(lambda c: c.execute(
