@@ -24,11 +24,11 @@ VISIT_VERBS = ("visit_started", "visit_ended", "first_action")
 ZONE_VERBS = ("gate_reached", "first_zone_submit")
 LAB_ONCE_VERBS = ("revealed", "skipped")
 MULTI_VERBS = ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
-               "manipulated", "observed")
+               "manipulated", "observed", "probe_offered")      # probe_offered：SYNC §1 {visit_id}:{verb}:{seq}
 SETTLE_UNIQUE = ("predicted", "answered", "revised")
 SETTLE_VERBS = SETTLE_UNIQUE + ("provided_evidence",)
-OTHER_VERBS = ("probe_offered",)
-VERBS = frozenset(VISIT_VERBS + ZONE_VERBS + LAB_ONCE_VERBS + MULTI_VERBS + SETTLE_VERBS + OTHER_VERBS)
+VERBS = frozenset(VISIT_VERBS + ZONE_VERBS + LAB_ONCE_VERBS + MULTI_VERBS + SETTLE_VERBS)
+ACTION_KINDS = ("villager", "monster", "cliff", "flower", "chest", "boss", "lab_control", "lab_submit")
 P1_VERBS = frozenset({"identified_error", "taught", "assisted_peer"})
 FIRST_VERBS = ("predicted", "answered")          # 可成為首答的動詞
 TRANSFER_VERBS = ("predicted", "answered", "revised")
@@ -124,7 +124,7 @@ class _Event(BaseModel):
     team_key: Optional[str] = _Short
     mixed: Optional[bool] = None
     end_reason: Optional[Literal["leave", "grace_expired", "room_closed"]] = None
-    action_kind: Optional[str] = Field(default=None, min_length=1, max_length=32)
+    action_kind: Optional[Literal[ACTION_KINDS]] = None  # type: ignore[valid-type]
     zone: Optional[int] = Field(default=None, ge=0, le=99)
     resume: Optional[bool] = None
     left_reason: Optional[Literal["close", "leave", "disconnect", "knocked_out", "visit_ended"]] = None
@@ -184,7 +184,6 @@ def make_event_id(verb: str, *, attempt_id: str | None = None, visit_id: str | N
     elif verb in MULTI_VERBS:
         out = f"{need(visit_id, 'visit_id')}:{verb}:{need_seq()}"
     else:
-        # probe_offered 不在 SPEC-EXP-SYNC §1 的 event_id 表內（待技術主管補規格），不代為組成
         raise EventError(f"no event_id rule for verb {verb!r}")
     if len(out) > EVENT_ID_MAX:
         raise EventError("event_id longer than 64")
@@ -193,8 +192,6 @@ def make_event_id(verb: str, *, attempt_id: str | None = None, visit_id: str | N
 
 def _expected_event_id(e: dict) -> str | None:
     verb = e["verb"]
-    if verb == "probe_offered":
-        return None
     if verb in ("provided_evidence",) or verb in MULTI_VERBS:
         tail = e["event_id"].rsplit(":", 1)[-1]
         if not tail.isdigit():
@@ -378,3 +375,42 @@ def derive_flags(events: Iterable[Mapping], items: Mapping[str, Mapping] | None 
         e["flags"] = f
         out.append(e)
     return out
+
+
+# ---------------------------------------------------------------- 事件 ↔ expedition_evidence 列（SPEC-EXP-SYNC §2.2）
+
+_ROW_JSON = ("choice_ids", "assistance", "covers_item_ids")
+_ROW_OWN_COLUMNS = ("repair_offered",)          # 動詞專屬但表上有獨立欄位
+
+
+def event_to_row(event: Mapping, *, strict_ids: bool = True) -> dict:
+    """先 validate_event，再把動詞專屬欄位收進 detail（JSON 物件），其餘對應表上同名欄位。
+    交給 ``tx.add_evidence(row)``；陣列與 detail 由 db 層轉成 JSON 文字。"""
+    e = validate_event(event, strict_ids=strict_ids)
+    detail = {k: e.pop(k) for k in sorted(_VERB_ONLY) if k in e and k not in _ROW_OWN_COLUMNS}
+    row = dict(e)
+    if detail:
+        row["detail"] = detail
+    return row
+
+
+def row_to_event(row: Mapping) -> dict:
+    """expedition_evidence 的一列 → 事件 dict（略過 NULL 欄位；JSON 欄位解開；detail 攤平）。
+    不驗證：讀取端用 readable() 處理未知動詞與新主版本。"""
+    import json
+
+    e: dict = {}
+    for k, v in dict(row).items():
+        if v is None or k == "effect_id":
+            continue
+        if k in _ROW_JSON and isinstance(v, str):
+            v = json.loads(v)
+        if k == "detail":
+            e.update(json.loads(v) if isinstance(v, str) else v)
+            continue
+        if k == "repair_offered":
+            v = bool(v)
+        if k == "model_version":
+            v = str(v)                  # 表上為 INTEGER，SPEC-EVENT 為 text
+        e[k] = v
+    return e
