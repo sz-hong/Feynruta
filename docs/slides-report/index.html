@@ -69,6 +69,7 @@ a { color: inherit; text-decoration: none; }
 .arch { display: grid; grid-template-columns: 1fr 230px 1fr; align-items: stretch; }
 .side { background: var(--card); border: 2px solid var(--sea); border-radius: 12px; padding: 16px 20px 20px; }
 .side h3 { margin: 0 0 14px; text-align: center; font-size: 28px; color: var(--sea); }
+.side h3 small.fw { font-size: 20px; font-weight: 700; color: var(--brass); margin: 2px 0; }
 .side h3 small { display: block; font-size: 18px; font-weight: 500; color: var(--mute); }
 .mod small { display: block; font-size: 18px; font-weight: 400; color: #4a5a66; margin-top: 2px; }
 .mod { background: #e6eef2; border-radius: 8px; padding: 12px 14px; margin-top: 12px; font-size: 25px; text-align: center; font-weight: 600; color: var(--sea); }
@@ -191,11 +192,11 @@ svg text { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", san
   </div>
 </section>
 
-<section class="slide" data-note="Client 有三塊：畫面只負責顯示 Server 傳來的狀態；玩家的操作要先過檢查才會送出去；網路層負責收送訊息和斷線重連。Server 也是三塊：Hub 管所有連線和轉送；遊戲規則、對錯和計分在各玩法的狀態機；最下面是資料庫和 AI。帳號走 REST，進遊戲之後都走 WebSocket。">
+<section class="slide" data-note="Client 用 Python 和 PySide6 寫，Server 用 Python 和 FastAPI。Client 有三塊：畫面只負責顯示 Server 傳來的狀態；玩家的操作要先過檢查才會送出去；網路層負責收送訊息和斷線重連。Server 也是三塊：Hub 管所有連線和轉送；遊戲規則、對錯和計分在各玩法的狀態機；最下面是資料庫和 AI。帳號走 REST，進遊戲之後都走 WebSocket。">
   <h1>系統架構</h1><div class="rule"></div>
   <div class="arch">
     <div class="side">
-      <h3>Client<small>顯示畫面、送出玩家的操作</small></h3>
+      <h3>Client<small class="fw">Python・PySide6</small><small>顯示畫面、送出玩家的操作</small></h3>
       <div class="mod">3D 遊戲畫面<small>把 Server 傳來的狀態畫出來</small></div>
       <div class="mod">合法性檢查<small>送出前先檢查這個操作能不能做</small></div>
       <div class="mod">網路層<small>收送訊息，斷線時自動重連</small></div>
@@ -205,7 +206,7 @@ svg text { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", san
       <div>WebSocket<div class="a"></div><small>遊戲訊息</small></div>
     </div>
     <div class="side">
-      <h3>Server<small>判定結果、同步給所有玩家</small></h3>
+      <h3>Server<small class="fw">Python・FastAPI</small><small>判定結果、同步給所有玩家</small></h3>
       <div class="mod">Hub<small>管理連線，把訊息轉給同一場的人</small></div>
       <div class="mod">各玩法的狀態機<small>遊戲規則、對錯判定、計分</small></div>
       <div class="mod">資料庫、AI<small>存帳號和紀錄，判定口語回答</small></div>
