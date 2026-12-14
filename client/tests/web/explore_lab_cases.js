@@ -8,7 +8,7 @@ const REPO = process.argv[2];
 const URL = preset => "file://" + path.join(REPO, "client/web/index.html") + "?mock&user=alice&mode=explore" + (preset ? "&preset=" + preset : "");
 
 async function island(page, preset = "lab") {
-  await page.goto(URL(preset));
+  await page.goto(URL(preset), { timeout: 30000 });
   await page.waitForFunction(() => { const d = APP.screens.explore && APP.screens.explore.debug(); return d && d.world && d.isle && !d.cutscene; }, null, { timeout: 15000 });
   await page.evaluate(() => { document.querySelectorAll(".bubble").forEach(n => n.remove()); });
 }
@@ -136,14 +136,14 @@ const CASES = {
   for (const [name, fn] of Object.entries(CASES)) {
     if (only && name !== only) continue;
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(15000);   // 整頁 3D（swiftshader）在測試全套同時跑時很慢
     const errors = [];
     page.on("pageerror", e => errors.push(String(e)));
     try {
       const [ok, detail] = await fn(page);
       out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
     } catch (e) {
-      out[name] = { ok: false, detail: String(e).slice(0, 500), errors };
+      out[name] = { ok: false, detail: String(e).slice(0, 1500), errors };
     }
     await page.close();
   }
