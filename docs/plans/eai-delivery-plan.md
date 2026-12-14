@@ -62,3 +62,15 @@ W2 起各 Agent 依此實作，不再重開。
 - 試玩分層：`playtest_summary` 回原始值供驗收，任何對外輸出（REST、報表）必須先經 `suppress_small`。
 - 其餘暫定（p90 最近秩、鎖定與曝光同時算受助、`skipped{restart_closed}` 算未提交離開、寶箱以 `answered` 代表提交）照 G03 報告採用。
 - `game.py._visit_report` 帶 `summary_version: 1` 與 `stats`、`record_report` 單交易寫 `lesson_attempts`、寫入端 `validate_event`：W2 由 lab-engine 與 learning 分工接入。
+
+**G03 W2（learning 接入）**
+- 依報告寫入的探險重點 `source_key` 為 `{sid}:{user}:{visit_id 或 legacy}:{cid}:{pid}`；擴充房的結算事件仍用 SYNC §2.6 的 `event_id`。
+- 沒有對應 `source` 的舊模式（一橋以外的 bridge／legacy）不寫 `lesson_attempts`，欄位與 XP 照舊更新。
+- 新錯題的 `created_at` 用報告的 `now`；`model_version` 資料庫存整數、讀出轉字串（SPEC-EVENT 為字串）。
+- 個人分析沒有分層，不需遮蔽；`playtest_summary` 對外輸出仍須經 `suppress_small`。
+- `record_report` 回 None 時不送 `LEARNING_UPDATE`；探險 XP 必須在同一筆交易內（`extra`），由 backend-core 接入 `main.py`。
+
+**G01 W2（報告寫入）**
+- 遊戲把本趟事件放在 `report["events"]`、`report["visit_id"]`（ADR-0001 §10）；Hub 取出後傳給 `record_report`，不存進 `report_json`。
+- 報告寫入失敗時不送 `STORAGE_RETRY`（玩家已離島、無請求可回），留在佇列重試，成功後才送 `LEARNING_UPDATE`。
+- 超過 `storage_retry_max` 只升為 CRITICAL 並持續重試，不丟報告；W3 壓測需確認佇列在持續故障下的記憶體上限。

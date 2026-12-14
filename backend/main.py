@@ -120,6 +120,21 @@ class AIJob:
     timeout_task: Optional[asyncio.Task] = None
 
 
+@dataclass(eq=False)
+class ReportJob:
+    """一份待寫入的學習報告（ADR-0001 §10）：交易失敗就留在佇列，storage_retry_s 後重試，不遺失。"""
+    user: str
+    pack_id: str
+    report: dict
+    session_id: int
+    now: datetime
+    visit_id: Optional[str] = None
+    xp: int = 0                            # 探險 XP：與學習紀錄同一筆交易（extra）
+    expansion: bool = False
+    evidence: Optional[list] = None
+    tries: int = 0
+
+
 @dataclass
 class HubStats:
     storage_retry: int = 0
@@ -149,6 +164,9 @@ class Hub:
         self._ai_jobs: list[AIJob] = []                 # 進行中＋排隊中（§10）
         self._ai_queue: list[AIJob] = []                # 排隊中，先到先跑
         self._ai_timeouts: set[asyncio.Task] = set()
+        self._reports: list[ReportJob] = []             # 待寫入（或等重試）的學習報告，依交出順序
+        self._report_task: Optional[asyncio.Task] = None
+        self._report_drain = asyncio.Lock()
         self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（每日一橋的題目）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
@@ -278,16 +296,21 @@ class Hub:
                 await self._record_learning(room, game)
 
     async def _expedition_persist(self, room: Room, game: ExpeditionGame) -> None:
-        """探險：存檔與每一趟的學習紀錄（specs/expedition.md §10、§13）。"""
+        """探險：存檔與每一趟的學習紀錄（specs/expedition.md §10、§13；SPEC-EXP-SYNC §2.3）。
+
+        report["events"]（可省略）是這一趟的事件，交給 record_report 的 evidence，不寫進 report_json。"""
         for user, state in game.take_saves():
             await self.db.save_expedition(user, room.pack_id, state)
+        expansion = bool(self.exp_ai_of(room))
         for user, report in game.take_reports():
-            if room.session_id is not None:
-                if report["xp"]:
-                    await self.db.add_xp(user, room.session_id, report["xp"], "expedition")
-                update = await learning.record_report(self.db, self.packs[room.pack_id], user, report,
-                                                      room.session_id, self.clock())
-                await self.send_to(user, server_message("LEARNING_UPDATE", update))
+            if room.session_id is None:
+                continue
+            report = dict(report)
+            evidence = report.pop("events", None)
+            self._reports.append(ReportJob(user, room.pack_id, report, room.session_id, self.clock(),
+                                           visit_id=report.get("visit_id"), xp=int(report.get("xp") or 0),
+                                           expansion=expansion, evidence=evidence))
+        await self._drain_reports()
 
     async def _expedition_join(self, room: Room, user: str, fresh: bool = False) -> None:
         if fresh:                                      # 開新的一局：清掉這個主題包的存檔（學習紀錄保留）
@@ -299,9 +322,58 @@ class Hub:
             await self.dispatch(room, room.game.add_player(user, save))
 
     async def _record_learning(self, room: Room, game: BaseGame) -> None:
-        updates = await learning.record_session(self.db, self.packs[room.pack_id], game, room.session_id, self.clock())
-        for user, payload in updates.items():
-            await self.send_to(user, server_message("LEARNING_UPDATE", payload))
+        """遊戲結束時（每日一橋、砲戰、虛張聲勢…）：重播存檔，每人一份報告走同一條佇列。"""
+        reports = game.learning_report()
+        await self.db.save_replay(room.session_id, game.replay_data())
+        now = self.clock()
+        for user, report in reports.items():
+            self._reports.append(ReportJob(user, room.pack_id, report, room.session_id, now))
+        await self._drain_reports()
+
+    async def _write_report(self, job: ReportJob) -> Optional[dict]:
+        xp, sid, user = job.xp, job.session_id, job.user
+
+        def extra(tx) -> None:
+            if xp:
+                tx.add_xp(user, sid, xp, "expedition")
+        return await learning.record_report(self.db, self.packs[job.pack_id], user, job.report, sid, job.now,
+                                            visit_id=job.visit_id, lock=self.user_lock(user), extra=extra,
+                                            expansion=job.expansion, evidence=job.evidence)
+
+    async def _drain_reports(self) -> None:
+        """依序寫入佇列中的報告（ADR-0001 §10）。回 None（同一趟已寫過）→ 不送 LEARNING_UPDATE。
+        StorageError／二次 Conflict → 留在佇列（同一人之後的報告也等它），storage_retry_s 後重試。"""
+        async with self._report_drain:
+            failed_users: set[str] = set()
+            for job in list(self._reports):
+                if job.user in failed_users:
+                    continue
+                try:
+                    update = await self._write_report(job)
+                except (StorageError, Conflict) as exc:
+                    job.tries += 1
+                    failed_users.add(job.user)
+                    self.stats.storage_retry += 1
+                    level = logging.CRITICAL if job.tries > self.settings.storage_retry_max else logging.WARNING
+                    log.log(level, "learning report for %s (session %s) not written (try %s): %r",
+                            job.user, job.session_id, job.tries, exc)
+                    continue
+                self._reports.remove(job)
+                if update is not None:
+                    await self.send_to(job.user, server_message("LEARNING_UPDATE", update))
+            if self._reports:
+                self._schedule_report_retry()
+
+    def _schedule_report_retry(self) -> None:
+        if self._report_task is not None and not self._report_task.done():
+            return
+        self._report_task = asyncio.create_task(self._report_retry(self.mono_clock() + self.settings.storage_retry_s))
+
+    async def _report_retry(self, at: float) -> None:
+        _actor.set(None)
+        await self.sleep_until(at)
+        self._report_task = None
+        await self._drain_reports()
 
     # ------------------------------------------------------------ AI 佇列（SPEC-EXP-SYNC §10）
 
@@ -661,8 +733,15 @@ class Hub:
             t = self.room_timer_task(room)
             if t is not None:
                 tasks.append(t)
+        if self._report_task is not None:
+            tasks.append(self._report_task)
         for task in tasks:
             task.cancel()
+        if self._reports:
+            with contextlib.suppress(Exception):
+                await self._drain_reports()            # 最後再試一次；仍失敗的記 CRITICAL
+            for job in self._reports:
+                log.critical("shutdown: learning report for %s (session %s) lost", job.user, job.session_id)
         await self.db.close()
 
     # ------------------------------------------------------------ connection lifecycle
@@ -1103,7 +1182,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
 
     @app.get("/me/profile")
     async def me_profile(authorization: Optional[str] = Header(default=None)):
-        return await learning.profile(hub.db, current_user(authorization), hub.clock())
+        return await learning.profile(hub.db, current_user(authorization), hub.clock(), packs=hub.packs)
 
     @app.get("/me/review")
     async def me_review(authorization: Optional[str] = Header(default=None)):
