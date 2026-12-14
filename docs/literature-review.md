@@ -1,5 +1,7 @@
 # 文獻整理：可用於「押講問拆修回」學習法的研究
 
+> 2026-12-15 · 海戰草案 v0.1 · 文末補充海戰擴充的研究對照，原報告統計維持原範圍。
+
 > 版本：2026-12-03（「本系統應用」改寫為島嶼探險，v9）· 用途：期末書面報告「文獻」與「參考文獻」章節、[遊戲規則](../specs/game-rules.md) 的研究依據
 > 格式：引用採 **APA 第 7 版**。每篇記錄：研究類型、**論文提出的方法（怎麼做）**、主要發現、限制、在本系統的應用。
 
@@ -743,3 +745,23 @@
 - [Sailer et al. (2017) – 全文 PDF](https://opus.bibliothek.uni-augsburg.de/opus4/files/109059/109059.pdf)
 - [Abramovich et al. (2013) – 全文 PDF](https://www.lrdc.pitt.edu/Schunn/papers/Abramovich-Schunn-Higashi.pdf)
 - [Bull & Kay (2013) – Springer](https://link.springer.com/10.1007/978-1-4419-5546-3_23)
+
+## 海戰擴充的研究對照（2026-12-15 草案）
+
+[海戰學習規格](../specs/naval-learning.md)以五篇回顧形成試玩假設。前三篇的書目與方法見本文原條目。具體節奏、角色分工與 AI 調度仍須在本遊戲驗證。
+
+| 研究 | 設計推論 | 檢驗方式 |
+| --- | --- | --- |
+| [Sinha & Kapur, 2021](https://doi.org/10.3102/00346543211019105) | 先預測再操作，接著提供明確解釋 | 檢查錯誤修正後能否獨立解決新案例 |
+| [Bai et al., 2020](https://doi.org/10.1016/j.edurev.2020.100322) | 研究進度與有效證據連動 | 分開量測完成率與知識保留 |
+| [Sailer & Homner, 2020](https://doi.org/10.1007/s10648-019-09498-w) | 同時提供合作與競賽情境 | 比較各職位參與、動機及認知成果 |
+| Yang et al., 2021 | 跨場安排知識提取 | 比較 D1 保留及 D7 新情境首答 |
+| Li et al., 2024 | 讓玩家選路、換職與選擇是否接受引導 | 同時看自願再玩與無提示表現 |
+
+**Yang, C., Luo, L., Vadillo, M. A., Yu, R., & Shanks, D. R. (2021).** Testing (quizzing) boosts classroom learning: A systematic and meta-analytic review. *Psychological Bulletin, 147*(4), 399–435. https://doi.org/10.1037/bul0000309
+
+系統性回顧與統合分析比較課堂測驗練習及其他學習條件。整體支持提取練習有助後續學習，效果隨回饋和評量安排而異。海戰保留個人作答並另測遷移，不能據此推定搶快一定有益。
+
+**Li, L., Hew, K. F., & Du, J. (2024).** Gamification enhances student intrinsic motivation, perceptions of autonomy and relatedness, but minimal impact on competency: A meta-analysis and systematic review. *Educational Technology Research and Development, 72*, 765–796. https://doi.org/10.1007/s11423-023-10337-7
+
+統合分析與系統性回顧分別檢視動機、自主感、關係感與勝任感。前三者有改善，勝任感的效果有限。局內能力與共同目標需另看實際學習證據，不能用在線時間推論玩家已精熟。

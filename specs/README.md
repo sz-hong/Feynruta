@@ -15,6 +15,8 @@
 | [ai.md](ai.md) | SPEC-AI | AI 模組（M2） | 已核可 |
 | [expedition.md](expedition.md) | SPEC-EXP | 島嶼探險（RPG 爬塔），取代築橋對戰與速橋（v9 已移除） | 已確認 |
 | [naval.md](naval.md) | SPEC-NAVAL | 海上砲戰（競爭模式，兩隊各一艘船，答對才能開砲；取代寶藏競速島） | 已確認 |
+| [naval-learning.md](naval-learning.md) | SPEC-NAVAL-LEARN | 海戰擴充、3D 驗證、多人合作、AI 與學習分析 | 草案 v0.1 |
+| [naval-delivery.md](naval-delivery.md) | SPEC-NAVAL-DELIVERY | 模組依賴、TDD 驗收與試玩指標 | 草案 v0.1 |
 | [tasks.md](tasks.md) | SPEC-TASKS | 實作任務與完成條件 | 進行中 |
 | [deployment.md](deployment.md) | SPEC-DEPLOY | 安裝、部署與操作：Server／Client 啟動、多台電腦連線、AI 設定、主題包、壓力測試、資安與防濫用、測試、CI／CD 與 Docker、正式環境（Render） | 已確認 |
 | [report-outline.md](report-outline.md) | SPEC-REPORT | 書面報告對照 | — |
