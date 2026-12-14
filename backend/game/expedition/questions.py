@@ -204,9 +204,26 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
     raise ValueError(f"unknown question type: {qtype}")
 
 
+def _excluded_ids(pack: Pack, cid: str, qtype: str, exclude: Optional[dict]) -> Optional[list[str]]:
+    """擴充房的洩答排除（specs/content-pack.md §1.9.2）：這座島排除後該概念該題型還能出的題號；
+    該概念沒有排除時回傳 None（照現行出題，不改亂數用量）。"""
+    ex = (exclude or {}).get(cid)
+    if not ex:
+        return None
+    c = pack.concept(cid)
+    if qtype == "fog":
+        return [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1 and f.fog_id not in ex["fog_ids"]]
+    if qtype == "quiz":
+        return [q["quiz_id"] for q in auto_quiz(c) if q["quiz_id"] not in ex["quiz_ids"]]
+    if qtype == "scenario":
+        return [s.scenario_id for s in c.scenarios if s.scenario_id not in ex["scenario_ids"]]
+    return None
+
+
 def boss_round_type(pack: Pack, concept_ids: list[str], round_no: int, last_type: Optional[str],
-                    rng: random.Random) -> tuple[str, str]:
-    """關主戰這一回合的（概念、題型）：題型輪流（不連續兩題同類型），概念從 concept_ids 輪流。"""
+                    rng: random.Random, exclude: Optional[dict] = None) -> tuple[str, str]:
+    """關主戰這一回合的（概念、題型）：題型輪流（不連續兩題同類型），概念從 concept_ids 輪流。
+    exclude：World.excluded（擴充房的洩答排除）；排除後沒有題目的題型不抽。"""
     cid = concept_ids[round_no % len(concept_ids)]
     c = pack.concept(cid)
     types = [t for t in BOSS_TYPES if t != last_type]
@@ -214,16 +231,22 @@ def boss_round_type(pack: Pack, concept_ids: list[str], round_no: int, last_type
         types = [t for t in types if t != "chain"]
     if not c.scenarios:
         types = [t for t in types if t != "scenario"]
+    types = [t for t in types if _excluded_ids(pack, cid, t, exclude) != []]
     return cid, types[(round_no + rng.randrange(len(types))) % len(types)]
 
 
 def boss_round_question(pack: Pack, cid: str, qtype: str, round_no: int, rng: random.Random,
-                        offset: int = 0, ai_fogs: Sequence[FogSegment] = ()) -> tuple[dict, dict]:
-    """關主戰的一題；合作戰同一回合每個人用同一種題型，offset 讓每個人拿到不同題目。"""
+                        offset: int = 0, ai_fogs: Sequence[FogSegment] = (),
+                        exclude: Optional[dict] = None) -> tuple[dict, dict]:
+    """關主戰的一題；合作戰同一回合每個人用同一種題型，offset 讓每個人拿到不同題目。
+    exclude：World.excluded；有排除時只從排除後的題號輪流。"""
     c = pack.concept(cid)
     ref: dict = {}
     if qtype == "talk":
         ref = {"point_id": c.points[(round_no + offset + rng.randrange(len(c.points))) % len(c.points)].point_id}
+    ids = _excluded_ids(pack, cid, qtype, exclude)
+    if ids:
+        ref = {{"fog": "fog_ids", "quiz": "quiz_ids", "scenario": "scenario_ids"}[qtype]: ids}
     return make_question(pack, qtype, cid, ref, round_no + offset + rng.randrange(7), rng, ai_fogs=ai_fogs)
 
 
