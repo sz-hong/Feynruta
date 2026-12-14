@@ -979,13 +979,13 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         out: list[Outbound] = list(shared_out)
         if "battle" in cur:
             out += self._battle_round(p, cur, verdict, level, result)
-        if cur.get("lab_text") and qtype == "talk":
-            self.lab_text_settled(p, cur, verdict, detail)   # P25：文字首答 → done／variant、answered 事件
         else:
             out += self._encounter_outcome(p, cur, enc, verdict, first_try, result)
             if enc.kind == "villager" and p.hp > 0:      # 講完之後：再講一次（◐／✖）或村民反問（§4.2）
                 self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
                 result["talk"] = self._talk_public(p)
+        if cur.get("lab_text") and qtype == "talk":
+            self.lab_text_settled(p, cur, verdict, detail)   # P25：文字首答 → done／variant、answered 事件
         if p.hp <= 0:
             out += self._knock_out(p, result)
         out.append(self._state_msg(p))
