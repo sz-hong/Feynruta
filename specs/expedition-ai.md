@@ -1,6 +1,6 @@
 # 島嶼探險的 AI 學徒與同島教學
 
-> SPEC-EXP-AI · 0.1 草案 · 2026-12-14 · FR-EAI-01 至 FR-EAI-13 · 尚未實作
+> SPEC-EXP-AI · 0.2 草案 · 2026-12-14 · FR-EAI-01 至 FR-EAI-13 · 尚未實作
 >
 > [現行探險規則](expedition.md) · [需求](requirements.md) · [AI 契約](ai.md) · [通訊](protocol.md) · [學習分析](expedition-learning.md) · [任務與測試](tasks.md)
 
@@ -12,6 +12,8 @@
 - 只在支援擴充的場次與主題包套用下列差異。未配置的遭遇仍依原規則。開關與模型是否連線分離，模型關閉時仍有整套本機教具與伺服器範本。
 - AI 可選擇情境、組合已審核的問題、撰寫短對話和建議下一步。物理、正解、判定採納、存檔、獎勵與玩家權限由 Server 控制。保留現有 `verify_repair` 的文字判定及自動比對備案、`generate_fog` 的開島生成與檢查。
 - 下列時間、追問數與門檻為首輪試玩預設。研究依據與限制見[文獻整理](../docs/literature-review.md)第九之三節。開發完成與學習有效須分別驗證。
+
+擴展性規格沿用本文件的玩家規則。日影盤是[活動系統](activity-system.md)的第一個案例，四種角色是[合作模式](cooperation-modes.md)的一種分工。角色記憶依[跨島進度](world-progression.md)隔離，導演和[教學策略](teaching-strategies.md)共用下列優先序。
 
 ## 2. 一個委託如何玩
 
