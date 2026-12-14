@@ -1,0 +1,451 @@
+/* 日影盤（client/web/js/explore/lab.js）的瀏覽器案例：SPEC-UI §7.1、SPEC-EXP-LAB §2–§3、SPEC-EXP-SYNC §4。
+ * 用法：node lab_cases.js → stdout 一行 JSON {案例名: {ok, detail}}；由 client/tests/test_lab_web.py 逐案斷言。
+ * 每個案例在全新頁面執行，時間用 Playwright 的假時鐘（page.clock）注入，不真的等待。 */
+"use strict";
+const path = require("path");
+const { chromium } = require("playwright");
+
+const HARNESS = "file://" + path.resolve(__dirname, "lab_harness.html");
+
+// SPEC-PACK §1.2 範例活動的公開部分（solar.Lab.public_item 的形狀）
+const ITEM = {
+  item_id: "sa-p2-flagpole", prompt: "正午時，影子的尖端會在哪裡？",
+  parameters: {
+    poles: [{ pole_id: "std", label: "旗桿", height: 1, show_from: "predict" }],
+    angles: [{ angle_id: "a15", deg: 15 }, { angle_id: "a30", deg: 30 }, { angle_id: "a45", deg: 45 },
+             { angle_id: "a60", deg: 60 }, { angle_id: "a75", deg: 75 }],
+    subject_pole: "std", morning: "a30", noon: "a60", path: ["a15", "a30", "a45", "a60"], on_tolerance: 0.05,
+  },
+  predict_choices: [{ choice_id: "inside", text: "晨線內" }, { choice_id: "on", text: "剛好在晨線上" }, { choice_id: "outside", text: "晨線外" }],
+  evidence: { item_id: "sa-p2-ev", prompt: "挑兩次可以公平比較的觀察，再排出「原因 → 結果」。",
+              observation_ids: ["std@a30", "std@a60", "tall@a30", "tall@a60"],
+              cards: [{ card_id: "c_sun_higher", text: "太陽比較高" }, { card_id: "c_shadow_shorter", text: "影子比較短" },
+                      { card_id: "c_pole_taller", text: "桿子比較高" }, { card_id: "c_shadow_longer", text: "影子比較長" }] },
+};
+const ITEM_REVEALED = JSON.parse(JSON.stringify(ITEM));
+ITEM_REVEALED.parameters.poles.push({ pole_id: "tall", label: "高桿", height: 2, show_from: "revealed" });
+const OBS = [{ obs_id: "std@a30", length: 1.73 }, { obs_id: "std@a60", length: 0.58 },
+             { obs_id: "tall@a30", length: 3.46 }, { obs_id: "tall@a60", length: 1.15 }];
+const sun = (o = {}) => ({ holder: null, value_id: "a30", rev: 0, idle_ms: null, noon_any: false, ...o });
+const lab = (o = {}) => ({ lab_id: "L1", encounter_id: "z2-villager-1", path: "group_lab", phase: "predict",
+  members: [{ user: "alice", status: "predicting", online: true }, { user: "乙", status: "locked", online: true }],
+  controls: { sun: sun() }, predict_left_s: 30, shadows: [{ pole_id: "std", length: 1.73 }], ...o });
+const priv = (o = {}) => ({ lab_id: "L1", attempt_id: "t1", stage: "predicting", item: ITEM, locked: null, result: null,
+  assist: [], variant_left: 2, guide: null, ...o });
+
+/** 頁面裡建一個控制器；sent 收集送出的訊息；回傳 handle。 */
+async function setup(page, snap) {
+  await page.evaluate(s => {
+    window.sent = [];
+    window.ctl = APP.expLab.create({
+      root: document.getElementById("root"), me: "alice",
+      send: (action, payload) => { window.sent.push({ action, payload }); return Promise.resolve(""); },
+      reducedMotion: () => true,
+    });
+    window.ctl.update(s);
+  }, snap);
+}
+const key = (page, k, opts = {}) => page.evaluate(([k, o]) => {
+  const ev = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...o });
+  return window.ctl.onKey(ev);
+}, [k, opts]);
+const text = page => page.evaluate(() => document.getElementById("root").textContent);
+const live = page => page.evaluate(() => (document.querySelector("#root [aria-live]") || {}).textContent || "");
+const sent = page => page.evaluate(() => window.sent);
+const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+const CASES = {
+  // ---------------------------------------------------------------- 播報格式（SPEC-UI §7.1 aria-live 表）
+  async ann_problem(page) {
+    const t = await page.evaluate(i => APP.expLab.logic.announceProblem(i), ITEM);
+    return [t === "早晨，太陽高度 30 度。旗桿影長 1.73，晨線半徑 1.73。", t];
+  },
+  async ann_sun(page) {
+    const r = await page.evaluate(([i, ir]) => [
+      APP.expLab.logic.announceSun(i, "a45", false),
+      APP.expLab.logic.announceSun(ir, "a45", true)], [ITEM, ITEM_REVEALED]);
+    return [r[0] === "太陽高度 45 度。旗桿影長 1.00，在晨線內。" && r[1] === "太陽高度 45 度。旗桿影長 1.00，在晨線內。高桿影長 2.00。", r];
+  },
+  async ann_reveal(page) {
+    const t = await page.evaluate(i => APP.expLab.logic.announceReveal(i, "outside", "wrong"), ITEM_REVEALED);
+    return [t === "正午，太陽高度 60 度。旗桿影長 0.58，在晨線內。你的旗：晨線外，答錯。", t];
+  },
+  async ann_control(page) {
+    const r = await page.evaluate(() => {
+      const L = APP.expLab.logic;
+      return [L.announceControl({ holder: "alice", noon_any: false }, "alice", false),
+              L.announceControl({ holder: "乙", noon_any: false }, "alice", false),
+              L.announceControl({ holder: null, noon_any: false }, "alice", true),
+              L.announceControl({ holder: "乙", noon_any: true }, "alice", false)];
+    });
+    return [JSON.stringify(r) === JSON.stringify(["你在操作太陽", "乙在操作太陽", "現在可以接手", "可以直接看正午"]), r];
+  },
+  async relation_tolerance(page) {
+    // SPEC-PACK §1.4：ε = on_tolerance × height = 0.05；R = 1/tan30°
+    const r = await page.evaluate(i => {
+      const R = 1 / Math.tan(Math.PI / 6);
+      return [APP.expLab.logic.relation(i, R), APP.expLab.logic.relation(i, R + 0.049), APP.expLab.logic.relation(i, R - 0.06),
+              APP.expLab.logic.relation(i, R + 0.06)];
+    }, ITEM);
+    return [JSON.stringify(r) === JSON.stringify(["在晨線上", "在晨線上", "在晨線內", "在晨線外"]), r];
+  },
+  async start_text(page) {
+    const r = await page.evaluate(() => [APP.expLab.logic.startText({ initiator: "甲", open_in_ms: 12000 }, 0),
+      APP.expLab.logic.startText({ initiator: "甲", open_in_ms: 12000 }, 2500),
+      APP.expLab.logic.startText({ initiator: "甲", open_in_ms: 12000 }, 12000),
+      APP.expLab.logic.startText({ initiator: "甲", open_in_ms: 0 }, 0)]);
+    return [JSON.stringify(r) === JSON.stringify(["甲可以開始；12 秒後大家都能開始", "甲可以開始；10 秒後大家都能開始", "大家都能開始", "大家都能開始"]), r];
+  },
+  async predict_cue(page) {
+    const r = await page.evaluate(() => [30, 25, 20, 10, 7, 5, 4, 1, 0].map(APP.expLab.logic.predictCue));
+    return [JSON.stringify(r) === JSON.stringify([true, false, true, true, false, true, true, true, false]), r];
+  },
+  async action_id_format(page) {
+    const ids = await page.evaluate(() => Array.from({ length: 500 }, () => APP.expLab.logic.newActionId()));
+    return [ids.every(i => ID_RE.test(i)) && new Set(ids).size === 500, ids.slice(0, 3)];
+  },
+
+  // ---------------------------------------------------------------- 預測（P04、P05；SPEC-UI §7.1 按鍵表）
+  async predict_tab_order(page) {
+    await setup(page, { lab: lab(), priv: priv(), hp: 10, items: { charm: 1 } });
+    await page.click("#root [data-choice=inside]");      // 放旗在選好旗位與信心前停用，不在 Tab 順序裡
+    await page.click("#root [data-level='2']");
+    const order = await page.evaluate(() => [...document.querySelectorAll("#root [data-tab]")]
+      .filter(n => !n.disabled && n.tabIndex >= 0).map(n => n.dataset.tab));
+    const want = ["flag", "level", "charm", "lock", "observe", "leave"];
+    const dedup = order.filter((x, i) => x !== order[i - 1]);
+    return [JSON.stringify(dedup) === JSON.stringify(want), order];
+  },
+  async predict_sends_lock(page) {
+    await setup(page, { lab: lab(), priv: priv(), hp: 10, items: {} });
+    await page.click("#root [data-choice=inside]");
+    await page.click("#root [data-level='2']");
+    await page.click("#root [data-tab=lock]");
+    const s = await sent(page);
+    const p = s[0] && s[0].payload;
+    return [s.length === 1 && s[0].action === "EXP_LAB" && ID_RE.test(p.action_id) && p.lab_id === "L1" && p.action === "predict"
+      && p.choice_id === "inside" && p.level === 2 && !("use_charm" in p) && Object.keys(p).length === 5, s];
+  },
+  async predict_arrow_keys_move_within_group(page) {
+    await setup(page, { lab: lab(), priv: priv(), hp: 10, items: {} });
+    await page.focus("#root [data-choice=inside]");
+    await key(page, "ArrowDown");
+    await key(page, "s");
+    const sel = await page.evaluate(() => [...document.querySelectorAll("#root [data-choice]")].filter(n => n.getAttribute("aria-checked") === "true").map(n => n.dataset.choice));
+    const focus = await page.evaluate(() => document.activeElement.dataset.choice);
+    return [sel[0] === "outside" && focus === "outside", { sel, focus }];
+  },
+  async lock_needs_flag_and_level(page) {
+    await setup(page, { lab: lab(), priv: priv(), hp: 10, items: {} });
+    const dis = await page.evaluate(() => document.querySelector("#root [data-tab=lock]").disabled);
+    return [dis === true, dis];
+  },
+  async solo_has_no_observe(page) {
+    await setup(page, { lab: lab({ path: "solo_lab", members: [{ user: "alice", status: "predicting", online: true }], predict_left_s: undefined }),
+      priv: priv(), hp: 10, items: {} });
+    const n = await page.evaluate(() => document.querySelectorAll("#root [data-tab=observe]").length);
+    return [n === 0, n];
+  },
+  async observe_sends(page) {
+    await setup(page, { lab: lab(), priv: priv(), hp: 10, items: {} });
+    await page.click("#root [data-tab=observe]");
+    const s = await sent(page);
+    return [s.length === 1 && s[0].payload.action === "observe" && Object.keys(s[0].payload).length === 3, s];
+  },
+  async locked_feedback(page) {
+    await setup(page, { lab: lab({ members: [{ user: "alice", status: "locked", online: true }, { user: "乙", status: "predicting", online: true }] }),
+      priv: priv({ stage: "locked", locked: { choice_id: "inside", level: 2, use_charm: false } }), hp: 10, items: {} });
+    const t = await text(page);
+    return [t.includes("已放旗") && t.includes("1/2"), t];
+  },
+
+  // ---------------------------------------------------------------- 成員列、隱私、XSS
+  async member_bar_statuses(page) {
+    await setup(page, { lab: lab({ members: [
+      { user: "alice", status: "predicting", online: true }, { user: "乙", status: "locked", online: false },
+      { user: "丙", status: "observing", online: true }, { user: "丁", status: "joined", online: true }] }), priv: priv(), hp: 10, items: {} });
+    const rows = await page.evaluate(() => [...document.querySelectorAll("#root .lab-member")].map(n => n.textContent));
+    return [rows.length === 4 && rows[1].includes("🚩 已放旗") && rows[1].includes("離線") && rows[2].includes("這輪先看"), rows];
+  },
+  async member_bar_ignores_private_fields(page) {
+    const L = lab({ members: [{ user: "乙", status: "locked", online: true, choice_id: "CANARY-a7f3", level: 3, verdict: "CANARY-v" }] });
+    await setup(page, { lab: L, priv: priv(), hp: 10, items: {} });
+    const html = await page.evaluate(() => document.getElementById("root").innerHTML);
+    return [!html.includes("CANARY"), html.length];
+  },
+  async xss_names_and_text_render_as_text(page) {
+    const evil = "<script>window.__pwned=1</script><img src=x onerror=window.__pwned=2>";
+    const it = JSON.parse(JSON.stringify(ITEM)); it.prompt = evil; it.predict_choices[0].text = evil;
+    await setup(page, { lab: lab({ members: [{ user: evil, status: "locked", online: true }], controls: { sun: sun({ holder: evil }) } }),
+      priv: priv({ item: it }), hp: 10, items: {} });
+    const r = await page.evaluate(() => ({ pwned: window.__pwned, scripts: document.querySelectorAll("#root script, #root img").length,
+      text: document.getElementById("root").textContent }));
+    return [r.pwned === undefined && r.scripts === 0 && r.text.includes("<script>window.__pwned=1</script>"), r];
+  },
+  async revealed_members_all_working(page) {
+    await setup(page, { lab: lab({ phase: "revealed", members: [{ user: "乙", status: "working", online: true }], observations: OBS,
+      shadows: [{ pole_id: "std", length: 0.58 }, { pole_id: "tall", length: 1.15 }], controls: { sun: sun({ value_id: "a60", rev: 3 }) } }),
+      priv: priv({ stage: "evidence", item: ITEM_REVEALED, result: { verdict: "ok", lights: 2, hp_loss: 0, line: null } }), hp: 10, items: {} });
+    const rows = await page.evaluate(() => [...document.querySelectorAll("#root .lab-member")].map(n => n.textContent));
+    return [rows.length === 1 && rows[0].includes("實驗中") && !/放旗|答對|答錯/.test(rows[0]), rows];
+  },
+
+  // ---------------------------------------------------------------- 操作：按鍵、250 ms 送一次、播報節流（SPEC-UI §7.1）
+  async operate_debounced_move(page) {
+    await page.clock.install({ time: 0 });
+    await setup(page, { lab: lab({ phase: "operate", members: [{ user: "alice", status: "locked", online: true }],
+      controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    const liveBefore = await live(page);
+    await key(page, "ArrowRight");
+    await page.clock.runFor(100);
+    await key(page, "d");
+    const preview = await page.evaluate(() => document.querySelector("#root [data-tick][aria-current=true]").dataset.tick);
+    await page.clock.runFor(200);
+    const mid = (await sent(page)).length;
+    const liveMid = await live(page);
+    await page.clock.runFor(100);
+    const s = await sent(page);
+    const p = s[0] && s[0].payload;
+    return [preview === "a60" && mid === 0 && liveMid === liveBefore && s.length === 1 && p.action === "move" && p.control_id === "sun"
+      && p.value_id === "a60" && p.rev === 0 && ID_RE.test(p.action_id), { preview, mid, s, liveBefore, liveMid }];
+  },
+  async operate_non_holder_cannot_move(page) {
+    await page.clock.install({ time: 0 });
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", idle_ms: 0 }) } }),
+      priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await key(page, "ArrowRight");
+    await page.clock.runFor(1000);
+    const t = await text(page);
+    return [(await sent(page)).length === 0 && t.includes("乙在操作太陽"), t];
+  },
+  async aria_live_only_confirmed_and_throttled(page) {
+    await page.clock.install({ time: 0 });
+    const op = (v, rev) => ({ lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", value_id: v, rev, idle_ms: 0 }) },
+      shadows: [{ pole_id: "std", length: v === "a45" ? 1.0 : 1.73 }] }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await setup(page, op("a30", 0));
+    await page.clock.runFor(1000);
+    await page.evaluate(s => window.ctl.update(s), op("a45", 1));
+    const a = await live(page);
+    await page.clock.runFor(100);
+    await page.evaluate(s => window.ctl.update(s), op("a15", 2));
+    const b = await live(page);
+    await page.clock.runFor(450);
+    const c = await live(page);
+    return [a === "太陽高度 45 度。旗桿影長 1.00，在晨線內。" && b === a && c.startsWith("太陽高度 15 度"), { a, b, c }];
+  },
+  async take_button_local_countdown(page) {
+    await page.clock.install({ time: 0 });
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", idle_ms: 12000, rev: 1 }) } }),
+      priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    const before = await page.evaluate(() => document.querySelector("#root [data-tab=take]").disabled);
+    await page.clock.runFor(3100);
+    const after = await page.evaluate(() => document.querySelector("#root [data-tab=take]").disabled);
+    const l = await live(page);
+    await page.click("#root [data-tab=take]");
+    const s = await sent(page);
+    return [before === true && after === false && l === "現在可以接手" && s[0].payload.action === "take" && s[0].payload.rev === 1
+      && s[0].payload.control_id === "sun", { before, after, l, s }];
+  },
+  async yield_for_holder(page) {
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await page.click("#root [data-tab=yield]");
+    const s = await sent(page);
+    return [s.length === 1 && s[0].payload.action === "yield" && Object.keys(s[0].payload).length === 3, s];
+  },
+  async noon_any_stale_resends_once(page) {
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", idle_ms: 0, noon_any: true, rev: 9 }) } }),
+      priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await page.click("#root [data-tab=noon]");
+    const first = (await sent(page))[0];
+    await page.evaluate(f => window.ctl.onReply({ action: "EXP_LAB", ok: false, payload: { code: "STALE_REVISION", control_id: "sun", rev: 10 }, request: f.payload }), first);
+    let s = await sent(page);
+    const second = s[1];
+    await page.evaluate(f => window.ctl.onReply({ action: "EXP_LAB", ok: false, payload: { code: "STALE_REVISION", control_id: "sun", rev: 11 }, request: f.payload }), second);
+    s = await sent(page);
+    return [first.payload.value_id === "a60" && first.payload.rev === 9 && s.length === 2 && second.payload.rev === 10
+      && second.payload.action_id === first.payload.action_id && second.payload.value_id === "a60", s];
+  },
+  async stale_on_normal_move_no_resend_no_text(page) {
+    await page.clock.install({ time: 0 });
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await key(page, "ArrowRight");
+    await page.clock.runFor(300);
+    const f = (await sent(page))[0];
+    await page.evaluate(f => window.ctl.onReply({ action: "EXP_LAB", ok: false, payload: { code: "STALE_REVISION", rev: 2 }, request: f.payload }), f);
+    await page.clock.runFor(1000);
+    const t = await text(page);
+    return [(await sent(page)).length === 1 && !/錯誤|STALE/.test(t), t];
+  },
+  async dial_geometry(page) {
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", value_id: "a45", idle_ms: 0 }) },
+      shadows: [{ pole_id: "std", length: 1.0 }] }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    const g = await page.evaluate(() => {
+      const ring = document.querySelector("#root svg .lab-morning"), bar = document.querySelector("#root svg .lab-shadow[data-pole=std]");
+      return { r: +ring.getAttribute("r"), len: +bar.dataset.length, scale: +document.querySelector("#root svg").dataset.scale };
+    });
+    // 晨線半徑＝早晨影長 1/tan30°；影長＝1/tan45°
+    return [Math.abs(g.r / g.scale - 1.7320508) < 0.01 && Math.abs(g.len - 1.0) < 0.01, g];
+  },
+
+  // ---------------------------------------------------------------- 組隊與倒數（L04、多人 predict）
+  async forming_start_button(page) {
+    await page.clock.install({ time: 0 });
+    await setup(page, { lab: lab({ phase: "forming", members: [{ user: "甲", status: "joined", online: true }, { user: "alice", status: "joined", online: true }],
+      start: { initiator: "甲", open_in_ms: 12000 }, predict_left_s: undefined }), priv: priv({ stage: "idle", item: null }), hp: 10, items: {} });
+    const a = await page.evaluate(() => {
+      const b = document.querySelector("#root [data-tab=start]");
+      const why = document.getElementById(b.getAttribute("aria-describedby"));
+      return { dis: b.disabled, why: why && why.textContent, primary: b.dataset.primary };
+    });
+    await page.clock.runFor(12000);
+    const b = await page.evaluate(() => ({ dis: document.querySelector("#root [data-tab=start]").disabled, t: document.getElementById("root").textContent }));
+    await page.click("#root [data-tab=start]");
+    const s = await sent(page);
+    return [a.dis && a.why.includes("甲可以開始；12 秒後大家都能開始") && a.primary === "1" && !b.dis && b.t.includes("大家都能開始")
+      && s.length === 1 && s[0].payload.action === "start" && Object.keys(s[0].payload).length === 3, { a, b, s }];
+  },
+  async forming_initiator_can_start(page) {
+    await setup(page, { lab: lab({ phase: "forming", members: [{ user: "alice", status: "joined", online: true }], start: null, predict_left_s: undefined }),
+      priv: priv({ stage: "idle", item: null }), hp: 10, items: {} });
+    const dis = await page.evaluate(() => document.querySelector("#root [data-tab=start]").disabled);
+    return [dis === false, dis];
+  },
+  async predict_countdown_cues(page) {
+    await page.clock.install({ time: 0 });
+    await setup(page, { lab: lab(), priv: priv(), hp: 10, items: {} });
+    await page.clock.runFor(10050);
+    const a = await live(page);
+    await page.clock.runFor(15000);
+    const b = await live(page);
+    await page.clock.runFor(1000);
+    const c = await live(page);
+    return [a === "還有 20 秒" && b === "還有 5 秒" && c === "還有 4 秒", { a, b, c }];
+  },
+
+  // ---------------------------------------------------------------- Esc、Enter（SPEC-UI §7.1、G9）
+  async esc_locked_confirms(page) {
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    const handled = await key(page, "Escape");
+    const m = await page.evaluate(() => document.getElementById("modal").textContent);
+    const before = (await sent(page)).length;
+    await page.click("#modal [data-primary]");
+    const s = await sent(page);
+    return [handled && m.includes("離開不會撤銷已放的旗") && before === 0 && s.length === 1 && s[0].payload.action === "leave", { m, s }];
+  },
+  async esc_predicting_leaves(page) {
+    await setup(page, { lab: lab(), priv: priv(), hp: 10, items: {} });
+    await key(page, "Escape");
+    const s = await sent(page);
+    return [s.length === 1 && s[0].payload.action === "leave", s];
+  },
+  async enter_without_focus_clicks_primary(page) {
+    await setup(page, { lab: lab({ phase: "forming", members: [{ user: "alice", status: "joined", online: true }], start: null, predict_left_s: undefined }),
+      priv: priv({ stage: "idle", item: null }), hp: 10, items: {} });
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await key(page, "Enter");
+    const s = await sent(page);
+    return [s.length === 1 && s[0].payload.action === "start", s];
+  },
+
+  // ---------------------------------------------------------------- 揭曉、台詞、證據、示範、變式（P11、P15–P22、§2.4）
+  async reveal_line_skippable(page) {
+    await setup(page, { lab: lab({ phase: "revealed", observations: OBS, controls: { sun: sun({ value_id: "a60" }) } }),
+      priv: priv({ stage: "evidence", item: ITEM_REVEALED, locked: { choice_id: "outside", level: 1, use_charm: false },
+        result: { verdict: "wrong", lights: 0, hp_loss: 0, line: { template_id: "reveal_wrong", text: "咦，影子縮進晨線裡了。" } } }), hp: 10, items: {} });
+    const t1 = await text(page);
+    const l = await live(page);
+    await key(page, "Escape");
+    const t2 = await text(page);
+    return [t1.includes("咦，影子縮進晨線裡了。") && t1.includes("答錯") && !t2.includes("咦，影子縮進晨線裡了。") && (await sent(page)).length === 0
+      && l === "正午，太陽高度 60 度。旗桿影長 0.58，在晨線內。你的旗：晨線外，答錯。", { t1, t2, l }];
+  },
+  async evidence_submit(page) {
+    await setup(page, { lab: lab({ phase: "revealed", observations: OBS }), priv: priv({ stage: "evidence", item: ITEM_REVEALED }), hp: 10, items: {} });
+    for (const id of ["std@a30", "std@a60", "c_sun_higher", "c_shadow_shorter"]) await page.click(`#root [data-ev="${id}"]`);
+    await page.click("#root [data-tab=submit]");
+    const s = await sent(page);
+    return [s.length === 1 && s[0].payload.action === "evidence" && s[0].payload.item_id === "sa-p2-ev"
+      && JSON.stringify(s[0].payload.choice_ids) === JSON.stringify(["std@a30", "std@a60", "c_sun_higher", "c_shadow_shorter"]), s];
+  },
+  async evidence_demo_mode(page) {
+    await setup(page, { lab: lab({ phase: "revealed", observations: OBS }), priv: priv({ stage: "evidence", item: ITEM_REVEALED, assist: ["evidence_shown"],
+      result: { verdict: "wrong", demo: { choice_ids: ["std@a30", "std@a60", "c_sun_higher", "c_shadow_shorter"], line: { template_id: "ev_ok", text: "同一根桿子、太陽變高，影子就變短。" } } } }), hp: 10, items: {} });
+    const r = await page.evaluate(() => ({
+      tabbable: [...document.querySelectorAll("#root [data-ev]")].filter(n => !n.disabled && n.tabIndex >= 0).map(n => n.dataset.ev),
+      text: document.getElementById("root").textContent }));
+    return [JSON.stringify(r.tabbable.sort()) === JSON.stringify(["c_shadow_shorter", "c_sun_higher", "std@a30", "std@a60"]) && r.text.includes("示範"), r];
+  },
+  async variant_transfer(page) {
+    const v = { item_id: "sa-p2-bamboo", prompt: "哪一次最接近正午？", choices: [{ choice_id: "b_09", text: "0.9 公尺那次" }, { choice_id: "b_16", text: "1.6 公尺那次" }] };
+    await setup(page, { lab: lab({ phase: "revealed", path: "solo_lab" }), priv: priv({ stage: "variant", item: v }), hp: 10, items: {} });
+    await page.click("#root [data-variant=b_09]");
+    await page.click("#root [data-tab=submit]");
+    const s = await sent(page);
+    return [s.length === 1 && s[0].payload.action === "transfer" && s[0].payload.item_id === "sa-p2-bamboo" && s[0].payload.choice_ids[0] === "b_09", s];
+  },
+  async retry_later_out_of_variants(page) {
+    await setup(page, { lab: lab({ phase: "revealed", path: "solo_lab" }), priv: priv({ stage: "retry_later", variant_left: 0,
+      result: { verdict: "wrong", correction: "同一根竹竿，影子越短表示太陽越高。", source: "課本 第 2 章" } }), hp: 10, items: {} });
+    const t = await text(page);
+    return [t.includes("換一座島再試") && t.includes("同一根竹竿") && t.includes("課本 第 2 章"), t];
+  },
+
+  // ---------------------------------------------------------------- 離組續做（P24、P30、§2.5）
+  async continuation_p24_text(page) {
+    await setup(page, { lab: lab({ path: "solo_lab", phase: "operate", continues: "t1", members: [{ user: "alice", status: "locked", online: true }],
+      controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked", locked: { choice_id: "inside", level: 2, use_charm: false } }), hp: 10, items: {} });
+    const t = await text(page);
+    return [t.includes("原組還沒揭曉，你可以自己轉到正午看結果") && !(await page.$("#root [data-tab=lock]")), t];
+  },
+  async p30_leave_button(page) {
+    const snap = hp => ({ lab: lab({ path: "solo_lab", phase: "revealed", continues: "t1", observations: OBS, members: [{ user: "alice", status: "working", online: true }] }),
+      priv: priv({ stage: "evidence", item: ITEM_REVEALED, result: { verdict: "ok", lights: 2, hp_loss: 0, line: null } }), hp, items: {} });
+    await setup(page, snap(5));
+    const a = await page.evaluate(() => {
+      const all = [...document.querySelectorAll("#root button, #root [tabindex]")].filter(n => !n.disabled && n.tabIndex >= 0);
+      const last = all[all.length - 1];
+      return { last: last.textContent, primary: last.dataset.primary, text: document.getElementById("root").textContent,
+               primaries: document.querySelectorAll("#root [data-primary]").length };
+    });
+    await page.evaluate(s => window.ctl.update(s), snap(0));
+    const b = await page.evaluate(() => ({ text: document.getElementById("root").textContent }));
+    await page.click("#root [data-tab=finish]");
+    const s = await sent(page);
+    return [a.last === "離開，繼續探索" && a.primary === "1" && a.primaries === 1
+      && a.text.includes("你的燈火已記下，隊友還能預測時，島上進度會稍後更新。") && a.text.includes("證據進度會保留")
+      && b.text.includes("體力耗盡：離開這位村民時會回到區域入口並回滿體力") && b.text.includes("回到入口，繼續探索")
+      && s.length === 1 && s[0].payload.action === "leave", { a, b, s }];
+  },
+  async destroy_cleans_timers(page) {
+    await page.clock.install({ time: 0 });
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await key(page, "ArrowRight");
+    await page.evaluate(() => window.ctl.destroy());
+    await page.clock.runFor(1000);
+    const r = await page.evaluate(() => ({ n: window.sent.length, html: document.getElementById("root").innerHTML }));
+    return [r.n === 0 && r.html === "", r];
+  },
+};
+
+(async () => {
+  const only = process.argv[2];
+  const browser = await chromium.launch();
+  const out = {};
+  for (const [name, fn] of Object.entries(CASES)) {
+    if (only && name !== only) continue;
+    const page = await browser.newPage();
+    page.setDefaultTimeout(1500);
+    const errors = [];
+    page.on("pageerror", e => errors.push(String(e)));
+    try {
+      await page.goto(HARNESS);
+      const [ok, detail] = await fn(page);
+      out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
+    } catch (e) {
+      out[name] = { ok: false, detail: String(e).slice(0, 400), errors };
+    }
+    await page.close();
+  }
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})();
