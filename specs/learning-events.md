@@ -61,7 +61,7 @@
 - `qtype`：P0 教具為 `predict`、`evidence`、`variant`；文字入口為 `talk`、`retell`、`followup`。既有的 `fog`、`chain`、`quiz`、`scenario`、`peer` 在 P0 不寫事件，只進報告的 `stats` 摘要（SPEC-EXP-LEARN §5）。
 - `judge`：`rule` 是 Server 規則判定，用於教具與封閉式題型；`auto` 是文字自動比對（`judge_talk`，`backend/game/expedition/game.py:516-521`）；`ai` 是 `verify_repair` 判定（`game.py:640-641`）。
 - SPEC-EXP-LAB 的 `assist` 寫入事件時對應如下：`hint` → `hint`；`seen_solution` 來自本趟的揭曉 → `reveal`，來自更早的趟次 → 不寫入 `assistance`，由讀取端的 `seen_before`（§4）判定。
-- `assistance` 由 Server 在鎖定或送出時，從**本趟**較早的曝光事件算出：`covers_item_ids` 含本題的 `hint_used`、`answer_seen`、`peer_result_seen`、`revealed`，依序對應 `hint`、`answer`、`peer`、`reveal`。鎖定之後的曝光不回頭改寫。
+- `assistance` 由 Server 在鎖定或送出時，依**本趟**記憶體與 `pending` 中的協助狀態算出（不回讀證據表；曝光列可能延後寫入，見 SPEC-EXP-SYNC §1），對應的曝光事件是 `covers_item_ids` 含本題的 `hint_used`、`answer_seen`、`peer_result_seen`、`revealed`，依序對應 `hint`、`answer`、`peer`、`reveal`。鎖定之後的曝光不回頭改寫。
 
 ## 3. 動詞
 

@@ -175,6 +175,25 @@
 
 ## EAI：島嶼探險 AI 擴充、同島合作與學習分析（待審閱）
 
+### P0 驗收範圍（2026-12-14 PM 決定；尚未排程）
+
+PM 回覆後，P0 收斂為「一位村民、一個日影盤，單人或雙人一組」，權威規格為 [SPEC-EXP-LAB](expedition-lab.md)、[SPEC-EXP-SYNC](expedition-sync.md)、[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md)。本段只列 P0 必須通過的驗收案例，**不是實作排程**；規格複審並經產品負責人核可後，才另訂開發計畫。
+
+| 範圍 | P0 驗收案例 | 對應任務 |
+| --- | --- | --- |
+| 日影委託、個人與小組狀態機、兩個雙人情境 | AC-LAB-01–18、20–25（取代 AC-EAI-03、AC-EAI-12） | EAI-03、EAI-12、EXT-05（僅單一控制權） |
+| 鍵、重送與版次、版本協商、延後結算、重連、關主隱私、注入時鐘、壓測 | AC-SYNC-00a、00b、01–06、06a、06b、07–31、31a、31b、32–41 | EAI-04（僅場景成果）、EAI-07（僅關主隱私，AC-SYNC-32–34）、EAI-10、EXT-07a/b |
+| 交易模型 | ADR 0001 §9（AC-SYNC-00a、00b，並由 AC-SYNC-04、10、16、17、26、30、31 驗證） | EXT-07 |
+| AI（P0 不新增 LLM 呼叫） | AC-AI 中標為 P0 者（含迷霧來源 AC-AI-01–04、`queue_full`） | EAI-10 |
+| 教材 | AC-EXT-02a–02d | EXT-02 |
+| 學習事件與分析 | AC-EXT-04a–04d、AC-EAI-10、11a–11c、13a、13b、13c-1～13c-3、13d-1、13d-2、13e、13f、13g | EXT-04、EAI-11、EAI-13 |
+| 規則策略 | AC-EXT-03p | EXT-03（僅規則） |
+
+- **前置缺陷**：sz-hong/Feynruta#73（D1／D7 輪次）、sz-hong/Feynruta#74（`learner_model` 讀截斷日誌）納入學習分析的回歸，應在 EAI-13 之前修正。
+- **P1／P2，不在 P0**：AC-EAI-01、02、05、06、08（P1）、09（P2）；AC-EXT-03a/b、05a/b、06a/b、08a/b；以及 ai.md §8 的 `exp_dialogue` 前置條件。
+- 編號 AC-LAB-19、AC-AI-22 保留未用。
+
+
 規格見 [玩法與 AC-EAI-01 至 10、12](expedition-ai.md)、[分析與 AC-EAI-11、13](expedition-learning.md) 和 [介面 §15](interfaces.md)。本表列將來的實作任務，尚未撰寫新測試或實作。每項先提交會因缺少指定行為而失敗的測試，再實作至通過，最後重構並重跑回歸。測試檔名可在實作時按模組拆分。
 
 | 任務 | 需求與驗收 | 先寫的測試及完成條件 | 狀態 |

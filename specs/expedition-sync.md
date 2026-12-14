@@ -37,7 +37,7 @@
 
 - 長度上限：`v_`／`lab_`／`att_` 前綴 + 32 hex 最長 36 字，最長動詞 `peer_result_seen` 16 字，`seq` ≤ 6 位，合計 ≤ 61。
 - 沒有 `attempt_id` 的事件 `root_id` 也是 NULL；`attempt_id` 非 NULL 時 `root_id` 必填（SPEC-EVENT 只要求 `provided_evidence`、`revised` 帶 `root_id`，其餘結算事件寫自己的 `attempt_id`）。
-- **寫入時機**：結算事件與 `manipulated`、`observed`、`revealed`、`skipped` 寫在造成它的 `LabPlan` 交易裡（ADR-0001）。其餘曝光與趟次事件先放 `Player.event_buf`，併入本人下一筆交易；最遲在 `_expedition_persist`（`main.py:190-200`）或離島交易寫出。Server 當機會遺失緩衝中的曝光事件，這是已知取捨：曝光事件只用來扣減 `independent`，遺失時偏向高估。⚠️ 學習分析 Agent 確認是否可接受；不接受就改成每筆曝光各開一個交易。
+- **寫入時機**：結算事件與 `manipulated`、`observed`、`revealed`、`skipped` 寫在造成它的 `LabPlan` 交易裡（ADR-0001）。其餘曝光與趟次事件先放 `Player.event_buf`，併入本人下一筆交易；最遲在 `_expedition_persist`（`main.py:190-200`）或離島交易寫出。Server 當機會遺失緩衝中的曝光事件，這是已知取捨：曝光事件只用來扣減 `independent`，遺失時偏向高估。學習分析確認可接受，條件是：結算事件的 `assistance` 由 Server 依記憶體與 `pending` 中的協助狀態（SPEC-EXP-LAB 的 `assist`）計算，不回讀證據表，所以當機遺失曝光列不影響首答的 `assistance`；只影響讀取端跨趟的 `seen_before`（SPEC-EVENT §4）。
 
 不是鍵的欄位：`req_id`（每條連線遞增，只配對回覆，不用於去重）、`rev`（控制項計數，§4）、`turn_id`（`EXP_GUIDE`，P1）。
 
@@ -365,14 +365,14 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 ### 7.1 鎖定只記錄
 
-`predict`、`observe` 成功時，單一交易只寫：`exp_lab_actions`、`events`（`EXP_LAB`）、本人存檔（`pending` 新項）。**不改**燈火、`peak`、體力、區域燈火、全島燈火、`attempts`、`log`、`visit`、錯題、`done`，也不產生 `EXP_SHARED`。唯一的道具變化是 `use_charm` 時預扣護符 1 個（SPEC-EXP-LAB P04），與首答鎖同一筆交易。組員收到的 `EXP_LAB` 只把本人的成員 `status` 改成 `flagged` 或 `watching`，不含 `choice_id`、`level`。
+`predict`、`observe` 成功時，單一交易只寫：`exp_lab_actions`、`events`（`EXP_LAB`）、本人存檔（`pending` 新項）。**不改**燈火、`peak`、體力、區域燈火、全島燈火、`attempts`、`log`、`visit`、錯題、`done`，也不產生 `EXP_SHARED`。唯一的道具變化是 `use_charm` 時預扣護符 1 個（SPEC-EXP-LAB P04），與首答鎖同一筆交易。組員收到的 `EXP_LAB` 只把本人的成員 `status` 改成 `locked` 或 `observing`，不含 `choice_id`、`level`。
 
 ### 7.2 結算時機
 
 | 觸發 | 條件 |
 | --- | --- |
-| 揭曉 | 組在 `operate`，holder 送 `move` 到主題包標為正午的 `value_id`（單人相同） |
-| 全組關閉 | 名單成員全部離組、離島或寬限期滿；或 SPEC-EXP-LAB 定義的「兩人已鎖、無人轉到正午」逾時 |
+| 揭曉 | 組在 `operate`，holder（`noon_any` 時任一組員）送 `move` 到主題包標為正午的 `value_id`（單人相同） |
+| 全組關閉 | 名單成員全部離組、離島或寬限期滿（SPEC-EXP-LAB L15）。「兩人已鎖、無人轉到正午」不設逾時關閉，改用 `lab_noon_any_s`（SPEC-EXP-LAB §5.2） |
 | 無人提交 | 全員觀摩或逾時轉觀摩：直接關閉，沒有結算內容，只寫 `closed` 事件 |
 
 ### 7.3 單一交易的內容

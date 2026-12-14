@@ -48,7 +48,7 @@
 | `idle` | 尚未首答（可能在 `forming` 組中等開始）。可帶 `seen_solution` 旗標。 | 旗標持久 |
 | `predicting` | 已看到題目，尚未提交 | 否（斷線重連回到同一題） |
 | `locked` | 首答已鎖，等揭曉或全組關閉 | 是 |
-| `observing` | 這輪先看，不提交 | 否 |
+| `observing` | 這輪先看，不提交 | 是：寫入本人存檔的 `pending`（同 SPEC-EXP-SYNC §3.1），重連或重啟後仍是觀摩，不會退回 `predicting` |
 | `evidence` | 首答已結算，挑證據 | 是 |
 | `variant` | 需要通過一題實質變式 | 是 |
 | `retry_later` | 變式未通過，本島暫停 | 是 |
@@ -170,9 +170,9 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 - 只有 `sun` 一個控制，只在 `operate` 計時。`predict` 階段太陽不動，任何人都不能 `move`（`WRONG_STEP`），以免未提交者看到其他角度的影子。
 - 讓出（`yield`）、斷線、離組都**立即**釋出。在線且未讓出的控制者閒置 15 秒後，其他組員才能接手。
 - 接手與移動都要帶目前的 `rev`。兩人同時接手，先被 Server 接受者成功，後者收到 `STALE_REVISION` 並附最新快照。舊控制者用舊 `rev` 移動也回 `STALE_REVISION`；用新 `rev` 但已不是控制者回 `NOT_YOUR_TURN`。
-- 同帳號被踢分兩種，依 SPEC-EXP-SYNC §8 處理：
+- 同帳號被踢分兩種，依 SPEC-EXP-SYNC §6.2 處理：
   - **以 WebSocket 重新登入**（`main.py:273-286`）：新連線立即接上，視同重連，控制者仍是同一使用者，閒置規則照舊。
-  - **以 REST `/auth/login` 踢掉舊連線**（`main.py:314-322`、`:568-569`）：舊連線被移除，而 `on_disconnected` 因 `kicked` 提早返回，遊戲不會收到離線通知。此時**視同斷線**：立即釋出控制、啟動寬限計時，直到新的 WebSocket 連上為止。現行程式缺這一步，實作時要補（AC-SYNC 斷線案例涵蓋）。
+  - **以 REST `/auth/login` 踢掉舊連線**（`main.py:314-322`、`:568-570`）：舊連線被移除，而 `on_disconnected` 因 `kicked` 提早返回，遊戲不會收到離線通知。此時**視同斷線**：立即釋出控制、啟動寬限計時，直到新的 WebSocket 連上為止。現行程式缺這一步，實作時要補（AC-SYNC 斷線案例涵蓋）。
 
 ### 3.4 揭曉與一次結算
 
@@ -221,7 +221,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | `lab_predict_window_s` | 30 | PM A3。從雙人組 `start` 起算；單人不限時 |
 | `lab_control_idle_s` | 15 | PM A3。只在 `operate` 計時 |
 | `boss_invite_timeout_s` | 30 | PM A3 |
-| `lab_reconnect_grace_s` | 60 | 沿用 `Settings.grace_sec`（`backend/config.py:13`），由 `main.py:258-264` 計時；不另設值 |
+| `lab_reconnect_grace_s` | 60 | 沿用 `Settings.grace_sec`（`backend/config.py:13`），由 `main.py:258-269` 計時；不另設值 |
 | `lab_noon_any_s` | 45 | **新增（情境 b）**。從 `operate` 起算。轉完 `path` 最多 3 步；45 = 閒置 15 秒的 3 倍，控制者正常操作不會碰到 |
 | `lab_group_max` | 2 | PM A1 |
 | `lab_evidence_tries` | 2 | 新增。第 2 次仍錯就展示答案，避免卡關；不影響燈火 |
