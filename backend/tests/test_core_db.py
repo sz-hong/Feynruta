@@ -512,3 +512,59 @@ async def test_revealed_and_visit_verbs_are_30_day_events(db):
     left = {r["event_id"] for r in await db.evidence("alice")}
     assert left == {f"y:{v}" for v in verbs} | {f"z:{v}" for v in dbmod.SETTLED_VERBS}
     assert dbmod.SETTLED_VERBS == {"predicted", "answered", "revised", "provided_evidence"}
+
+
+# ---------------------------------------------------------------- ADR-0001 §5.1：learning 用的具名語句建構器
+# 與公開方法同名、同簽名、寫出同樣的列（learning 不再自己拼 SQL）。
+
+LEARN_T = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def _dump(path, table):
+    con = sqlite3.connect(path)
+    try:
+        return con.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+    finally:
+        con.close()
+
+
+async def _learning_rows(d, via_tx: bool):
+    calls = [
+        ("add_concept_result", ("u", 1, "pk", "ch1", "c1", 3, 2, LEARN_T)),
+        ("set_mastery", ("u", "pk", "c1", 2, LEARN_T + timedelta(days=3))),
+        ("set_stage", ("u", "pk", "ch1", "expert", False)),
+        ("set_badge", ("u", "daily", "bronze", LEARN_T)),
+        ("add_lesson", ("u", "pk", "c1", "p1", "q", "c", 3, LEARN_T, LEARN_T + timedelta(days=1),
+                        LEARN_T + timedelta(days=7))),
+    ]
+    if via_tx:
+        async with d.transaction() as tx:
+            for name, args in calls:
+                getattr(tx, name)(*args)
+        async with d.transaction() as tx:
+            tx.update_lesson(1, {"d1_done": True, "due_d7": LEARN_T + timedelta(days=8), "bogus": 1})
+    else:
+        for name, args in calls:
+            await getattr(d, name)(*args)
+        await d.update_lesson(1, {"d1_done": True, "due_d7": LEARN_T + timedelta(days=8), "bogus": 1})
+    return {t: _dump(d.path, t) for t in ("concept_results", "concept_mastery", "chapter_stage", "user_badges",
+                                          "lesson_book")}
+
+
+async def test_learning_tx_builders_write_the_same_rows_as_public_methods(tmp_path):
+    a, b = Database(str(tmp_path / "a.db")), Database(str(tmp_path / "b.db"))
+    await a.init()
+    await b.init()
+    try:
+        via_tx, direct = await _learning_rows(a, True), await _learning_rows(b, False)
+    finally:
+        await a.close()
+        await b.close()
+    assert all(via_tx[t] for t in via_tx)
+    assert via_tx == direct
+
+
+async def test_learning_tx_update_lesson_with_no_allowed_fields_writes_nothing(db):
+    async with db.transaction() as tx:
+        tx.update_lesson(1, {"bogus": 1})
+        assert tx.ops == []
