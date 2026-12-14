@@ -1,0 +1,47 @@
+# 島嶼探險 AI 擴充：實作分工與交付計畫
+
+> 技術部 · 2026-12-14 · 依據：#72 最終規格（含 #75）與 [SPEC-DELIVERY](../../specs/game-delivery.md)、[SPEC-JOURNEY](../../specs/player-journey.md)
+> 目標：完成 G01–G11 全部新設計（不是 MVP），功能可用、資安防護、遊戲流程無 bug。
+
+## 1. 開發紀律（所有 Agent 必守）
+
+1. **SDD**：每個變更先找到權威規格條目（檔名 + 條號或 AC 編號）。規格不足或矛盾時**先停下回報技術主管**，不得自行發明行為；技術主管補規格或轉問 PM。
+2. **TDD**：每個 AC 先寫失敗測試，確認紅燈，再實作到綠燈，最後重構。測試名稱或 docstring 帶 AC 編號。交付時附「紅燈證據」（第一次執行的失敗摘要）。
+3. **不得退化**：每次交付前跑全套 `QT_QPA_PLATFORM=offscreen FEYNRUTA_AI=fake pytest -q`，基線 1278 通過。一般房、其他模式、舊存檔的回歸不可壞。
+4. **注入時鐘與種子**：所有計時以注入時鐘測試，不用真的 `sleep`；亂數用固定種子；AI 一律 `FakeAI`。
+5. **資安**：所有新輸入以嚴格 pydantic 模型驗證（`extra="forbid"`、長度與列舉上限）；私人欄位（選項、信心、判定、提示、`assist`）只送本人，測試以金絲雀逐一檢查每位收件人；新增 REST 一律驗權且只回本人資料；SQL 一律參數化；不記錄原始回答或密鑰。
+6. **提交**：小步提交，訊息寫明 AC 編號。不得修改其他 Agent 擁有的檔案；需要時回報技術主管協調。
+
+## 2. 角色與檔案擁有權
+
+| Agent | 模組 | 擁有的檔案（可修改） |
+| --- | --- | --- |
+| backend-core | G01 房間、存檔、交易、協定 | `backend/main.py`、`backend/store/db.py`、`backend/game/base.py`、`backend/config.py`、`shared/protocol.py`、`backend/security.py`、`docs/adr/` |
+| content-model | G02 教材與日影盤模型 | `backend/packs/*`、`content/packs/*`、新增 `backend/game/expedition/solar.py`、`backend/game/expedition/world.py`（洩答排除） |
+| learning | G03 個人證據與分析 | `backend/learning/*`、新增 `backend/learning/metrics.py`、`backend/learning/events.py` |
+| lab-engine | G04 同島合作（伺服器） | `backend/game/expedition/game.py`、`coop.py`、新增 `backend/game/expedition/lab.py` |
+| client | G04 以後的 Client | `client/**`（含 `client/web/js/**`、`client/rules/validate.py`、`client/app.py`） |
+| qa-security | 跨模組驗收、壓測、資安 | `backend/tests/test_flow_*.py`、`tools/loadtest.py`、`docs/security/`；發現的缺陷回報擁有者修 |
+| P1 各組 | G05–G11 | 開工前由技術主管依當時程式重新劃分 |
+
+共用檔案（`specs/*`、`tasks.md`）只由技術主管修改。
+
+## 3. 交付批次
+
+| 批次 | 平行工作 | 依賴 | 完成條件 |
+| --- | --- | --- | --- |
+| **W1 基礎** | backend-core：ADR 0001 交易、遷移 1（含 `d1_end`、`lesson_attempts`、證據表、動作表）、保留與清除、注入時鐘與截止時間 task、寬限計時、REST 踢除視同斷線、版本協商與三個錯誤碼、`EXP_LAB` 嚴格模型與動作去重、AI 佇列上限。content-model：主題包 v2、`solar_shadow` 幾何與判準、變式／探針／台詞／洩答排除、範例活動。learning：`challenge()` 新契約（#73）、五項指標與衍生旗標的純函式、`learner_model` 讀 `stats`（#74）、下一步規則 | 無 | AC-SYNC 中與房間、存檔、時鐘相關者；AC-EXT-02a–d；AC-EAI-13 純計算案例；全套回歸綠燈 |
+| **W2 同島實驗** | lab-engine：SPEC-EXP-LAB 全部轉移（P01–P31、L01–L20）、延後結算、發布閘門、聊天隔離、占用、關主邀請與集合（AC-SYNC-32–34a）、事件寫入。client：日影盤、成員列、倒數、證據、變式、探針、續做、鍵盤與播報、錯誤處理。learning：事件與分析接入、`EXP_LOG`／`EXP_CLEAR`／圖書塔 | W1 | AC-LAB-01–37、AC-SYNC 其餘、AC-EAI-10、11、13、AC-JNY-01–03、05 |
+| **W3 P0 驗收** | qa-security：多人模擬（1–4 人矩陣、金絲雀）、AC-FLOW-01、壓測 `lab` 情境、資安審查；各擁有者修缺陷 | W2 | P0 全部 AC；資安審查無未處理的高、中風險 |
+| **W4 P1-A** | G05 學徒與追問、G06 村民與世界、G07 導演與策略、G09 教材與合作擴充（登錄表、第二種模型、港史教材、動態四角色、可替換儲存） | W3 | 各模組 AC；AC-FLOW-03 的非語音部分 |
+| **W5 P1-B** | G08 迷霧與關主（先補雙端題型與重連契約）、G10 回港與再登島 | W4 | AC-FLOW-02、04、AC-JNY-04、06–08 |
+| **W6 P2** | G11 選用語音（先立 ADR） | W4 | AC-FLOW-03 全部 |
+
+每批結束：技術主管審查 diff、跑全套測試、合併到 `claude/eloquent-knuth-p5rjii`（PR 目標為 #72 的分支），並在 PR 回報 AC 勾選情形。只有測試真的通過的 AC 才勾選。
+
+## 4. 風險與待補規格
+
+- **G08**：SPEC-JOURNEY §2 要求開工前先補兩端題型、回覆格式與重連契約。W5 前由技術主管起草並請 PM 確認。
+- **G11**：語音屬 P2，需另立 ADR（裝置端轉寫在 QtWebEngine 的可用性待驗證）。
+- **G05–G10 的 AI 生成**：依 AI 契約以 FakeAI 驗證規則與備案；真實模型品質只能另以評測報告呈現，不以關閉功能結案（SPEC-DELIVERY §2）。
+- 試玩指標需要真人資料；本計畫只能交付量測功能與以測試資料驗證，不得宣稱試玩已通過。
