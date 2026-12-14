@@ -1,7 +1,7 @@
 # 規格：資料模型
 
 > 規格編號：SPEC-DATA · 版本：1.1（2026-12-13，記憶體狀態與資料表改成目前的程式）· 狀態：**已核可**
-> 文件修訂 1.3（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。
+> 文件修訂 1.4（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。§4 依 PM 回覆收斂為 P0，鍵與 DDL 見 [SPEC-EXP-SYNC](expedition-sync.md)。
 
 ## 目錄
 
@@ -45,11 +45,50 @@ Server 只開 1 個程序，大廳、港口、進行中的場次、token、限�
 | `concept_results` | `username`、`session_id`、`pack_id`、`chapter_id`、`concept_id`、`assigned`、`first_ok`、`played_at` | 每個概念的結果，用來判斷階段升降 |
 | `concept_mastery` | `username`、`pack_id`、`concept_id`、`interval_level`、`next_due`（主鍵：前三欄） | 間隔複習（1 → 3 → 7 → 14 → 30 天） |
 | `chapter_stage` | `username`、`pack_id`、`chapter_id`、`stage`（`novice`／`expert`）、`probe_passed`（主鍵：前三欄） | 每章的新手／熟練階段 |
-| `lesson_book` | `id`、`username`、`pack_id`、`concept_id`、`point_id`、`quote`、`correction`、`bet_level`、`created_at`、`due_d1`、`due_d7`、`d1_done`、`resolved_at` | 錯題本（第 1、7 天再挑戰） |
+| `lesson_book` | `id`、`username`、`pack_id`、`concept_id`、`point_id`、`quote`、`correction`、`bet_level`、`created_at`、`due_d1`、`due_d7`、`d1_done`、`resolved_at`；〔EAI 草案〕`round_due` | 錯題本（第 1、7 天再挑戰）。〔EAI 草案，修正 sz-hong/Feynruta#73〕`due_d1`、`due_d7` 建立後不再修改，是第 1 輪的原始窗口；`round_due` 是本輪 D7 到期，D7 失敗時改寫。`d1_done`、`resolved_at`、`round_due` 都是 `lesson_attempts` 的快取，可以重算。見 [§2.1](#21-複習輪次eai-草案) |
 | `expedition_saves` | `username`、`pack_id`、`state`（JSON）、`updated_at`（主鍵：前兩欄） | 探險存檔（每人每個主題包一份，expedition §10） |
 | `user_badges` | `username`、`badge_code`、`tier`、`earned_at`（主鍵：前兩欄） | 獎章（game-rules §8） |
 
 築橋對戰時代的 `stones`、`questions`、`bets`、`flags`、`repairs` 五張表已隨 v9 移除，沒有建立。
+
+### 2.1 複習輪次（EAI 草案）
+
+> 草案 · 2026-12-14 · 修正 sz-hong/Feynruta#73 · 規則見 [SPEC-EXP-LEARN §4](expedition-learning.md) · 尚未實作
+
+**選擇：獨立的 `lesson_attempts` 表**，不在 `lesson_book` 加 `round_no`、`window`。理由：
+
+- 一筆錯題會先後經過多個輪次與窗口。把 `window` 放在錯題列上只能存「目前」狀態，D7 失敗的那次結果會被下一輪覆蓋，違反「保留該次結果，不能以後來成功洗掉」。
+- 主鍵 `(lesson_id, round_no, window)` 讓「每日一橋與探險命中同一輪只計一次」與重送冪等由資料庫保證，不靠程式判斷。
+- `d1`、`d7` 指標的分子與分母直接來自這張表，探險與每日一橋共用，不必從兩種報告反推。
+
+```sql
+CREATE TABLE IF NOT EXISTS lesson_attempts (
+    lesson_id   INTEGER NOT NULL REFERENCES lesson_book(id),
+    round_no    INTEGER NOT NULL,              -- 1 起算
+    window      TEXT    NOT NULL CHECK (window IN ('d1', 'd7')),
+    success     INTEGER NOT NULL,              -- 1＝ok；0＝wrong 或 partial
+    occurred_at TEXT    NOT NULL,              -- 作答事件的時刻（UTC ISO 8601），窗口依此判定
+    source      TEXT    NOT NULL CHECK (source IN ('daily', 'expedition')),
+    source_key  TEXT    NOT NULL,              -- 探險：event_id；每日一橋：見 SPEC-EXP-SYNC
+    xp          INTEGER NOT NULL,
+    recorded_at TEXT    NOT NULL,
+    PRIMARY KEY (lesson_id, round_no, window),
+    UNIQUE (source, source_key)
+);
+```
+
+| 狀態 | 窗口 | 寫入規則 |
+| --- | --- | --- |
+| 第 1 輪 | D1：`[due_d1, due_d7)`，上界是**原本的** `due_d7` | 第一筆合格作答寫 `(1, 'd1')`：成功 +4 XP；`d1_done = 1` |
+| 第 1 輪 | D7：`[due_d7, ∞)` | 寫 `(1, 'd7')`：成功 +4 XP 並寫 `resolved_at`；失敗 0 XP，`round_due = occurred_at + 7 天` |
+| 第 k 輪（k ≥ 2） | 只有 D7：`[round_due, ∞)` | 寫 `(k, 'd7')`，規則同上。`k` = 1 + 已有的 D7 失敗筆數 |
+| 窗口之外 | 例如 D7 失敗後、本輪未到期前 | 不寫嘗試、不發 XP |
+
+- 合格作答：本人、同重點、`origin = pack`、無提示的結算事件，或每日一橋的錯題題目。窗口一律以 `occurred_at` 判定。
+- 同一主鍵已存在時不覆寫，後到者只算一般練習。每日一橋與探險同時提交時，以先提交的交易為準。
+- 與 `xp_ledger` 及事件寫入同一交易（[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md)）。
+- **遷移**：`round_due` 取舊列的 `due_d7`。`due_d7` 還原為 `created_at + 7 天`，因為現行建立時固定寫 `created_at + 1／+7 天`（`backend/learning/service.py:107-109`）。舊列不補嘗試紀錄；舊的 D7 失敗沒有紀錄，所以這類錯題的下一筆嘗試仍記為第 1 輪，報告標示「含舊版紀錄」。
+- 讀取：`daily_items` 與 `review()` 判斷到期，改用「未結案，且（`now ∈ [due_d1, due_d7)` 且沒有 `(1, 'd1')`），或 `now ≥ round_due`」（現行 `service.py:34`、`:285`）。`challenge()` 的新契約由後端寫入 SPEC-IFACE（現行 `backend/learning/review.py:31-41`、`specs/interfaces.md:478-482`）。
 
 ## 3. 主題包 JSON 格式
 
@@ -113,8 +152,11 @@ Server 只開 1 個程序，大廳、港口、進行中的場次、token、限�
 ## 4. EAI 草案　教具、同島狀態與個人證據
 
 - **教材**　[主題包格式](content-pack.md)定義版本、模型參數、判準及舊檔相容。版本 2 的 `Concept` 選填 `activities`，預設空陣列。每項有唯一 `item_id`、`point_id`、`context_id`、`npc_id`、`model`、可操作刻度、預測選項、證據順序、變式題參照、`effect_id`、出處及核可台詞句框與詞庫。迷霧段落可標 `elite`，預設 false。載入時檢查重點、變式與證據 ID、模型白名單、合法刻度、非空出處及反例對應的迷思卡。變式須同重點、不同情境。主題包版本以內容摘要區分。公開題目僅含必要操作資訊，不含標準答案與私有評量。
-- **島內記憶體**　每個 `ExpeditionGame` 有獨立的 `scene_revision, effects, labs`。每組保存身分、名單、角色、版本、鎖定狀態和控制值。共用效果按 `(session_id, effect_id)` 去重。私人答案另存本人，禁止直接序列化整個狀態機。演出、鎖與 AI 快取不跨島。
-- **個人存檔**　沿用 `expedition_saves` 的本人與主題包鍵，加選填 `eai_v1`。`companion` 按概念及重點存習得階段，`npcs` 按穩定角色 ID 存最後情境、成果 ID 與已教重點。`pending` 保存本島未完成的題號、內容版本、已鎖首答、階段及已給獎標記。換島重設 pending，保留角色記憶。教材變更時捨棄無法解析的未完成題、保留已結算紀錄。記憶隔離與跨包引用見[跨島進度](world-progression.md)。舊存檔缺欄位用空值，`fresh` 行為見 SPEC-EXP-AI §4。
-- **證據**　預計新增 SQLite `expedition_evidence`，主鍵 `(username, event_id)`；以 `(username, session_id, visit_id)` 及 `(username, pack_id, concept_id, point_id, occurred_at)` 查詢。每筆有 `schema_version=1, attempt_id, root_id, item_id, context_id, stage, qtype, modality, role, assistance[], verdict?, level?, judge?, occurred_at`。計時使用相對毫秒，另存必要的到期窗口與操作類別。另帶[學習事件 §1](learning-events.md)的動詞、教材、模型、策略與判準版本。不同人的同一實驗不得共用個人鍵。多人結果只記事實和本人的角色。
-- **一致性**　正式首答以本人、場次、遭遇與題目實例唯一，關主另含回合。事件、已處理動作鍵、個人進度及待結算標記同交易寫入。每趟報告依本人和 `visit_id` 去重，失敗重試不能重記 XP 或複習。`session_results.report_json` 存版本化摘要及日誌，歷史查詢按 [分析規格](expedition-learning.md) 去重。無版本報告保留原義。不得將舊資料補為獨立首答。
-- **隱私**　角色記憶、分析事件與快取不存原始回答或聲音，個人航海日誌照原規則保存必要答題文字。分析證據與個人報告適用相同的授權、保留與刪除規則。
+- **島內記憶體（P0）**　擴充房的 `ExpeditionGame` 另有 `labs: {lab_id → Lab}`、`effects: set[effect_id]`、`action_ledger: {(username, action_id) → (payload_hash, result)}`。`Lab` 保存 `lab_id`、`encounter_id`、`phase`、凍結的名單與每人狀態（`deciding / locked / observing / left`）、`controls = {sun: {holder, value_id, rev, idle_since}}`（版次按控制項分開，沒有整組或場景共用版次）、`settled`。控制權只在記憶體，重啟即消失。共用效果按 `(session_id, effect_id)` 只套用一次。私人答案只在本人的 `Player` 與存檔，禁止直接序列化整個狀態機。演出、鎖與 AI 快取不跨島。鍵的定義見 [SPEC-EXP-SYNC §1](expedition-sync.md)。
+- **個人存檔（P0）**　沿用 `expedition_saves` 的本人與主題包鍵，加選填 `eai_v1 = {v: 1, pending}`。`pending` 以 `"{session_id}:{island_seed}:{pack_revision}"` 為鍵，存已鎖首答、階段、`attempt_id`、`root_id`、`seq`、`settled` 與已給獎標記；只在第一次鎖定或觀摩後寫入。`Player.save` 原樣寫回不認得的頂層鍵與 `eai_v1` 子鍵（一般房也適用）。換島、重啟後的舊項處理、`fresh` 與退版行為見 [SPEC-EXP-SYNC §3](expedition-sync.md)。`companion`、`npcs`（角色記憶）屬 P1，依[跨島進度](world-progression.md)。
+- **證據（P0）**　新增 SQLite `expedition_evidence`，主鍵 `(username, event_id)`，`event_id = {attempt_id}:{verb}:{seq}`；以 `(username, session_id, visit_id)`、`(username, pack_id, concept_id, point_id, occurred_at)` 與 `occurred_at` 建索引。欄位含 `schema_version=1, session_id, visit_id, lab_id, attempt_id, root_id, verb, pack_id, pack_revision, concept_id, point_id, item_id, context_id, model, model_version, strategy_id, rubric_id, stage, qtype, modality, role, assistance_json, verdict, level, judge, effect_id, occurred_at, elapsed_ms, due_window`。列只新增、不更新。完整 DDL 見 SPEC-EXP-SYNC §2.2；動詞與列舉見[學習事件](learning-events.md)。不同人的同一實驗不得共用個人鍵。多人結果只記事實和本人的狀態。
+- **已處理動作（P0）**　新增 `exp_lab_actions`，主鍵 `(session_id, username, action_id)`，存 `lab_id, action, payload_hash, result_json, created_at`。只記成功動作，供重送回原結果與交易 guard（SPEC-EXP-SYNC §2.1、§4）。
+- **每趟報告去重（P0）**　`session_results` 加 `visit_id TEXT NOT NULL DEFAULT ''`，部分唯一索引 `(session_id, username, visit_id) WHERE visit_id <> ''`。探險用登島時核發的 `visit_id`，其他模式用 `s{session_id}`。舊列維持空字串（SPEC-EXP-SYNC §2.3）。
+- **遷移**　`db.py` 以 `PRAGMA user_version` 記版本，現有資料庫為 0，P0 為 1。遷移只新增表、欄位與索引，舊版 Server 仍能啟動（SPEC-EXP-SYNC §2.4）。
+- **一致性**　正式首答以本人與 `attempt_id` 唯一，關主另含回合。擴充房的實驗動作：事件、已處理動作、存檔（含 `pending`）與證據同一筆交易寫入，成功後才改記憶體與通知；延後結算在揭曉或全組關閉時以單一交易完成（[ADR-0001](../docs/adr/0001-expedition-unit-of-work.md)、SPEC-EXP-SYNC §7）。每趟報告的存檔、XP 與學習紀錄合成一筆交易，依本人和 `visit_id` 去重，失敗重試不能重記 XP 或複習。`session_results.report_json` 存版本化摘要及日誌，歷史查詢按 [分析規格](expedition-learning.md) 去重。無版本報告保留原義。不得將舊資料補為獨立首答。
+- **隱私與保留**　角色記憶、分析事件與快取不存原始回答或聲音，個人航海日誌照原規則保存必要答題文字。M4 前個人分析僅本人可讀（PM A7）。`exp_lab_actions` 於場次結束 24 小時後清除；`expedition_evidence` 保留 `evidence_keep_days`（預設 365 天，待 PM 確認），並有列數上限與磁碟低水位保護（正式環境 1 GB，SPEC-EXP-SYNC §2.5）。分析證據與個人報告適用相同的授權、保留與刪除規則。

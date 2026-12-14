@@ -67,7 +67,7 @@
 
 | 階段 | 範圍 | 啟用條件 |
 | --- | --- | --- |
-| **1（P0，隨 SPEC-EXP-LAB）** | ① 擴充房（`exp_ai = 1`）的 `EXP_LAB` 全部動作、以 `EXP_INTERACT path` 建立實驗。② 實驗的伺服器端轉移：預測窗口到期、全組關閉、揭曉結算、重新登島時清理舊 `pending`。③ **所有探險房**的每趟報告：`_expedition_persist` 的存檔、XP 與 `record_report` 合成一筆交易，並以 `visit_id` 去重（不改通知順序，只消除半套與重記）。 | 本 ADR 與 SPEC-EXP-SYNC 核可 |
+| **1（P0，隨 SPEC-EXP-LAB）** | ① 擴充房（`exp_ai = 1`）的 `EXP_LAB` 全部動作、以 `EXP_INTERACT path` 建立實驗。② 實驗的伺服器端轉移：預測窗口到期、全組關閉、揭曉結算、重新登島時清理舊 `pending`。③ **所有模式**的學習報告：`record_report` 的全部寫入（探險另含 `_expedition_persist` 的存檔與 XP）合成一筆交易，並以 `visit_id` 去重；探險每趟一個 `visit_id`，其他模式用 `s{session_id}`（不改通知順序，只消除半套與重記）。 | 本 ADR 與 SPEC-EXP-SYNC 核可 |
 | 2（P1） | 舊作答路徑改寫成 plan：`_apply`、`_award`、`_shared_add` 拆成純函式加換入；關主戰、拼圖結算進交易 | 第二個活動模型（EXT-08）開工，或 `EXP_ANSWER` 也要延後結算；且階段 1 上線後連續 2 週 `STORAGE_RETRY` 誤觸 = 0、壓測交易 p95 < 50 ms |
 | 3（不排程） | `fib`、`naval`、`daily` | 只在換 Supabase 或多實例前重新評估。這些模式結束時才寫一次，現況風險低 |
 
@@ -97,7 +97,7 @@ async with db.transaction() as tx:   # tx: UnitOfWork
 | 巢狀 | 不允許，拋 `RuntimeError` |
 | 連線模式 | 連線改用 `isolation_level=None`，由 UoW 明確下 `BEGIN`／`COMMIT`。`save_expedition`、`delete_expedition_save` 內部的 `c.commit()`（`db.py:407`、`:419`）移除 |
 | 既有公開方法 | 簽名不變，改為「只含一條語句的交易」，呼叫端不用改 |
-| 測試注入 | `Database(fault=...)` 可指定「下一筆交易在 COMMIT 前失敗」，供 AC-SYNC-16、AC-SYNC-31 使用 |
+| 測試注入 | `Database(fault=...)` 可指定「下一筆交易在 COMMIT 前失敗」，供 AC-SYNC-16、AC-SYNC-30、AC-SYNC-31 使用 |
 
 ### 5.2 `LabPlan`
 
@@ -186,7 +186,7 @@ NFR-4 建議全文：
 
 ## 9. 驗收
 
-本 ADR 的行為由 SPEC-EXP-SYNC 的 AC-SYNC-04、AC-SYNC-10、AC-SYNC-16、AC-SYNC-17、AC-SYNC-27、AC-SYNC-31 驗證，另加下列兩條介面測試：
+本 ADR 的行為由 SPEC-EXP-SYNC 的 AC-SYNC-04、AC-SYNC-10、AC-SYNC-16、AC-SYNC-17、AC-SYNC-26、AC-SYNC-30、AC-SYNC-31 驗證，另加下列兩條介面測試：
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |

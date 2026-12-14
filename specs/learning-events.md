@@ -60,13 +60,14 @@
 - `stage`：`idle | predicting | locked | observing | evidence | variant | done | retry_later`，轉移規則見 [SPEC-EXP-LAB](expedition-lab.md)。
 - `qtype`：P0 教具為 `predict`、`evidence`、`variant`；文字入口為 `talk`、`retell`、`followup`。既有的 `fog`、`chain`、`quiz`、`scenario`、`peer` 在 P0 不寫事件，只進報告的 `stats` 摘要（SPEC-EXP-LEARN §5）。
 - `judge`：`rule` 是 Server 規則判定，用於教具與封閉式題型；`auto` 是文字自動比對（`judge_talk`，`backend/game/expedition/game.py:516-521`）；`ai` 是 `verify_repair` 判定（`game.py:640-641`）。
+- SPEC-EXP-LAB 的 `assist` 寫入事件時對應如下：`hint` → `hint`；`seen_solution` 來自本趟的揭曉 → `reveal`，來自更早的趟次 → 不寫入 `assistance`，由讀取端的 `seen_before`（§4）判定。
 - `assistance` 由 Server 在鎖定或送出時，從**本趟**較早的曝光事件算出：`covers_item_ids` 含本題的 `hint_used`、`answer_seen`、`peer_result_seen`、`revealed`，依序對應 `hint`、`answer`、`peer`、`reveal`。鎖定之後的曝光不回頭改寫。
 
 ## 3. 動詞
 
 | 動詞 | 類別 | 何時寫 | 專屬欄位 | 每人唯一性 | 可採用的證據 |
 | --- | --- | --- | --- | --- | --- |
-| `visit_started` | 趟次 | `add_player` 接受登島（`game.py:220`） | `entry_source ∈ {self, assigned, unknown}`。**M4 之前一律 `unknown`** | 每個 `visit_id` 一筆 | 計時起點、回訪 |
+| `visit_started` | 趟次 | `add_player` 接受登島（`game.py:220`） | `entry_source ∈ {self, assigned, unknown}`，**M4 之前一律 `unknown`**；`arm ∈ {lab, text}`（試玩分組，SPEC-EXP-LEARN §7.1） | 每個 `visit_id` 一筆 | 計時起點、回訪 |
 | `visit_ended` | 趟次 | `remove_player`，即主動離開或寬限期滿（`game.py:244`） | `end_reason ∈ {leave, grace_expired, room_closed}` | 每個 `visit_id` 一筆 | 缺漏時（Server 重啟），讀取端以本趟最後一筆事件截尾，並標示 `ended: unknown` |
 | `encounter_entered` | 曝光 | Server 接受 `EXP_INTERACT`，或重連後回到未完成的實驗 | `resume`（bool） | 可多筆 | 每趟每村民第一筆 `resume = false` 即「接觸」 |
 | `encounter_left` | 曝光 | 關閉面板、走遠、`leave`、斷線、體力歸零、離島 | `left_reason ∈ {close, leave, disconnect, knocked_out, visit_ended}` | 可多筆 | 停留時間 |
@@ -77,7 +78,7 @@
 | `revealed` | 曝光 | 本人收到正午揭曉 | `revealed_as ∈ {locked, observing}`、`ready_at`（全組都已表態的時刻） | 每個 `lab_id` 一筆 | 該題記 `reveal`；等待隊友秒數 |
 | `skipped` | 參與 | 選「這輪先看」，或預測窗口到時仍未提交 | `skip_reason ∈ {chose_observe, predict_timeout}` | 每個 `lab_id` 一筆 | 只計觀摩，不進任何分母，不算答錯 |
 | `predicted` | 結算 | 揭曉或全組關閉時，結算本人已鎖定的首答 | `confidence`、`choice_ids`、`verdict`、`assistance`、`judge = rule` | U | 首答、受助、信心校準 |
-| `answered` | 結算 | 文字入口的判定送達本人 | `confidence`、`verdict`、`assistance`、`judge ∈ {auto, ai}` | U | 同上 |
+| `answered` | 結算 | 文字入口的判定送達本人 | `confidence`、`verdict`、`assistance`、`judge ∈ {auto, ai}`、`repair_offered`（bool，Server 是否啟動重講） | U | 同上 |
 | `provided_evidence` | 結算 | `evidence` 被接受並判定 | `choice_ids`、`verdict`、`root_id` | 可多筆，分析只取第一筆 | 推理證據；不重記首答 |
 | `revised` | 結算 | 變式（`transfer` 動作）或重講取得判定 | `root_id`、`verdict`、`assistance` | U | 修正；可衍生遷移（§4） |
 | `manipulated` | 參與 | 控制者的 `move` 被接受。回 `STALE_REVISION` 的不記 | `control_id`、`value_id` | 可多筆 | 只算參與，看過畫面不能證明理解 |
@@ -126,10 +127,10 @@
 | 讓出、接手 | `yield`、`take` | `operate` | 不變 | — | 控制權狀態不是學習證據 |
 | 轉到正午：共同揭曉並結算 | Server | `operate → revealed` | `locked → evidence`；觀摩者的轉移見 SPEC-EXP-LAB | 鎖定者先寫 `predicted`，再寫 `revealed {locked}`；觀摩者只寫 `revealed {observing}` | 若揭曉畫面顯示隊友落點，另寫 `peer_result_seen`。離線者在重連補送時才寫 `revealed` |
 | 全組關閉但沒有揭曉 | Server（SPEC-EXP-LAB 情境 2） | `→ closed` | 見 SPEC-EXP-LAB | 已鎖定者照樣寫一筆 `predicted` | 結算畫面若顯示正解，同樣寫 `revealed` |
-| 挑選證據 | `evidence {item_id, choice_ids}` | `revealed` | 首答 `ok` 且證據通過 → `done`；首答 `wrong`、`partial` → `variant` | `provided_evidence` | 重選規則見 SPEC-EXP-LAB |
+| 挑選證據 | `evidence {item_id, choice_ids}` | `revealed` | 證據通過：首答 `ok` → `done`，首答 `wrong` → `variant`；證據未過 → 仍為 `evidence` | `provided_evidence`（每次一筆） | P0 預測沒有 `partial`；重選次數見 SPEC-EXP-LAB |
 | 實質變式 | `transfer {item_id, choice_ids}` | `revealed`、`closed` | `variant → done` 或 `retry_later` | `revised {qtype: variant}`；失敗時另寫 `answer_seen {correction}` | `root_id` 為首答；可衍生遷移 |
 | 離開或斷線 | 走開、`leave`、斷線 | 不變 | 不變，已鎖的首答保留 | `encounter_left` | 回到實驗時寫 `encounter_entered {resume: true}`，不算新接觸 |
-| 文字入口 | 既有 `talk` | — | — | `answered {modality: text}`；重講寫 `revised {qtype: retell}` | 與教具共用首答鍵，見 SPEC-EXP-LAB |
+| 文字入口 | 既有 `talk` | — | `idle → done`（`ok`）或 `variant`（`wrong`、`partial`） | `answered {modality: text}` | 與教具共用首答鍵，見 SPEC-EXP-LAB P25 |
 | 本區可挑戰關主 | Server | — | — | `gate_reached` | |
 | 離島 | `remove_player` | — | — | 先補 `encounter_left {visit_ended}`，再寫 `visit_ended` | |
 
