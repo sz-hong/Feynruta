@@ -420,7 +420,12 @@ class LabMixin:
                     msgs += fn()
                 except Exception:                    # 通知組裝失敗不影響已提交的狀態
                     log.exception("lab: post-apply step failed")
-            return msgs + outbound()
+            msgs += outbound()
+            if w.shared_gain > 0:                    # §2.3：全島燈火一筆交易只推一則；島民的 boss_ready 一起更新
+                msgs += self._shared_msgs(w.milestone, w.shared_gain)
+                stated = {ob.audience.key for ob in msgs if ob.message.get("type") == "EXP_STATE"}
+                msgs += [self._state_msg(self.players[u]) for u in self.online() if u not in stated]
+            return msgs
 
         return LabPlan(reply=reply, writes=writes, apply=apply, outbound=out)
 
@@ -1015,9 +1020,6 @@ class LabMixin:
                 msgs.append(self._state_msg(self.players[u]))
             if trigger is not None and self._online(trigger):
                 msgs.append(self._state_msg(self.players[trigger]))
-            msgs += self._shared_msgs(w.milestone, gained)
-            others = [u for u in self.online() if u not in users]
-            msgs += [self._state_msg(self.players[u]) for u in others] if gained > 0 else []
             msgs.append(self._scene_msg())
             return msgs
         return self._plan(w, reply, out)
@@ -1051,8 +1053,8 @@ class LabMixin:
         self._w_shared_add(w, published)
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
         gained = w.shared_gain
-        return self._plan(w, reply, lambda: [self._state_msg(self.players[c.user])]
-                          + self._shared_msgs(w.milestone, gained))
+        del gained
+        return self._plan(w, reply, lambda: [self._state_msg(self.players[c.user])])
 
     def _w_apply_hold(self, w: _Work, c, hold: dict) -> int:
         c.zone_lights[hold["zone"]] = max(0, c.zone_lights.get(hold["zone"], 0) + hold["lights"])
@@ -1098,10 +1100,6 @@ class LabMixin:
                              if self._online(m)]
                 return msgs
             w.post.append(positions)
-        gained = w.shared_gain
-        if published:
-            w.post.append(lambda: [])
-        w._gate_gain = gained                                             # noqa: SLF001  給呼叫端組 EXP_SHARED
 
     # ------------------------------------------------------------------ leave（P07、P09、P28、L05、L12、L15、L19、收尾點 ②）
 
@@ -1123,9 +1121,6 @@ class LabMixin:
             if lab_now is not None:
                 msgs += self._members_msgs(lab_now)
             msgs.append(self._state_msg(self.players[p.user]))
-            msgs += self._shared_msgs(w.milestone, w.shared_gain)
-            if w.shared_gain > 0:
-                msgs += [self._state_msg(self.players[u]) for u in self.online() if u != p.user]
             msgs.append(self._scene_msg())
             return msgs
         del gained_before, r
@@ -1466,7 +1461,6 @@ class LabMixin:
                     for u in g.roster:
                         if self._online(u):
                             msgs.append(self._state_msg(self.players[u]))
-            msgs += self._shared_msgs(w.milestone, gained)
             msgs.append(self._scene_msg())
             return msgs
         return self._plan(w, {}, out)
@@ -1493,7 +1487,6 @@ class LabMixin:
                     if self._online(u):
                         msgs.append(Outbound(to_user(u), server_message("EXP_LAB", {"lab": pub})))
                         msgs.append(self._state_msg(self.players[u]))
-            msgs += self._shared_msgs(w.milestone, gained)
             msgs.append(self._scene_msg())
             return msgs
         return self._plan(w, {}, out)
@@ -1507,8 +1500,8 @@ class LabMixin:
         if not self._gate_active(g):
             self._w_shared_add(w, self._w_publish_hold(w, g, h))
         gained = w.shared_gain
-        return self._plan(w, {}, lambda: self._shared_msgs(w.milestone, gained)
-                          + ([self._state_msg(self.players[u]) for u in self.online()] if gained > 0 else []))
+        del gained
+        return self._plan(w, {}, lambda: [])
 
     def _flush_plan(self) -> LabPlan:
         """緩衝中的曝光與趟次事件（SYNC §1 寫入時機）。"""
