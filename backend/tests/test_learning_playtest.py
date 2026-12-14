@@ -243,19 +243,15 @@ def test_ac_jny_01_first_minute():
 
 def test_probe_rate_and_accuracy():
     a = Visit("amy", 1)
-    a.add("probe_offered", 50, encounter_id="e1", item_id="probe1", probe_outcome="answered",
-          event_id=f"{a.visit_id}:probe_offered:probe1")
+    a.add("probe_offered", 50, encounter_id="e1", item_id="probe1", probe_outcome="answered")
     a.predicted(52, 1, "ok", 2, item_id="probe1", context_id="probe-ctx")
     b = Visit("bob", 2)
-    b.add("probe_offered", 50, encounter_id="e1", item_id="probe1", probe_outcome="skipped",
-          event_id=f"{b.visit_id}:probe_offered:probe1")
+    b.add("probe_offered", 50, encounter_id="e1", item_id="probe1", probe_outcome="skipped")
     c = Visit("cat", 3)
-    c.add("probe_offered", 50, encounter_id="e1", item_id="probe1", probe_outcome="answered",
-          event_id=f"{c.visit_id}:probe_offered:probe1")
+    c.add("probe_offered", 50, encounter_id="e1", item_id="probe1", probe_outcome="answered")
     c.predicted(52, 3, "partial", 2, item_id="probe1", context_id="probe-ctx")
     d = Visit("dan", 4)
-    d.add("probe_offered", 50, encounter_id="e1", item_id="probe1", probe_outcome="answered",
-          event_id=f"{d.visit_id}:probe_offered:probe1")
+    d.add("probe_offered", 50, encounter_id="e1", item_id="probe1", probe_outcome="answered")
     d.predicted(52, 4, "ok", 2, item_id="probe1", context_id="probe-ctx", assistance=["hint"])
     r = probe_metrics(_check(a, b, c, d), probe_items={"probe1"})
     assert r["answer_rate"] == {"num": 3, "den": 4, "rate": 0.75}

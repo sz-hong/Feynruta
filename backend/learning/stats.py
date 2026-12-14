@@ -53,7 +53,8 @@ def is_versioned(report: Mapping, evidence: Iterable[Mapping] | None = None) -> 
     return report.get("summary_version") is not None or bool(evidence)
 
 
-def report_tallies(report: Mapping, evidence: Iterable[Mapping] | None = None) -> dict:
+def report_tallies(report: Mapping, evidence: Iterable[Mapping] | None = None,
+                   first_ids: set | None = None) -> dict:
     """一份報告（一趟）對概念地圖與題型雷達的貢獻：{"concepts": {cid: (n, score)}, "skills": {q: (n, score)},
     "legacy": bool, "capped": bool}。
 
@@ -79,9 +80,11 @@ def report_tallies(report: Mapping, evidence: Iterable[Mapping] | None = None) -
                 add(skills, q, row["answered"], _score(row))
         if evidence:
             from .metrics import metric_membership      # 延遲匯入：metrics 依賴 events，避免循環
-            member = metric_membership(evidence)
+            if first_ids is None:            # 只有本趟可用時以本趟計算；呼叫端有完整歷史時傳 first_ids
+                member = metric_membership(evidence)
+                first_ids = {k for k, v in member.items() if "first" in v}
             for e in evidence:
-                if "first" in member.get(e.get("event_id"), ()) and e.get("qtype") == "predict":
+                if e.get("event_id") in first_ids and e.get("qtype") == "predict":
                     add(concepts, e["concept_id"], 1, VERDICT_SCORE.get(e["verdict"], 0.0))
         return {"concepts": {k: tuple(v) for k, v in concepts.items()},
                 "skills": {k: tuple(v) for k, v in skills.items()}, "legacy": False, "capped": False}
