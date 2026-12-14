@@ -1,0 +1,597 @@
+# 島嶼探險實驗的同步、鍵與重送契約
+
+> SPEC-EXP-SYNC · 0.1 草案 · 2026-12-14 · PR 72 審查 B1、B2、B4、B10 與 C 的協定、資料部分 · 尚未實作
+>
+> [交易 ADR-0001](../docs/adr/0001-expedition-unit-of-work.md) · [實驗狀態機 SPEC-EXP-LAB](expedition-lab.md) · [通訊](protocol.md) · [介面 §15](interfaces.md) · [架構 §6](architecture.md) · [資料模型 §4](data-model.md) · [學習事件](learning-events.md) · [AI 契約](ai.md) · [部署](deployment.md)
+
+## 0. 範圍與用語
+
+- 只適用 P0：一位村民、一個日影盤（`solar_shadow`），一組實驗 1–4 人（PM 第二輪），房間版本 `exp_ai = 1`（下稱**擴充房**）。一般房（`exp_ai = 0`）只受下列幾項影響，其餘不變：§2.3 每趟報告去重（所有模式）、§2.4 遷移、§3.2「未知欄位保留」、§6.2 被踢下線（所有探險房）、§10 AI 任務上限與取消（所有模式；`AI_STATUS` 只送本人僅限擴充房）。
+- **組**＝一個 `lab_id`。**名單**＝`start` 時凍結的成員。**組階段** `lab.phase`：`forming → predict → operate → revealed → closed`。**個人階段** `private.stage`：`idle | predicting | locked | observing | evidence | variant | done | retry_later`。兩者的轉移表由 SPEC-EXP-LAB 定義，本文件只規定伺服器怎麼保存、去重、排序與通知。
+- **控制項**：P0 只有 `sun`。`lab.controls = {sun: {holder, value_id, rev, idle_since}}`。
+- **首答鎖**＝本人對一題的第一次正式預測，持久保存（§3）。**控制鎖**＝誰握著 `sun`，只在記憶體（§3.3）。
+- 交易一律經 `Database.transaction()`，流程見 ADR-0001 §5。下文「單一交易」都指同一筆 UoW。
+
+## 1. 鍵表（B2）
+
+| 鍵 | 產生者與時機 | 格式 | 唯一範圍 | 持久化位置 | 保留期 |
+| --- | --- | --- | --- | --- | --- |
+| `visit_id` | Server。`ExpeditionGame.add_player` 讓新玩家登島時核發；寬限內重連沿用（`game.py:220-222` 已在島上時不重建）；主動離開或寬限期滿即結束。非探險模式的每場報告用 `s{session_id}` | `v_` + 32 位小寫十六進位（uuid4）；測試注入 `id_factory` | 全域 | 記憶體 `Player.visit_id`（不進存檔）；`session_results.visit_id`；`expedition_evidence.visit_id` | 同 `session_results`（帳號存在期間）；證據列依 §2.5 |
+| `lab_id` | Server。`EXP_INTERACT {path: solo_lab\|group_lab}` 建立新組成功時 | `lab_` + 32 hex | 全域 | 記憶體 `game.labs`（`closed` 後移除）；`eai_v1.pending.*.lab_id`；`exp_lab_actions.lab_id`；`expedition_evidence.lab_id`；`events` 的 `EXP_LAB` payload | 記憶體到組關閉；其餘隨所在列 |
+| `attempt_id` | Server。教具：玩家在某題實例**第一次進入 `predicting`** 時（單人 `start`；多人組 `start` 時名單內每人各一）。文字入口：Server 送出 `EXP_INTERACT` 題目時。變式、重講另發新的 `attempt_id`。曝光、趟次、參與類事件**沒有** `attempt_id`（欄位為 NULL） | `att_` + 32 hex | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
+| `root_id` | Server。首答的 `root_id` = 自己的 `attempt_id`；同一 pending 題的證據、變式沿用首答的 `root_id` | 同 `attempt_id` | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
+| `event_id` | Server。每寫一筆事件時，規則見下表 | 見下表；總長 ≤ 64 | `(username, event_id)` | `expedition_evidence` 主鍵 | §2.5 |
+| `effect_id` | 主題包作者（SPEC-PACK 的 `activities[].effect_id`） | `^[a-z0-9_-]{1,48}$` | 同一座島 `(session_id, effect_id)` 只套用一次 | 記憶體 `game.effects`；套用時寫一筆證據的 `effect_id` 欄 | 隨主題包 |
+| `action_id` | **Client**。每個邏輯動作產生一個（建議 uuid4），網路重送、斷線後佇列重送都沿用 | `^[A-Za-z0-9_-]{1,64}$` | `(session_id, username, action_id)`；Server **不單獨信任** `action_id` | 記憶體 `game.action_ledger`；`exp_lab_actions` | 場次結束後 `action_ledger_keep_h`（24 h） |
+
+**`event_id` 組成**（[SPEC-EVENT §2](learning-events.md) 的 PK 與 U 由這裡保證）
+
+| 事件類別 | 組成 | `seq` 來源 | 唯一性怎麼成立 |
+| --- | --- | --- | --- |
+| 結算、唯一（`predicted`、`answered`、`revised`） | `{attempt_id}:{verb}:1` | 固定 1 | 同一 `(attempt_id, verb)` 只有一個 `event_id`，主鍵擋第二筆，即 U |
+| 結算、可多筆（`provided_evidence`） | `{attempt_id}:{verb}:{seq}` | `eai_v1.pending.*.seq`，該 attempt 內從 1 遞增，隨存檔保存 | 重送靠 `action_id`（§4）回原結果，不再產生新 `seq` |
+| 每趟一筆（`visit_started`、`visit_ended`） | `{visit_id}:{verb}` | 無 | 主鍵 |
+| 每區一筆（`gate_reached`） | `{visit_id}:gate_reached:{zone}` | 無 | 主鍵即「每 `(visit_id, zone)` 一筆」 |
+| 每組一筆（`revealed`、`skipped`） | `{lab_id}:{verb}` | 無 | 主鍵含 `username`，所以是每人每組一筆 |
+| 其他可多筆（`encounter_*`、`hint_used`、`answer_seen`、`peer_result_seen`、`manipulated`、`observed`） | `{visit_id}:{verb}:{seq}` | 記憶體 `Player.event_seq`，每趟從 1 遞增，不進存檔 | 趟次只在記憶體存在，Server 重啟即結束該趟（`visit_ended` 缺漏，讀取端依 SPEC-EVENT §3 截尾），不會重用 `seq` |
+
+- 長度上限：`v_`／`lab_`／`att_` 前綴 + 32 hex 最長 36 字，最長動詞 `peer_result_seen` 16 字，`seq` ≤ 6 位，合計 ≤ 61。
+- 沒有 `attempt_id` 的事件 `root_id` 也是 NULL；`attempt_id` 非 NULL 時 `root_id` 必填（SPEC-EVENT 只要求 `provided_evidence`、`revised` 帶 `root_id`，其餘結算事件寫自己的 `attempt_id`）。
+- **寫入時機**：結算事件與 `manipulated`、`observed`、`revealed`、`skipped` 寫在造成它的 `LabPlan` 交易裡（ADR-0001）。其餘曝光與趟次事件先放 `Player.event_buf`，併入本人下一筆交易；最遲在 `_expedition_persist`（`main.py:190-200`）或離島交易寫出。Server 當機會遺失緩衝中的曝光事件，這是已知取捨：曝光事件只用來扣減 `independent`，遺失時偏向高估。學習分析確認可接受，條件是：結算事件的 `assistance` 由 Server 依記憶體與 `pending` 中的協助狀態（SPEC-EXP-LAB 的 `assist`）計算，不回讀證據表，所以當機遺失曝光列不影響首答的 `assistance`；只影響讀取端跨趟的 `seen_before`（SPEC-EVENT §4）。
+
+不是鍵的欄位：`req_id`（每條連線遞增，只配對回覆，不用於去重）、`rev`（控制項計數，§4）、`turn_id`（`EXP_GUIDE`，P1）。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-01 | 擴充房，`id_factory` 依序產生 `v_1`、`v_2`… | 甲登島、斷線 30 秒後重連、主動離開、再加入同一房、再離開 | 第一趟 `visit_id = v_1`，重連後不變；再加入後為 `v_2`；`session_results` 兩列 `visit_id` 分別為 `v_1`、`v_2` |
+
+## 2. 資料表、遷移與保留
+
+### 2.1 已處理動作表
+
+```sql
+CREATE TABLE IF NOT EXISTS exp_lab_actions (
+    session_id   INTEGER NOT NULL,
+    username     TEXT    NOT NULL,
+    action_id    TEXT    NOT NULL,
+    lab_id       TEXT    NOT NULL,
+    action       TEXT    NOT NULL,          -- join/start/predict/…
+    payload_hash TEXT    NOT NULL,          -- §4.1 的 SHA-256 十六進位
+    result_json  TEXT    NOT NULL,          -- 原 RESULT payload，≤ 8 KB
+    created_at   REAL    NOT NULL,          -- Unix 秒
+    PRIMARY KEY (session_id, username, action_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_exp_lab_actions_session ON exp_lab_actions (session_id);
+```
+
+- 只記**成功**的動作；驗證錯誤與 `STORAGE_RETRY` 不寫。
+- 去重的快速路徑是記憶體 `game.action_ledger`（本場次全部，P0 每人每組約 10–20 筆）。資料表是同一筆交易內的 guard（`INSERT … ON CONFLICT DO NOTHING`，0 列即 `Duplicate`）與稽核紀錄。房間不跨重啟存活，所以重啟後不需要從表重建快取。
+
+### 2.2 `expedition_evidence`
+
+```sql
+CREATE TABLE IF NOT EXISTS expedition_evidence (
+    username        TEXT    NOT NULL,
+    event_id        TEXT    NOT NULL,               -- §1「event_id 組成」
+    schema_version  INTEGER NOT NULL DEFAULT 1,
+    session_id      INTEGER NOT NULL,
+    visit_id        TEXT    NOT NULL,
+    verb            TEXT    NOT NULL,
+    occurred_at     TEXT    NOT NULL,               -- ISO 8601 UTC 毫秒；結算事件取鎖定或送出時刻
+    t_ms            INTEGER NOT NULL,               -- 距本趟 visit_started，同一時鐘
+    settled_at      TEXT,                           -- 結算事件必填
+    pack_id         TEXT    NOT NULL,
+    pack_revision   TEXT    NOT NULL,
+    encounter_id    TEXT,
+    lab_id          TEXT,
+    group_size      INTEGER,                        -- 1–4；start 時凍結
+    path            TEXT,                           -- solo_lab、group_lab、talk
+    concept_id      TEXT,
+    point_id        TEXT,
+    item_id         TEXT,
+    context_id      TEXT,
+    origin          TEXT,                           -- pack、ai
+    attempt_id      TEXT,                           -- 曝光、趟次、參與類為 NULL
+    root_id         TEXT,
+    qtype           TEXT,
+    modality        TEXT,
+    stage           TEXT,                           -- 事件被接受之前
+    stage_after     TEXT,
+    choice_ids      TEXT,                           -- JSON 陣列
+    confidence      INTEGER,                        -- 1–3；協定欄位 predict.level 寫入時改名
+    assistance      TEXT,                           -- JSON 陣列，去重後排序；結算事件可為 '[]'
+    verdict         TEXT,
+    judge           TEXT,
+    repair_offered  INTEGER,                        -- answered 專用，0／1
+    covers_item_ids TEXT,                           -- JSON 陣列，曝光事件
+    model           TEXT,
+    model_version   INTEGER,
+    rubric_id       TEXT,
+    strategy_id     TEXT,                           -- P1；P0 為 NULL
+    effect_id       TEXT,                           -- 本規格擴充：套用場景效果時（§1）
+    detail          TEXT,                           -- JSON 物件：動詞專屬欄位（entry_source、arm、end_reason、resume、left_reason、zone、answer_kind、revealed_as、ready_at、skip_reason、control_id、value_id）
+    PRIMARY KEY (username, event_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_evidence_visit ON expedition_evidence (username, session_id, visit_id);
+CREATE INDEX IF NOT EXISTS ix_evidence_point ON expedition_evidence (username, pack_id, concept_id, point_id, occurred_at);
+CREATE INDEX IF NOT EXISTS ix_evidence_item  ON expedition_evidence (username, item_id, occurred_at) WHERE item_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at);
+```
+
+- 欄位、型別與必填條件以 [SPEC-EVENT §2、§3](learning-events.md) 為準；本表只決定儲存方式。陣列欄位存 JSON 文字；`text[]` 欄位在 Supabase 對應 `jsonb`（deployment.md）。
+- 動詞專屬欄位放 `detail`，不各開一欄：它們只在單一動詞出現，讀取端不以它們做索引查詢。`repair_offered` 例外，依學習分析 Agent 要求獨立成欄。
+- 舊草案欄位對照：`level` → `confidence`；`role` → `group_size` + `path`；`elapsed_ms` → `t_ms`（基準改為本趟 `visit_started`）；`assistance_json` → `assistance`；`due_window` **刪除**，D1／D7 窗口改由 `lesson_attempts` 記錄（data-model §2.1）。
+- `ix_evidence_item` 供 SPEC-EVENT §4 的 `seen_before`、`is_first` 查詢。
+- 列舉值（`verb`、`stage`、`qtype`、`modality`、`path`、`origin`、`assistance`、`verdict`、`judge`）由 [SPEC-EVENT](learning-events.md) 定義。資料庫不加 `CHECK`，由寫入端驗證，避免列舉擴充時要改表。
+- 證據列**不可更新**。結算時才寫正式的 `predicted`（§7）；鎖定時只寫存檔。`occurred_at` 取鎖定時刻（存於 `pending.locked_at`），`settled_at` 取結算交易的時刻。
+- 估算：每列含索引約 0.7 KB；P0 每人每題實例 ≤ 12 列，約 8 KB。
+
+### 2.3 `session_results` 去重
+
+| 項目 | 規則 |
+| --- | --- |
+| 新欄位 | `visit_id TEXT NOT NULL DEFAULT ''` |
+| 唯一性 | 部分唯一索引 `ux_session_results_visit ON session_results (session_id, username, visit_id) WHERE visit_id <> ''` |
+| 值 | 探險用 `Player.visit_id`；其他模式用 `s{session_id}`（每人每場只寫一份） |
+| 寫入 | `record_report`（`service.py:66-111`）的所有寫入（`session_results`、`concept_results`、`concept_mastery`、`lesson_book`、`user_badges`、XP）與 `_expedition_persist`（`main.py:190-200`）的存檔、XP 合成**單一交易**。第一條語句是 guard：`INSERT INTO session_results … ON CONFLICT (session_id, username, visit_id) WHERE visit_id <> '' DO NOTHING`；0 列 → `Duplicate` → 整筆不寫，也不送第二則 `LEARNING_UPDATE` |
+| 讀取 | `record_report` 需要的 mastery、錯題、獎章在交易前讀好。同一位玩家的「讀 → 寫」以 `Hub._user_lock(user)` 包住，避免探險離島與另一房的每日一橋同時更新同一列 |
+| 舊資料 | 既有列的 `visit_id` 為 `''`，不受唯一索引約束，查詢不變 |
+| 退版 | 舊版 Server 寫入時 `visit_id` 取預設 `''`，同場次兩趟仍能寫入（部分索引不擋） |
+
+### 2.4 `PRAGMA user_version` 遷移
+
+`db.py` 目前只有 `CREATE TABLE IF NOT EXISTS`（`db.py:12-120`），沒有版本。現有資料庫一律視為版本 0。
+
+1. `init()` 照舊執行 `_SCHEMA`（版本 0 的表）。
+2. 讀 `PRAGMA user_version`。
+3. 小於 `SCHEMA_VERSION`（P0 = 1）時：若磁碟可用空間 ≥ 檔案大小 × 2 + 50 MB，先 `VACUUM INTO '<db>.pre-v{目標}'` 備份；不夠就記警告並略過（Render 硬碟快照兜底）。
+4. `BEGIN IMMEDIATE` → 依序執行 `MIGRATIONS[現版 + 1 … 目標]` → `PRAGMA user_version = 目標` → `COMMIT`。任一條失敗就 `ROLLBACK`，Server 不啟動（同主題包驗證失敗）。
+5. 遷移 1 的內容（`MIGRATIONS[1]` 是一個 Python 函式，在同一連線、同一交易內執行）：
+   1. 建立 §2.1、§2.2 的表與索引。
+   2. `ALTER TABLE session_results ADD COLUMN visit_id TEXT NOT NULL DEFAULT ''`；建立 `ux_session_results_visit`；建立 `ix_session_results_user ON session_results (username, ended_at)`（`history`、`reports` 查詢用，`db.py:274-286`）。
+   3. 建立 `lesson_attempts`（DDL 以 [data-model §2.1](data-model.md) 為準），另建 `ix_lesson_attempts_lesson ON lesson_attempts (lesson_id, window, success)`，供「`k` = 1 + D7 失敗筆數」查詢。
+   4. `ALTER TABLE lesson_book ADD COLUMN d1_end TEXT`（可為 NULL，舊版 Server 新增錯題時不會寫它）。
+   5. 逐列回填：`d1_end = created_at + 7 天`。用 Python 的 `_dt`／`_iso`（`db.py:125-134`）換算，不用 SQLite 的日期函式，以保持現有 `isoformat()` 格式。只處理 `d1_end IS NULL` 的列，所以重跑無害。**不改寫** `due_d7` 或其他既有欄位（PM：保留原到期資料）。
+   6. 讀取端遇到 `d1_end IS NULL`（退版期間舊版新增的列）視同 `created_at + 7 天`。
+6. `user_version` 大於 `SCHEMA_VERSION`（被較新版寫過）：記警告、照常啟動。為此**遷移只能新增表、欄位與索引**，不得改名、刪欄或改語意，舊版才能退回執行。P0 沒有例外：`due_d7` 維持舊語意，新版 D7 失敗時同時寫 `due_d7` 與 `d1_done = 1`，退版後不會提早出題，也不會補發 XP（data-model §2.1 退版保護、AC-SYNC-06c）。
+7. 備份檔在下一次成功啟動且已過 7 天時刪除。
+
+### 2.5 保留與刪除（正式環境 1 GB 硬碟）
+
+| 資料 | 保留 | 清除方式 |
+| --- | --- | --- |
+| `exp_lab_actions` | 場次結束後 `action_ledger_keep_h`（24 h） | 啟動時與每小時一次：刪除 `sessions.ended_at` 早於期限的場次列；未結束但 `started_at` 超過 48 h 的視為已結束（重啟遺留） |
+| `expedition_evidence` | `evidence_keep_days`（≤ 365 天，PM Q10 暫定） | 每小時刪除 `occurred_at` 超過期限的列 |
+| 一般場次事件（`expedition_evidence` 中非結算動詞：`encounter_*`、`manipulated`、`observed`、`skipped` 等） | `session_event_keep_days`（≤ 30 天，PM Q10 暫定） | 同上，依動詞分開計算期限 |
+| 證據列數上限 | `evidence_max_rows`（250,000，約 175 MB） | 超過時先刪 180 天以前的列；仍超過則停止寫入只表示參與的動詞（`manipulated`、`observed`），記警告 |
+| 備份檔 | §2.4 第 7 點 | — |
+| 帳號刪除（目前沒有此功能） | — | 功能上線時一併刪除該帳號在上述兩表的列 |
+
+**PM Q10 前提**　上列期限是暫定上限。正式收集前須先確認學校政策、告知方式、刪除流程與備份清理；學校規定較短時以較短者為準。確認前**只用測試資料**，不收真實學生資料。備份檔（§2.4 第 7 點）也要在期限內清除。
+
+- 每小時檢查資料庫所在磁碟的可用空間。低於 `storage_min_free_mb`（100 MB）時記警告，並拒絕**建立新組**（`EXP_INTERACT path` 回 `STORAGE_RETRY`）；已開始的組照常結算。
+- 清除後不自動 `VACUUM`（需要與資料庫等量的暫存空間）。新建資料庫設 `PRAGMA auto_vacuum = INCREMENTAL`，清除後執行 `PRAGMA incremental_vacuum(1000)`；既有資料庫維持原設定。
+- `events` 表的保留不在本文件範圍，現況是永久保存，列為待決事項。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-02 | `user_version = 0` 的資料庫，含同一探險場次、`visit_id` 空白的兩筆舊報告 | 啟動 Server 兩次 | 第一次後 `user_version = 1`，三張新表（含 `lesson_attempts`）、§2.4 第 5 點列出的索引與 `lesson_book.d1_end` 存在，兩筆舊報告仍在；第二次啟動不再執行遷移 |
+| AC-SYNC-03 | 同上；注入遷移 1 的第 3 條語句失敗 | 啟動 | 啟動失敗；`user_version` 仍為 0；沒有任何新表或新欄位 |
+| AC-SYNC-04 | 擴充房，甲有一份 `visit_id = v_1` 的報告 | 對同一份報告呼叫兩次寫入（模擬重試） | `session_results` 1 列；`xp_ledger`、`lesson_book`、`concept_results` 都只多一次；第二次沒有 `LEARNING_UPDATE` |
+| AC-SYNC-05 | 已遷移的資料庫 | 用舊版的 `save_session_result`（不帶 `visit_id`）寫同一場次兩趟 | 兩次都成功 |
+| AC-SYNC-06 | 注入時鐘；某場次 `ended_at = T`，有 5 筆 `exp_lab_actions` | 在 `T + 24h − 1s`、`T + 24h + 1s` 各跑一次清除 | 第一次 5 筆；第二次 0 筆；其他場次的列不變 |
+
+### 2.6 `lesson_attempts` 的寫入與 `source_key`
+
+規則與 DDL 屬 [data-model §2.1](data-model.md)；這裡只定鍵與交易。
+
+| 來源 | `source` | `source_key` | `occurred_at` | 寫在哪筆交易 |
+| --- | --- | --- | --- | --- |
+| 探險 | `expedition` | 合格結算事件的 `event_id`（`{attempt_id}:predicted:1` 或 `{attempt_id}:answered:1`）。`attempt_id` 全域唯一，所以不必加帳號 | 該事件的 `occurred_at`（鎖定或送出時刻） | 寫入該事件的結算交易（§7.3） |
+| 每日一橋 | `daily` | `{session_id}:{username}:{item_id}`，`item_id` 為 `DailyGame` 的 `d1…dN`（`service.py:25`），每場內唯一 | `record_report` 的 `now`（現行報告沒有逐題時刻） | `record_report` 的單一交易（§2.3） |
+| 海上砲戰、吹牛大會 | `naval`、`bluff` | `{session_id}:{username}:{concept_id}:{point_id}` | `record_report` 的 `now` | `record_report` 的單一交易 |
+
+- 一筆作答只寫一列：`challenge()`（SPEC-IFACE §5.4）決定 `(round_no, window)` 或不寫。
+- 主鍵 `(lesson_id, round_no, window)` 撞到既有列（例如每日一橋與探險同時命中同一輪）：該語句以 `tx.require` 執行，0 列就丟 `Conflict`，**整筆交易回滾**；呼叫端在 `Hub._user_lock(user)` 內重讀一次再重做，重做時 `challenge()` 看到既有嘗試，回「不寫」，這一題只算一般練習。最多重做 1 次，仍衝突就記錯誤並回 `STORAGE_RETRY`。
+- `UNIQUE (source, source_key)` 撞到：表示同一事件重送，視同 `Duplicate`，不重發 XP。
+- 海上砲戰、吹牛大會**保留**現行的錯題挑戰行為（PM Q12，現行 `service.py:91-99`），改走 `challenge()` 新契約並寫 `lesson_attempts`。同一到期輪次已有任何來源的嘗試時，不再發 XP。每個模式都要有回歸測試（AC-SYNC-06d）。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-06d | 錯題 N 在 D1 窗口 | 同一天依序：海上砲戰報告命中 N（答對）→ 吹牛大會報告命中 N（答對）→ 每日一橋答對 N | 恰 1 列 `(N, 1, d1)`，`source = naval`；XP +4 一次；後兩次只算一般練習。另測：只打吹牛大會時 `source = bluff`、+4 一次；砲戰與吹牛大會其他計分與現行相同 |
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-06a | 版本 0 的資料庫，錯題 L：`created_at` 12/01、`due_d7` 12/20（曾 D7 失敗延期） | 啟動新版 | `user_version = 1`；L 的 `d1_end = 12/08`、`due_d7` 仍為 12/20，字串格式與 `_iso()` 相同；其他既有欄位逐位元相同；`lesson_attempts` 為空；再啟動一次，值不變 |
+| AC-SYNC-06c | 新版資料庫，錯題 M：`created_at` 12/01，D1 未作答；12/08 在新版 D7 失敗 | 12/10 換回舊版 `challenge()`（現行 `review.py:31-41`）與舊版 `daily_items` 讀同一列；12/10 答對、12/15 答對 | 新版失敗後 `due_d7 = 12/15`、`d1_done = 1`。舊版 12/10：M **不在**每日一橋到期清單，答對得 0 XP（沒有提早出題、沒有補發）；12/15：照舊版 D7 成功 +4 一次。XP 帳本在 12/08–12/15 間沒有第二筆 +4 |
+| AC-SYNC-06b | 錯題 L 在 D1 窗口；甲同時有一場每日一橋（錯題題目 `d2`，答對）與一場探險（同重點合格首答，答對） | 每日一橋的 `record_report` 交易與探險揭曉的結算交易（§7.3，探險端在這筆交易內寫 `lesson_attempts`）交錯執行，每日一橋先 commit | `lesson_attempts` 恰好 1 列 `(L, 1, d1)`，`source = daily`、`source_key = {session_id}:甲:d2`；探險的結算交易回滾後重做一次，重做時不寫 `lesson_attempts`，該首答只算一般練習；複習 XP 恰好 +4 一次；探險結算的其他部分（燈火、證據、`EXP_SHARED`）照常寫入且只一次 |
+
+## 3. 存檔：個人首答鎖
+
+### 3.1 `eai_v1` 結構
+
+```json
+{
+  "…現有欄位": "…",
+  "eai_v1": {
+    "v": 1,
+    "pending": {
+      "812:1739201:jcs1-3f9a0c2b7d41e655": {
+        "shadow-noon-1": {
+          "lab_id": "lab_…", "attempt_id": "att_…", "root_id": "att_…",
+          "stage": "locked", "choice_id": "inside", "level": 2, "use_charm": false,
+          "locked_at": "2026-12-14T08:00:00.000Z", "locked_t_ms": 41250, "seq": 0,
+          "settled": false, "awarded": []
+        }
+      }
+    }
+  }
+}
+```
+
+| 規則 | 說明 |
+| --- | --- |
+| `pending` 的鍵 | 字串 `"{session_id}:{island_seed}:{pack_revision}"`。`pack_revision` 的格式由 SPEC-PACK 定義，不得含 `:` |
+| 內層鍵 | `item_id`（主題包的題目 ID） |
+| 何時寫入 | 第一次 `locked` 或 `observing` 時寫入；`predicting` 不寫（沒有可保存的事實） |
+| `stage` | 只存 `locked | observing | evidence | variant | done | retry_later` |
+| `shared_hold` | 個人提前揭曉（SPEC-EXP-LAB P30）後尚未推送的全島貢獻 `{effect_id, zone, lights}`；收尾時於同一筆交易清除。登島時若仍存在（重啟遺留），以 `effect_id` 去重套用一次後清除 |
+| `locked_at`、`locked_t_ms` | 鎖定時刻與當時的 `t_ms`；結算事件的 `occurred_at`、`t_ms` 取這兩個值（SPEC-EVENT：結算事件取鎖定時刻） |
+| `settled`、`awarded` | 結算交易設 `settled = true`；`awarded` 記已給過的獎勵標籤（`lights`、`hp`、`done`、`item:hint`），重試時不重給 |
+| 大小 | 每個鍵最多 32 題；超過時拒絕建立新組（`BUSY`） |
+
+### 3.2 寫回與相容
+
+- **未知欄位原樣保留**：`Player.load`（`game.py:157-178`）把不認得的頂層鍵存進 `Player.extra`；`Player.save`（`game.py:149-155`）回傳 `{**extra, **已知欄位}`。`eai_v1` 內不認得的子鍵也照抄。一般房同樣適用：在一般房玩過不會丟掉 `eai_v1`。
+- **登島（擴充房）**：`pending` 中鍵 ≠ 目前 `(session_id, island_seed, pack_revision)` 的項目：
+  - `settled = true`：直接移除（證據已寫）。
+  - `settled = false` 且 `stage = locked`（例如 Server 重啟、組沒有結算）：記為**重啟關閉**（PM Q7）：寫一筆 `skipped {skip_reason: restart_closed}`（`occurred_at`、`t_ms` 取 `locked_at`、`locked_t_ms`），**不扣不獎、不做正式判定**，不寫 `predicted`、不帶選項與信心，然後移除。此題對本人不算首答、不算 `seen_before`，之後可正常作答。
+  - 重啟前已 commit 的交易（已結算的燈火、證據、錯題、`done`）**原樣還原**，不重算。
+  - 這些清理與存檔在同一筆交易（ADR-0001 §4.1 階段 1 ②）。
+- **登島（一般房）**：`pending` 不動。
+- **`fresh: true`**：照舊刪除整份存檔（`main.py:203-204`），含 `eai_v1`。正式結果已在證據表，未結算的鎖隨之作廢。
+- **退版**：舊版 Server 的 `Player.save` 會丟掉 `eai_v1`。視為「退版等於關閉功能」，不做補救；再升級後視為沒有 `pending`。
+
+### 3.3 兩種鎖分開
+
+| | 個人首答鎖 | 小組控制鎖 |
+| --- | --- | --- |
+| 內容 | 本人對一題的預測、信心、護符 | 誰握著 `sun`、目前角度、`rev` |
+| 位置 | 存檔 `eai_v1.pending`（交易寫入） | 記憶體 `lab.controls`，**不寫資料庫** |
+| 釋放 | 不釋放；只會被結算 | 讓出、閒置 `lab_control_idle_s` 後被接手、離組、斷線、被踢 |
+| 重啟後 | 依 §3.2 處理 | 消失（組也消失） |
+| 交易 | 鎖定、結算都要交易 | 改變控制權不需交易；只有 `move` 觸發揭曉時才進交易 |
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-07 | 擴充房，甲 `predict {choice_id: inside, level: 2}` 成功；乙同組已在另一題結算 +2 | 以同一個資料庫重建 Hub（模擬重啟），甲、乙登上新開的擴充島 | 重建前甲存檔有 `stage = locked`、`settled = false`；登島後該項移除，證據表多 1 筆 `skipped {skip_reason: restart_closed}`、`occurred_at` 等於鎖定時刻，**沒有** `predicted`、不含 `choice_id` 與信心；甲的燈火、體力、錯題與重建前相同；甲之後對同題作答時 `is_first` 成立、不是 `seen_before`。乙重啟前已 commit 的燈火 +2 與證據原樣存在，不重算 |
+| AC-SYNC-08 | 甲的存檔含頂層 `zzz: 1` 與 `eai_v1.future_x: [1]` | 甲進一般房，走動、答一題、離開 | 寫回的存檔兩欄原樣存在 |
+| AC-SYNC-09 | 甲握有 `sun` 並已鎖首答 | 重建 Hub 後甲登入 | 沒有任何組與 holder；`pending` 仍在並依 §3.2 處理 |
+
+## 4. 重送、舊版次與錯誤碼（B4）
+
+### 4.1 處理順序
+
+一則 `EXP_LAB` 依序經過：
+
+1. **格式**：pydantic `extra="forbid"`。失敗回 `INVALID_MESSAGE`（不查去重）。
+2. **房間版本**：一般房回 `WRONG_STEP`。
+3. **去重**：以 `(session_id, username, action_id)` 查 `game.action_ledger`。雜湊 = SHA-256（十六進位）of JCS（RFC 8785）正規化後的 `payload`；payload 先經 pydantic 驗證並以 `model_dump(mode="json")` **補齊預設值**，再剔除 `req_id`（若誤放在 payload 內）。外層的 `req_id` 本來就不在 payload，不影響雜湊。
+4. **驗證**（依序，第一個失敗即回）：組存在且未關閉（否則 `WRONG_STEP`）→ 是名單成員（`NOT_YOUR_TURN`）→ 組階段允許這個 action（`WRONG_STEP`）→ 控制項版次（`move`、`take`：`rev` ≠ 目前值 → `STALE_REVISION`）→ 控制權（`move`：不是 holder 回 `NOT_YOUR_TURN`，但 `noon_any` 為真且移到正午值時任一組員皆可；`take`：holder 在線且未讓出、閒置未滿 `lab_control_idle_s` 回 `BUSY`，同 SPEC-EXP-LAB L09、L11）→ 值域（`INVALID_MESSAGE`）→ 首答（已鎖再 `predict` → `ALREADY_SUBMITTED`）→ 距離、占用、解鎖（`TOO_FAR`／`BUSY`／`LOCKED`）。
+5. **plan → commit → apply**（ADR-0001）。交易失敗回 `STORAGE_RETRY`。
+6. 送 `RESULT`，再送通知。
+
+版次檢查排在控制權之前：舊封包一律得到 `STALE_REVISION` 與最新快照，Client 可以自動重新同步。
+
+### 4.2 規則表
+
+| 情況 | 回應 | 之後推送（只給請求者） | 狀態與紀錄 |
+| --- | --- | --- | --- |
+| 同 `action_id`、同雜湊（已成功過） | `RESULT {…原 result, duplicate: true}` | `EXP_LAB`（若仍是成員且組未關閉）→ `EXP_STATE`（含 `private`） | 不變；不寫事件、證據或已處理動作 |
+| 同 `action_id`、不同雜湊 | `ERROR INVALID_MESSAGE`（`action_id reused`） | 無 | 不變 |
+| 同 `action_id`，前次得到 `STORAGE_RETRY` 或其他錯誤 | 當成新動作處理 | 依結果 | 前次沒有寫入，所以不構成重複 |
+| `move`／`take` 的 `rev` 過期 | `ERROR STALE_REVISION {control_id, rev: 目前值}` | `EXP_LAB` 快照 | 不變 |
+| 新 `action_id` 對已鎖的題再 `predict` | `ERROR ALREADY_SUBMITTED` | 無 | 不變 |
+| 交易失敗 | `ERROR STORAGE_RETRY {action_id}` | 無；其他組員也收不到任何訊息 | 記憶體不變 |
+| `join`、`start` 帶 `rev` | `ERROR INVALID_MESSAGE`（多餘欄位） | 無 | 不變 |
+
+- **版次按控制項分開**：`lab.controls[c].rev` 從 0 起，holder 或 `value_id` 每變一次 +1（`take`、`yield`、`move`、斷線或被踢釋放都算）。沒有整組共用的版次；個人動作（`predict`、`observe`、`evidence`、`transfer`、`leave`）只驗個人階段與題號，互不衝突。
+- **`ERROR` 的額外欄位**：`ProtocolError` 加選填 `detail: dict`，`error()`（`shared/protocol.py:341-342`）把它併入 payload：`{code, message, control_id?, rev?, action_id?}`。
+- **訊息順序**：同一連線上一律「先 `RESULT`／`ERROR`，再快照」。`WRONG_STEP` 不再用於版次衝突。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-10 | 雙人組在 `predict`；甲送 `predict` `a1`，測試讓甲的連線在 `RESULT` 前中斷 | 甲重連後重送 `a1`（同內容、新的 `req_id`） | 甲依序收到 `RESULT`（`duplicate: true`，其餘欄位與第一次相同）、`EXP_LAB`、`EXP_STATE`；`exp_lab_actions`、`expedition_evidence`、`events` 的列數都不變；乙沒有收到新訊息 |
+| AC-SYNC-11 | 同上，`a1` 已成功 | 甲以 `a1` 改送另一個 `choice_id` | `ERROR INVALID_MESSAGE`；`pending` 的 `choice_id` 不變；沒有快照 |
+| AC-SYNC-12 | `operate`，`sun` 的 holder 為甲、`rev = 3`；乙 `take {rev: 3}` 成功（`rev` 變 4） | 甲送 `move {rev: 3}` | 甲先收到 `ERROR STALE_REVISION {control_id: sun, rev: 4}`，再收到 `EXP_LAB`（holder 乙、`rev = 4`）；角度不變 |
+| AC-SYNC-13 | `sun` 無 holder、`rev = 4` | 甲、乙在同一事件迴圈各送 `take {rev: 4}` | 先處理者成功（`rev = 5`）；另一人得到 `STALE_REVISION {rev: 5}` 與快照 |
+| AC-SYNC-14 | 組在 `forming` | 送 `join {rev: 0}`；再送 `join`（不帶 `rev`） | 前者 `INVALID_MESSAGE`；後者成功 |
+| AC-SYNC-15 | `a2` 為 `predict {choice_id: c, level: 1}` 已成功 | 重送 `a2`，payload 多寫 `use_charm: false`、外層 `req_id` 不同 | 視為同內容：`RESULT` 帶 `duplicate: true` |
+| AC-SYNC-16 | 注入下一筆交易在 COMMIT 前失敗 | 甲送 `predict` `a3`；移除注入後重送 `a3` | 第一次 `ERROR STORAGE_RETRY {action_id: a3}`，甲的 `private.stage` 仍是 `predicting`，乙沒有收到訊息；第二次一般 `RESULT`（沒有 `duplicate`），乙收到 `EXP_LAB` |
+| AC-SYNC-17 | 交易成功，但讓甲的連線在送出 `RESULT` 時失敗 | 乙觀察；甲重連後重送同一動作 | 乙照常收到 `EXP_LAB`；甲重送得到 `duplicate: true` |
+| AC-SYNC-18 | 甲的 `move` `a4` 得到 `STALE_REVISION` | 甲以 `a4`、新的 `rev` 重送 | 視為新動作並成功（前次錯誤沒有記入） |
+
+## 5. 版本協商
+
+| 項目 | 規則 |
+| --- | --- |
+| Server 開關 | 設定 `exp_ai_enabled`（預設 `false`，試玩時開）。開啟時 `AUTH` 的 `RESULT` 帶 `features: ["exp_ai_v1"]` |
+| Client 宣告 | 只有在 `AUTH` 回覆看到 `exp_ai_v1` 後，`CREATE_ROOM`／`JOIN_ROOM` 才帶 `exp_ai_v1: true`。舊版 Server 的 payload 是 `extra="forbid"`（`shared/protocol.py:59-60`），多送會被拒 |
+| 房間版本 | `exp_ai ∈ {0, 1}`，建立時決定，之後不變。加入者只表示能力，不能升級房間 |
+| 大廳 | `LIST_ROOMS.rooms[].exp_ai: int`（新版 Server 一律帶，0 或 1）；`EXP_WORLD.exp_ai: int` |
+| 檢查時機 | `JOIN_ROOM` 的版本檢查早於 `lobby.join_room`、離開港口與 `fresh` 清檔（`main.py:450-457` 的順序要調整） |
+
+| Client | Server | 房間 | 行為 |
+| --- | --- | --- | --- |
+| 舊 | 舊 | — | 現況 |
+| 新 | 舊 | — | `AUTH` 回覆沒有 `features`；Client 不送 `exp_ai_v1`，隱藏實驗入口 |
+| 舊 | 新 | 0 | 現況（`LIST_ROOMS` 多一個 `exp_ai` 欄，舊 Client 忽略） |
+| 舊 | 新 | 1 | `JOIN_ROOM` 回 `ERROR CLIENT_OUTDATED`（`message` 寫需要 `exp_ai_v1`）；不入房、不清檔、不離開港口 |
+| 新 | 新（開關關） | — | `AUTH` 沒有 `features`；同「新 × 舊」 |
+| 新 | 新 | 建立，帶 `exp_ai_v1`，主題包有 P0 活動 | 房間 `exp_ai = 1`；`RESULT {code, exp_ai: 1}` |
+| 新 | 新 | 建立，帶 `exp_ai_v1`，主題包沒有活動 | 降為一般房；`RESULT {code, exp_ai: 0}`，Client 提示「這個主題包沒有實驗委託」 |
+| 新 | 新 | 加入 0 | 一般房行為 |
+| 新 | 新 | 加入 1，帶 `exp_ai_v1` | 擴充房行為 |
+| 新 | 新 | 加入 1，未帶 | 同舊 Client：`CLIENT_OUTDATED` |
+| 任一 | 新 | 1，重連 | 能力不在 `AUTH` 協商；一律依房間版本送快照（§6）。若玩家換成舊 Client 重連，舊 Client 忽略不認得的訊息（`client/net/ws.py:88-112` 不檢查類型），只是無法操作實驗；預測窗口與控制閒置的計時保證組不會卡住 |
+| — | 退回舊版 | — | 擴充房隨重啟消失；`eai_v1` 依 §3.2 被丟掉；新表舊版不讀不寫 |
+
+`daily`、`fib`、`naval` 帶 `exp_ai_v1: true` 時忽略，房間一律 `exp_ai = 0`。拒絕舊 Client 不沿用 `SETTINGS_LOCKED`。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-19 | 擴充房 `R1`；丙在港口，存檔有 3 燈火 | 丙送 `JOIN_ROOM {code: R1, team: A, fresh: true}`，不帶 `exp_ai_v1` | `ERROR CLIENT_OUTDATED`；丙的存檔仍在；丙仍收得到 `BOAT_BATCH`；`R1` 人數不變 |
+| AC-SYNC-20 | `exp_ai_enabled = true`；主題包 P 沒有活動 | 新 Client 以 P 建房並帶 `exp_ai_v1`，再 `LIST_ROOMS` | `RESULT {code, exp_ai: 0}`；清單中該房 `exp_ai = 0` |
+| AC-SYNC-21 | `exp_ai_enabled = false` | `AUTH`；再建探險房帶 `exp_ai_v1` | `AUTH` 的 `RESULT` 沒有 `features`；房間 `exp_ai = 0` |
+
+## 6. 重連與被踢
+
+### 6.1 重連訊息順序
+
+`ExpeditionGame.on_reconnect`（現行 `game.py:279-284`）在擴充房對**重連者本人**依序送：
+
+1. `EXP_WORLD`（含 `exp_ai`、`effects`、公開的 `labs`；本人在 `predict`／`operate` 組內時 `chat` 為 `[]`，§7.5 第 4 點；本人所在組仍在 `predict` 時，離組者的位置用凍結值、`shared` 不含暫緩的貢獻，§7.4 第 6 點）
+2. `EXP_LAB`（只在本人是某個未關閉組的名單成員時）
+3. `EXP_STATE`（含 `private`）
+4. `EXP_GUIDE`（P1 才有；P0 不送）
+
+之後照現行送 `EXP_PLAYERS {joined}`（ALL）、`_coop_recheck`、`_states_others`，並對同組其他成員送 `EXP_LAB`。探險不送 `SESSION_SYNC`；architecture §6 的流程圖已同步修正。
+
+### 6.2 被踢下線
+
+現況有兩條路，都**不會**呼叫 `on_disconnect`：
+
+| 路徑 | 現況 | P0 改為 |
+| --- | --- | --- |
+| 新連線 `AUTH` 時舊連線還在 | `old.kicked = True` 後關閉舊連線（`main.py:274-279`）；舊連線的 `on_disconnected` 因 `kicked` 直接返回（`main.py:289`）；接著對新連線 `on_reconnect` | 維持現行：不送 `EXP_PLAYER_LEFT`，**不**釋放控制權（控制者仍是同一使用者，閒置規則照舊，同 SPEC-EXP-LAB §3.3）；新連線依 §6.1 取得快照 |
+| REST 登入踢掉舊連線（`main.py:568-570` → `kick`，`main.py:314-322`） | 舊連線收到 `KICKED`，從 `connections` 移除；玩家仍留在島上、不在 `disconnected`，若新裝置一直不連線就成為「在線幽靈」，關主集合的 `need` 永遠等他 | 探險房改成與斷線相同：`kick` 後呼叫 `game.on_disconnect(user)` 並啟動寬限計時（同 `main.py:302-304`）；之後的 `AUTH` 取消計時並 `on_reconnect`（`main.py:280-286`）。其他模式維持 protocol §8.7「不算離線、不暫停」 |
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-22 | 雙人組 `operate`，甲已鎖首答 | 甲斷線後在寬限內重新 `AUTH` | 甲收到的訊息類型依序以 `RESULT`、`EXP_WORLD`、`EXP_LAB`、`EXP_STATE` 開頭，`EXP_STATE.private.stage = locked`；沒有 `SESSION_SYNC` |
+| AC-SYNC-23 | 甲握有 `sun`（`rev = 2`），乙同組 | 甲從另一條 WebSocket 以同一 token `AUTH` | 乙沒有收到 `EXP_PLAYER_LEFT`，`sun` 的 holder 仍是甲、`rev = 2`；甲的新連線收到 §6.1 順序 |
+| AC-SYNC-24 | 同上 | 甲在別處 `POST /auth/login`，之後不再連線 | 舊連線收到 `KICKED`；乙收到 `EXP_PLAYER_LEFT` 與 `EXP_LAB`（holder null）；`grace_sec` 後甲離島，存檔的 `pending` 仍在 |
+
+## 7. 延後結算的伺服器實作
+
+### 7.1 鎖定只記錄
+
+`predict`、`observe` 成功時，單一交易只寫：`exp_lab_actions`、`events`（`EXP_LAB`）、本人存檔（`pending` 新項）。**不改**燈火、`peak`、體力、區域燈火、全島燈火、`attempts`、`log`、`visit`、錯題、`done`，也不產生 `EXP_SHARED`。唯一的道具變化是 `use_charm` 時預扣護符 1 個（SPEC-EXP-LAB P04），與首答鎖同一筆交易。組員收到的 `EXP_LAB` 只把本人的成員 `status` 改成 `locked` 或 `observing`，不含 `choice_id`、`level`。
+
+### 7.2 結算時機
+
+| 觸發 | 條件 |
+| --- | --- |
+| 揭曉 | 組在 `operate`，holder（`noon_any` 時任一組員）送 `move` 到主題包標為正午的 `value_id`（單人相同） |
+| 全組關閉 | 名單成員全部離組、離島或寬限期滿（SPEC-EXP-LAB L15）。「兩人已鎖、無人轉到正午」不設逾時關閉，改用 `lab_noon_any_s`（SPEC-EXP-LAB §5.2） |
+| 無人提交 | 全員觀摩或逾時轉觀摩：直接關閉，沒有結算內容，只寫 `closed` 事件 |
+
+### 7.3 單一交易的內容
+
+對名單中每位**已鎖首答**的人（含已離組、離線者；「退出不撤銷已鎖首答」）：
+
+1. 依 SPEC-EXP-LAB 的判準算 `verdict`。
+2. 用現有規則算燈火：`lights_delta(level, verdict)`（`game.py:68-74`）、護符（`game.py:789-791`）、`HP_LOSS`（`game.py:33`）、`peak` 與升級（`game.py:826-840`）。觀摩者沒有燈火與體力變化。
+3. 區域燈火、`attempts`、`log`、`visit`、錯題依 SPEC-EXP-LAB 與 SPEC-EXP-LEARN。
+4. 寫正式 `predicted` 證據；`pending.settled = true`，`awarded` 加上 `lights`、`hp`。
+5. 全島燈火：把所有人的正燈火加總，**只呼叫一次** `_shared_add` 的純函式版本；跨過里程碑時，在線者的燈塔提示與他們的存檔也進同一筆交易。
+6. `done` 與開門：P0 的個人完成要等證據與變式（SPEC-EXP-LAB），所以揭曉時通常沒有新的 `done`；但不變式是**任何 `done` 或開門門檻的變化都不得早於該組的結算交易**。
+
+不呼叫會改記憶體的 `_apply`、`_award`；改用 `plan_settlement(lab, now) -> LabPlan`，在工作副本上計算。結算以 `lab.settled` 與每人的 `pending.settled` 保證只做一次；重複觸發（例如計時器又到）時 plan 回空。
+
+### 7.4 結算後的通知（commit 與 apply 之後）
+
+1. 對觸發揭曉的 holder 送 `RESULT {lab, private, result}`。
+2. 對每位在線的名單成員（含已離組但仍在島上的人）依序送 `EXP_LAB`（`phase = revealed`，含揭曉值與 `chat` = 島上最近 `CHAT_KEEP` 30 則，§7.5）→ `EXP_STATE`（`private.result` 只含本人）。
+3. 對全島送**一則** `EXP_SHARED`。
+4. 區域燈火改變影響關主門檻時，依現行 `_states_others` 更新其他人的 `EXP_STATE`。
+5. 離線者重連時依 §6.1 取得結果。
+6. **離組者提前揭曉的發布閘門**（SPEC-EXP-LAB §2.5）：原組仍在 `predict` 且有組員是 `predicting` 時，P30 的共享變化留在 `lab.departed_shared`，不送 `EXP_SHARED`、`zone_lights`、`boss_ready`。對原組所有仍在組內的成員（含觀摩者）過濾離組者的 `EXP_PLAYERS` 位置更新，§6.1 重連快照也用離組當下的凍結位置；`EXP_WORLD.shared` 本來就不含暫緩的貢獻。原組離開 `predict` 的同一處理步驟內，發布暫緩的變化並補送目前位置。發布內容只含全島合計、門與位置，不帶使用者名稱或判定。
+
+### 7.5 揭曉前的聊天
+
+組在 `predict`、`operate` 時（含單人，同 SPEC-EXP-LAB §3.5 與 L16）：
+
+1. **組員送出**：`EXP_CHAT` 照常成功、照常寫入 `game.chat`（最近 `CHAT_KEEP` 則，`game.py:46`、`:540`），但收件人改為「組外的人 + 本人回顯」，不送其他組員（現行 `_on_exp_chat` 以 ALL 廣播，`game.py:530-541`，要改為 `recipients` 過濾）。
+2. **組員收到**：任何人（含組外的人、同組組員）的 `EXP_CHAT` 都不送給仍在組內的成員。不另設暫扣佇列。
+3. **補送**：組進入 `revealed` 或 `closed` 時，給每位在線名單成員的那則 `EXP_LAB` 帶 `chat` = 當下 `game.chat`（最近 `CHAT_KEEP` 30 則，依原順序；§7.4 第 2 點）。不再逐則補送 `EXP_CHAT`。
+4. **重連快照**：重連者若是 `predict` 或 `operate` 組的名單成員，§6.1 的 `EXP_WORLD.chat` 依第 2 點過濾，送空陣列 `[]`；揭曉或關組時再由第 3 點補上。
+5. 互問邀請以 `BUSY` 拒絕。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-25 | 甲、乙同組；丙在島上別處；甲燈火 5、體力 10 | 甲 `predict` 錯誤選項、信心 3 | 三人收到的訊息中 `EXP_SHARED` 為 0 則；甲的 `EXP_STATE` 燈火 5、體力 10；乙的 `EXP_LAB` 只見甲 `locked`，全部訊息不含甲的 `choice_id` |
+| AC-SYNC-26 | 甲錯誤信心 3、乙正確信心 2 都已鎖；乙握 `sun` | 乙 `move` 到正午 | 恰好 1 筆交易，含 2 筆 `predicted` 證據；甲燈火 −3、體力 −3，乙燈火 +2；全島恰好 1 則 `EXP_SHARED`（總數 +2），且在交易之後送出；丙只收到 `EXP_SHARED` |
+| AC-SYNC-27 | 甲已鎖後 `leave`；乙鎖定 | 乙揭曉 | 甲在同一筆交易結算一次；甲（在線）收到 `EXP_LAB` 與 `EXP_STATE`；之後甲再觸發任何計時器，結算筆數不變 |
+| AC-SYNC-28 | 甲、乙都已鎖 | 兩人都 `leave` | 組關閉時結算一次；再次觸發關閉不增加證據列 |
+| AC-SYNC-29 | 甲、乙在 `predict`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；甲送 `EXP_CHAT "我選內圈"`；之後乙揭曉 | 甲的聊天成功（不是錯誤），丙與甲本人收到、乙收不到；揭曉前甲、乙都沒有收到丙的那則；揭曉時甲、乙的 `EXP_LAB`（`phase = revealed`）`chat` 依原順序含這兩則；揭曉後沒有逐則補送的 `EXP_CHAT`（同 AC-LAB-13） |
+| AC-SYNC-42 | 甲、乙在 `operate`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；乙斷線後重連；之後乙揭曉 | 乙重連收到的 `EXP_WORLD.chat` 為 `[]`，重連快照中沒有任何訊息含 "答案是外圈"；丙重連時 `EXP_WORLD.chat` 照常含該則；揭曉時乙的 `EXP_LAB.chat` 含該則 |
+| AC-SYNC-43 | 甲、乙、丁同組在 `predict`；甲已鎖後離組，P30 答對 +2，並離開實例走到別處；乙 `predicting`；丁斷線 | 丁在窗口內重連；乙鎖定使預測關閉 | 丁重連收到的 `EXP_WORLD`：`shared` 不含 +2、甲的座標等於離組當下、沒有 `boss_ready`；第三者戊（不在組內）在同一時刻的快照含 +2 與甲的新座標。預測關閉的同一處理步驟內，乙與丁恰收到一則 `EXP_SHARED` 與甲的 `EXP_PLAYERS` 新位置；所有訊息不含甲的 `choice_id`、`level`、`verdict` |
+| AC-SYNC-30 | 甲、乙都已鎖；注入下一筆交易失敗 | 乙 `move` 到正午；移除注入後以同一 `action_id` 重送 | 第一次 `STORAGE_RETRY`，`sun` 角度不變、沒有 `EXP_SHARED`；重送後結算一次 |
+
+## 8. 計時器
+
+探險目前沒有房間計時器（只有砲戰的 `_ticker`，`main.py:240-256`）。P0 新增：
+
+- `ExpeditionGame.next_deadline() -> float | None`（用 `self.clock`，`game.py:202`，測試可注入）與 `on_timer(now) -> list[LabPlan | Outbound]`。
+- Hub 每個擴充房一個截止時間 task：每次 dispatch 後重新設定；到期時取房鎖、呼叫 `on_timer`，`LabPlan` 走 ADR-0001 的交易，失敗依 ADR-0001 §5.4 重試。
+- 需要截止時間的：預測窗口 `lab_predict_window_s`（到期時一併發布離組者暫緩的共享變化，§7.4 第 6 點）、直接看正午 `lab_noon_any_s`（到期推 `noon_any: true`，L14）、離組續做的掛機上限 `lab_departed_hold_s`（SPEC-EXP-LAB §2.5 收尾點 ④）、關主邀請 `boss_invite_timeout_s`、交易重試 `storage_retry_s`。開放開始 `lab_start_open_s` 與控制閒置一樣不設截止時間、不推送，`start` 時由 Server 判定。只改公開布林的轉移不寫資料庫，不需交易。
+- **控制閒置不設截止時間、不推送**（SPEC-EXP-LAB L13）：快照帶 `idle_ms`，Client 自行倒數；`take` 時 Server 以注入時鐘判定 `clock() − idle_since ≥ lab_control_idle_s`（未滿回 `BUSY`）。
+- 房間銷毀時取消這個 task（§10 的取消規則）。
+
+**斷線寬限也走注入的時鐘**（學習分析的 `visit_ended`、`encounter_left`、L15 的「寬限期滿關組」都依賴它）
+
+現行 `_grace_timer` 直接 `await asyncio.sleep(self.settings.grace_sec)`（`main.py:258-269`），測試只能真的等 60 秒或改設定。P0 改為：
+
+| 項目 | 規格 |
+| --- | --- |
+| 時鐘來源 | `Hub(clock: Callable[[], float] = time.monotonic, sleep_until: Callable[[float], Awaitable[None]] | None = None)`。房間內的 `ExpeditionGame.clock`（`game.py:202`）由 Hub 建立遊戲時傳入同一個 `clock`，兩者不得各自取時間 |
+| 截止時間 | `on_disconnected` 記 `grace_deadline[user] = clock() + grace_sec`（取代只存 task）。`AUTH` 重連或 REST 踢除後重連時刪除 |
+| 觸發 | 擴充房：寬限到期併入上面的房間截止時間 task，`ExpeditionGame.next_deadline()` 回傳 `min(實驗截止, 斷線者的寬限截止)`，`on_timer(now)` 對到期者執行現行 `on_grace_expired` 與離島流程（`main.py:262-267`）。其他房：保留每人一個 task，但等待改用 `sleep_until(deadline)`，醒來後再以 `clock() ≥ deadline` 確認 |
+| 測試介面 | 假時鐘 `FakeClock` 提供 `advance(s)`；`sleep_until` 由它實作成「時鐘到達才完成」的 future。`await fake.advance(61)` 後，所有到期的寬限與實驗計時都已在房鎖內處理完，不需真的等待 |
+| 順序 | 同一時刻多個到期：先寬限（離組會改變名單），再實驗截止；同類依 `user` 字典序，結果可重現 |
+| 交易 | 寬限期滿造成的關組結算與 `visit_ended`、離島存檔同一筆交易（ADR-0001）；失敗依 `storage_retry_s` 重試，期間玩家仍算離線、不在名單計時內重複觸發 |
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-31a | `FakeClock`；甲、乙同組，甲已鎖、乙握 `sun`；`grace_sec = 60` | 乙斷線；`advance(59)`；`advance(2)` | 59 秒時乙仍在名單、沒有 `visit_ended`；61 秒時乙離島，同一筆交易寫入乙的 `encounter_left (left_reason = visit_ended)` 與 `visit_ended (end_reason = grace_expired)`；甲收到的 `EXP_LAB.members` 不再有乙；整個測試實際耗時 < 1 秒 |
+| AC-SYNC-31b | 同上 | 乙斷線；`advance(30)`；乙重新 `AUTH`；`advance(60)` | 乙沒有離島；沒有 `visit_ended`；`visit_id` 不變 |
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-31 | 注入時鐘；預測窗口 30 秒，甲已鎖、乙未表態；注入下一筆交易失敗 | 時鐘到 30 秒 | 乙仍在 `predicting`；1 秒後重試成功，乙轉為 `observing`、組進入 `operate`；乙的燈火與體力不變 |
+
+## 9. 關主隱私（B10）
+
+只適用擴充房；一般房維持現狀（`backend/tests/test_expedition_coop.py:101` 與 `client/web/js/mock_explore.js` 依賴逐人 `last`，需依 `exp_ai` 分支）。
+
+### 9.1 回合內不推燈火增量
+
+- `_award` 在關主戰中（`"battle" in cur`）不呼叫 `_shared_add`（`game.py:840`），改把實際正燈火累加到 `b["shared_pending"]`。本人的 `EXP_STATE` 照常只送本人。
+- `_battle_resolve`（`coop.py:216-252`）在送出本回合的 `EXP_BATTLE` 之後，以 `shared_pending` 呼叫一次 `_shared_add`，送一則 `EXP_SHARED`，並清零。
+- 戰鬥未經結算就結束（`_battle_leave` 全員離開、`_battle_end`，`coop.py:254-290`）時，在 `_battle_end` 補做同一件事。
+
+### 9.2 `battle` 快照
+
+- `_battle_public`（`coop.py:192-195`）在擴充房回傳 `last: []` 與 `last_damage`（上一回合全隊總傷害）。`RESULT` 內巢狀的 `battle`、`EXP_BATTLE`、遭遇的 `public.battle` 全部套用。
+- `members[].answered` 保留（等待提示需要）。燈火延後後，作答先後不再對應燈火變化。
+- **已知、可接受的洩漏**：`members[].alive` 變 false 近似「信心 3 答錯」（`HP_LOSS[3] = 3`）；兩人局可由 `last_damage` 減去自己的傷害推知隊友；體力歸零時 `_knock_out` 廣播位置（`game.py:924-931`）。規格與 SPEC-EXP-LAB 明寫這三項，不承諾完全匿名。
+
+### 9.3 邀請：「先不參戰」與逾時
+
+現行 `_rally_check` 要求所有在線者都到（`coop.py:108`），實驗中的人不會到，關主永遠開不了。擴充房改為：
+
+- `need = online − excused`。`_rally_public` 增加 `excused: [user]`，`need`、`min`、`max` 都以新的 `need` 計。
+- 只有**名單成員且組在 `forming`、`predict`、`operate`** 的人可以被排除；其他在線者照舊必到。
+- 新增 Client 訊息 `EXP_RALLY_SKIP {encounter_id}`：立即列入 `excused`，回 `RESULT {rally}`。
+- 集合公告（第一次 `EXP_RALLY`）或本人加入組時（取較晚者）起算 `boss_invite_timeout_s`，未回應即列入 `excused`。
+- 開戰前，被排除的人仍可 `EXP_INTERACT` 關主加入集合；加入即離組（等同 `leave`，保留已鎖首答）。
+- 開戰後名單固定（現行 `_battle_start`）。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-32 | 擴充房，甲、乙合作關主戰第 1 回合 | 甲先答對（信心 3）；乙稍後答對 | 乙答之前：甲、乙、場外丙收到的訊息沒有 `EXP_SHARED`，所有 `EXP_SHARED.total` 與開戰前相同；乙答後：恰好 1 則 `EXP_SHARED`，排在本回合 `EXP_BATTLE` 之後；所有 `battle` 的 `last` 為 `[]`、`last_damage = 4` |
+| AC-SYNC-33 | 一般房，同樣操作 | 同上 | 現行行為：甲答完立即有 `EXP_SHARED`，`last` 逐人列出 |
+| AC-SYNC-34 | 注入時鐘；甲、乙在 `predict`；丁在島上別處；丙發起關主集合 | `t = 1` 甲送 `EXP_RALLY_SKIP`；乙不回應；丁走到集合 | `t = 1` 起 `need` 不含甲；`t = 29.9` 仍含乙；`t = 30` 不含乙，丙、丁到齊即開戰；若乙在 `t = 20` 走到集合，乙離組、`pending` 仍為 `locked` |
+
+## 10. AI 背景任務上限
+
+P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有上限。現況：`_after_dispatch` 對每個請求直接 `create_task`，只有每小時額度，沒有並行或排隊上限（`main.py:163-169`）；房間銷毀時不取消，任務照樣跑完才被 `room.game is not game` 丟棄（`main.py:229`）；只有關閉 Server 時才取消（`main.py:503-504`）。
+
+| 設定鍵 | 預設 | 依據 |
+| --- | --- | --- |
+| `ai_concurrency` | 8 | 全站額度 3000 次／小時 ≈ 0.83 次／秒（[ai.md §11.2](ai.md)）；`verify_repair` 最長 15 秒，滿載時平均同時進行約 12.5 個，平時約 4 個 |
+| `ai_queue_max` | 32 | 全站「進行中＋排隊」上限。8 間 4 人房同時開島會一次產生 32 個 `generate_fog`（ai.md §11.1：每房 ≤ 4） |
+| `ai_room_pending_max` | 8 | 每房「進行中＋排隊」上限 = 開島 `generate_fog` 4 個 + 4 位玩家各 1 個 `verify_repair` |
+| `ai_queue_wait_s` | 3 | 玩家在等的請求（`verify_repair`）排隊超過即走備案；背景請求（`generate_fog`）不設等待 |
+
+- **准入**（`_after_dispatch` 取出請求時）：先查額度（現行）；本房已達 `ai_room_pending_max` 或全站已達 `ai_queue_max` → 立即走備案。全站滿載時，玩家在等的請求可淘汰一個**排隊中、尚未開始**的背景請求。
+- **備案原因**沿用 [ai.md §8.4](ai.md) 的 `reject_reason`：佇列滿記 `queue_full`；排隊逾時記 `timeout`；房間銷毀取消記 `stale`。`queue_full` 在 P0 就會出現（ai.md 該表需由 AI Agent 改為「是」）。
+- **取消**：Hub 以房間為單位記錄任務；房間銷毀（最後一人離開被 `lobby.leave_room` 移除、`close_room`、`game.finished`）時取消該房所有排隊與進行中的 AI 任務與 §8 的計時器。已取消的結果不套用、不退額度。
+- **`AI_STATUS`**：擴充房只送請求者（`meta.user`），不再以 ALL 廣播（現行 `base.py:157-159`；ai.md §9.1）。背景請求照舊不送。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-35 | FakeAI 暫停回應；`ai_room_pending_max = 8` | A 房產生 9 個請求；B 房同時產生 1 個 `verify_repair` | A 房第 9 個立即走備案、記 `queue_full`；B 房的請求在 FakeAI 恢復後以 AI 結果套用 |
+| AC-SYNC-36 | `ai_queue_max = 4`，已有 4 個排隊中的 `generate_fog` | 某玩家送出講解（`verify_repair`） | 一個 `generate_fog` 被淘汰（記 `queue_full`）；`verify_repair` 進入佇列 |
+| AC-SYNC-37 | A 房有 3 個進行中的 AI 任務 | 最後一位玩家離開，房間被移除 | 3 個任務在下一次事件迴圈內被取消；之後沒有該場次的 `AI_RESULT` 事件；`hub.ai_tasks` 不含它們 |
+| AC-SYNC-38 | `ai_concurrency = 1`、`ai_queue_wait_s = 3`，FakeAI 每次 10 秒 | 兩位玩家先後送講解 | 第二位在 3 秒時走自動比對，記 `timeout`；第一位照常 |
+| AC-SYNC-39 | 擴充房，甲、乙同島；FakeAI 先失敗一次再成功 | 甲送講解 | `AI_STATUS {state: retrying}` 只送甲；乙沒有收到任何 `AI_STATUS` |
+
+## 11. 混合負載壓測
+
+現有 `tools/loadtest.py` 只有 `harbor`、`expedition`、`mixed`（`tools/loadtest.py:241`），沒有作答、交易或重送。
+
+### 11.1 規模與環境
+
+| 項目 | 值 |
+| --- | --- |
+| 房數 × 人數 | 50 間擴充房 × 4 人 = 200 條連線 |
+| 每房 | 2 人一組反覆做日影實驗；另 2 人以每秒 10 次移動 |
+| 時間 | 10 分鐘（另有 1 分鐘暖身不計） |
+| Server | Docker `--cpus 0.5 --memory 512m`，與 Render Starter 相同；SQLite 在本機磁碟；同一個映像檔 |
+| 網路 | 本機或同區網路，報告分列網路往返與 Server 處理時間 |
+| AI 模式 | 分別跑：關閉、FakeAI 快速（50 ms）、FakeAI 逾時、FakeAI 滿載（不回應，佇列填滿） |
+
+### 11.2 實驗循環與故障注入
+
+每組重複：`EXP_INTERACT {path: group_lab}` → `join` → `start` → 兩人 `predict`（其中一人延遲 0–25 秒，10% 改 `observe`）→ `take`、`move` 3–6 次（每秒 1 次）→ `move` 到正午 → `evidence` → `leave`。
+
+| 故障 | 比例 |
+| --- | --- |
+| 同一 `action_id` 同內容重送 | 5% 的動作 |
+| 同一 `action_id` 換內容 | 1% |
+| 舊 `rev` 的 `move` | 3% |
+| 斷線重連 | 每組每 2 分鐘一次 |
+| REST 重新登入（被踢） | 全場每 5 分鐘一次 |
+
+### 11.3 門檻（全部成立才算通過）
+
+| 指標 | 門檻 |
+| --- | --- |
+| 一般訊息（`LIST_ROOMS`、`EXP_CHAT`）往返 p95 | < 300 ms（NFR-8） |
+| `EXP_LAB` 的 `RESULT` p95／p99 | < 500 ms／< 1 s |
+| 交易時間 p95 | < 50 ms |
+| 房鎖等待 p95 | < 100 ms |
+| 非注入的錯誤、斷線 | 0 |
+| 重複結算 | 0（每個 `(username, attempt_id)` 的 `predicted` ≤ 1 筆） |
+| 遺漏結算 | 0（每個已鎖首答都有 `predicted`） |
+| 記憶體（RSS） | < 400 MB |
+| FakeAI 滿載時其他房的 `EXP_LAB` p95 | 仍 < 500 ms（AC-EXT-07a） |
+| 報告但不設門檻 | 每 100 組的資料庫成長、各 `reject_reason` 的備案比例、佇列深度 |
+
+### 11.4 工具需求
+
+- `tools/loadtest.py` 新增 `--scenario lab`、`--rooms`、`--faults`（關閉故障注入用 `none`）、`--json <檔案>`（輸出所有指標）、`--check-db <路徑>`（跑完後對 SQLite 執行 §11.3 的重複與遺漏結算查詢；只用於自架 Server）。
+- FakeAI 模式只能在自架 Server 以環境變數設定，不對正式環境開放。
+- Server 在 `FEYNRUTA_STATS_TOKEN` 有設定時提供 `GET /debug/stats`（Bearer 驗證）：房鎖等待、交易時間 p50／p95、AI 佇列深度、各 `reject_reason` 次數、`STORAGE_RETRY` 次數。沒設就回 404。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-40 | §11.1 的環境，AI 關閉 | `python tools/loadtest.py --scenario lab --rooms 50 --duration 600 --json out.json --check-db feynruta.db` | `out.json` 的每項指標都符合 §11.3；`--check-db` 回報重複與遺漏結算皆為 0 |
+| AC-SYNC-41 | 同上，FakeAI 滿載 | 同上並加 `--fake-ai saturate` | 同上；另有 `queue_full` 的備案次數 > 0 |
+
+## 12. 設定鍵
+
+| 設定鍵 | 預設 | 用途 |
+| --- | --- | --- |
+| `exp_ai_enabled` | `false` | §5 |
+| `lab_predict_window_s` | 30 | 多人組（2–4 人）共用預測窗口（SPEC-EXP-LAB） |
+| `lab_control_idle_s` | 15 | 控制閒置多久可被接手 |
+| `lab_start_open_s` | 15 | 第二位組員加入後多久任一在線組員可開始（SPEC-EXP-LAB L04） |
+| `lab_departed_hold_s` | 120 | 個人提前揭曉後全島貢獻的最長保留（SPEC-EXP-LAB §2.5） |
+| `lab_noon_any_s` | 45 | 進入 `operate` 多久後任一組員可直接轉到正午（SPEC-EXP-LAB §4） |
+| `lab_group_max` | 4 | 一組人數上限（PM 第二輪修訂 A1）；滿員 `join` 回 `BUSY` |
+| `lab_evidence_tries` | 2 | 挑證據次數，用完展示答案（SPEC-EXP-LAB P18） |
+| `lab_variant_max_per_island` | 2 | 每島變式上限，`private.variant_left` 的起始值，隨 `eai_v1` 存檔 |
+| `boss_invite_timeout_s` | 30 | §9.3 |
+| `lab_reconnect_grace_s` | = `grace_sec`（60，`backend/config.py:13`） | 斷線寬限，沿用現行 |
+| `storage_retry_s`／`storage_retry_max` | 1／30 | ADR-0001 §5.4 |
+| `storage_min_free_mb` | 100 | §2.5 |
+| `action_ledger_keep_h` | 24 | §2.5 |
+| `evidence_keep_days` | 365（PM Q10 暫定上限） | §2.5 |
+| `session_event_keep_days` | 30（PM Q10 暫定上限） | §2.5 |
+| `evidence_max_rows` | 250,000 | §2.5 |
+| `ai_concurrency`／`ai_queue_max`／`ai_room_pending_max`／`ai_queue_wait_s` | 8／32／8／3 | §10 |
+
+所有鍵照 `backend/config.py` 的慣例，可用 `FEYNRUTA_<名稱大寫>` 覆寫。

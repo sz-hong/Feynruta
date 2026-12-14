@@ -171,6 +171,7 @@ python tools/loadtest.py --server https://feynruta.onrender.com --stages 10,25,5
 - `--scenario`：`harbor`（全部在港口）、`expedition`（每 4 人一座探險島）、`mixed`（各一半）。
 - 每個階段印出：登入時間、往返延遲（`LIST_ROOMS` → `RESULT`）、廣播延遲（A 移動 → B 收到）、每人每秒收到的訊息數、錯誤與斷線。
 - 測試帳號是 `loadtest0000`、`loadtest0001`……，第一次執行時註冊，之後重複使用；不會作答，不會呼叫 AI。
+- 擴充房實驗的混合負載情境（`--scenario lab`，含作答、交易、重送與重連的故障注入）尚未實作，規模、門檻與工具需求見 [SPEC-EXP-SYNC §11](expedition-sync.md)。
 - 所有帳號都從同一台機器登入，會碰到登入與註冊的限流（[資安與防濫用](#資安與防濫用)）。測自己架的 Server 時，啟動前設 `FEYNRUTA_LOGIN_PER_MIN=0 FEYNRUTA_REGISTER_PER_HOUR=0 FEYNRUTA_REGISTER_GLOBAL_HOUR=0` 關掉；測 Render 時在 Render 的環境變數暫時設這三個，測完刪掉。
 
 **Render 實測**（2026-12-13，新加坡區，Starter 方案 0.5 CPU、512 MB；測試端到 Server 的網路往返約 270 ms，下表已含這段）
@@ -385,11 +386,13 @@ flowchart LR
 
 改成外部資料庫後，資料不再綁在 Render 的硬碟上：可以在 Supabase 的後台直接查詢、備份，也不會因為重新部署而受影響。要做的事：
 
-1. **資料庫層**：`backend/store/db.py` 目前用 `sqlite3`（`asyncio.to_thread`）。要改成支援 PostgreSQL（例如 `asyncpg`），對外的方法簽名不變，Hub 與學習紀錄的程式不用改。SQL 要改的地方：
+1. **資料庫層**：`backend/store/db.py` 目前用 `sqlite3`（`asyncio.to_thread`）。要改成支援 PostgreSQL（例如 `asyncpg`），既有方法的簽名不變；擴充房實驗上線後另有 `Database.transaction()`（[ADR-0001](../docs/adr/0001-expedition-unit-of-work.md)），Hub 與學習紀錄經它寫入，換資料庫時只換它的實作（對應表見 ADR-0001 §7）。SQL 要改的地方：
    - 佔位符 `?` 改成 `$1`、`$2`……
    - 自動編號改成 `GENERATED ALWAYS AS IDENTITY`
    - 時間改用 `timestamptz`
    - 取回剛新增的編號改用 `RETURNING id`
+   - 交易：`BEGIN IMMEDIATE … COMMIT` 改成 `async with conn.transaction()`；guard 的 `INSERT … ON CONFLICT DO NOTHING` 同語法，以 `RETURNING 1` 判斷是否命中
+   - `PRAGMA user_version` 改成 `schema_migrations(version)` 表；`WITHOUT ROWID` 刪除；部分唯一索引（`session_results … WHERE visit_id <> ''`）原樣保留
 2. **設定**：新增環境變數 `FEYNRUTA_DATABASE_URL`，例如 `postgresql://...supabase.co:5432/postgres`。有設就用 PostgreSQL，沒設就照舊用 `FEYNRUTA_DB_PATH` 的 SQLite，本機開發與測試仍用 SQLite。
 3. **連線**：
    - 用 Supabase 的 Session pooler 或直接連線（不要用 Transaction pooler，它不支援 `asyncpg` 預設的 prepared statements）。
@@ -398,11 +401,16 @@ flowchart LR
 4. **資安**：
    - Supabase 預設會對外開放 REST API（PostgREST）。這個專案只從 Server 直連資料庫，所以要對所有資料表開啟 Row Level Security 且不建任何 policy，讓 `anon` 和 `authenticated` 角色讀不到任何資料。
    - 不要把 Supabase 的 `service_role` 金鑰或連線字串放進 Client。
-5. **搬資料**：寫一次性的腳本，從 `/data/feynruta.db` 讀出資料寫進 PostgreSQL（使用者、場次、事件、光點、探險存檔、學習紀錄）。搬完後確認筆數一致，再切換環境變數。
-6. **測試**：
+5. **搬資料**：寫一次性的腳本，從 `/data/feynruta.db` 讀出資料寫進 PostgreSQL（使用者、場次、事件、光點、探險存檔、學習紀錄）。搬完後確認筆數一致，再切換環境變數。擴充房實驗上線後另加：
+   - `expedition_evidence`（全部搬；JSON 文字欄 `choice_ids`、`assistance`、`covers_item_ids`、`detail` 轉 `jsonb`）、`lesson_attempts`（全部搬，含 `UNIQUE (source, source_key)`）、`lesson_book.d1_end` 與 `session_results.visit_id`（含空字串的舊列）。
+   - `exp_lab_actions` 不搬：搬遷要停服，進行中的場次本來就會結束，這張表只用於當場次的重送。
+   - 探險存檔的 `eai_v1` 原樣搬（JSON 欄位，不解析）。
+   - 搬完後比對每位玩家的 `expedition_evidence` 筆數，以及 `session_results` 中 `visit_id` 非空的列數。
+6. **保留與清除**：`exp_lab_actions` 與 `expedition_evidence` 的定時清除（[SPEC-EXP-SYNC §2.5](expedition-sync.md)）照樣由 Server 每小時執行；RLS 規則同樣套用到這兩張新表。
+7. **測試**：
    - 現有測試照常跑 SQLite。
    - 另外在 CI 用 PostgreSQL 服務容器跑一次資料庫測試（`backend/tests/test_db*.py`），確保兩種資料庫行為一致。
-7. **切換後**：可以把 Render 的持久硬碟拿掉。拿掉後部署可以零停機，但記憶體中的狀態（token、場次、限流）仍然只能有一個執行個體，見上面的限制。
+8. **切換後**：可以把 Render 的持久硬碟拿掉。拿掉後部署可以零停機，但記憶體中的狀態（token、場次、限流）仍然只能有一個執行個體，見上面的限制。
 
 **部署後驗證**（2026-12-13 對正式環境實測，全部通過）
 

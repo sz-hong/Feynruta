@@ -1,7 +1,7 @@
 # 規格：系統架構
 
 > 規格編號：SPEC-ARCH · 版本：1.1（2026-12-13，依目前程式更新模組、介面、流程與目錄）· 狀態：**已核可**
-> 文件修訂 1.3（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。
+> 文件修訂 1.4（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。§6 增列 [ADR-0001](../docs/adr/0001-expedition-unit-of-work.md) 的工作單元路徑（草案，尚未實作；「舊路徑」即現行程式）；§12 依 PM 回覆改為 P0 具體實作。
 > 需求見 [requirements.md](requirements.md)；訊息格式見 [protocol.md](protocol.md)；資料見 [data-model.md](data-model.md)。
 > 本文件對應書面報告「方法」章的 3-1（子模組與介面）與 3-2（Client 與 Server 運作流程）。
 
@@ -164,21 +164,27 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A[啟動：載入設定、建立 SQLite、驗證主題包] --> B[接受 REST：註冊／登入／登出／主題包／學習歷程]
+    A[啟動：載入設定、建立 SQLite 並執行遷移、驗證主題包] --> B[接受 REST：註冊／登入／登出／主題包／學習歷程]
     A --> C[接受 WebSocket /ws]
     C --> D{5 秒內 AUTH？}
     D -- 否 --> X[關閉連線 1008]
-    D -- 是 --> E[登記連線；同帳號舊連線送 KICKED；若在場次中送 SESSION_SYNC]
+    D -- 是 --> E[登記連線；同帳號舊連線送 KICKED；若在場次中送重連快照：探險為 EXP_WORLD 起頭，其他模式為 SESSION_SYNC]
     E --> F[收訊：大小檢查 → 連線限流 → pydantic 驗證]
     F -- 不合格 --> G[回 ERROR]
     F -- 港口類 --> HB[game.harbor：移動標成有變動 → 每 0.1 秒合併廣播 BOAT_BATCH]
     F -- 大廳類 --> H[game.lobby 處理 → LOBBY_STATUS／場次清單]
-    F -- 遊戲類 --> I[取場次 lock → BaseGame.handle → Outbound 清單]
-    I --> L[回 RESULT → 寫入事件紀錄 → 依 audience 送出]
+    F -- 遊戲類 --> I[取場次 lock]
+    I -- 舊路徑 --> I1[BaseGame.handle 改記憶體 → Outbound 清單]
+    I1 --> L[回 RESULT → 寫入事件紀錄 → 依 audience 送出]
+    I -- 擴充房 EXP_LAB --> U1[去重 → handle 回 LabPlan，記憶體未改]
+    U1 --> U2{單一資料庫交易}
+    U2 -- 失敗 --> U3[回 ERROR STORAGE_RETRY，不廣播]
+    U2 -- 成功 --> U4[apply → 回 RESULT → 依收件人送出]
     L --> J{有 AI 請求？}
-    J -- 是 --> K[AI 額度 → 背景 task 呼叫 AI → 回來後取 lock → on_ai_result／on_ai_failed]
-    L --> P[探險：存檔與學習紀錄；場次結束：經驗值、學習更新]
-    C -.斷線.-> N[on_disconnect：暫停、寬限計時；重連恢復；逾時 on_grace_expired]
+    U4 --> J
+    J -- 是 --> K[額度與佇列上限 → 背景 task 呼叫 AI → 回來後取 lock → on_ai_result／on_ai_failed]
+    L --> P[探險：存檔；每趟報告以單一交易寫入；場次結束：經驗值、學習更新]
+    C -.斷線.-> N[on_disconnect：暫停或釋放控制權、寬限計時；重連恢復；逾時 on_grace_expired]
 ```
 
 處理一則遊戲訊息的固定順序：
@@ -186,9 +192,11 @@ flowchart TD
 1. 檢查大小與限流，驗證格式（pydantic）。
 2. 取這個場次的 `asyncio.Lock`（`Hub._room_lock`）：同一個場次的「改狀態 → 送出」一次只做一件，訊息才會照狀態改變的順序送到。
 3. 狀態機檢查步驟與角色（不合法拋 `ProtocolError`，回 `ERROR`，不改狀態）。
-4. 更新狀態；回 `RESULT` 給請求者、寫入事件紀錄（移動不回覆、不記錄），再依 `audience` 送出輸出訊息。
-5. 仍在 lock 內：探險存檔、取出 AI 請求並建立背景 task；放開 lock。AI 在背景等待時不持有 lock，回來後再取 lock 套用。
-6. 回合制的模式：該步驟所有必要動作完成後，推進到下一步並廣播 `STEP`。砲戰另由 Hub 每秒呼叫 `tick()`。
+4. 依路徑更新狀態與寫入：
+   - **舊路徑**（目前所有訊息；P0 之後仍適用於擴充房以外的訊息）：更新記憶體；回 `RESULT` 給請求者、寫入事件紀錄（移動不回覆、不記錄），再依 `audience` 送出輸出訊息。
+   - **工作單元路徑**（擴充房的 `EXP_LAB` 與實驗的伺服器端轉移，[ADR-0001](../docs/adr/0001-expedition-unit-of-work.md)）：先查已處理動作；`handle` 回 `LabPlan`，記憶體不改；以 `Database.transaction()` 一次寫入事件、已處理動作、存檔與證據；失敗回 `ERROR STORAGE_RETRY` 並結束，狀態不變、不通知任何人；成功後 `apply`，再回 `RESULT`、依收件人送出。
+5. 仍在 lock 內：舊路徑排入的探險存檔寫入；每趟報告（存檔、XP、`record_report`）合成一筆交易並以 `visit_id` 去重（[SPEC-EXP-SYNC §2.3](expedition-sync.md)）；取出 AI 請求，經額度與佇列上限（SPEC-EXP-SYNC §10）後建立背景 task；放開 lock。AI 在背景等待時不持有 lock，回來後再取 lock 套用。持有 lock 時唯一新增的等待是工作單元路徑的那一筆交易。
+6. 回合制的模式：該步驟所有必要動作完成後，推進到下一步並廣播 `STEP`。砲戰另由 Hub 每秒呼叫 `tick()`；擴充房的實驗截止時間（預測窗口、關主邀請、交易重試）由 Hub 依 `next_deadline()` 排程呼叫 `on_timer()`（SPEC-EXP-SYNC §8）。
 
 ## 7. Client 運作流程
 
@@ -311,33 +319,41 @@ flowchart TD
 ## 11. EAI 草案　同一座島的狀態邊界
 
 1. Python Client 收集文字、已確認轉寫或教具選項，經現有 QWebChannel、Client 驗證及 WebSocket 送出。Three.js 只做預覽、投影與收集輸入，不直連模型。
-2. Hub 依連線識別真人，轉交同步的 `ExpeditionGame` 處理同島動作。先驗權、版本與重送，再由狀態機產生公開場景、組員進度及私人回饋。伺服器按房間順序保存並送出；不同玩家的個人資料分別投影。儲存失敗不得送成功或留下半套狀態。其他房間照常運作。
-3. 模型呼叫沿用背景佇列。鎖內不等模型，遲到結果核對目標、版本與請求 ID。斷線釋放控制權、保存已鎖階段，重連由 Server 快照復原。房間銷毀取消預取並丟棄公開快取。
+2. Hub 依連線識別真人，轉交同步的 `ExpeditionGame` 處理同島動作。先驗權、版本與重送，再由狀態機產生公開場景、組員進度及私人回饋。伺服器按房間順序保存並送出；不同玩家的個人資料分別投影。儲存失敗不得送成功或留下半套狀態：實驗動作走 [ADR-0001](../docs/adr/0001-expedition-unit-of-work.md) 的工作單元路徑，失敗回 `STORAGE_RETRY`。其他房間照常運作。
+3. 模型呼叫沿用背景任務，並加上全站與每房上限（[SPEC-EXP-SYNC §10](expedition-sync.md)）。鎖內不等模型，遲到結果核對目標、版本與請求 ID。斷線釋放控制權、保存已鎖階段，重連由 Server 快照復原。房間銷毀取消預取並丟棄公開快取。
 4. 學習服務從個人事件產生本趟與跨趟報告，AI 只可在已計算事實中選句。詳見 [多人狀態](expedition-ai.md)、[資料模型](data-model.md)及[分析規格](expedition-learning.md)。
 
-## 12. EXT 草案　可替換的模組與容量驗證（FR-EXT-07）
+## 12. EXT 草案　P0 的具體實作、P1 的抽象層與容量驗證（FR-EXT-07）
 
-[活動](activity-system.md)及[策略](teaching-strategies.md)只處理資料和規則。[介面 §16](interfaces.md) 隔離房間、儲存與背景工作。各部分仍在同一個 Python 程序，延續 §9–11、NFR-2 至 5 及 NFR-11。
+依 PM 回覆（A1），P0 只做 `solar_shadow` 的具體模組（[介面 §15](interfaces.md)）；活動登錄表、策略外掛、可替換儲存與通用佇列介面列為 P1，啟用前置條件見[介面 §16](interfaces.md)。各部分仍在同一個 Python 程序，延續 §9–11、NFR-2 至 5 及 NFR-11。
 
 ```mermaid
 flowchart LR
-    P[經驗證的主題包] --> R[活動與策略登錄表]
-    L[已授權的學習摘要] --> D[導演]
-    D --> R
-    R --> G[房間狀態機]
-    G --> S[交易寫入事件與進度]
-    S --> V[按收件人投影]
-    S --> L
-    G -.預取.-> Q[有上限的 AI 佇列]
-    Q -.驗證目標與版本.-> G
+    P[經驗證的主題包] --> G[房間狀態機：solar_shadow 具體模組]
+    G --> PL[LabPlan：工作副本上的新狀態與寫入清單]
+    PL --> S[單一交易：事件、已處理動作、存檔、證據]
+    S -- 成功 --> AP[apply：換入新狀態]
+    AP --> V[按收件人投影：全島、組員、本人]
+    S --> L[學習服務]
+    G -.請求.-> Q[有上限的 AI 背景任務]
+    Q -.核對目標與請求 ID.-> G
 ```
 
-- 房間由單一擁有者依序處理動作，權限與版本檢查先於狀態轉移。先算候選狀態，交易成功才提交記憶體狀態與通知。失敗捨棄候選，交易已成功但通知遺失時，重送讀既有結果並重建授權快照。
-- 首版採記憶體房間、SQLite 及既有背景工作機制。AI 工作依 SPEC-AI §6 去重和扣額，佇列有可設定上限，滿載直接用範本，不持有房間鎖等待。每房限制待處理數，避免單房耗盡全站容量。記錄等待、合併、回退與取消次數，不記原始回答。
-- [既有壓測](deployment.md)的 `tools/loadtest.py` 僅涵蓋登入、移動及列表查詢。後續在隔離環境以等量 4 人房、同版本硬體與相同種子，比較純移動及加入預測、同時交卷、重連、結算的負載。分別注入快速、逾時及滿載的假 AI。記錄房數、併發、一般訊息與操作回覆 p50/p95、房鎖等待、交易時間、佇列深度、備案比例、錯誤與重複結算。對照 NFR-8，分報網路往返與 Server 處理時間。未完成前不承諾新玩法容量。
-- 只有在量測確認瓶頸後才另提部署變更。按瓶頸評估 PostgreSQL、共用快取或獨立工作程序。多實例前必須一併解決大廳、房間路由與唯一寫入者、連線身分、限流、額度及失效復原。單換資料庫仍無法安全分房。
+- 房間由單一擁有者（房鎖）依序處理動作，權限與版本檢查先於狀態轉移。**P0 的具體做法**：plan → commit → apply（[ADR-0001](../docs/adr/0001-expedition-unit-of-work.md)）。交易失敗捨棄工作副本、回 `STORAGE_RETRY`；交易已成功但通知遺失時，重送命中已處理動作，回原 `RESULT` 加 `duplicate: true`，再推最新快照（[SPEC-EXP-SYNC §4](expedition-sync.md)）。
+- 首版採記憶體房間、SQLite 及既有背景工作機制。AI 背景任務的上限與預設值（依 [AI 契約 §11](ai.md) 的呼叫預算推算）：
+
+  | 設定鍵 | 預設 | 意義 |
+  | --- | --- | --- |
+  | `ai_concurrency` | 8 | 全站同時呼叫模型的上限 |
+  | `ai_queue_max` | 32 | 全站「進行中＋排隊」上限；超過直接走備案，記 `queue_full` |
+  | `ai_room_pending_max` | 8 | 每房「進行中＋排隊」上限（開島 4 個 `generate_fog` + 4 人各 1 個 `verify_repair`）；超過走備案，記 `queue_full` |
+  | `ai_queue_wait_s` | 3 | 玩家在等的請求排隊逾時即走備案，記 `timeout` |
+
+  滿載時玩家在等的請求可淘汰排隊中的背景請求；不持有房鎖等待；房間銷毀時取消該房所有 AI 任務與計時器。記錄等待、回退與取消次數，不記原始回答。詳見 SPEC-EXP-SYNC §10。
+- 現有 `tools/loadtest.py` 只涵蓋登入、移動及列表查詢。P0 的混合負載壓測（50 房 × 4 人、10 分鐘、0.5 CPU）、故障注入、門檻與 `--scenario lab` 工具需求見 [SPEC-EXP-SYNC §11](expedition-sync.md)。對照 NFR-8，分報網路往返與 Server 處理時間。未完成前不承諾新玩法容量。
+- 只有在量測確認瓶頸後才另提部署變更。按瓶頸評估 PostgreSQL、共用快取或獨立工作程序。多實例前必須一併解決大廳、房間路由與唯一寫入者、連線身分、限流、額度、已處理動作快取、計時器及失效復原。單換資料庫仍無法安全分房（ADR-0001 §7）。
 
 | 案例 | 操作 | 預期 |
 | --- | --- | --- |
-| AC-EXT-07a | 甲房填滿測試佇列並暫停模型，乙房同時移動、交卷及結算，甲房再關閉 | 乙房在釋放模型之前取得正確結果，超額請求走範本，甲房遲到回覆不影響乙房。 |
-| AC-EXT-07b | 對記憶體測試替身及 SQLite 分別注入提交前失敗、提交後通知遺失，重送同一動作 | 前者無部分成功，後者回已提交結果。重試後僅一筆事件、一次進度和獎勵。 |
+| AC-EXT-07a | 甲房填滿 AI 佇列並暫停模型，乙房同時移動、交卷及結算，甲房再關閉 | 乙房在釋放模型之前取得正確結果，超額請求走備案，甲房關閉時任務被取消、遲到回覆不影響乙房（SPEC-EXP-SYNC AC-SYNC-35、AC-SYNC-37）。 |
+| AC-EXT-07b | 對 SQLite 分別注入提交前失敗、提交後通知遺失，重送同一動作 | 前者無部分成功、回 `STORAGE_RETRY`，後者回已提交結果（`duplicate: true`）。重試後僅一筆事件、一次進度和獎勵（SPEC-EXP-SYNC AC-SYNC-16、AC-SYNC-17）。記憶體測試替身屬 P1 的可替換儲存，P0 不做。 |

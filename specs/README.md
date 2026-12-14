@@ -12,7 +12,10 @@
 
 | 規格 | 範圍 |
 | --- | --- |
-| [SPEC-EXP-AI](expedition-ai.md) | 3D 委託、AI 學徒與村民、任務導演、迷霧怪、關主、1–4 人同島及驗收案例 |
+| [SPEC-EXP-LAB](expedition-lab.md) | **P0 權威規格**：日影委託、個人與小組狀態機、雙人情境推演及驗收案例 |
+| [SPEC-EXP-SYNC](expedition-sync.md) | **P0**：鍵表、重送與版次、版本協商、延後結算、關主隱私、重連順序、壓測門檻 |
+| [ADR 0001](../docs/adr/0001-expedition-unit-of-work.md) | **P0**：探險動作的交易模型（plan → commit → apply） |
+| [SPEC-EXP-AI](expedition-ai.md) | P1 為主：3D 委託、AI 學徒與村民、任務導演、迷霧怪、關主、1–4 人同島及驗收案例 |
 | [SPEC-EXP-LEARN](expedition-learning.md) | 個人與團隊歸因、航海日誌、圖書塔、複習與驗收數值 |
 
 ## 島嶼探險擴展性（EXT，待審閱）

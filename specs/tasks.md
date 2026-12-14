@@ -92,9 +92,9 @@
 | T3.3 過渡、熟練階段與升降、無提示探測 | FR-STAGE；game-rules §10 | 測試涵蓋三階段的迷霧計分與升降條件 | ✅ |
 | T3.4 錯題本、第 1／7 天再挑戰、固定間隔複習 | FR-REVIEW；game-rules §6 | 注入時鐘的測試：到期再挑戰給光點 | ✅ |
 | T3.5 12 枚獎章 | game-rules §8 | 每枚的門檻有測試 | ✅ |
-| T3.6 REST：歷史、重播、學習歷程、複習 | protocol §2 | 重播不顯示對手作者；非成員 403 | ✅ |
+| T3.6 REST：歷史、重播、學習歷程、複習 | protocol §2 | 重播不顯示對手作者；非成員 403（探險場次的非成員沒有自己的 visits，實際先回 404 `ROOM_NOT_FOUND`，見 `backend/main.py:608-616`） | ✅ |
 | T3.7 Client：速橋、學習歷程頁、階段相關畫面 | IFACE §5.7 | 冒煙測試與端對端測試 | ✅ |
-| T3.8 AI 燈塔提示、更正卡朗讀、語音輸入 | ai §1；client-ui §5 | — | ⬜（延後；AI 版學徒隨 v9 取消） |
+| T3.8 AI 燈塔提示、更正卡朗讀、語音輸入 | ai §1；client-ui §5 | — | ⬜（延後；v9 取消的是補位用的 AI 學徒，2026-12-14 的教學用學徒另列 EAI-01，屬 P1） |
 
 ### M3 實作說明
 
@@ -174,6 +174,26 @@
 | S3 規格對齊目前程式：architecture、data-model、requirements、interfaces §1–§3、ai、protocol、client-ui、game-rules §6、expedition、deployment | — | 每份規格描述的模組、資料表、訊息、需求都在程式中存在 | ✅ |
 
 ## EAI：島嶼探險 AI 擴充、同島合作與學習分析（待審閱）
+
+### P0 驗收範圍（2026-12-14 PM 決定；尚未排程）
+
+PM 回覆後，P0 收斂為「一位村民、一個日影盤，每組 1–4 人」（PM 第二輪修訂），權威規格為 [SPEC-EXP-LAB](expedition-lab.md)、[SPEC-EXP-SYNC](expedition-sync.md)、[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md)。本段只列 P0 必須通過的驗收案例，**不是實作排程**；規格複審並經產品負責人核可後，才另訂開發計畫。
+
+| 範圍 | P0 驗收案例 | 對應任務 | 承接模組與剩餘驗收（[SPEC-DELIVERY](game-delivery.md)） |
+| --- | --- | --- | --- |
+| 日影委託、個人與小組狀態機、1–4 人情境與參數化矩陣、發起人遞補、探針 | AC-LAB-01–18、20–37（P0 版取代 AC-EAI-03、AC-EAI-12） | EAI-03、EAI-12、EXT-05（僅單一控制權） | G02、G04 → G09：動態四角色、分流與原 AC-EXT-05a、05b；AC-FLOW-01 |
+| 鍵、重送與版次、版本協商、延後結算、重連、關主隱私、注入時鐘、壓測 | AC-SYNC-00a、00b、01–06、06a–06d、07–31、31a、31b、32–43 | EAI-04（僅場景成果）、EAI-07（僅關主隱私，AC-SYNC-32–34）、EAI-10、EXT-07a/b | G01 → G06：村民與支線；G08：關主個人化；G09：可替換儲存 |
+| 交易模型 | ADR 0001 §9（AC-SYNC-00a、00b，並由 AC-SYNC-04、10、16、17、26、30、31 驗證） | EXT-07 | G01 → G09：第二種儲存 |
+| AI（P0 不新增 LLM 呼叫） | AC-AI 中標為 P0 者（含迷霧來源 AC-AI-01–04、`queue_full`） | EAI-10 | G01 → G05 學徒、G07 導演、G08 精英追問、G10 回顧的生成路徑；其餘 AC-AI 保留 |
+| 教材 | AC-EXT-02a–02d | EXT-02 | G02 → G09：第二種模型、分檔、港史教材（EXT-08） |
+| 學習事件與分析 | AC-EXT-04a–04d、AC-EAI-10、11a–11c、13a、13b、13c-1～13c-3、13d-1、13d-2、13e、13f、13g（P0 部分） | EXT-04、EAI-11、EAI-13 | G03 → G10：〔P1〕標示、圖書塔與回訪；G11：語音分列；AC-FLOW-02、04 |
+| 規則策略 | AC-EXT-03p | EXT-03（僅規則） | G02 → G07：可替換策略與導演 |
+
+- **不以 P0 結案**：P0 通過只勾選已驗收的部分；EAI-03、EAI-12、EXT-05 等整列要等承接模組的剩餘驗收與 AC-FLOW-01–04 都通過才打勾（PM 第三輪）。
+- **前置缺陷**：sz-hong/Feynruta#73（D1／D7 輪次）、sz-hong/Feynruta#74（`learner_model` 讀截斷日誌）納入學習分析的回歸，應在 EAI-13 之前修正。
+- **P1／P2，不在 P0**：AC-EAI-01、02、05、06、08（P1）、09（P2）；AC-EXT-03a/b、05a/b、06a/b、08a/b；以及 ai.md §8 的 `exp_dialogue` 前置條件。
+- 編號 AC-LAB-19 保留未用。（AC-AI-22 已於 [AI 契約](ai.md) 定義，屬 P1。）
+
 
 規格見 [玩法與 AC-EAI-01 至 10、12](expedition-ai.md)、[分析與 AC-EAI-11、13](expedition-learning.md) 和 [介面 §15](interfaces.md)。本表列將來的實作任務，尚未撰寫新測試或實作。每項先提交會因缺少指定行為而失敗的測試，再實作至通過，最後重構並重跑回歸。測試檔名可在實作時按模組拆分。
 

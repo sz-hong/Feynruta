@@ -1,0 +1,196 @@
+# ADR-0001：探險實驗動作的工作單元（plan → commit → apply）
+
+> ADR-0001 · 0.1 草案 · 2026-12-14 · 狀態：**提議**（待技術主管複審）· 對應 PR 72 審查 B1
+>
+> 相關：[SPEC-EXP-SYNC](../../specs/expedition-sync.md)（鍵、DDL、重送、延後結算）· [SPEC-EXP-LAB](../../specs/expedition-lab.md)（狀態機）· [架構 §6](../../specs/architecture.md#6-server-運作流程) · [需求 NFR-4](../../specs/requirements.md) · [部署：Supabase](../../specs/deployment.md#正式環境render)
+
+## 1. 背景：現行程式怎麼寫入
+
+| 環節 | 現況 | 位置 |
+| --- | --- | --- |
+| 狀態機 | `BaseGame.handle` 直接呼叫 `_on_*`，處理函式當場改記憶體 | `backend/game/base.py:113-132` |
+| 探險作答 | `_apply` 一次改燈火、體力、區域燈火、日誌、錯題，並把存檔排進 `_saves` | `backend/game/expedition/game.py:778-824` |
+| 全島燈火 | `_award` 一有正燈火就呼叫 `_shared_add`，立刻產生 `EXP_SHARED`（ALL） | `game.py:826-840`、`game.py:848-865` |
+| Hub 收訊 | 取房鎖 → `handle` → **先送 `RESULT`** → `log_event` → `dispatch` | `backend/main.py:372-385` |
+| 送出之後 | `dispatch` 尾端呼叫 `_after_dispatch`：探險存檔、XP、學習紀錄、建立 AI task | `main.py:147-188`、`main.py:190-200` |
+| 學習紀錄 | `record_report` 依序寫 `session_results`、`concept_results`、`concept_mastery`、`lesson_book`、XP，每次各自 commit | `backend/learning/service.py:66-111` |
+| 資料庫 | `_run` 每次呼叫自己 `commit()`；`save_expedition`、`delete_expedition_save` 內部又各 `commit()` 一次。沒有交易 API，也沒有遷移機制 | `backend/store/db.py:157-165`、`:399-420` |
+
+現況的後果：
+
+1. **存檔失敗時玩家已看到結果。** 記憶體已改、`RESULT` 與廣播已送出，重啟後回到舊存檔。延後結算後，首答鎖若沒寫進存檔，玩家重啟後可重答刷分。
+2. **學習紀錄可能半套。** `record_report` 中途失敗會留下 `session_results` 有、XP 沒有的狀態；重試又會重記一份（`session_results` 沒有唯一鍵，`db.py:51-59`）。
+3. **事件紀錄晚於結果。** `log_event` 在 `RESULT` 之後才寫，失敗時事件缺漏，與 FR-STATE-2「可重建整場流程」不符。
+4. **規格互相衝突。** architecture §6 第 4–5 步寫「先回 RESULT 再寫紀錄」；architecture:314、:335、data-model:119、interfaces:931 卻要求「交易成功才提交」。deployment:388 寫「換 Supabase 時對外方法簽名不變」，沒有交易的位置。
+
+## 2. 決策驅動因素
+
+- **延後結算（PM A2）**：揭曉時要一次改多人的燈火、體力、全島燈火、`done` 與開門門檻。不能只成功一半。
+- **首答鎖必須持久**：鎖定只記錄、不結算，所以「已鎖」本身就是要保存的事實。
+- **部署限制**：單一程序、單一執行個體、SQLite、0.5 CPU、512 MB、1 GB 硬碟（deployment「正式環境」）。
+- **已有序列化點**：同房動作已由 `Hub._room_lock` 序列化（`main.py:138-145`），不需要資料庫層的並行控制。
+- **不能拖慢一般訊息**：移動（`EXP_MOVE`）不碰資料庫，維持現狀。
+
+## 3. 選項
+
+| 面向 | (a) plan → commit → apply | (b) 快照 → 執行 → 失敗還原 |
+| --- | --- | --- |
+| 作法 | 在受影響物件的**工作副本**上算出新狀態與寫入清單；交易成功後以指派換入 | 先 `deepcopy` 整個狀態機，照舊直接改；交易失敗時還原 |
+| 失敗時 | 工作副本丟掉即可，正式狀態從未被改 | 必須完整還原，漏還原一個欄位就是半套狀態 |
+| 物件身分 | 只換入 `Player`、`Lab` 與島上計數，`room.game` 不變 | 若以新物件取代 `room.game`，`_run_ai` 的 `room.game is game`（`main.py:229`）與 `_ticker` 會把進行中的 AI 結果丟掉；只能就地 `__dict__` 覆寫，容易出錯 |
+| 副作用佇列 | plan 不碰 `_saves`、`_reports`、`_ai_queue` | 這三個佇列與 `_deferred` 也要一起還原 |
+| 亂數 | plan 用 `(island_seed, attempt_id)` 衍生的獨立亂數，不消耗 `self.rng` | `self.rng` 狀態也要還原，否則重送結果不同 |
+| 成本 | 只複製 1–2 位玩家與一組實驗（數 KB） | 每個動作複製整座島（4 人日誌各 ≤ 200 筆、世界、聊天、合作狀態），0.5 CPU 上每秒數十次不划算；`pack` 需排除在複製之外 |
+| 對現有程式 | 新寫的實驗程式可直接採用；舊的 `_apply` 要改寫才能套用 | 不改舊程式就能包起來 |
+| 測試 | 「plan 不改正式狀態」可用斷言檢查；apply 只有指派 | 要逐欄比對還原前後 |
+| Supabase | 寫入清單可原樣送進 PostgreSQL 交易 | 同左，但還原邏輯與資料庫無關、仍須自備 |
+
+(c)「維持現況，事後補償」直接排除：無法滿足延後結算的一次性，也無法阻止重啟後重答。
+
+## 4. 決定
+
+**採 (a)。** plan 在受影響物件的工作副本上計算；commit 以單一資料庫交易寫入；apply 只做指派，不得拋例外；通知在 apply 之後才組裝與送出。
+
+理由：
+
+1. 失敗路徑最簡單：丟掉副本即可，不存在「還原漏一欄」。
+2. 不更換 `room.game`，背景 AI、計時器與寬限 task 的身分檢查照常有效。
+3. 新的實驗程式本來就要重寫，順勢採用成本最低。
+4. 交易內容是資料（寫入清單），換資料庫時可以照搬。
+
+取捨：
+
+- 舊的作答路徑（`EXP_ANSWER`、`EXP_TALK`、互問、拼圖、關主戰）在階段 1 **不改寫**，仍是「先回 RESULT 再寫紀錄」。風險見 §8。
+- 持有房鎖期間多一次資料庫交易的等待（預估 p95 < 50 ms，由 SPEC-EXP-SYNC §11 壓測確認）。
+
+### 4.1 影響範圍與分期（建議）
+
+| 階段 | 範圍 | 啟用條件 |
+| --- | --- | --- |
+| **1（P0，隨 SPEC-EXP-LAB）** | ① 擴充房（`exp_ai = 1`）的 `EXP_LAB` 全部動作、以 `EXP_INTERACT path` 建立實驗。② 實驗的伺服器端轉移：預測窗口到期、全組關閉、揭曉結算、重新登島時清理舊 `pending`。③ **所有模式**的學習報告：`record_report` 的全部寫入（探險另含 `_expedition_persist` 的存檔與 XP）合成一筆交易，並以 `visit_id` 去重；探險每趟一個 `visit_id`，其他模式用 `s{session_id}`（不改通知順序，只消除半套與重記）。 | 本 ADR 與 SPEC-EXP-SYNC 核可 |
+| 2（P1） | 舊作答路徑改寫成 plan：`_apply`、`_award`、`_shared_add` 拆成純函式加換入；關主戰、拼圖結算進交易 | 第二個活動模型（EXT-08）開工，或 `EXP_ANSWER` 也要延後結算；且階段 1 上線後連續 2 週 `STORAGE_RETRY` 誤觸 = 0、壓測交易 p95 < 50 ms |
+| 3（不排程） | `fib`、`naval`、`daily` | 只在換 Supabase 或多實例前重新評估。這些模式結束時才寫一次，現況風險低 |
+
+**不建議第一版就全面套用**：舊路徑牽涉合作戰、拼圖、互問與 AI 回呼，改寫範圍大，且沒有延後結算的需求。階段 1 已涵蓋所有「結算延後」與「首答鎖」的寫入。
+
+## 5. 介面
+
+### 5.1 `Database.transaction()`
+
+```python
+class StorageError(Exception): ...   # 交易沒有寫入（含磁碟滿、I/O 錯誤）
+class Duplicate(Exception): ...      # guard 命中：這筆工作已經寫過
+class Conflict(Exception): ...       # require 命中：別的交易先寫了同一列（例如 lesson_attempts 主鍵）
+
+async with db.transaction() as tx:   # tx: UnitOfWork
+    tx.guard(sql, params)            # 影響 0 列 → 整筆放棄並拋 Duplicate
+    tx.require(sql, params)          # 影響 0 列 → 整筆放棄並拋 Conflict；呼叫端重讀後重做一次
+    tx.execute(sql, params)
+    tx.save_expedition(user, pack_id, state)   # 與公開方法同名的語句建構器
+    tx.add_xp(user, session_id, amount, reason)
+```
+
+| 規則 | 說明 |
+| --- | --- |
+| 緩衝 | `tx.*` 只把語句記在清單，不碰資料庫。區塊內**不能讀**；需要的資料在 plan 之前讀好 |
+| 提交 | 正常離開區塊時，一次 `asyncio.to_thread`：取 `_lock` → `BEGIN IMMEDIATE` → 依序執行 → `COMMIT` |
+| 失敗 | 任何 `sqlite3.Error` → `ROLLBACK` → 拋 `StorageError`；guard 命中 → `ROLLBACK` → 拋 `Duplicate`；require 命中 → `ROLLBACK` → 拋 `Conflict`（SPEC-EXP-SYNC §2.6） |
+| 區塊內例外 | 一條語句都不執行，原例外照拋 |
+| 巢狀 | 不允許，拋 `RuntimeError` |
+| 連線模式 | 連線改用 `isolation_level=None`，由 UoW 明確下 `BEGIN`／`COMMIT`。`save_expedition`、`delete_expedition_save` 內部的 `c.commit()`（`db.py:407`、`:419`）移除 |
+| 既有公開方法 | 簽名不變，改為「只含一條語句的交易」，呼叫端不用改 |
+| 測試注入 | `Database(fault=...)` 可指定「下一筆交易在 COMMIT 前失敗」，供 AC-SYNC-16、AC-SYNC-30、AC-SYNC-31 使用 |
+
+### 5.2 `LabPlan`
+
+```python
+@dataclass(frozen=True)
+class LabPlan:
+    reply: dict                              # 給請求者的 RESULT payload（伺服器轉移為 {}）
+    writes: Callable[[UnitOfWork], None]     # 把事件、已處理動作、存檔、證據寫進 tx
+    apply: Callable[[], None]                # 只做指派：換入工作副本、設定計數；不得拋例外
+    outbound: Callable[[], list[Outbound]]   # apply 之後才呼叫，依新狀態組裝通知
+```
+
+- `ExpeditionGame._on_exp_lab(user, pl)` 回傳 `LabPlan`（不是舊的 `(dict, list)`）。驗證失敗照舊拋 `ProtocolError`，此時沒有任何改變。
+- 伺服器端轉移（計時器、全組關閉、登島清理）也回傳 `LabPlan`，見 SPEC-EXP-SYNC §7–§8。
+- plan 不得 append `_saves`、`_reports`、`_ai_queue`；需要的存檔直接寫進 `writes`。
+- 「`_saves` 在同一次房鎖內排入並清空」維持不變：舊路徑排入的存檔一律在同一次 `_after_dispatch` 寫完，所以不會有舊存檔晚於實驗交易寫入、蓋掉 `eai_v1` 的情況。
+
+### 5.3 Hub 流程：新舊對照
+
+| 步驟 | 舊路徑（不變） | 新路徑（擴充房的 `EXP_LAB`） |
+| --- | --- | --- |
+| 1 | 大小、限流、pydantic 驗證 | 同左 |
+| 2 | 取房鎖 | 同左 |
+| 3 | `handle`：驗證並**直接改記憶體** | 去重查詢（SPEC-EXP-SYNC §4）；`handle` 驗證後回 `LabPlan`，記憶體未改 |
+| 4 | 送 `RESULT` | `async with db.transaction()`：`EXP_LAB` 事件、已處理動作、存檔、證據 |
+| 5 | `log_event` | 交易失敗 → 送 `ERROR STORAGE_RETRY`，結束（不廣播、不改狀態） |
+| 6 | `dispatch` 送出通知 | `plan.apply()` |
+| 7 | `_after_dispatch`：存檔、報告、AI | 送 `RESULT` → 依 `plan.outbound()` 送通知 → `_after_dispatch`（只剩 AI 與舊佇列） |
+
+差異重點：
+
+- **事件紀錄**從「RESULT 之後」移到「交易之內」。`EXP_LAB` 不再另外呼叫 `log_event`。
+- **通知時機**：任何組員、全島或本人的通知都在 commit 與 apply 之後才組裝。交易失敗時其他人完全不知道這次嘗試。
+- **RESULT 時機**：從「改完記憶體立刻送」變成「commit 之後送」。
+- 持有房鎖期間，新路徑唯一新增的 `await` 是這一筆交易。
+
+### 5.4 `STORAGE_RETRY`
+
+- 玩家動作的交易失敗：回 `ERROR {code: "STORAGE_RETRY", message, action_id}`。記憶體、已處理動作表都沒有這筆，Client 以**同一個 `action_id`、同內容**重送，Server 視為新動作重新處理。
+- 交易已成功、通知遺失（例如連線剛好斷掉）：重送命中已處理動作，回原 `RESULT` 加 `duplicate: true`（SPEC-EXP-SYNC §4）。
+- 伺服器端轉移的交易失敗：記憶體不變，`storage_retry_s`（1 秒）後重試，最多 `storage_retry_max`（30）次；這段期間同一組的玩家動作回 `STORAGE_RETRY`。超過上限記 CRITICAL，該組凍結，其餘房間不受影響。
+- 驗證錯誤（`STALE_REVISION`、`NOT_YOUR_TURN` 等）不寫交易，也不記入已處理動作。
+
+## 6. 要同步改寫的規格
+
+| 位置 | 改成 | 負責 |
+| --- | --- | --- |
+| architecture §6 流程圖與第 3–5 步 | 分「舊路徑」與「工作單元路徑」；重連改寫為探險的 `EXP_WORLD` 起頭 | 後端架構（本輪已改） |
+| architecture §11 第 2 點、§12 | 指向本 ADR；P0 只做具體實作，可替換儲存列 P1 | 後端架構（本輪已改） |
+| interfaces §15 `_on_exp_lab`、§16 `commit_action` | `_on_exp_lab` 回 `LabPlan`；`commit_action` 由 `Database.transaction()` 取代，泛用版列 P1 | 後端架構（本輪已改） |
+| data-model §4「一致性」 | 指向本 ADR 與 SPEC-EXP-SYNC §2 | 後端架構（本輪已改） |
+| deployment「改用 Supabase」第 1 點 | 「簽名不變」改為「簽名不變，另加 `transaction()`」 | 後端架構（本輪已改） |
+| **requirements NFR-4** | 見下 | **技術主管** |
+
+NFR-4 建議全文：
+
+> **NFR-4 狀態保護**　每個場次一把 `asyncio.Lock`（`Hub._room_lock`），同一場次的「驗證 → 規劃 → 交易 → 套用 → 送出」一次只做一件。擴充房的實驗動作在資料庫交易成功後才改記憶體並送出通知；失敗回 `STORAGE_RETRY`，狀態不變（ADR-0001）。持有 lock 時唯一允許等待的是該動作的單一資料庫交易；等待 AI 時不持有 lock。
+
+## 7. Supabase 遷移時的對應
+
+| SQLite（本 ADR） | PostgreSQL（asyncpg） |
+| --- | --- |
+| `BEGIN IMMEDIATE … COMMIT`（單一連線、`_lock`） | 從 pool 取一條連線，`async with conn.transaction():`；預設 READ COMMITTED 即可（單一寫入者） |
+| 緩衝語句一次送出 | 同樣在一個交易內依序 `execute`；同型語句可用 `executemany` |
+| guard：`INSERT … ON CONFLICT DO NOTHING`，看 `rowcount` | 同語法；用 `RETURNING 1` 或狀態字串 `INSERT 0 0` 判斷是否命中 |
+| 部分唯一索引 `WHERE visit_id <> ''` | 原樣支援 |
+| `PRAGMA user_version` | 改用 `schema_migrations(version int primary key)` 表 |
+| `WITHOUT ROWID` | 刪除（PostgreSQL 沒有 rowid） |
+| `StorageError` 來源：`sqlite3.Error` | `asyncpg.PostgresError`、連線中斷、pool 逾時；一律對應到 `STORAGE_RETRY` |
+| 磁碟滿是主要失敗來源 | 網路與連線池耗盡是主要來源；`storage_retry_*` 參數沿用 |
+
+公開方法簽名維持不變；新增的只有 `transaction()`。只換資料庫仍不能多實例：房鎖、已處理動作的記憶體快取、計時器都在單一程序內（architecture §12）。
+
+## 8. 後果
+
+**正面**：延後結算、首答鎖與每趟報告都是原子的；重送不會重記 XP、事件或燈火；事件紀錄不再晚於結果；換資料庫時交易邊界已明確。
+
+**負面與已知風險**：
+
+| 風險 | 處理 |
+| --- | --- |
+| 階段 1 舊路徑仍是先回結果再寫 | 列入已知限制；磁碟剩餘 < `storage_min_free_mb` 時記警告（SPEC-EXP-SYNC §2.5）。階段 2 再改 |
+| apply 若拋例外，記憶體與資料庫不一致 | apply 只做指派；以「plan 前後正式狀態相同」與「apply 不拋例外」的測試把關；萬一發生記 CRITICAL 並讓該玩家離島重載存檔 |
+| 房鎖內多一次 I/O | 壓測門檻：交易 p95 < 50 ms、房鎖等待 p95 < 100 ms（SPEC-EXP-SYNC §11） |
+| 舊版 Server 不認得 `eai_v1` | 退版等於關閉功能：舊版 `Player.save` 會丟掉 `eai_v1`；新增的資料表與欄位舊版不讀不寫（SPEC-EXP-SYNC §2.4、§5） |
+
+## 9. 驗收
+
+本 ADR 的行為由 SPEC-EXP-SYNC 的 AC-SYNC-04、AC-SYNC-10、AC-SYNC-16、AC-SYNC-17、AC-SYNC-26、AC-SYNC-30、AC-SYNC-31 驗證，另加下列兩條介面測試：
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-00a | 擴充房一組實驗，甲、乙在 `predict` | 對每種 `EXP_LAB` 動作呼叫 `_on_exp_lab`，但不呼叫 `apply` | 呼叫前後 `game.players`、`game.labs`、`shared_total`、`_saves`、`_ai_queue`、`rng.getstate()` 完全相同 |
+| AC-SYNC-00b | `Database` 開一筆交易，寫兩條語句，第二條違反主鍵 | 離開區塊 | 拋 `StorageError`；第一條也沒有寫入；之後的一般方法照常可用 |

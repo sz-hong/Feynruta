@@ -212,6 +212,16 @@ v9 起主玩法是**島嶼探險**（[expedition.md](expedition.md)）：一座�
 
 ### 5.11 島嶼探險 AI 擴充（FR-EAI，待實作）
 
+> **分期（PM 決定，2026-12-14）**　首版先驗證「不用打字，玩家會不會願意再試一題」。
+>
+> | 階段 | FR-EAI | FR-EXT | 權威規格 |
+> | --- | --- | --- | --- |
+> | **P0** | 03 日影委託、10 無模型完成、11 節奏與試玩、12 同島實驗（每組 1–4 人、單一控制權，PM 第二輪）、13 學習分析（`first / supported / repair / transfer / sure_wrong`）、07 僅關主隱私 | 01 僅 `solar_shadow` 具體模組與薄介面、02 教材、04 事件、05 僅單一控制權、07 僅交易與 AI 背景任務上限 | [SPEC-EXP-LAB](expedition-lab.md)、[SPEC-EXP-SYNC](expedition-sync.md)、[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md) |
+> | **P1** | 01 學徒、02 反問、04 村民記憶、05 支線、06 證據攻防（含精英追問）、07 個人化選題、08 導演 | 01 登錄表、03 策略外掛、05 其他合作模式、06 跨島記憶、07 可替換儲存、08 跨科 | [SPEC-EXP-AI](expedition-ai.md) §3–§4 |
+> | **P2** | 09 語音（另立 ADR） | — | — |
+>
+> P0 不新增 LLM 呼叫；M4 前個人分析僅本人可讀。P1、P2 依[完整遊戲交付表](game-delivery.md)的模組依賴分批交付，原有功能、演出與驗收都保留；P0 試玩指標（[SPEC-EXP-LEARN](expedition-learning.md)）只影響批次與試玩擴大，不刪除功能。任何範圍變更另行提請產品負責人確認（PM 第三輪）。
+
 沿用 1–4 人探險與「押、講、問、拆、修、回」。目標是減少必填文字與等待，讓玩家從操作結果提出理由，並在新情境獨立驗證。詳見 [SPEC-EXP-AI](expedition-ai.md)，驗收案例與 [實作任務](tasks.md) 以相同兩位數序號追溯。
 
 | 編號 | 玩家需求 | 驗收條件 |
@@ -252,7 +262,7 @@ v9 起主玩法是**島嶼探險**（[expedition.md](expedition.md)）：一座�
 | NFR-1 | 語言 | Server 與 Client 皆以 Python 3.12 以上撰寫 |
 | NFR-2 | 不阻塞 | Server 事件迴圈不執行阻塞操作（密碼雜湊、SQLite、AI 皆非同步或丟到執行緒）；Client 網路不在 GUI 執行緒阻塞（使用 Qt 事件驅動的 QWebSocket） |
 | NFR-3 | 並行 | 多個場次同時進行互不影響；等待 AI 時其他場次照常運作 |
-| NFR-4 | 狀態保護 | 每個場次一把 `asyncio.Lock`（`Hub._room_lock`），同一個場次的「改狀態 → 送出」一次只做一件；等待 AI 時不持有 lock |
+| NFR-4 | 狀態保護 | 每個場次一把 `asyncio.Lock`（`Hub._room_lock`），同一場次的「驗證 → 規劃 → 交易 → 套用 → 送出」一次只做一件。擴充房的實驗動作在資料庫交易成功後才改記憶體並送出通知；失敗回 `STORAGE_RETRY`，狀態不變（[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md)）。持有 lock 時唯一允許等待的是該動作的單一資料庫交易；等待 AI 時不持有 lock |
 | NFR-5 | 可測試 | 遊戲狀態機與計分不依賴 FastAPI，可單獨測試；AI 有假實作 |
 | NFR-6 | 安全 | 本機與課堂 demo 可用 HTTP／WS；正式使用一律 HTTPS／WSS；API 金鑰只在 Server 的 `.env` 或託管平台的環境變數。防範 SQL 注入（參數化查詢）、提示詞注入（玩家文字只當資料）、XSS（顯示前跳脫、帳號字元限制） |
 | NFR-7 | 個資 | 最少蒐集；傳給 AI 前遮蔽疑似個資；不保存錄音；個人押注與校準只有本人可見 |
@@ -273,6 +283,7 @@ v9 起主玩法是**島嶼探險**（[expedition.md](expedition.md)）：一座�
 | 日期 | 決策 |
 | --- | --- |
 | 2026-12-14 | FR-EXT-01 至 FR-EXT-08 分期驗證教材、互動、教學與分析的擴充。維持 NFR-11，編輯器及新部署拓樸尚未核可。 |
+| 2026-12-14 | FR-EAI／FR-EXT 依 PM 回覆分為 P0／P1／P2（見 §5.11 分期表）；P0 只做日影委託。 |
 | 2026-12-14 | FR-EAI-01 至 FR-EAI-13 僅擴充島嶼探險。新學徒是教學夥伴，v9 移除的補位模式不恢復。保留無 AI 路徑、伺服器裁決與主題包審核。規格先行，見 SPEC-EXP-AI 與 EAI 任務表。 |
 | 2026-10-17 | Server 採 FastAPI（REST + WebSocket、asyncio）；LLM 為 Claude Sonnet 5.5；提示詞由後端撰寫（沿用） |
 | 2026-11-30 | 學習方法改為「押講問拆修回」六步學習法；遊戲規則以 [game-rules.md](game-rules.md) 為準（經七輪多角色評估） |
