@@ -18,11 +18,26 @@
 | --- | --- | --- | --- | --- | --- |
 | `visit_id` | Server。`ExpeditionGame.add_player` 讓新玩家登島時核發；寬限內重連沿用（`game.py:220-222` 已在島上時不重建）；主動離開或寬限期滿即結束。非探險模式的每場報告用 `s{session_id}` | `v_` + 32 位小寫十六進位（uuid4）；測試注入 `id_factory` | 全域 | 記憶體 `Player.visit_id`（不進存檔）；`session_results.visit_id`；`expedition_evidence.visit_id` | 同 `session_results`（帳號存在期間）；證據列依 §2.5 |
 | `lab_id` | Server。`EXP_INTERACT {path: solo_lab\|group_lab}` 建立新組成功時 | `lab_` + 32 hex | 全域 | 記憶體 `game.labs`（`closed` 後移除）；`eai_v1.pending.*.lab_id`；`exp_lab_actions.lab_id`；`expedition_evidence.lab_id`；`events` 的 `EXP_LAB` payload | 記憶體到組關閉；其餘隨所在列 |
-| `attempt_id` | Server。玩家在某題實例**第一次進入 `predicting`** 時（單人 `start`；雙人 `start` 時名單內每人各一）。變式另發新的 `attempt_id` | `att_` + 32 hex | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
+| `attempt_id` | Server。教具：玩家在某題實例**第一次進入 `predicting`** 時（單人 `start`；雙人 `start` 時名單內每人各一）。文字入口：Server 送出 `EXP_INTERACT` 題目時。變式、重講另發新的 `attempt_id`。曝光、趟次、參與類事件**沒有** `attempt_id`（欄位為 NULL） | `att_` + 32 hex | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
 | `root_id` | Server。首答的 `root_id` = 自己的 `attempt_id`；同一 pending 題的證據、變式沿用首答的 `root_id` | 同 `attempt_id` | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
-| `event_id` | Server。每寫一筆證據時 | `{attempt_id}:{verb}:{seq}`；`verb` 取自 [SPEC-EVENT §2](learning-events.md)；`seq` 為該 attempt 內從 1 遞增的整數，存在 `pending.*.seq`；總長 ≤ 64 | `(username, event_id)` | `expedition_evidence` 主鍵 | §2.5 |
+| `event_id` | Server。每寫一筆事件時，規則見下表 | 見下表；總長 ≤ 64 | `(username, event_id)` | `expedition_evidence` 主鍵 | §2.5 |
 | `effect_id` | 主題包作者（SPEC-PACK 的 `activities[].effect_id`） | `^[a-z0-9_-]{1,48}$` | 同一座島 `(session_id, effect_id)` 只套用一次 | 記憶體 `game.effects`；套用時寫一筆證據的 `effect_id` 欄 | 隨主題包 |
 | `action_id` | **Client**。每個邏輯動作產生一個（建議 uuid4），網路重送、斷線後佇列重送都沿用 | `^[A-Za-z0-9_-]{1,64}$` | `(session_id, username, action_id)`；Server **不單獨信任** `action_id` | 記憶體 `game.action_ledger`；`exp_lab_actions` | 場次結束後 `action_ledger_keep_h`（24 h） |
+
+**`event_id` 組成**（[SPEC-EVENT §2](learning-events.md) 的 PK 與 U 由這裡保證）
+
+| 事件類別 | 組成 | `seq` 來源 | 唯一性怎麼成立 |
+| --- | --- | --- | --- |
+| 結算、唯一（`predicted`、`answered`、`revised`） | `{attempt_id}:{verb}:1` | 固定 1 | 同一 `(attempt_id, verb)` 只有一個 `event_id`，主鍵擋第二筆，即 U |
+| 結算、可多筆（`provided_evidence`） | `{attempt_id}:{verb}:{seq}` | `eai_v1.pending.*.seq`，該 attempt 內從 1 遞增，隨存檔保存 | 重送靠 `action_id`（§4）回原結果，不再產生新 `seq` |
+| 每趟一筆（`visit_started`、`visit_ended`） | `{visit_id}:{verb}` | 無 | 主鍵 |
+| 每區一筆（`gate_reached`） | `{visit_id}:gate_reached:{zone}` | 無 | 主鍵即「每 `(visit_id, zone)` 一筆」 |
+| 每組一筆（`revealed`、`skipped`） | `{lab_id}:{verb}` | 無 | 主鍵含 `username`，所以是每人每組一筆 |
+| 其他可多筆（`encounter_*`、`hint_used`、`answer_seen`、`peer_result_seen`、`manipulated`、`observed`） | `{visit_id}:{verb}:{seq}` | 記憶體 `Player.event_seq`，每趟從 1 遞增，不進存檔 | 趟次只在記憶體存在，Server 重啟即結束該趟（`visit_ended` 缺漏，讀取端依 SPEC-EVENT §3 截尾），不會重用 `seq` |
+
+- 長度上限：`v_`／`lab_`／`att_` 前綴 + 32 hex 最長 36 字，最長動詞 `peer_result_seen` 16 字，`seq` ≤ 6 位，合計 ≤ 61。
+- 沒有 `attempt_id` 的事件 `root_id` 也是 NULL；`attempt_id` 非 NULL 時 `root_id` 必填（SPEC-EVENT 只要求 `provided_evidence`、`revised` 帶 `root_id`，其餘結算事件寫自己的 `attempt_id`）。
+- **寫入時機**：結算事件與 `manipulated`、`observed`、`revealed`、`skipped` 寫在造成它的 `LabPlan` 交易裡（ADR-0001）。其餘曝光與趟次事件先放 `Player.event_buf`，併入本人下一筆交易；最遲在 `_expedition_persist`（`main.py:190-200`）或離島交易寫出。Server 當機會遺失緩衝中的曝光事件，這是已知取捨：曝光事件只用來扣減 `independent`，遺失時偏向高估。⚠️ 學習分析 Agent 確認是否可接受；不接受就改成每筆曝光各開一個交易。
 
 不是鍵的欄位：`req_id`（每條連線遞增，只配對回覆，不用於去重）、`rev`（控制項計數，§4）、`turn_id`（`EXP_GUIDE`，P1）。
 
