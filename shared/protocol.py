@@ -34,15 +34,20 @@ class ErrorCode(str, Enum):
     LOCKED = "LOCKED"            # 探險：區域或關主還沒解鎖
     BUSY = "BUSY"                # 探險：遭遇正被其他玩家使用，或自己正在別的遭遇中
     RATE_LIMITED = "RATE_LIMITED"  # 防濫用：登入、註冊或訊息太頻繁
+    # EAI（specs/protocol.md §7、specs/expedition-sync.md §4、§5、ADR-0001 §5.4）
+    STALE_REVISION = "STALE_REVISION"    # 控制項版次 rev 已過期；detail 帶 {control_id, rev: 目前值}
+    CLIENT_OUTDATED = "CLIENT_OUTDATED"  # 未宣告 exp_ai_v1 卻要加入擴充房
+    STORAGE_RETRY = "STORAGE_RETRY"      # 資料庫交易沒有寫入、狀態未改；detail 帶 {action_id}，可用同一 action_id 重送
 
 
 class ProtocolError(Exception):
     """狀態機或大廳拒絕一個動作時拋出；傳輸層轉成 ERROR 訊息。"""
 
-    def __init__(self, code: ErrorCode, message: str = ""):
+    def __init__(self, code: ErrorCode, message: str = "", detail: Optional[dict] = None):
         super().__init__(f"{code.value}: {message}")
         self.code = code
         self.message = message or code.value
+        self.detail: dict = dict(detail or {})   # 併入 ERROR payload 的額外欄位（SPEC-EXP-SYNC §4.2）
 
 
 class Step(str, Enum):
@@ -78,12 +83,14 @@ class CreateRoomPayload(_Strict):
     team_size: int = Field(default=1, ge=1, le=4)       # fib、naval 每隊 1–3（由大廳檢查）；expedition 1–4
     fresh: bool = False          # expedition：清除這個主題包的存檔，開新的一局
     ai_fill: bool = True         # fib：開始時空位由 AI 船長補上（1 人就能開始）；false 時要 2 人以上
+    exp_ai_v1: bool = False      # Client 能力宣告（SPEC-EXP-SYNC §5）；只在 AUTH 回覆有 features 時才送
 
 
 class JoinRoomPayload(_Strict):
     code: str
     team: Literal["A", "B"]
     fresh: bool = False          # 登上探險島時開新的一局
+    exp_ai_v1: bool = False      # Client 能力宣告（SPEC-EXP-SYNC §5）
 
 
 class RecallPayload(_Strict):
@@ -116,6 +123,61 @@ class ExpMovePayload(_Strict):
 
 class ExpInteractPayload(_Strict):
     encounter_id: str = Field(min_length=1, max_length=40)
+    path: Optional[Literal["solo_lab", "group_lab"]] = None   # EAI：擴充房建立實驗；省略走原講解
+
+
+# ---------- EAI：同島實驗（specs/protocol.md「EAI 草案」、specs/expedition-sync.md §4） ----------
+
+LAB_ACTIONS = ("join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer")
+_ID = r"^[A-Za-z0-9_-]{1,64}$"
+_LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {      # action -> (必填, 選填)
+    "join": (frozenset(), frozenset()),
+    "start": (frozenset(), frozenset()),
+    "observe": (frozenset(), frozenset()),
+    "leave": (frozenset(), frozenset()),
+    "yield": (frozenset(), frozenset()),
+    "predict": (frozenset({"choice_id", "level"}), frozenset({"use_charm"})),
+    "move": (frozenset({"control_id", "value_id", "rev"}), frozenset()),
+    "take": (frozenset({"control_id", "rev"}), frozenset()),
+    "evidence": (frozenset({"item_id", "choice_ids"}), frozenset()),
+    "transfer": (frozenset({"item_id", "choice_ids"}), frozenset()),
+}
+_LAB_COMMON = frozenset({"lab_id", "action_id", "action"})
+
+
+class ExpLabPayload(_Strict):
+    """EXP_LAB：每個 action 只接受自己的欄位（多餘欄位、缺欄位一律 INVALID_MESSAGE）。
+
+    不得附帶玩家身分、傷害、正解、判定；predict 的 use_charm 省略時補成 false，
+    讓「補齊預設值後的 payload」在去重雜湊中一致（SPEC-EXP-SYNC §4.1、AC-SYNC-15）。"""
+    lab_id: str = Field(pattern=_ID)
+    action_id: str = Field(pattern=_ID)
+    action: Literal["join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer"]
+    choice_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    level: Optional[int] = Field(default=None, ge=1, le=3)
+    use_charm: Optional[bool] = None
+    control_id: Optional[Literal["sun"]] = None           # P0 只有 sun
+    value_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    rev: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
+    item_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    choice_ids: Optional[list[str]] = Field(default=None, min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def _check(self):
+        required, optional = _LAB_FIELDS[self.action]
+        given = {k for k in self.model_fields_set if getattr(self, k) is not None} - _LAB_COMMON
+        extra = given - required - optional
+        if extra:
+            raise ValueError(f"fields not allowed for {self.action}: {sorted(extra)}")
+        missing = required - given
+        if missing:
+            raise ValueError(f"missing fields for {self.action}: {sorted(missing)}")
+        if self.choice_ids is not None:
+            if len(set(self.choice_ids)) != len(self.choice_ids) or any(not (1 <= len(c) <= 40) for c in self.choice_ids):
+                raise ValueError("choice_ids must be 1-8 distinct ids")
+        if self.action == "predict" and self.use_charm is None:
+            self.use_charm = False
+        return self
 
 
 class ExpFogAnswer(_Strict):
@@ -268,6 +330,8 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_LOG": EmptyPayload,
     "EXP_CHAT": ExpChatPayload,
     "EXP_RALLY_START": ExpEncounterPayload,
+    "EXP_RALLY_SKIP": ExpEncounterPayload,        # EAI：先不參戰（SPEC-EXP-SYNC §9.3）
+    "EXP_LAB": ExpLabPayload,                     # EAI：同島實驗
     "EXP_JIGSAW_PLACE": ExpJigsawPlacePayload,
     "EXP_JIGSAW_AGREE": ExpJigsawAgreePayload,
     "SEA_STEER": SeaSteerPayload,
@@ -288,7 +352,7 @@ SERVER_TYPES = {
     "DAILY_ITEMS", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
-    "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW",
+    "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW", "EXP_LAB", "EXP_SCENE",
     "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
@@ -338,5 +402,8 @@ def result(req_id: Optional[int], payload: Optional[dict] = None) -> dict:
     return server_message("RESULT", payload, req_id)
 
 
-def error(req_id: Optional[int], code: ErrorCode, message: str = "") -> dict:
-    return server_message("ERROR", {"code": code.value, "message": message or code.value}, req_id)
+def error(req_id: Optional[int], code: ErrorCode, message: str = "", detail: Optional[dict] = None) -> dict:
+    """ERROR 訊息；detail（例如 STALE_REVISION 的 control_id、rev）併入 payload，但不能蓋掉 code、message。"""
+    payload = {"code": code.value, "message": message or code.value}
+    payload.update({k: v for k, v in (detail or {}).items() if k not in ("code", "message")})
+    return server_message("ERROR", payload, req_id)
