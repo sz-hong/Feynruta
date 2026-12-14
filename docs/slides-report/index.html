@@ -12,7 +12,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: #07131f; overflow: hidden;
   font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Heiti TC", sans-serif; color: var(--ink); }
-#stage { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px; transform-origin: 0 0; }
+#stage { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px; transform-origin: 0 0; background: var(--paper); }
 .slide { position: absolute; inset: 0; display: none; padding: 50px 70px 60px;
   background: radial-gradient(ellipse at 50% 40%, var(--paper) 55%, var(--paper2) 100%); }
 .slide.on { display: flex; flex-direction: column; }
@@ -109,7 +109,6 @@ svg text { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", san
 @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes mark { from { background-size: 0 .34em; } to { background-size: 100% .34em; } }
 .line .hl { background: linear-gradient(rgba(226, 178, 92, .5), rgba(226, 178, 92, .5)) no-repeat 0 90% / 100% .34em; }
-.slide.on { animation: fade .3s ease-out; }
 .still .slide.on, .still .slide.on * { animation: none !important; }
 @media (prefers-reduced-motion: reduce) { .slide.on, .slide.on * { animation: none !important; } }
 @media print {
