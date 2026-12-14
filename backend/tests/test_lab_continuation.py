@@ -200,3 +200,49 @@ def test_ac_lab_37_gate_holds_shared_and_position_while_original_group_predicts(
         assert any(m["payload"]["user"] == "amy" for m in b.got(u, "EXP_PLAYERS"))
     assert "peer" in b.rec("cal")["assist"]
     assert '"choice_id": "inside", "level": 2' not in json.dumps([m for u, m in b.sent if u != "amy"])
+
+
+def test_ac_lab_36_e5_both_orders_count_amy_once():
+    """AC-LAB-36、§5.5 (e5)：甲按離開與原組轉到正午同一輪。原組先：一則 EXP_SHARED 含甲（收尾點 ①）；
+    甲先：兩則，甲的貢獻只在第一則。兩種順序甲的燈火、日誌、全島貢獻各一次。"""
+    for order in ("group_first", "amy_first"):
+        b, l1 = _e()
+        b.leave("amy")
+        b.clock.advance(10)
+        b.interact("amy", None)
+        b.noon("amy")
+        total = b.g.shared_total
+        b.clear_sent()
+        if order == "group_first":
+            _ben_noon(b)
+            b.leave("amy")
+            assert _shared(b, "ben") == [total + 2 + 2]
+        else:
+            b.leave("amy")
+            _ben_noon(b)
+            assert _shared(b, "ben") == [total + 2, total + 4]
+        amy = b.p("amy")
+        assert amy.lights == 7 and amy.current is None
+        assert len([e for e in b.events("predicted") if e["username"] == "amy"]) == 1
+        assert len([x for x in amy.log if x["encounter_id"] == b.enc_id]) == 1
+
+
+def test_ac_lab_34_iii_restart_applies_held_zone_contribution_once():
+    """AC-LAB-34 (iii)：P30 後 Hub 重建（新場次）再登島：個人結算保留，pending.shared_hold 只套用一次，再登島不重複。"""
+    b, l1 = _e()
+    b.leave("amy")
+    b.clock.advance(10)
+    b.interact("amy", None)
+    b.noon("amy")
+    st = b.p("amy").save()
+    assert next(iter(st["eai_v1"]["pending"].values()))[b.item]["shared_hold"]["lights"] == 2
+    zone = b.enc.zone
+    before = st["zone_lights"].get(str(zone), 0)
+    c = Box(("zed",), session_id=8)
+    c.add("amy", st)
+    amy = c.p("amy")
+    assert amy.lights == 7 and amy.zone_lights.get(zone, 0) == before + 2
+    st2 = amy.save()
+    d = Box(("zed",), session_id=9)
+    d.add("amy", st2)
+    assert d.p("amy").zone_lights.get(zone, 0) == before + 2

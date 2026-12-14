@@ -1727,6 +1727,10 @@ class LabMixin:
         key = self._pkey()
         for k in [k for k in pend if k != key]:
             for item_id, r in list(pend[k].items()):
+                hold = r.pop("shared_hold", None)
+                if hold:                     # AC-LAB-34 (iii)：重啟後 P30 暫存的區域貢獻只套用一次（存檔即清除）
+                    z = int(hold.get("zone", 0))
+                    p.zone_lights[z] = max(0, p.zone_lights.get(z, 0) + int(hold.get("lights", 0)))
                 if not r.get("settled") and r.get("stage") == "locked" and r.get("locked_at"):
                     try:
                         enc = r.get("encounter_id")
