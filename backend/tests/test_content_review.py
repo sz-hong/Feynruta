@@ -1,0 +1,159 @@
+"""審核狀態：`review: pending` 的迷霧段落不上正式島（specs/content-pack.md §1.8；
+docs/plans/eai-delivery-plan.md §5 G02 裁定）；以及真實主題包的活動清單（擴充房開房依據）。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+from pathlib import Path
+
+import pytest
+
+from backend.game.expedition.questions import boss_round_question, boss_round_type, make_question
+from backend.game.expedition.world import build_world
+from backend.packs.loader import load_packs
+from backend.packs.schema import FogSegment, Pack
+
+SA = "solar-altitude"
+SEEDS = list(range(60))
+# 改動前在整合分支 fece4d1 計算：擴充房的島（seed 0..199、None）與關主題序列
+EXPANSION_FINGERPRINT = "6c5d43155961279e1acb6c75577bcb6d457af1e0a717ebff78ee14a0580ca2de"
+BOSS_GENERAL_FINGERPRINT = "1cf4eeda2939caa5e7919703b163d9c36d16af51341a4142097340c305bb83b7"
+BOSS_EXPANSION_FINGERPRINT = "49f15e2177305c02ee731605b9c37e9626d3e8348fad07dadf0d4a4e4600567f"
+
+
+def _dict() -> dict:
+    return json.loads(Path("content/packs/jh-science-seasons.json").read_text(encoding="utf-8"))
+
+
+def _pending(fog_ids: list[str], concept: str = SA) -> Pack:
+    d = _dict()
+    c = next(c for c in d["concepts"] if c["concept_id"] == concept)
+    for f in c["fog"]:
+        if f["fog_id"] in fog_ids:
+            f["review"] = "pending"
+    return Pack.model_validate(d)
+
+
+def _sentences(pack: Pack, concept: str, fog_id: str) -> tuple:
+    return tuple(s.text for f in pack.concept(concept).fog if f.fog_id == fog_id for s in f.sentences)
+
+
+def _boss_fogs(pack: Pack, concept_ids: list[str], exclude=None, ai_fogs=(), rounds=150) -> list[tuple]:
+    rng = random.Random(11)
+    out, last = [], None
+    for r in range(rounds):
+        cid, qtype = boss_round_type(pack, concept_ids, r, last, rng, exclude=exclude)
+        last = qtype
+        for offset in (0, 1, 2):
+            q, _ = boss_round_question(pack, cid, qtype, r, rng, offset=offset, exclude=exclude,
+                                       ai_fogs=ai_fogs if cid == SA else ())
+            if qtype == "fog":
+                out.append((cid, tuple(s["text"] for s in q["sentences"])))
+    return out
+
+
+@pytest.mark.parametrize("activities", [False, True], ids=["general", "expansion"])
+def test_pending_fog_never_on_monsters(activities):
+    """§1.8：pending 段落不進迷霧怪輪替（一般房與擴充房）。"""
+    pack = _pending(["f1"])
+    for seed in SEEDS:
+        w = build_world(pack, seed, activities=activities)
+        fogs = {fid for e in w.encounters.values() if e.concept_id == SA for fid in e.ref.get("fog_ids", [])}
+        assert "f1" not in fogs
+        if not activities:
+            assert fogs == {"f2"}
+        else:   # f2 又被洩答排除 → 沒有可用段落，該區沒有迷霧怪
+            assert fogs == set()
+            assert not [e for e in w.encounters.values() if e.zone == 2 and e.kind == "monster"]
+
+
+@pytest.mark.parametrize("activities", [False, True], ids=["general", "expansion"])
+def test_pending_fog_never_in_boss_rounds(activities):
+    """§1.8：區域關主與最終關主的回合題不出 pending 段落；沒有可用段落就不抽 fog 題型。"""
+    pack = _pending(["f1"])
+    f1 = _sentences(pack, SA, "f1")
+    w = build_world(pack, 0, activities=activities)
+    for ids in ([SA], [c.concept_id for c in pack.concepts]):
+        items = [x for x in _boss_fogs(pack, ids, exclude=w.excluded) if x[0] == SA]
+        assert all(x[1] != f1 for x in items)
+        if activities:
+            assert items == []
+        else:
+            assert items
+
+
+def test_all_pending_concept_has_no_fog_encounters():
+    """§1.8：概念的段落全部 pending → 該區沒有迷霧怪，關主不抽 fog 題型，直接出迷霧題也不會選到。"""
+    pack = _pending(["f1", "f2", "e1", "e2"])
+    for seed in SEEDS[:20]:
+        w = build_world(pack, seed)
+        assert not [e for e in w.encounters.values() if e.zone == 2 and e.kind == "monster"]
+    assert [x for x in _boss_fogs(pack, [SA]) if x[0] == SA] == []
+
+
+def test_pending_ai_fog_not_drawn():
+    """§1.8、SPEC-AI §1.1：AI 段落也照審核狀態；明確標 pending 的不出（未標者照現行輪流出）。"""
+    pack = _pending([])
+    seg = lambda fid, review: FogSegment(  # noqa: E731
+        fog_id=fid, origin="ai", review=review, reason_choices=["甲", "乙", "丙"], correct_choice=1,
+        sentences=[{"id": "s0", "text": f"{fid} 錯句", "is_error": True, "misconception": "m2"},
+                   {"id": "s1", "text": "陽光直線前進。"}, {"id": "s2", "text": "地球會自轉。"}])
+    pending, ok = seg("ai-solar-altitude-1", "pending"), seg("ai-solar-altitude-2", None)
+    rng = random.Random(3)
+    seen = set()
+    for attempt in range(12):
+        q, _ = make_question(pack, "fog", SA, {"fog_ids": ["f1", "f2"]}, attempt, rng, ai_fogs=[pending, ok])
+        seen.add(q["sentences"][0]["text"])
+    assert "ai-solar-altitude-1 錯句" not in seen
+    assert "ai-solar-altitude-2 錯句" in seen
+    items = _boss_fogs(pack, [SA], ai_fogs=[pending])
+    assert items and all(x[1][0] != "ai-solar-altitude-1 錯句" for x in items)
+
+
+def test_real_pack_worlds_and_boss_unchanged():
+    """真實主題包全部 approved：擴充房的島、一般房與擴充房的關主題序列與改動前完全相同。"""
+    pack = load_packs("content/packs")["jh-science-seasons"]
+    h = hashlib.sha256()
+    for s in list(range(200)) + [None]:
+        w = build_world(pack, s, activities=True)
+        h.update(json.dumps([w.public(), [(e.encounter_id, e.ref) for e in w.encounters.values()]],
+                            sort_keys=True, ensure_ascii=False).encode())
+    assert h.hexdigest() == EXPANSION_FINGERPRINT
+
+    def boss(ex):
+        rng, out, last = random.Random(7), [], None
+        for r in range(150):
+            cid, t = boss_round_type(pack, [c.concept_id for c in pack.concepts], r, last, rng, exclude=ex)
+            last = t
+            q, _ = boss_round_question(pack, cid, t, r, rng, offset=r % 3, exclude=ex)
+            out.append((cid, t, q))
+        return hashlib.sha256(json.dumps(out, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    assert boss(None) == BOSS_GENERAL_FINGERPRINT
+    assert boss(build_world(pack, 0, activities=True).excluded) == BOSS_EXPANSION_FINGERPRINT
+
+
+# ---------------------------------------------------------------------- 真實主題包的活動清單（擴充房開房依據）
+
+def test_real_pack_activity_inventory(tmp_path):
+    """真實包恰有一個活動 solar-altitude／p2／sa-p2-flagpole（solar_shadow v1）；
+    Concept.activities 是串列、Pack.activities() 是方法，兩者一致；Hub.pack_supports_lab 認得它。"""
+    from backend.config import Settings
+    from backend.main import Hub
+    pack = load_packs("content/packs")["jh-science-seasons"]
+    inv = [(c.concept_id, a.point_id, a.item_id, a.model, a.model_version) for c in pack.concepts for a in c.activities]
+    assert inv == [(SA, "p2", "sa-p2-flagpole", "solar_shadow", 1)]
+    assert callable(pack.activities)
+    assert [(c.concept_id, a.item_id) for c, a in pack.activities()] == [(SA, "sa-p2-flagpole")]
+    assert all(isinstance(c.activities, list) for c in pack.concepts)
+    assert [v.variant_id for v in pack.variants] == ["sa-p2-bamboo", "sa-p2-two-poles", "sa-p2-probe-mast"]
+    assert [r.rubric_id for r in pack.rubrics] == ["shadow_comparison_v1"]
+    hub = Hub(Settings(packs_dir="content/packs", db_path=str(tmp_path / "x.db")))
+    assert hub.pack_supports_lab(pack) is True
+    d = _dict()
+    for k in ("format_version", "rubrics", "variants"):
+        d.pop(k)
+    for c in d["concepts"]:
+        c.pop("activities", None)
+    assert hub.pack_supports_lab(Pack.model_validate(d)) is False

@@ -207,3 +207,19 @@ async def test_rest_kick_in_other_modes_does_not_pause(make):
     room = h.room("alice")
     await h.hub.kick("alice")
     assert not room.game.paused and "alice" not in h.hub.grace_deadline
+
+
+def test_pack_supports_lab_with_real_content_packs(tmp_path, packs_dir):
+    """§5：真正的主題包（content/packs 的 jh-science-seasons）有 solar_shadow → True；
+    概念沒有 solar_shadow 活動的主題包 → False（測試包、以及把真包的活動拿掉）。"""
+    from backend.packs.loader import load_packs
+    real = load_packs("content/packs")["jh-science-seasons"]
+    hub = main.Hub(settings(tmp_path, packs_dir))
+    assert hub.pack_supports_lab(real) is True
+    assert hub.pack_supports_lab(hub.packs["test-pack"]) is False
+    stripped = real.model_copy(deep=True)
+    for c in stripped.concepts:
+        c.activities = []
+    assert hub.pack_supports_lab(stripped) is False
+    other = SimpleNamespace(concepts=[SimpleNamespace(activities=[SimpleNamespace(model="evidence_cards")])])
+    assert hub.pack_supports_lab(other) is False

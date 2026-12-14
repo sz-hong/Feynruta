@@ -41,6 +41,17 @@ def auto_quiz(c: Concept) -> list[dict]:
     return out
 
 
+def live_fog(f: FogSegment) -> bool:
+    """§1.8：只有已審核的段落可上正式島。`review: pending`（主題包或 AI 段落皆同）一律不出；
+    未標 review 的 AI 段落（Server 產生、經 _apply_fog 驗證）照現行輪流出。"""
+    return f.review != "pending"
+
+
+def pack_fog_ids(c: Concept) -> list[str]:
+    """迷霧怪與關主可用的主題包段落：恰 1 句錯、且未標 pending。"""
+    return [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1 and live_fog(f)]
+
+
 def chain_steps(c: Concept) -> list[str]:
     """遺跡（因果鏈）的步驟：優先用 causal_steps；否則把 chain 的配對串成最長路徑（至少 3 步）。"""
     if c.causal_steps:
@@ -157,10 +168,13 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
                "correction": p.content, "source": p.source}
         return public, key
     if qtype == "fog":
-        pool = {f.fog_id: f for f in c.fog}
-        pool.update({f.fog_id: f for f in ai_fogs})
-        base = ref.get("fog_ids") or [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1]
-        ids = _interleave(list(base), [f.fog_id for f in ai_fogs])
+        live_ai = [f for f in ai_fogs if live_fog(f)]
+        pool = {f.fog_id: f for f in c.fog if live_fog(f)}
+        pool.update({f.fog_id: f for f in live_ai})
+        base = [i for i in (ref.get("fog_ids") or pack_fog_ids(c)) if i in pool]
+        ids = _interleave(base, [f.fog_id for f in live_ai])
+        if not ids:
+            raise ValueError(f"concept {c.concept_id}: no approved fog segment")
         fog = pool[ids[attempt % len(ids)]]
         err = next(s for s in fog.sentences if s.is_error)
         m = next((m for m in c.misconceptions if m.id == err.misconception), None)
@@ -212,7 +226,7 @@ def _excluded_ids(pack: Pack, cid: str, qtype: str, exclude: Optional[dict]) -> 
         return None
     c = pack.concept(cid)
     if qtype == "fog":
-        return [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1 and f.fog_id not in ex["fog_ids"]]
+        return [f for f in pack_fog_ids(c) if f not in ex["fog_ids"]]
     if qtype == "quiz":
         return [q["quiz_id"] for q in auto_quiz(c) if q["quiz_id"] not in ex["quiz_ids"]]
     if qtype == "scenario":
@@ -231,6 +245,8 @@ def boss_round_type(pack: Pack, concept_ids: list[str], round_no: int, last_type
         types = [t for t in types if t != "chain"]
     if not c.scenarios:
         types = [t for t in types if t != "scenario"]
+    if not pack_fog_ids(c):                    # §1.8：沒有已審核的段落就不抽迷霧題
+        types = [t for t in types if t != "fog"]
     types = [t for t in types if _excluded_ids(pack, cid, t, exclude) != []]
     return cid, types[(round_no + rng.randrange(len(types))) % len(types)]
 

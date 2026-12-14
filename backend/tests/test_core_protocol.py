@@ -67,6 +67,20 @@ def test_exp_lab_accepts_every_p0_action(action, extra):
     assert msg.type == "EXP_LAB" and msg.payload.action == action and msg.payload.action_id == "a1"
 
 
+@pytest.mark.parametrize("action,extra", [
+    ("join", {"rev": None}), ("start", {"choice_id": None}), ("observe", {"level": None}),
+    ("take", {"control_id": "sun", "rev": 1, "value_id": None}),
+])
+def test_ac_sync_14_explicit_null_for_foreign_field_is_invalid(action, extra):
+    """AC-SYNC-14、§4.2「join、start 帶 rev → INVALID_MESSAGE（多餘欄位）」：寫成 null 也算帶了這個欄位。"""
+    bad(lab(action, **extra))
+
+
+def test_predict_use_charm_null_is_normalised_to_default():
+    a = parse_client_message(lab("predict", choice_id="c", level=1, use_charm=None)).payload
+    assert a.use_charm is False
+
+
 def test_ac_sync_14_join_with_rev_is_invalid():
     """AC-SYNC-14：join 帶 rev → INVALID_MESSAGE；不帶 → 成功。"""
     bad(lab("join", rev=0))
