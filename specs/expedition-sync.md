@@ -1,6 +1,6 @@
 # 島嶼探險實驗的同步、鍵與重送契約
 
-> SPEC-EXP-SYNC · 0.1 草案 · 2026-12-14 · PR 72 審查 B1、B2、B4、B10 與 C 的協定、資料部分 · 尚未實作
+> SPEC-EXP-SYNC · 0.2 草案 · 2026-12-14 · PR 72 審查 B1、B2、B4、B10 與 C 的協定、資料部分 · 尚未實作
 >
 > [交易 ADR-0001](../docs/adr/0001-expedition-unit-of-work.md) · [實驗狀態機 SPEC-EXP-LAB](expedition-lab.md) · [通訊](protocol.md) · [介面 §15](interfaces.md) · [架構 §6](architecture.md) · [資料模型 §4](data-model.md) · [學習事件](learning-events.md) · [AI 契約](ai.md) · [部署](deployment.md)
 
@@ -30,12 +30,12 @@
 | --- | --- | --- | --- |
 | 結算、唯一（`predicted`、`answered`、`revised`） | `{attempt_id}:{verb}:1` | 固定 1 | 同一 `(attempt_id, verb)` 只有一個 `event_id`，主鍵擋第二筆，即 U |
 | 結算、可多筆（`provided_evidence`） | `{attempt_id}:{verb}:{seq}` | `eai_v1.pending.*.seq`，該 attempt 內從 1 遞增，隨存檔保存 | 重送靠 `action_id`（§4）回原結果，不再產生新 `seq` |
-| 每趟一筆（`visit_started`、`visit_ended`） | `{visit_id}:{verb}` | 無 | 主鍵 |
-| 每區一筆（`gate_reached`） | `{visit_id}:gate_reached:{zone}` | 無 | 主鍵即「每 `(visit_id, zone)` 一筆」 |
+| 每趟至多一筆（`visit_started`、`visit_ended`、`first_action`） | `{visit_id}:{verb}` | 無 | 主鍵 |
+| 每區每動詞一筆（`gate_reached`、`first_zone_submit`） | `{visit_id}:{verb}:{zone}` | 無 | 主鍵即「每 `(visit_id, verb, zone)` 一筆」 |
 | 每組一筆（`revealed`、`skipped`） | `{lab_id}:{verb}` | 無 | 主鍵含 `username`，所以是每人每組一筆 |
 | 其他可多筆（`encounter_*`、`hint_used`、`answer_seen`、`peer_result_seen`、`manipulated`、`observed`） | `{visit_id}:{verb}:{seq}` | 記憶體 `Player.event_seq`，每趟從 1 遞增，不進存檔 | 趟次只在記憶體存在，Server 重啟即結束該趟（`visit_ended` 缺漏，讀取端依 SPEC-EVENT §3 截尾），不會重用 `seq` |
 
-- 長度上限：`v_`／`lab_`／`att_` 前綴 + 32 hex 最長 36 字，最長動詞 `peer_result_seen` 16 字，`seq` ≤ 6 位，合計 ≤ 61。
+- 長度上限：`v_`／`lab_`／`att_` 前綴 + 32 hex 最長 36 字，此類含 seq 的最長動詞 `encounter_entered` 17 字，`seq` ≤ 6 位，合計 ≤ 62。
 - 沒有 `attempt_id` 的事件 `root_id` 也是 NULL；`attempt_id` 非 NULL 時 `root_id` 必填（SPEC-EVENT 只要求 `provided_evidence`、`revised` 帶 `root_id`，其餘結算事件寫自己的 `attempt_id`）。
 - **寫入時機**：結算事件與 `manipulated`、`observed`、`revealed`、`skipped` 寫在造成它的 `LabPlan` 交易裡（ADR-0001）。其餘曝光與趟次事件先放 `Player.event_buf`，併入本人下一筆交易；最遲在 `_expedition_persist`（`main.py:190-200`）或離島交易寫出。Server 當機會遺失緩衝中的曝光事件，這是已知取捨：曝光事件只用來扣減 `independent`，遺失時偏向高估。學習分析確認可接受，條件是：結算事件的 `assistance` 由 Server 依記憶體與 `pending` 中的協助狀態（SPEC-EXP-LAB 的 `assist`）計算，不回讀證據表，所以當機遺失曝光列不影響首答的 `assistance`；只影響讀取端跨趟的 `seen_before`（SPEC-EVENT §4）。
 
@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS expedition_evidence (
     rubric_id       TEXT,
     strategy_id     TEXT,                           -- P1；P0 為 NULL
     effect_id       TEXT,                           -- 本規格擴充：套用場景效果時（§1）
-    detail          TEXT,                           -- JSON 物件：動詞專屬欄位（entry_source、arm、end_reason、resume、left_reason、zone、answer_kind、revealed_as、ready_at、skip_reason、control_id、value_id）
+    detail          TEXT,                           -- JSON 物件：動詞專屬欄位（entry_source、arm、team_key、team_size、mixed、action_kind、end_reason、resume、left_reason、zone、answer_kind、revealed_as、ready_at、skip_reason、control_id、value_id）
     PRIMARY KEY (username, event_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_evidence_visit ON expedition_evidence (username, session_id, visit_id);
@@ -482,10 +482,10 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 現行 `_rally_check` 要求所有在線者都到（`coop.py:108`），實驗中的人不會到，關主永遠開不了。擴充房改為：
 
 - `need = online − excused`。`_rally_public` 增加 `excused: [user]`，`need`、`min`、`max` 都以新的 `need` 計。
-- 只有**名單成員且組在 `forming`、`predict`、`operate`** 的人可以被排除；其他在線者照舊必到。
+- 擴充房所有未到場者都能選擇先不參戰，包括自由探索、讀回饋、互問與實驗中。已到場者沿用離開集合。一般房維持原規則。
 - 新增 Client 訊息 `EXP_RALLY_SKIP {encounter_id}`：立即列入 `excused`，回 `RESULT {rally}`。
-- 集合公告（第一次 `EXP_RALLY`）或本人加入組時（取較晚者）起算 `boss_invite_timeout_s`，未回應即列入 `excused`。
-- 開戰前，被排除的人仍可 `EXP_INTERACT` 關主加入集合；加入即離組（等同 `leave`，保留已鎖首答）。
+- 首次 `EXP_RALLY` 起算共用 `boss_invite_timeout_s`，到期仍未到場者列入 `excused`。遲到者與重連者可趕上本次集合但不延長期限。僅有已到場者時以該名單開戰，零人時撤銷集合並取消計時。離線不列入 need。
+- 開戰前，被排除的人仍可 `EXP_INTERACT` 關主加入集合；實驗中加入即離組（等同 `leave`，保留已鎖首答）。其他遭遇按原退出條件處理，不強迫關閉。
 - 開戰後名單固定（現行 `_battle_start`）。
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
@@ -493,6 +493,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-32 | 擴充房，甲、乙合作關主戰第 1 回合 | 甲先答對（信心 3）；乙稍後答對 | 乙答之前：甲、乙、場外丙收到的訊息沒有 `EXP_SHARED`，所有 `EXP_SHARED.total` 與開戰前相同；乙答後：恰好 1 則 `EXP_SHARED`，排在本回合 `EXP_BATTLE` 之後；所有 `battle` 的 `last` 為 `[]`、`last_damage = 4` |
 | AC-SYNC-33 | 一般房，同樣操作 | 同上 | 現行行為：甲答完立即有 `EXP_SHARED`，`last` 逐人列出 |
 | AC-SYNC-34 | 注入時鐘；甲、乙在 `predict`；丁在島上別處；丙發起關主集合 | `t = 1` 甲送 `EXP_RALLY_SKIP`；乙不回應；丁走到集合 | `t = 1` 起 `need` 不含甲；`t = 29.9` 仍含乙；`t = 30` 不含乙，丙、丁到齊即開戰；若乙在 `t = 20` 走到集合，乙離組、`pending` 仍為 `locked` |
+| AC-SYNC-34a | 甲集合，乙看證據卡，丙探索，丁在 T−1 秒登島 | 乙略過，丙不動，丁另測有無到場 | T 秒甲與已到場者開戰，乙保有證據，不等丙丁。甲若在其他人到場前離開則取消。一般房仍等所有在線者 |
 
 ## 10. AI 背景任務上限
 

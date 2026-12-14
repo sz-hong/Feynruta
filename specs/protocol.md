@@ -1,7 +1,7 @@
 # 規格：通訊協定
 
 > 規格編號：SPEC-PROTO · 版本：4.0（2026-12-02，v9：移除築橋對戰與速橋）· 狀態：**已核可**
-> 文件修訂 4.3（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。文末「EAI 草案」依 PM 回覆收斂為 P0，鍵、重送與版本協商見 [SPEC-EXP-SYNC](expedition-sync.md)；§7 新增三個草案錯誤碼。
+> 文件修訂 4.4（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。文末「EAI 草案」依 PM 回覆收斂為 P0，鍵、重送與版本協商見 [SPEC-EXP-SYNC](expedition-sync.md)；§7 新增三個草案錯誤碼。
 > **v9**：築橋對戰（`bridge`）與速橋（`solo`）的步驟、訊息與錯誤碼已移除（見文末「已移除（v9）」）。島嶼探險的訊息（`EXP_*`）見 [expedition.md §11](expedition.md)；v12 新增村民的再講一次與反問 `EXP_TALK`（雙向，expedition §4.2、§11）。
 > 本文件是 Server 與 Client 的契約，實作於 `shared/protocol.py`。對應書面報告「方法」章 3-3（循序圖）。
 
@@ -336,7 +336,7 @@ sequenceDiagram
 | --- | --- | --- |
 | `EXP_INTERACT`（擴充） | 原欄位加選填 `path: "solo_lab" \| "group_lab"`；省略走原講解 | `{lab, private}` |
 | `EXP_LAB` | `{lab_id, action_id, action, ...}`；`lab_id` 由 Server 核發，`action_id` 由 Client 對每個邏輯動作產生（1–64 字元 `[A-Za-z0-9_-]`），重送沿用 | `{lab, private}`；結算時另帶本人 `result`；重送命中時另帶 `duplicate: true` |
-| `EXP_RALLY_SKIP` | `{encounter_id}` | `{rally}`；只在擴充房、本人是進行中實驗的名單成員時有效（SPEC-EXP-SYNC §9.3） |
+| `EXP_RALLY_SKIP` | `{encounter_id}` | `{rally}`；只在擴充房、本人尚未到場且該關主正在集合時有效（SPEC-EXP-SYNC §9.3） |
 
 `EXP_LAB` 的 `action`（P0 全集；不得附帶玩家身分、傷害、正解、判定或其他欄位）：
 
@@ -392,7 +392,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 
 - `EXP_BATTLE` 及所有巢狀 `battle`：`last` 一律為 `[]`，另給 `last_damage`（上一回合全隊總傷害）。個人結果只在本人的 `RESULT`。
 - 回合結算前不逐人推送 `EXP_SHARED`；`_battle_resolve` 之後一次推送。
-- `EXP_RALLY` 增加 `excused: [user]`；`need` 不含已選「先不參戰」或 `boss_invite_timeout_s` 內未回應的實驗成員。
+- `EXP_RALLY` 增加 `excused: [user]`；`need` 不含已選「先不參戰」或 `boss_invite_timeout_s` 內未到場的玩家。
 - `members[].alive` 是已知、可接受的洩漏（SPEC-EXP-SYNC §9.2）。
 
 ### 大小

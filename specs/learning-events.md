@@ -1,6 +1,6 @@
 # 跨活動的學習事件
 
-> SPEC-EVENT · 0.2 草案 · 2026-12-14 · FR-EXT-04、FR-EAI-11、FR-EAI-13 · 尚未實作
+> SPEC-EVENT · 0.3 草案 · 2026-12-14 · FR-EXT-04、FR-EAI-11、FR-EAI-13 · 尚未實作
 >
 > 0.2 依 PM 回覆（PR 72，2026-12-14）改寫：補事件 schema、曝光類事件與列舉；`level` 改名 `confidence`；「遷移」改為依 `context_id` 衍生的旗標；訂定新舊資料的讀取優先序。鍵的格式（`visit_id`、`attempt_id`、`event_id`、`lab_id`、`root_id`）一律見 [SPEC-EXP-SYNC](expedition-sync.md)，本文件只引用，不另定義。
 
@@ -35,7 +35,7 @@
 | `pack_id`、`pack_revision` | 是 | text | [SPEC-PACK](content-pack.md) | — | |
 | `encounter_id` | 條件 | text | 世界的遭遇 ID | — | 遭遇內的事件必填 |
 | `lab_id` | 條件 | text | 見 SPEC-EXP-SYNC | — | 實驗內的事件必填 |
-| `group_size` | 條件 | int | `1`、`2` | — | 實驗內的事件必填，`start` 時凍結 |
+| `group_size` | 條件 | int | 1–4 | — | 實驗開始後必填，開始時凍結，集合前及文字路徑留空。續做依新實例記 1，按原題追溯首次組別 |
 | `path` | 條件 | text | `solo_lab`、`group_lab`、`talk` | — | `encounter_entered` 與結算事件必填 |
 | `concept_id`、`point_id` | 條件 | text | 主題包 ID | — | 和題目有關的事件必填 |
 | `item_id`、`context_id` | 條件 | text | 主題包 ID | — | 同上。只換外觀、台詞或選項順序時 `context_id` 不變 |
@@ -58,16 +58,20 @@
 **列舉說明**
 
 - `stage`：`idle | predicting | locked | observing | evidence | variant | done | retry_later`，轉移規則見 [SPEC-EXP-LAB](expedition-lab.md)。
-- `qtype`：P0 教具為 `predict`、`evidence`、`variant`；文字入口為 `talk`、`retell`、`followup`。既有的 `fog`、`chain`、`quiz`、`scenario`、`peer` 在 P0 不寫事件，只進報告的 `stats` 摘要（SPEC-EXP-LEARN §5）。
+- `qtype`：P0 教具為 `predict`、`evidence`、`variant`；文字入口為 `talk`、`retell`、`followup`。既有的 `fog`、`chain`、`quiz`、`scenario`、`peer` 在 P0 不寫事件，只進報告的 `stats` 摘要。首個行動與區域首答仍產生不含評量的參與事件（SPEC-EXP-LEARN §7.2）。
 - `judge`：`rule` 是 Server 規則判定，用於教具與封閉式題型；`auto` 是文字自動比對（`judge_talk`，`backend/game/expedition/game.py:516-521`）；`ai` 是 `verify_repair` 判定（`game.py:640-641`）。
 - SPEC-EXP-LAB 的 `assist` 寫入事件時對應如下：`hint` → `hint`；`peer`（預測關閉後收到本組成員造成的共享變化，SPEC-EXP-LAB §2.5）→ `peer`；`evidence_shown` 只標在 `provided_evidence`，不影響首答的 `assistance`；`seen_solution` 來自本趟的揭曉 → `reveal`，來自更早的趟次 → 不寫入 `assistance`，由讀取端的 `seen_before`（§4）判定。
 - `assistance` 由 Server 在鎖定或送出時，依**本趟**記憶體與 `pending` 中的協助狀態算出（不回讀證據表；曝光列可能延後寫入，見 SPEC-EXP-SYNC §1），對應的曝光事件是 `covers_item_ids` 含本題的 `hint_used`、`answer_seen`、`peer_result_seen`、`revealed`，依序對應 `hint`、`answer`、`peer`、`reveal`。鎖定之後的曝光不回頭改寫。
 
 ## 3. 動詞
 
+P1 私人台詞的試玩事件見 [SPEC-AI §8.7](ai.md)，沿用曝光事件授權及保存規則。
+
 | 動詞 | 類別 | 何時寫 | 專屬欄位 | 每人唯一性 | 可採用的證據 |
 | --- | --- | --- | --- | --- | --- |
-| `visit_started` | 趟次 | `add_player` 接受登島（`game.py:220`） | `entry_source ∈ {self, assigned, unknown}`，**M4 之前一律 `unknown`**；`arm ∈ {lab, text}`（試玩分組，SPEC-EXP-LEARN §7.1） | 每個 `visit_id` 一筆 | 計時起點、回訪 |
+| `visit_started` | 趟次 | `add_player` 接受登島（`game.py:220`） | `entry_source ∈ {self, assigned, unknown}`，**M4 之前一律 `unknown`**；`arm ∈ {lab, text}`、`team_size`（試玩登錄隊伍人數 1–4，非房間容量）、`team_key`（試玩內假名隊號）、`mixed`（臨時混隊）。存 detail，未登錄者不進主要比較 | 每個 `visit_id` 一筆 | 計時起點、回訪 |
+| `first_action` | 參與 | Server 首次接受本人有效操作或正式提交的當下，含奇花、遺跡等僅有摘要的題型 | detail 只存操作類別，不存內容 | 每趟至多一次 | 只用於[第一分鐘與有效回訪](player-journey.md)，不計分 |
+| `first_zone_submit` | 參與 | 各區首次接受本人正式首答，含非教具，排除關主、探針、追問、重試 | `zone` | 每趟每區一次 | 區域參與，只計作答深度，不重算成績 |
 | `visit_ended` | 趟次 | `remove_player`，即主動離開或寬限期滿（`game.py:244`） | `end_reason ∈ {leave, grace_expired, room_closed}` | 每個 `visit_id` 一筆 | 缺漏時（Server 重啟），讀取端以本趟最後一筆事件截尾，並標示 `ended: unknown` |
 | `encounter_entered` | 曝光 | Server 接受 `EXP_INTERACT`，或重連後回到未完成的實驗 | `resume`（bool） | 可多筆 | 每趟每村民第一筆 `resume = false` 即「接觸」 |
 | `encounter_left` | 曝光 | 關閉面板、走遠、`leave`、斷線、體力歸零、離島 | `left_reason ∈ {close, leave, disconnect, knocked_out, visit_ended}` | 可多筆 | 停留時間 |

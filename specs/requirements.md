@@ -1,7 +1,7 @@
 # 規格：需求（PRD v2.0）
 
 > 規格編號：SPEC-REQ · 版本：2.1（2026-12-13，功能需求改成目前的四種模式）· 狀態：**已核可**
-> 文件修訂 2.3（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。
+> 文件修訂 2.4（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。
 > 取代舊版 `docs/PRD.md`（v1.3）。遊戲規則細節見 [game-rules.md](game-rules.md)；技術設計見 [architecture.md](architecture.md)、[protocol.md](protocol.md)。
 
 ## 目錄
@@ -212,11 +212,11 @@ v9 起主玩法是**島嶼探險**（[expedition.md](expedition.md)）：一座�
 
 ### 5.11 島嶼探險 AI 擴充（FR-EAI，待實作）
 
-> **分期（PM 決定，2026-12-14）**　首版先驗證「不用打字，玩家會不會願意再試一題」。
+> **分期（PM 決定，2026-12-14）**　首版先驗證「不用打字，玩家會不會願意再試一題」。[整趟驗收](player-journey.md)將第一分鐘及關主集合列入 P0，全島免打字路徑由 P1 的 G08、G09 完成。
 >
 > | 階段 | FR-EAI | FR-EXT | 權威規格 |
 > | --- | --- | --- | --- |
-> | **P0** | 03 日影委託、10 無模型完成、11 節奏與試玩、12 同島實驗（每組 1–4 人、單一控制權，PM 第二輪）、13 學習分析（`first / supported / repair / transfer / sure_wrong`）、07 僅關主隱私 | 01 僅 `solar_shadow` 具體模組與薄介面、02 教材、04 事件、05 僅單一控制權、07 僅交易與 AI 背景任務上限 | [SPEC-EXP-LAB](expedition-lab.md)、[SPEC-EXP-SYNC](expedition-sync.md)、[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md) |
+> | **P0** | 03 日影委託、10 無模型完成、11 節奏與試玩、12 同島實驗（每組 1–4 人、單一控制權，PM 第二輪）、13 學習分析（`first / supported / repair / transfer / sure_wrong`）、07 關主隱私與集合等待 | 01 僅 `solar_shadow` 具體模組與薄介面、02 教材、04 事件、05 僅單一控制權、07 僅交易與 AI 背景任務上限 | [SPEC-EXP-LAB](expedition-lab.md)、[SPEC-EXP-SYNC](expedition-sync.md)、[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md) |
 > | **P1** | 01 學徒、02 反問、04 村民記憶、05 支線、06 證據攻防（含精英追問）、07 個人化選題、08 導演 | 01 登錄表、03 策略外掛、05 其他合作模式、06 跨島記憶、07 可替換儲存、08 跨科 | [SPEC-EXP-AI](expedition-ai.md) §3–§4 |
 > | **P2** | 09 語音（另立 ADR） | — | — |
 >
