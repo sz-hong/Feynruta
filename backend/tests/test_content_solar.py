@@ -60,8 +60,8 @@ def test_morning_line_and_classify(lab):
     assert m.epsilon == pytest.approx(0.05)
     R, e = m.radius, m.epsilon
     assert m.classify(R - e - 0.001) == "inside"
-    assert m.classify(R - e) == "on"
-    assert m.classify(R + e) == "on"
+    assert m.classify(R - e + 1e-9) == "on"        # |L − R| ≤ ε（邊界避開浮點誤差）
+    assert m.classify(R + e - 1e-9) == "on"
     assert m.classify(R + e + 0.001) == "outside"
     assert m.predict_answer() == "inside"
 
