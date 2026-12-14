@@ -26,6 +26,34 @@ class Settings:
     token_ttl_sec: float = 0             # 登入 token 的有效期限（秒）
     client_ip_header: str = ""           # 反向代理覆寫的來源 IP 標頭，例如 Render 用 True-Client-IP
     harbor_flush_sec: float = 0.1        # 港口合併廣播的間隔
+    # ---- EAI（specs/expedition-sync.md §12）
+    exp_ai_enabled: bool = False         # §5：開啟時 AUTH 的 RESULT 帶 features: ["exp_ai_v1"]
+    lab_predict_window_s: float = 30     # 多人組共用預測窗口（SPEC-EXP-LAB）
+    lab_control_idle_s: float = 15       # 控制閒置多久可被接手
+    lab_start_open_s: float = 15         # 第二位組員加入後多久任一在線組員可開始
+    lab_departed_hold_s: float = 120     # 個人提前揭曉後全島貢獻的最長保留
+    lab_noon_any_s: float = 45           # 進入 operate 多久後任一組員可直接轉到正午
+    lab_group_max: int = 4               # 一組人數上限
+    lab_evidence_tries: int = 2          # 挑證據次數
+    lab_variant_max_per_island: int = 2  # 每島變式上限
+    boss_invite_timeout_s: float = 30    # §9.3 關主邀請逾時
+    storage_retry_s: float = 1           # ADR-0001 §5.4：伺服器端轉移交易失敗後多久重試
+    storage_retry_max: int = 30          # 最多重試次數；超過記 CRITICAL
+    storage_min_free_mb: float = 100     # §2.5：低於此可用空間拒絕建立新組
+    action_ledger_keep_h: float = 24     # §2.5：exp_lab_actions 在場次結束後保留
+    evidence_keep_days: float = 365      # §2.5：結算證據保留（PM Q10 暫定上限）
+    session_event_keep_days: float = 30  # §2.5：一般場次事件保留（PM Q10 暫定上限）
+    evidence_max_rows: int = 250_000     # §2.5：證據列數上限
+    maintenance_interval_s: float = 3600  # §2.5：清除與磁碟檢查的週期（每小時）
+    ai_concurrency: int = 8              # §10：同時進行的 AI 呼叫
+    ai_queue_max: int = 32               # §10：全站「進行中＋排隊」上限
+    ai_room_pending_max: int = 8         # §10：每房「進行中＋排隊」上限
+    ai_queue_wait_s: float = 3           # §10：玩家在等的請求排隊超過即走備案
+
+    @property
+    def lab_reconnect_grace_s(self) -> float:
+        """斷線寬限，沿用 grace_sec（§12）。"""
+        return self.grace_sec
 
 
 PRODUCTION_LIMITS = {
@@ -54,4 +82,15 @@ def get_settings() -> Settings:
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
     s.client_ip_header = os.environ.get("FEYNRUTA_CLIENT_IP_HEADER", s.client_ip_header)
+    for name in ("lab_group_max", "lab_evidence_tries", "lab_variant_max_per_island", "storage_retry_max",
+                 "evidence_max_rows", "ai_concurrency", "ai_queue_max", "ai_room_pending_max"):
+        if os.environ.get("FEYNRUTA_" + name.upper()):
+            setattr(s, name, int(os.environ["FEYNRUTA_" + name.upper()]))
+    for name in ("grace_sec", "lab_predict_window_s", "lab_control_idle_s", "lab_start_open_s", "lab_departed_hold_s",
+                 "lab_noon_any_s", "boss_invite_timeout_s", "storage_retry_s", "storage_min_free_mb",
+                 "action_ledger_keep_h", "evidence_keep_days", "session_event_keep_days", "maintenance_interval_s",
+                 "ai_queue_wait_s"):
+        if os.environ.get("FEYNRUTA_" + name.upper()):
+            setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
+    s.exp_ai_enabled = os.environ.get("FEYNRUTA_EXP_AI_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
     return s
