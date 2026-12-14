@@ -1,12 +1,18 @@
 """場次結束後的學習紀錄與查詢（specs/interfaces.md §5.6、§6.8）。"""
 from __future__ import annotations
 
+import contextlib
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Optional
+
+from backend.store.db import Conflict, Duplicate
 
 from . import badges as badge_rules
 from .review import INTERVALS, REVIEW_XP, challenge, d1_end_of, lesson_candidates, lesson_due, next_mastery
 from .stages import next_stage
+from .events import order_key, parse_time
+from .metrics import review_outcome
 from .stats import SKILLS, VERDICT_SCORE, report_tallies  # noqa: F401  （SKILLS、VERDICT_SCORE 沿用原名匯出）
 
 LONG_INTERVAL_LEVEL = INTERVALS.index(14)
@@ -63,105 +69,230 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
     return updates
 
 
-async def record_report(db, pack, user: str, report: dict, session_id: int, now: datetime) -> dict:
-    """寫入一個人的一份學習報告（一場遊戲，或探險的一趟），回傳 LEARNING_UPDATE 的內容。"""
-    xp_awarded: list[dict] = []
-    lesson_added = 0
-    stage_changes: list[dict] = []
-    await db.save_session_result(session_id, user, report["mode"], report, report["stars"], report["xp"], now)
+_SOURCE_OF_MODE = {"naval": "naval", "fib": "bluff", "expedition": "expedition"}   # SPEC-EXP-SYNC §2.6
+_LESSON_FIELDS = ("d1_done", "due_d7", "resolved_at")
+
+
+def _iso(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+async def _read_state(db, pack_id: str, user: str, chapters: list[str]) -> dict:
+    """交易前讀好 record_report 需要的一切（SPEC-EXP-SYNC §2.3「讀取」）。交易區塊內不能讀。"""
+    lessons = await db.lessons(user)
+    attempts = {e["id"]: await db.lesson_attempts(e["id"]) for e in lessons if e["resolved_at"] is None}
+    stages = {}
+    recent = {}
+    for ch in chapters:
+        stages[ch] = (await db.get_stage(user, pack_id, ch))[0]
+        recent[ch] = await db.recent_concept_results(user, pack_id, ch, 3)
+    return {"lessons": lessons, "attempts": attempts, "mastery_list": await db.mastery_list(user),
+            "stages": stages, "recent": recent, "badges": await db.badges(user), "reports": await db.reports(user)}
+
+
+def _retrieval_events(evidence) -> list[dict]:
+    """§4.3：可觸發再提取的結算事件：predicted／answered、assistance 為空、origin = pack（不看 seen_before）。"""
+    out = []
+    for e in sorted((dict(x) for x in evidence), key=order_key):
+        if (e.get("verb") in ("predicted", "answered") and not e.get("assistance") and e.get("origin") == "pack"
+                and e.get("qtype") not in ("retell", "followup") and e.get("point_id")):
+            out.append(e)
+    return out
+
+
+def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, st: dict, *, visit_id: str,
+                 expansion: bool, evidence) -> tuple[list, dict]:
+    """依讀好的狀態算出整筆交易的語句（ops：tx → None）與 LEARNING_UPDATE。純計算，不碰資料庫。"""
+    pid_pack = pack.pack_id
+    ops: list = []
+    update = {"xp_awarded": [], "new_badges": [], "lesson_added": 0, "stage_changes": []}
+    xp = update["xp_awarded"]
+    ops.append(lambda tx: tx.save_session_result(session_id, user, report["mode"], report, report["stars"],
+                                                 report["xp"], now, visit_id))
+    if report.get("kind") == "participation":          # §5.2：參與摘要只寫報告本身
+        return ops, update
+    lessons = {e["id"]: dict(e) for e in st["lessons"]}
+    attempts = {lid: list(a) for lid, a in st["attempts"].items()}
+    mastery = {(m["pack_id"], m["concept_id"]): dict(m) for m in st["mastery_list"]}
+    versioned = report.get("summary_version") is not None
+
+    def open_lesson(cid, pid):
+        return next((e for e in lessons.values() if e["resolved_at"] is None and e["pack_id"] == pid_pack
+                     and e["concept_id"] == cid and e["point_id"] == pid), None)
+
+    def try_challenge(entry, success: bool, t: datetime, source: Optional[str], key: str) -> None:
+        """source 為 None：lesson_attempts 的 source 列舉以外的舊模式（築橋類），照新規則更新錯題快取與 XP，
+        但不寫嘗試列（表上 CHECK 不允許），維持現行行為。"""
+        att = attempts.setdefault(entry["id"], [])
+        if source is not None and any(a["source"] == source and a["source_key"] == key for a in att):
+            return                                        # 同一事件重送：不寫、不重發
+        res = challenge(entry, att, success, t)
+        if res is None:
+            return
+        a, fields = res["attempt"], res["fields"]
+        lid = entry["id"]
+        if source is not None:
+            ops.append(lambda tx, a=a: tx.add_lesson_attempt(lid, a["round_no"], a["window"], bool(a["success"]),
+                                                             t, source, key, a["xp"], now))
+        cols = [k for k in _LESSON_FIELDS if k in fields]
+        vals = [(_iso(fields[k]) if isinstance(fields[k], datetime) else int(fields[k])) for k in cols]
+        ops.append(lambda tx: tx.execute("UPDATE lesson_book SET " + ", ".join(f"{k}=?" for k in cols)
+                                         + " WHERE id=?", (*vals, lid)))
+        entry.update({k: (bool(v) if k == "d1_done" else v) for k, v in fields.items()})
+        att.append({**a, "source": source, "source_key": key})
+        if a["xp"]:
+            xp.append({"reason": "review", "amount": a["xp"]})
+
+    def update_mastery(cid: str, ok: bool) -> None:
+        m = mastery.get((pid_pack, cid))
+        if m is not None and m["next_due"] <= now and ok:
+            xp.append({"reason": "review", "amount": REVIEW_XP})
+        level, due = next_mastery(m["interval_level"] if m else None, ok, now)
+        mastery[(pid_pack, cid)] = {"pack_id": pid_pack, "concept_id": cid, "interval_level": level, "next_due": due}
+        ops.append(lambda tx: tx.execute("INSERT OR REPLACE INTO concept_mastery VALUES (?,?,?,?,?)",
+                                         (user, pid_pack, cid, level, _iso(due))))
+
+    # 每日一橋（interfaces §6.8）：錯題題目走新契約，source = daily
     if report["mode"] == "daily":
-        xp_awarded += await _record_daily(db, pack, user, report, now)
-    chapters = []
+        for it in report["daily"]["items"]:
+            ok = it["verdict"] == "ok"
+            if it["kind"] == "lesson":
+                entry = lessons.get(it.get("lesson_id"))
+                if entry is not None and entry["resolved_at"] is None:
+                    try_challenge(entry, ok, now, "daily", f"{session_id}:{user}:{it['item_id']}")
+            elif it["kind"] == "concept":
+                update_mastery(it["concept_id"], ok)
+    # 探險的合格結算事件：依事件的 occurred_at 與 event_id（SPEC-EXP-SYNC §2.6）
+    covered: set[tuple] = set()
+    if evidence is not None:
+        for e in evidence:
+            if e.get("verb") in ("predicted", "answered", "revised", "provided_evidence"):
+                covered.add((e.get("concept_id"), e.get("point_id")))
+        for e in _retrieval_events(evidence):
+            entry = open_lesson(e["concept_id"], e["point_id"])
+            if entry is not None:
+                try_challenge(entry, e["verdict"] == "ok", parse_time(e["occurred_at"]), "expedition", e["event_id"])
+    outcome = review_outcome(evidence) if (versioned and evidence is not None) else None
+    chapters: list[str] = []
+    recent = {ch: list(v) for ch, v in st["recent"].items()}
+    source = _SOURCE_OF_MODE.get(report["mode"])
     for c in report["concepts"]:
-        cid = c["concept_id"]
+        cid, ch = c["concept_id"], c["chapter_id"]
         assigned = len(c["points"])
         first_ok = sum(1 for p in c["points"] if p["success"])
-        all_ok = assigned > 0 and first_ok == assigned
-        ok_by_point = {p["point_id"]: p["success"] for p in c["points"]}
-        await db.add_concept_result(user, session_id, pack.pack_id, c["chapter_id"], cid, assigned, first_ok, now)
-        if c["chapter_id"] not in chapters:
-            chapters.append(c["chapter_id"])
-        # 間隔複習：到期的概念全對 → +4
-        mastery = await db.get_mastery(user, pack.pack_id, cid)
-        if mastery is not None and mastery[1] <= now and all_ok:
-            xp_awarded.append({"reason": "review", "amount": REVIEW_XP})
-        level, due = next_mastery(mastery[0] if mastery else None, all_ok, now)
-        await db.set_mastery(user, pack.pack_id, cid, level, due)
-        # 錯題再挑戰（只看本人這次負責的重點）
-        for entry in await db.open_lessons(user, pack.pack_id, cid):
-            if entry["point_id"] not in ok_by_point:
+        ok_by_point: dict[str, bool] = {}
+        for p in c["points"]:
+            if versioned:
+                ok_by_point.setdefault(p["point_id"], p["success"])     # §5.2：新版取第一筆
+            else:
+                ok_by_point[p["point_id"]] = p["success"]
+        ops.append(lambda tx, cid=cid, ch=ch, n=assigned, k=first_ok: tx.execute(
+            "INSERT INTO concept_results VALUES (?,?,?,?,?,?,?,?)", (user, session_id, pid_pack, ch, cid, n, k,
+                                                                      _iso(now))))
+        recent.setdefault(ch, [])
+        recent[ch].insert(0, (assigned, first_ok))
+        if ch not in chapters:
+            chapters.append(ch)
+        if outcome is None:
+            update_mastery(cid, assigned > 0 and first_ok == assigned)
+        elif cid in outcome:                              # §4.5：只依獨立首答；沒有就不改間隔
+            update_mastery(cid, outcome[cid])
+        for pid, ok in ok_by_point.items():
+            if source == "expedition" and (cid, pid) in covered:
+                continue                                  # 已由事件判定（用作答時刻）
+            entry = open_lesson(cid, pid)
+            if entry is None:
                 continue
-            result = challenge(entry, ok_by_point[entry["point_id"]], now)
-            fields = {k: v for k, v in result.items() if k not in ("xp", "flipped")}
-            if fields:
-                await db.update_lesson(entry["id"], fields)
-            if result["xp"]:
-                xp_awarded.append({"reason": "review", "amount": result["xp"]})   # 複習光點一律記為 review
-    # 新錯題
-    open_points = set()
-    for cid in {c["concept_id"] for c in report.get("concepts", [])}:
-        open_points |= {(cid, e["point_id"]) for e in await db.open_lessons(user, pack.pack_id, cid)}
-    for cand in lesson_candidates(report):
-        if (cand["concept_id"], cand["point_id"]) in open_points:   # 這個重點已經在錯題本裡：不重複加入
+            key = (f"{session_id}:{user}:{cid}:{pid}" if source != "expedition"
+                   else f"{session_id}:{user}:{visit_id or 'legacy'}:{cid}:{pid}")
+            try_challenge(entry, ok, now, source, key)
+    # 新錯題（§4.1、§5.2）：partial 在擴充房不建；origin = ai 一律不建；同一重點不重複
+    filtered = {**report, "concepts": [
+        {**c, "points": [p for p in c["points"] if p.get("origin") != "ai"
+                         and not (expansion and p.get("verdict") == "partial")]} for c in report["concepts"]]}
+    next_id = -1
+    for cand in lesson_candidates(filtered):
+        if open_lesson(cand["concept_id"], cand["point_id"]) is not None:
             continue
-        await db.add_lesson(user, pack.pack_id, cand["concept_id"], cand["point_id"], cand["quote"],
-                            cand["correction"], cand["bet_level"], now,
-                            now + timedelta(days=1), now + timedelta(days=7))
-        lesson_added += 1
-    for amount in xp_awarded:
-        await db.add_xp(user, session_id, amount["amount"], amount["reason"])
+        due1, due7 = now + timedelta(days=1), now + timedelta(days=7)
+        ops.append(lambda tx, cand=cand, due1=due1, due7=due7: tx.execute(
+            "INSERT INTO lesson_book (username, pack_id, concept_id, point_id, quote, correction, bet_level, "
+            "created_at, due_d1, due_d7, d1_end) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (user, pid_pack, cand["concept_id"], cand["point_id"], cand["quote"], cand["correction"],
+             cand["bet_level"], _iso(now), _iso(due1), _iso(due7), _iso(due7))))
+        lessons[next_id] = {"id": next_id, "pack_id": pid_pack, "concept_id": cand["concept_id"],
+                            "point_id": cand["point_id"], "resolved_at": None}
+        next_id -= 1
+        update["lesson_added"] += 1
+    for item in xp:
+        ops.append(lambda tx, item=item: tx.add_xp(user, session_id, item["amount"], item["reason"]))
     # 階段（新手／熟練）
-    for chapter in chapters:
-        stage, _ = await db.get_stage(user, pack.pack_id, chapter)
+    for ch in chapters:
+        stage = st["stages"].get(ch, "novice")
         stage = "expert" if stage == "expert" else "novice"
-        recent = await db.recent_concept_results(user, pack.pack_id, chapter, 3)
-        new = next_stage(stage, recent)
+        new = next_stage(stage, recent[ch][:3])
         if new != stage:
-            stage_changes.append({"pack_id": pack.pack_id, "chapter_id": chapter, "from": stage, "to": new})
-        await db.set_stage(user, pack.pack_id, chapter, new, False)
-    # 獎章
-    stats = await user_stats(db, user)
-    earned = await db.badges(user)
-    new_badges = []
+            update["stage_changes"].append({"pack_id": pid_pack, "chapter_id": ch, "from": stage, "to": new})
+        ops.append(lambda tx, ch=ch, new=new: tx.execute("INSERT OR REPLACE INTO chapter_stage VALUES (?,?,?,?,?)",
+                                                         (user, pid_pack, ch, new, 0)))
+    # 獎章：以「寫入後」的狀態計算（在記憶體模擬）
+    current = {**report, "session_id": session_id, "ended_at": _iso(now)}
+    stats = _stats_from(st["reports"] + [current], list(mastery.values()), list(lessons.values()))
     for code, tier in badge_rules.evaluate(stats).items():
-        if _rank(tier) > _rank(earned.get(code)):
-            await db.set_badge(user, code, tier, now)
-            new_badges.append({"code": code, "name": badge_rules.BADGES[code]["name"], "tier": tier})
-    return {"xp_awarded": xp_awarded, "new_badges": new_badges,
-            "lesson_added": lesson_added, "stage_changes": stage_changes}
+        if _rank(tier) > _rank(st["badges"].get(code)):
+            ops.append(lambda tx, code=code, tier=tier: tx.execute(
+                "INSERT OR REPLACE INTO user_badges VALUES (?,?,?,?)", (user, code, tier, _iso(now))))
+            update["new_badges"].append({"code": code, "name": badge_rules.BADGES[code]["name"], "tier": tier})
+    return ops, update
 
 
-async def _record_daily(db, pack, user: str, report: dict, now: datetime) -> list[dict]:
-    """每日一橋：錯題再挑戰、到期概念的複習加給與排程（interfaces §6.8）。"""
-    awarded: list[dict] = []
-    lessons = {e["id"]: e for e in await db.lessons(user)}
-    for it in report["daily"]["items"]:
-        ok = it["verdict"] == "ok"
-        if it["kind"] == "lesson" and it.get("lesson_id") in lessons:
-            entry = lessons[it["lesson_id"]]
-            res = challenge(entry, ok, now)
-            fields = {k: v for k, v in res.items() if k not in ("xp", "flipped")}
-            if fields:
-                await db.update_lesson(entry["id"], fields)
-            if res["xp"]:
-                awarded.append({"reason": "review", "amount": res["xp"]})
-        elif it["kind"] == "concept":
-            mastery = await db.get_mastery(user, pack.pack_id, it["concept_id"])
-            if mastery is not None and mastery[1] <= now and ok:
-                awarded.append({"reason": "review", "amount": REVIEW_XP})
-            level, due = next_mastery(mastery[0] if mastery else None, ok, now)
-            await db.set_mastery(user, pack.pack_id, it["concept_id"], level, due)
-    return awarded
+async def record_report(db, pack, user: str, report: dict, session_id: int, now: datetime, *,
+                        visit_id: Optional[str] = None, lock=None, extra: Optional[Callable] = None,
+                        expansion: bool = False, evidence=None) -> Optional[dict]:
+    """寫入一個人的一份學習報告（一場遊戲，或探險的一趟），回傳 LEARNING_UPDATE 的內容；已寫過回 None。
+
+    SPEC-EXP-SYNC §2.3：所有寫入（session_results、concept_results、concept_mastery、lesson_book、
+    lesson_attempts、user_badges、XP，以及 extra(tx) 加入的存檔與探險 XP）合成單一交易；第一條是
+    session_results 的 guard（visit_id 去重；探險用 Player.visit_id，其他模式用 s{session_id}）。
+    讀取在交易前完成；lock（Hub.user_lock(user)）包住「讀 → 寫」。lesson_attempts 主鍵衝突（Conflict）
+    或並行寫入的 (source, source_key)（Duplicate）時重讀重做一次；仍衝突就讓例外上拋（呼叫端回 STORAGE_RETRY）。
+
+    expansion：擴充房（partial 不建錯題，PM Q11）。evidence：本趟的事件（dict，已去重）；有新版報告時用來
+    依 occurred_at 做再挑戰（§4.3）並決定間隔複習（§4.5）。"""
+    if visit_id is None:
+        visit_id = report.get("visit_id") or ("" if report["mode"] == "expedition" else f"s{session_id}")
+    chapters = list(dict.fromkeys(c["chapter_id"] for c in report.get("concepts", [])))
+    async with (lock if lock is not None else contextlib.nullcontext()):
+        for attempt in range(2):
+            st = await _read_state(db, pack.pack_id, user, chapters)
+            ops, update = _plan_report(pack, user, report, session_id, now, st, visit_id=visit_id,
+                                       expansion=expansion, evidence=evidence)
+            try:
+                async with db.transaction() as tx:
+                    for op in ops:
+                        op(tx)
+                    if extra is not None:
+                        extra(tx)
+                return update
+            except Duplicate:
+                if attempt:
+                    return None                        # 同一趟已寫過（§2.3）：整筆不寫、不送第二則 LEARNING_UPDATE
+            except Conflict:
+                if attempt:
+                    raise
+    return None
 
 
 def _rank(tier) -> int:
     return {None: 0, "bronze": 1, "single": 1, "silver": 2, "gold": 3}.get(tier, 0)
 
 
-async def user_stats(db, user: str) -> dict:
+def _stats_from(reports: list[dict], mastery_list: list[dict], lessons: list[dict]) -> dict:
     stats: dict = {"calibration": [], "flags": [], "three_star_sessions": 0}
     daily_days: set[str] = set()
-    for r in await db.reports(user):
+    for r in reports:
         stats["calibration"] += r.get("calibration", [])
         stats["flags"] += r.get("flags", [])
         stats["three_star_sessions"] += int(r.get("stars") == 3 and r.get("mode") in ("bridge", "solo", "expedition"))
@@ -170,9 +301,13 @@ async def user_stats(db, user: str) -> dict:
         for k, v in r.get("counts", {}).items():
             stats[k] = stats.get(k, 0) + v
     stats["daily_days"] = len(daily_days)
-    stats["long_intervals"] = sum(1 for m in await db.mastery_list(user) if m["interval_level"] >= LONG_INTERVAL_LEVEL)
-    stats["flips"] = sum(1 for e in await db.lessons(user) if e["resolved_at"] is not None)
+    stats["long_intervals"] = sum(1 for m in mastery_list if m["interval_level"] >= LONG_INTERVAL_LEVEL)
+    stats["flips"] = sum(1 for e in lessons if e["resolved_at"] is not None)
     return stats
+
+
+async def user_stats(db, user: str) -> dict:
+    return _stats_from(await db.reports(user), await db.mastery_list(user), await db.lessons(user))
 
 
 async def history(db, user: str) -> list[dict]:
