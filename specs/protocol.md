@@ -357,9 +357,9 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 
 ### 推送與快照
 
-1. `EXP_LAB`（只送該組名單成員，逐一 `to_user`，不用 ALL）：`lab = {lab_id, encounter_id, path, phase, members: [{user, status, online}], controls: {sun: {holder, value_id, rev, takeable, noon_any}}, predict_left_s?, shadows[]}`（白名單以 SPEC-EXP-LAB §3.1 為準）。`phase` 為 `forming / predict / operate / revealed / closed`；成員 `status` 為 `joined / reading / flagged / watching / working`，不含任何人的選項、信心或判定。`takeable`、`noon_any` 跨過門檻時主動推送。揭曉時另帶揭曉值，之後依原順序補送揭曉前暫扣的島上聊天。
-2. `EXP_STATE` 增加 `private = {lab_id, attempt_id, stage, item, locked, result}`，只給本人，空值為 null。`stage` 為 `idle / predicting / locked / observing / evidence / variant / done / retry_later`。
-3. `EXP_SCENE {effects: [effect_id], labs: [{lab_id, encounter_id, path, members: [user], joinable}]}`（ALL；`EXP_WORLD.labs` 同格式）：只有公開場景，不含題目、答案或成員狀態。
+1. `EXP_LAB`（只送該組名單成員，逐一 `to_user`，不用 ALL）：`lab = {lab_id, encounter_id, path, phase, members: [{user, status, online}], controls: {sun: {holder, value_id, rev, takeable, noon_any}}, predict_left_s?, shadows[], observations[]?}`（白名單以 SPEC-EXP-LAB §3.1 為準）。`predict_left_s` 只在 `predict` 階段；`shadows[]` 與 `observations[]`（`{obs_id, length}`）只在 `revealed` 之後。`phase` 為 `forming / predict / operate / revealed / closed`；成員 `status` 為 `joined / reading / flagged / watching / working`，不含任何人的選項、信心或判定；**揭曉後所有成員的 `status` 一律送 `working`**，不洩漏誰對誰錯。`takeable`、`noon_any` 跨過門檻時主動推送。揭曉時另帶揭曉值，之後依原順序補送揭曉前暫扣的島上聊天。
+2. `EXP_STATE` 增加 `private = {lab_id, attempt_id, stage, item, locked, result, assist, variant_left, guide}`，只給本人，空值為 null。`assist` 為 `["hint" | "seen_solution" | "evidence_shown"]`；`variant_left` 為本島剩餘變式次數（上限 `lab_variant_max_per_island`）；`guide` 為 P1，P0 恆為 null。`result` 帶 `line: {template_id, text} | null`（每個回饋事件至多一句範本台詞，SPEC-EXP-LAB）。`stage` 為 `idle / predicting / locked / observing / evidence / variant / done / retry_later`。
+3. `EXP_SCENE {effects: [effect_id], labs: [{lab_id, encounter_id, path, members: [user], joinable}]}`（ALL；`EXP_WORLD.labs` 同格式）：只有公開場景，不含題目、答案或成員狀態。**有活動的村民不寫入 `busy`**，也不送 `EXP_ENCOUNTER_UPDATE {busy_by}`；占用一律以 `labs` 表示（滿 `lab_group_max` 時 `joinable = false`）。其他遭遇的 `busy` 照舊。
 4. **重連順序**（擴充房）：`EXP_WORLD → EXP_LAB → EXP_STATE（含 private）→ EXP_GUIDE`（`EXP_GUIDE` 為 P1，P0 不送）。探險不送 `SESSION_SYNC`。同帳號被踢下線的處理見 SPEC-EXP-SYNC §6.2。
 5. **AI 來源標示**：`EXP_INTERACT` 回覆的 `question`、`EXP_ANSWER` 的 `result` 與推送 `EXP_RESULT` 增加 `origin: "pack" | "ai"`（[AI 契約 §1.1](ai.md)）。所有模式都帶；主題包題目為 `pack`。
 6. **`AI_STATUS`**：擴充房只送請求者本人，不再以全場廣播（[AI 契約 §9.1](ai.md)；現行 `backend/game/base.py:157-159`）。

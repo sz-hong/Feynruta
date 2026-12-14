@@ -502,6 +502,9 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `lab_predict_window_s` | 30 | 雙人預測窗口（SPEC-EXP-LAB） |
 | `lab_control_idle_s` | 15 | 控制閒置多久可被接手 |
 | `lab_noon_any_s` | 45 | 進入 `operate` 多久後任一組員可直接轉到正午（SPEC-EXP-LAB §4） |
+| `lab_group_max` | 2 | 一組人數上限（PM A1）；滿員 `join` 回 `BUSY` |
+| `lab_evidence_tries` | 2 | 挑證據次數，用完展示答案（SPEC-EXP-LAB P18） |
+| `lab_variant_max_per_island` | 2 | 每島變式上限，`private.variant_left` 的起始值，隨 `eai_v1` 存檔 |
 | `boss_invite_timeout_s` | 30 | §9.3 |
 | `lab_reconnect_grace_s` | = `grace_sec`（60，`backend/config.py:13`） | 斷線寬限，沿用現行 |
 | `storage_retry_s`／`storage_retry_max` | 1／30 | ADR-0001 §5.4 |
