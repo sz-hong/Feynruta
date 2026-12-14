@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 from datetime import datetime
-from typing import Callable, Iterable, Mapping, Optional
+from typing import Iterable, Mapping, Optional
 
 from backend.game.scoring import calibration_points
 
@@ -270,3 +270,328 @@ def next_step(point_order: list[str], events: Iterable[Mapping], due_points: set
             if basis is not None:
                 return {"template_id": rule, "point_id": pid, "basis": basis}
     return None
+
+
+# ================================================================ §7 試玩指標
+
+MIN_STRATUM_USERS = 5        # §6：分層不足 5 人不單獨報告
+EFFECT_GAP = 0.10            # §7.3：10 個百分點
+_EFFECTIVE = ("predicted", "manipulated", "observed", "answered")   # §7.2 有效動作（文字送出 = answered）
+_EPS = 1e-9
+
+
+def quantiles(values: Iterable[float]) -> dict:
+    """{n, median, p90}：median 為一般中位數；p90 用最近秩法（第 ⌈0.9n⌉ 小）。沒有資料時兩者為 None。"""
+    xs = sorted(values)
+    n = len(xs)
+    if not n:
+        return {"n": 0, "median": None, "p90": None}
+    mid = n // 2
+    median = xs[mid] if n % 2 else (xs[mid - 1] + xs[mid]) / 2
+    return {"n": n, "median": round(median, 3), "p90": round(xs[max(0, math.ceil(0.9 * n) - 1)], 3)}
+
+
+def _by_visit(events: Iterable[Mapping]) -> dict[tuple[str, str], list[dict]]:
+    out: dict[tuple[str, str], list[dict]] = {}
+    for e in sorted((dict(x) for x in events), key=order_key):
+        out.setdefault((e["username"], e["visit_id"]), []).append(e)
+    return out
+
+
+def _intervals(visit_events: list[dict], encounter_id: str) -> list[tuple[datetime, Optional[datetime]]]:
+    """§7.1 停留：encounter_entered 到下一筆同遭遇的 encounter_left。沒有離開紀錄時截到 visit_ended
+    或本趟最後一筆事件（SPEC-EVENT §3 visit_ended 缺漏的截尾規則）。"""
+    end = _t(visit_events[-1]["occurred_at"])
+    out: list[tuple[datetime, Optional[datetime]]] = []
+    start: Optional[datetime] = None
+    for e in visit_events:
+        if e["verb"] == "encounter_entered" and e.get("encounter_id") == encounter_id and start is None:
+            start = _t(e["occurred_at"])
+        elif start is not None and ((e["verb"] == "encounter_left" and e.get("encounter_id") == encounter_id)
+                                    or e["verb"] == "visit_ended"):
+            out.append((start, _t(e["occurred_at"])))
+            start = None
+    if start is not None:
+        out.append((start, end))
+    return out
+
+
+def _dwell(intervals, a: datetime, b: datetime) -> float:
+    return sum(max(0.0, (min(e, b) - max(s, a)).total_seconds()) for s, e in intervals)
+
+
+def contacts(events: Iterable[Mapping], villagers: Optional[set[str]] = None) -> list[dict]:
+    """§7.1 接觸：每人每趟每遭遇第一筆 encounter_entered {resume: false}，並算出三分法與各段停留秒數。
+
+    villagers：只計這些遭遇（None＝所有 encounter_entered）。回傳每個接觸一筆：
+    {user, visit_id, encounter_id, entered_at, group_size, path, category ∈ submitted|observed|unsubmitted,
+     skips, first_action_s, first_feedback_s, wait_s, done_s, arm, team_key, mixed}。"""
+    out = []
+    for (user, visit_id), evs in _by_visit(events).items():
+        started = next((e for e in evs if e["verb"] == "visit_started"), {})
+        seen: set[str] = set()
+        for e in evs:
+            enc = e.get("encounter_id")
+            if (e["verb"] != "encounter_entered" or e.get("resume") or enc in seen
+                    or (villagers is not None and enc not in villagers)):
+                continue
+            seen.add(enc)
+            t0 = _t(e["occurred_at"])
+            mine = [x for x in evs if x.get("encounter_id") == enc and _t(x["occurred_at"]) >= t0]
+            # 結算事件寫在揭曉時，但 occurred_at 是鎖定時刻：也要納入
+            mine += [x for x in evs if x.get("encounter_id") == enc and x["verb"] in SETTLE_VERBS and x not in mine]
+            iv = _intervals(evs, enc)
+            submitted = any(x["verb"] in FIRST_VERBS for x in mine)
+            observing = any(x["verb"] == "revealed" and x.get("revealed_as") == "observing" for x in mine)
+            category = "submitted" if submitted else "observed" if observing else "unsubmitted"
+
+            def dwell_to(ts: Optional[datetime]) -> Optional[float]:
+                return None if ts is None else round(_dwell(iv, t0, ts), 3)
+
+            acts = [_t(x["occurred_at"]) for x in mine if x["verb"] in _EFFECTIVE]
+            feedback = [_t(x["occurred_at"]) for x in mine if x["verb"] == "revealed" and x.get("revealed_as") == "locked"]
+            feedback += [_t(x["settled_at"]) for x in mine if x["verb"] == "answered"]
+            done = [_t(x["occurred_at"]) for x in mine if x["verb"] in SETTLE_VERBS and x.get("stage_after") == "done"]
+            sizes = [x["group_size"] for x in mine if x.get("group_size")]
+            group_size = sizes[0] if sizes else (1 if e.get("path") == "solo_lab" else None)
+            wait = None
+            locked = [x for x in mine if x["verb"] == "predicted"]
+            if locked and group_size and group_size >= 2:
+                lk = locked[0]
+                rv = next((x for x in mine if x["verb"] == "revealed" and x.get("ready_at")), None)
+                ready = _t(rv["ready_at"]) if rv else _t(lk["settled_at"])     # 無揭曉：以組關閉（結算）時刻
+                wait = dwell_to(ready) - dwell_to(_t(lk["occurred_at"]))
+            out.append({"user": user, "visit_id": visit_id, "encounter_id": enc, "entered_at": e["occurred_at"],
+                        "path": e.get("path"), "group_size": group_size, "category": category,
+                        "skips": [x["skip_reason"] for x in mine if x["verb"] == "skipped"],
+                        "first_action_s": dwell_to(min(acts)) if acts else None,
+                        "first_feedback_s": dwell_to(min(feedback)) if feedback else None,
+                        "wait_s": wait, "done_s": dwell_to(min(done)) if done else None,
+                        "arm": started.get("arm"), "team_key": started.get("team_key"),
+                        "mixed": bool(started.get("mixed"))})
+    return out
+
+
+def playtest_summary(contact_rows: list[dict]) -> dict:
+    """§7.2 意願與節奏（一組、一個試玩版本的接觸）。strata 是未遮蔽的原始分層，對外輸出前請經 suppress_small。"""
+    n = len(contact_rows)
+
+    def count(cat):
+        return ratio(sum(c["category"] == cat for c in contact_rows), n)
+
+    group = [c for c in contact_rows if (c["group_size"] or 0) >= 2]
+    timeouts = sum(c["skips"].count("predict_timeout") for c in contact_rows)
+    strata: dict = {}
+    for c in contact_rows:
+        s = strata.setdefault(c["group_size"], {"contacts": 0, "submitted": 0, "users": set()})
+        s["contacts"] += 1
+        s["submitted"] += c["category"] == "submitted"
+        s["users"].add(c["user"])
+    return {
+        "contacts": n,
+        "submitted": count("submitted"), "observed": count("observed"), "unsubmitted": count("unsubmitted"),
+        "first_action": quantiles(c["first_action_s"] for c in contact_rows if c["first_action_s"] is not None),
+        "first_feedback": quantiles(c["first_feedback_s"] for c in contact_rows if c["first_feedback_s"] is not None),
+        "wait": quantiles(c["wait_s"] for c in contact_rows if c["wait_s"] is not None),
+        "done": quantiles(c["done_s"] for c in contact_rows if c["done_s"] is not None),
+        "timeouts": {"predict_timeout": timeouts,
+                     "chose_observe": sum(c["skips"].count("chose_observe") for c in contact_rows),
+                     "group_contacts": len(group),
+                     "rate": round(timeouts / len(group), 2) if group else None},
+        "strata": {k: {**v, "users": len(v["users"])} for k, v in strata.items()},
+    }
+
+
+def main_comparison(contact_rows: list[dict]) -> dict[str, list[dict]]:
+    """§7.1 兩組：只取已登錄組別（arm）且非臨時混隊的接觸；混隊另列；未登錄者不進主要比較。"""
+    out: dict[str, list[dict]] = {"lab": [], "text": [], "mixed": []}
+    for c in contact_rows:
+        if c["mixed"]:
+            out["mixed"].append(c)
+        elif c["arm"] in ("lab", "text"):
+            out[c["arm"]].append(c)
+    return out
+
+
+def suppress_small(strata: Mapping, min_users: int = MIN_STRATUM_USERS) -> dict:
+    """§6、PM Q14：分層不足 min_users 位不同玩家時不單獨報告（只併入總數）。"""
+    return {k: (dict(v) if v.get("users", 0) >= min_users else {"suppressed": True}) for k, v in strata.items()}
+
+
+def voluntary_extra(events: Iterable[Mapping], excluded_encounters: set[str]) -> dict:
+    """§7.2 已可過關後自願再接一題：gate_reached 之後，同一趟又進入非關主、非老學者的遭遇並提交。
+
+    分母：gate_reached（每人每趟每區 1 次）。提交：該遭遇的 predicted／answered（見交付報告：非教具題型
+    在 P0 不寫結算事件，寶箱等提交需 W2 決定以何事件代表）。"""
+    num = den = 0
+    for (_, _), evs in _by_visit(events).items():
+        gates = {}
+        for e in evs:
+            if e["verb"] == "gate_reached":
+                gates.setdefault(e["zone"], e)
+        for g in gates.values():
+            den += 1
+            tg = order_key(g)
+            entered = {e["encounter_id"] for e in evs if e["verb"] == "encounter_entered" and order_key(e) > tg
+                       and e["encounter_id"] not in excluded_encounters}
+            if any(e["verb"] in FIRST_VERBS and e.get("encounter_id") in entered and order_key(e) > tg for e in evs):
+                num += 1
+    return ratio(num, den)
+
+
+def continuation_stats(events: Iterable[Mapping], continuation_labs: set[str]) -> dict:
+    """§7.2 離組續做至離開的總歷時：本人進入續做實例（P24）到離開該實例的停留秒數；另列從本人提前揭曉
+    到收尾的秒數；離線寬限期滿另列中斷（不當成已恢復）。continuation_labs：續做實例的 lab_id（W2 提供）。"""
+    totals, wraps, interrupted = [], [], 0
+    for (_, _), evs in _by_visit(events).items():
+        ended_grace = any(e["verb"] == "visit_ended" and e.get("end_reason") == "grace_expired" for e in evs)
+        for i, e in enumerate(evs):
+            if e["verb"] != "encounter_entered" or e.get("lab_id") not in continuation_labs:
+                continue
+            leave = next((x for x in evs[i + 1:] if x["verb"] == "encounter_left"
+                          and x.get("encounter_id") == e["encounter_id"]), None)
+            if leave is None or (leave.get("left_reason") == "disconnect" and ended_grace):
+                interrupted += 1
+                continue
+            t_in, t_out = _t(e["occurred_at"]), _t(leave["occurred_at"])
+            totals.append((t_out - t_in).total_seconds())
+            rv = next((x for x in evs[i + 1:] if x["verb"] == "revealed" and x.get("lab_id") == e["lab_id"]), None)
+            if rv is not None and _t(rv["occurred_at"]) <= t_out:
+                wraps.append((t_out - _t(rv["occurred_at"])).total_seconds())
+    return {"total": quantiles(totals), "reveal_to_wrap": quantiles(wraps), "interrupted": interrupted}
+
+
+def leave_latency(pairs: Iterable[tuple[str, str]], never_left: int = 0) -> dict:
+    """§7.2 離開回應延遲（毫秒）：(Server 收到離開的時刻, 本人下一個合法互動被允許的時刻)。
+    解除時刻不在事件欄位中，由 Server 端計時提供（W2）。另列至趟次結束仍未按離開的人數。"""
+    ms = [(_t(b) - _t(a)).total_seconds() * 1000 for a, b in pairs]
+    return {**quantiles(round(x, 3) for x in ms), "never_left": never_left}
+
+
+# ---------------------------------------------------------------- §7.4 回訪、SPEC-JOURNEY §5
+
+def return_visits(events: Iterable[Mapping], now: datetime, legacy: set[tuple[str, str]] = frozenset(),
+                  window_h: tuple[float, float] = (24, 48)) -> dict:
+    """次日回訪（預設 [24, 48) 小時）或第七日回訪（window_h = (168, 192)）。
+
+    首次登島：本人 × 主題包最早的 visit_started；legacy 中的 (user, pack_id) 已有無版本舊報告，不算首次登島。
+    分母：now ≥ 首次登島 + 窗口上界的首次登島者（不論首次的 entry_source）。每人每窗口只算一次，
+    來源依窗口內第一趟的 entry_source。有 unknown 時自發回訪率為 None，區間 [self/分母, (self+unknown)/分母]。
+    有效回訪：窗口內任一新趟的 first_action 也落在窗口內。"""
+    lo_h, hi_h = window_h
+    starts: dict[tuple[str, str], list[dict]] = {}
+    firsts: dict[str, dict] = {}
+    for e in sorted((dict(x) for x in events), key=order_key):
+        if e["verb"] == "visit_started":
+            starts.setdefault((e["username"], e["pack_id"]), []).append(e)
+        elif e["verb"] == "first_action":
+            firsts.setdefault(e["visit_id"], e)
+    den = returned = effective = 0
+    by_source = {"self": 0, "assigned": 0, "unknown": 0}
+    for key, visits in starts.items():
+        if key in legacy:
+            continue
+        first = _t(visits[0]["occurred_at"])
+        if (now - first).total_seconds() < hi_h * 3600:
+            continue
+        den += 1
+        lo, hi = first.timestamp() + lo_h * 3600, first.timestamp() + hi_h * 3600
+        in_window = [v for v in visits[1:] if lo <= _t(v["occurred_at"]).timestamp() < hi]
+        if not in_window:
+            continue
+        returned += 1
+        by_source[in_window[0].get("entry_source", "unknown")] += 1
+        if any(v["visit_id"] in firsts and lo <= _t(firsts[v["visit_id"]]["occurred_at"]).timestamp() < hi
+               for v in in_window):
+            effective += 1
+    lo_rate = round(by_source["self"] / den, 2) if den else None
+    hi_rate = round((by_source["self"] + by_source["unknown"]) / den, 2) if den else None
+    return {"den": den, "returned": ratio(returned, den), "effective": ratio(effective, den),
+            "by_source": by_source,
+            "spontaneous": None if by_source["unknown"] or not den else ratio(by_source["self"], den),
+            "spontaneous_interval": [lo_rate, hi_rate], "unknown_note": by_source["unknown"]}
+
+
+def first_minute(events: Iterable[Mapping], now: datetime, window_s: float = 60.0) -> dict:
+    """SPEC-JOURNEY §5、AC-JNY-01：進島 window_s 秒內有效行動率，與進島至首次行動時間。
+
+    單位：每人每主題包首次登島的那一趟。first_action 在窗口內 → 分子與分母；趟次已結束或已滿窗口 →
+    只進分母（納入提前離開者）；仍在進行且未滿窗口 → pending（另列，不進分母）。"""
+    by_visit = _by_visit(events)
+    seen: set[tuple[str, str]] = set()
+    acted = den = pending = 0
+    times = []
+    for (user, visit_id), evs in sorted(by_visit.items(), key=lambda kv: order_key(kv[1][0])):
+        start = next((e for e in evs if e["verb"] == "visit_started"), None)
+        if start is None or (user, start["pack_id"]) in seen:
+            continue
+        seen.add((user, start["pack_id"]))
+        t0 = _t(start["occurred_at"])
+        fa = next((e for e in evs if e["verb"] == "first_action"), None)
+        if fa is not None:
+            times.append((_t(fa["occurred_at"]) - t0).total_seconds())
+        ended = any(e["verb"] == "visit_ended" for e in evs)
+        if not ended and (now - t0).total_seconds() < window_s:
+            pending += 1
+            continue
+        den += 1
+        if fa is not None and (_t(fa["occurred_at"]) - t0).total_seconds() < window_s:
+            acted += 1
+    return {"acted": ratio(acted, den), "pending": pending, "time_to_first_action": quantiles(times)}
+
+
+# ---------------------------------------------------------------- §7.3 探針、不確定性、判讀
+
+def probe_metrics(events: Iterable[Mapping], probe_items: set[str]) -> dict:
+    """探針作答率 = probe_offered 中 probe_outcome = answered 的筆數 / probe_offered 筆數；
+    探針正確率 = 探針的獨立首答中 ok 的筆數 / 探針的獨立首答數（partial 進分母；受助另列不進分母）。"""
+    evs = [dict(e) for e in events]
+    offered = [e for e in evs if e["verb"] == "probe_offered" and e.get("item_id") in probe_items]
+    by_user: dict[str, list[dict]] = {}
+    for e in evs:
+        by_user.setdefault(e["username"], []).append(e)
+    num = den = assisted = 0
+    for user_events in by_user.values():
+        derived = derive_flags(user_events)
+        for e in derived:
+            if e["verb"] in FIRST_VERBS and e.get("item_id") in probe_items and e["flags"]["is_first"]:
+                if e["flags"]["independent"]:
+                    den += 1
+                    num += e["verdict"] == "ok"
+                else:
+                    assisted += 1
+    return {"answer_rate": ratio(sum(e.get("probe_outcome") == "answered" for e in offered), len(offered)),
+            "accuracy": ratio(num, den), "assisted": assisted}
+
+
+def team_bootstrap_ci(units: Mapping[str, tuple[int, int]], n_boot: int = 2000, seed: int = 0,
+                      alpha: float = 0.05) -> Optional[tuple[float, float]]:
+    """以隊伍為重抽樣單位的 bootstrap 百分位區間（§7.3、PM Q14）。units：{team_key: (分子, 分母)}；
+    統計量為合併比率 Σ分子 / Σ分母。固定種子可重現。"""
+    teams = [v for v in units.values() if v[1] > 0]
+    if not teams:
+        return None
+    rng = random.Random(seed)
+    stats = []
+    for _ in range(n_boot):
+        pick = [teams[rng.randrange(len(teams))] for _ in teams]
+        stats.append(sum(p[0] for p in pick) / sum(p[1] for p in pick))
+    stats.sort()
+    lo = stats[max(0, math.floor(alpha / 2 * n_boot))]
+    hi = stats[min(n_boot - 1, math.ceil((1 - alpha / 2) * n_boot) - 1)]
+    return (round(lo, 4), round(hi, 4))
+
+
+def faster_but_transfer_drop(lab: Mapping, text: Mapping, prev_transfer: Optional[float] = None) -> dict:
+    """§7.3 判讀。lab／text：{completion_median, probe_rate, transfer_rate, observe_unsub_rate}（未四捨五入）。
+
+    - faster_invalid：操作版的觀摩加未提交離開比例比文字版高 ≥ 10 個百分點，「變快」不成立。
+    - faster：操作版完成時間中位數較短，且 faster_invalid 不成立。
+    - transfer_drop：操作版探針正確率比文字版低 ≥ 10 個百分點，或 transfer 比上一輪低 ≥ 10 個百分點。
+    - pause_expansion：transfer_drop 成立即暫停擴大（未達門檻不代表沒有傷害，報告須寫「無法排除」）。"""
+    invalid = lab["observe_unsub_rate"] - text["observe_unsub_rate"] >= EFFECT_GAP - _EPS
+    faster = lab["completion_median"] < text["completion_median"] and not invalid
+    drop = text["probe_rate"] - lab["probe_rate"] >= EFFECT_GAP - _EPS
+    if prev_transfer is not None and prev_transfer - lab["transfer_rate"] >= EFFECT_GAP - _EPS:
+        drop = True
+    return {"faster": faster, "transfer_drop": drop, "pause_expansion": drop, "faster_invalid": invalid}
