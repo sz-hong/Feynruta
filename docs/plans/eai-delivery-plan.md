@@ -62,3 +62,10 @@ W2 起各 Agent 依此實作，不再重開。
 - 試玩分層：`playtest_summary` 回原始值供驗收，任何對外輸出（REST、報表）必須先經 `suppress_small`。
 - 其餘暫定（p90 最近秩、鎖定與曝光同時算受助、`skipped{restart_closed}` 算未提交離開、寶箱以 `answered` 代表提交）照 G03 報告採用。
 - `game.py._visit_report` 帶 `summary_version: 1` 與 `stats`、`record_report` 單交易寫 `lesson_attempts`、寫入端 `validate_event`：W2 由 lab-engine 與 learning 分工接入。
+
+**G03 W2（learning 接入）**
+- 依報告寫入的探險重點 `source_key` 為 `{sid}:{user}:{visit_id 或 legacy}:{cid}:{pid}`；擴充房的結算事件仍用 SYNC §2.6 的 `event_id`。
+- 沒有對應 `source` 的舊模式（一橋以外的 bridge／legacy）不寫 `lesson_attempts`，欄位與 XP 照舊更新。
+- 新錯題的 `created_at` 用報告的 `now`；`model_version` 資料庫存整數、讀出轉字串（SPEC-EVENT 為字串）。
+- 個人分析沒有分層，不需遮蔽；`playtest_summary` 對外輸出仍須經 `suppress_small`。
+- `record_report` 回 None 時不送 `LEARNING_UPDATE`；探險 XP 必須在同一筆交易內（`extra`），由 backend-core 接入 `main.py`。
