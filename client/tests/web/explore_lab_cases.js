@@ -1,0 +1,149 @@
+/* 探險畫面接上日影盤（client/web/js/screens/explore.js ＋ mock_explore.js 的 &preset=lab）：SPEC-UI §7、§7.1；SPEC-JOURNEY §1。
+ * 用法：node explore_lab_cases.js REPO → stdout 一行 JSON {案例名: {ok, detail}}；由 client/tests/test_lab_web.py 逐案斷言。 */
+"use strict";
+const path = require("path");
+const { chromium } = require("playwright");
+
+const REPO = process.argv[2];
+const URL = preset => "file://" + path.join(REPO, "client/web/index.html") + "?mock&user=alice&mode=explore" + (preset ? "&preset=" + preset : "");
+
+async function island(page, preset = "lab") {
+  await page.goto(URL(preset));
+  await page.waitForFunction(() => { const d = APP.screens.explore && APP.screens.explore.debug(); return d && d.world && d.isle && !d.cutscene; }, null, { timeout: 15000 });
+  await page.evaluate(() => { document.querySelectorAll(".bubble").forEach(n => n.remove()); });
+}
+const labVillager = page => page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.lab).encounter_id);
+async function approach(page, id) {
+  await page.evaluate(id => APP.screens.explore.debugWarp(id), id);
+  await page.waitForFunction(id => APP.screens.explore.debug().near === id, id, { timeout: 5000 });
+  await page.keyboard.press("Enter");
+}
+const me = page => page.evaluate(() => APP.screens.explore.debug().me);
+const sends = async page => page.evaluate(() => window.__sent || []);
+async function spy(page) {
+  await page.evaluate(() => {
+    window.__sent = [];
+    const orig = APP.api.send;
+    APP.api.send = (a, p) => { window.__sent.push({ action: a, payload: p }); return orig(a, p); };
+  });
+}
+
+const CASES = {
+  async chooser_three_paths_and_esc(page) {
+    await island(page);
+    await spy(page);
+    await approach(page, await labVillager(page));
+    await page.waitForSelector(".exp-panel [data-labpath]");
+    const labels = await page.$$eval(".exp-panel [data-labpath]", ns => ns.map(n => n.textContent));
+    await page.keyboard.press("Escape");
+    const open = await page.evaluate(() => !!document.querySelector(".exp-panel"));
+    return [JSON.stringify(labels) === JSON.stringify(["自己試", "一起試", "用自己的話講"]) && !open && (await sends(page)).length === 0, { labels, open }];
+  },
+  async solo_flow_keyboard_and_no_walking(page) {
+    await island(page);
+    await spy(page);
+    await approach(page, await labVillager(page));
+    await page.click(".exp-panel [data-labpath=solo_lab]");
+    await page.waitForSelector(".exp-panel .lab-root [data-choice]");
+    const focus = await page.evaluate(() => document.body.classList.contains("exp-focus"));
+    const p0 = await me(page);
+    await page.keyboard.down("ArrowLeft"); await page.waitForTimeout(400); await page.keyboard.up("ArrowLeft");
+    await page.keyboard.down("w"); await page.waitForTimeout(300); await page.keyboard.up("w");
+    const p1 = await me(page);
+    await page.click(".lab-root [data-choice=inside]");
+    await page.click(".lab-root [data-level='2']");
+    await page.click(".lab-root [data-tab=lock]");
+    await page.waitForSelector(".lab-root [data-tab=yield]");
+    for (let i = 0; i < 2; i++) await page.keyboard.press("ArrowRight");
+    await page.waitForSelector(".lab-root [data-ev]", { timeout: 5000 });
+    const reveal = await page.evaluate(() => document.querySelector(".lab-root").textContent);
+    for (const id of ["std@a30", "std@a60", "c_sun_higher", "c_shadow_shorter"]) await page.click(`.lab-root [data-ev="${id}"]`);
+    await page.click(".lab-root [data-tab=submit]");
+    await page.waitForFunction(() => /委託完成/.test(document.querySelector(".lab-root").textContent));
+    const p2 = await me(page);
+    const moved = Math.hypot(p1.x - p0.x, p1.z - p0.z) + Math.hypot(p2.x - p0.x, p2.z - p0.z);
+    const labSends = (await sends(page)).filter(s => s.action === "EXP_LAB").map(s => s.payload.action);
+    return [focus && moved < 1e-6 && /你的旗：晨線內，答對/.test(reveal)
+      && JSON.stringify(labSends) === JSON.stringify(["predict", "move", "evidence"]), { focus, moved, labSends, reveal: reveal.slice(0, 200) }];
+  },
+  async leave_restores_walking(page) {
+    await island(page);
+    await approach(page, await labVillager(page));
+    await page.click(".exp-panel [data-labpath=solo_lab]");
+    await page.waitForSelector(".lab-root [data-tab=leave]");
+    await page.click(".lab-root [data-tab=leave]");
+    await page.waitForFunction(() => !document.querySelector(".exp-panel"), null, { timeout: 5000 });
+    const p0 = await me(page);
+    await page.keyboard.down("s"); await page.waitForTimeout(500); await page.keyboard.up("s");
+    const p1 = await me(page);
+    const st = await page.evaluate(() => ({ focus: document.body.classList.contains("exp-focus"), lab: APP.screens.explore.debug().labOpen }));
+    return [Math.hypot(p1.x - p0.x, p1.z - p0.z) > 0.3 && !st.focus && !st.lab, { p0, p1, st }];
+  },
+  async scene_labels_occupancy_and_xss(page) {
+    await island(page);
+    const id = await labVillager(page);
+    const evil = "<img src=x onerror=window.__pwned=1>";
+    await page.evaluate(([id, evil]) => APP.screens.explore.onExp({ type: "EXP_SCENE", payload: { effects: [], labs: [
+      { lab_id: "L9", encounter_id: id, path: "group_lab", members: [evil, "小華"], joinable: true }] } }), [id, evil]);
+    await page.waitForTimeout(100);
+    const r = await page.evaluate(() => {
+      const ls = [...document.querySelectorAll("#labels .label3d")].map(n => ({ t: n.textContent, imgs: n.querySelectorAll("img").length }));
+      return { hit: ls.find(l => l.t.includes("實驗中")), pwned: window.__pwned };
+    });
+    return [r.hit && r.hit.t.includes(evil) && r.hit.t.includes("可加入") && r.hit.imgs === 0 && r.pwned === undefined, r];
+  },
+  async reveal_chat_replaces_log(page) {
+    await island(page);
+    await approach(page, await labVillager(page));
+    await page.click(".exp-panel [data-labpath=solo_lab]");
+    await page.waitForSelector(".lab-root [data-choice]");
+    const lab = await page.evaluate(() => APP.screens.explore.debug().lab.lab);
+    await page.evaluate(l => APP.screens.explore.onExp({ type: "EXP_LAB", payload: { lab: { ...l, phase: "revealed",
+      chat: [{ user: "丙", text: "<b>答案是外圈</b>" }, { user: "alice", text: "我選內圈" }] } } }), lab);
+    const r = await page.evaluate(() => ({ lines: [...document.querySelectorAll(".exp-chatlist .exp-chatline")].map(n => n.textContent),
+      bold: document.querySelectorAll(".exp-chatlist b b").length }));
+    return [JSON.stringify(r.lines) === JSON.stringify(["丙：<b>答案是外圈</b>", "alice：我選內圈"]) && r.bold === 0, r];
+  },
+  async rally_skip_chip(page) {
+    await island(page);
+    await spy(page);
+    await page.evaluate(() => APP.screens.explore.onExp({ type: "EXP_RALLY", payload: { encounter_id: "z0-boss", kind: "boss", by: "小華",
+      need: ["alice", "小華"], ready: ["小華"], excused: [], min: 2, max: 4 } }));
+    await page.waitForSelector(".lab-rally button");
+    await page.click(".lab-rally button");
+    await page.waitForTimeout(300);
+    const s = (await sends(page)).filter(x => x.action === "EXP_RALLY_SKIP");
+    const gone = await page.evaluate(() => !document.querySelector(".lab-rally"));
+    return [s.length === 1 && s[0].payload.encounter_id === "z0-boss" && gone, { s, gone }];
+  },
+  async regression_plain_room_no_chooser(page) {
+    await island(page, "solo");
+    const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "villager" && e.zone === 0).encounter_id);
+    await approach(page, id);
+    await page.waitForFunction(() => APP.screens.explore.debug().enc, null, { timeout: 5000 });
+    const r = await page.evaluate(() => ({ enc: APP.screens.explore.debug().enc, chooser: !!document.querySelector("[data-labpath]") }));
+    return [r.enc.phase === "question" && !r.chooser, r];
+  },
+};
+
+(async () => {
+  const only = process.argv[3];
+  const browser = await chromium.launch({ args: ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"] });
+  const out = {};
+  for (const [name, fn] of Object.entries(CASES)) {
+    if (only && name !== only) continue;
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", e => errors.push(String(e)));
+    try {
+      const [ok, detail] = await fn(page);
+      out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
+    } catch (e) {
+      out[name] = { ok: false, detail: String(e).slice(0, 500), errors };
+    }
+    await page.close();
+  }
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})();
