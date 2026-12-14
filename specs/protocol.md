@@ -318,7 +318,7 @@ sequenceDiagram
 - 錯誤碼：`TOO_MANY_STONES`、`STONE_TOO_LONG`、`HINT_LIMIT`、`APPEAL_LIMIT`。
 - `SESSION_SYNC` 的 `submitted_step`。
 
-## EAI 草案　P0 日影實驗（同島 1–2 人一組）
+## EAI 草案　P0 日影實驗（同島 1–4 人一組）
 
 > 依 PM 回覆（2026-12-14）收斂為 P0。狀態機見 [SPEC-EXP-LAB](expedition-lab.md)；鍵、重送、版本協商、延後結算與關主隱私的伺服器規則見 [SPEC-EXP-SYNC](expedition-sync.md)；交易見 [ADR-0001](../docs/adr/0001-expedition-unit-of-work.md)。現有 `shared/protocol.py` 尚未接受下列欄位；實作時先寫嚴格模型（`extra="forbid"`）與雙端測試。學徒、`EXP_GUIDE`、四角色、語音屬 P1／P2，不在本節。
 
@@ -343,7 +343,7 @@ sequenceDiagram
 | action | 額外欄位 | 規則 |
 | --- | --- | --- |
 | `join` | 無（**不帶** `rev`） | 只在 `forming` 加入 |
-| `start` | 無 | 任一組員開始，凍結名單 |
+| `start` | 無 | 發起人開始（離開時依加入順序遞補；發起人在 `forming` 閒置 ≥ `lab_control_idle_s` 時任一組員可開始），凍結名單；只有 1 人時照單人規則 |
 | `predict` | `choice_id`、`level: 1..3`、`use_charm?: bool` | 只鎖定本人首答，不結算；回本人 `stage: locked` |
 | `observe` | 無 | 這輪先看；不判錯、不扣體力 |
 | `leave` | 無 | 離組；不撤銷已鎖首答 |
@@ -357,7 +357,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 
 ### 推送與快照
 
-1. `EXP_LAB`（只送該組名單成員，逐一 `to_user`，不用 ALL）：`lab = {lab_id, encounter_id, path, phase, members: [{user, status, online}], controls: {sun: {holder, value_id, rev, idle_ms, noon_any}}, predict_left_s?, shadows[], observations[]?, chat?}`（白名單以 SPEC-EXP-LAB §3.1 為準）。`predict_left_s` 只在雙人 `predict` 階段；`shadows[]`（`{pole_id, length}`）在 `predict` 只有 `std` 的早晨影子，高桿揭曉後才出現；`observations[]`（`{obs_id, length}`）只在 `revealed`。`phase` 為 `forming / predict / operate / revealed / closed`；成員 `status` 為 `joined / predicting / locked / observing / working`，不含任何人的選項、信心或判定；**揭曉後所有成員的 `status` 一律送 `working`**，不洩漏誰對誰錯。`idle_ms`（int）為產生這份快照時 `holder` 已閒置的毫秒數（Server 端 `clock() − idle_since`；`holder` 為 null 時為 null）；Server **不推送**閒置到期，Client 以 `lab_control_idle_s × 1000 − idle_ms` 自行倒數後亮「接手」，`take` 由 Server 以注入時鐘再驗（未滿回 `BUSY`）。`noon_any` 跨過門檻時主動推送。`chat`（`[{user, text}]`，即島上最近 `CHAT_KEEP` 30 則，同 `EXP_WORLD.chat` 格式）只在 `phase` 進入 `revealed` 或 `closed` 的那一則 `EXP_LAB` 出現，用來補回揭曉前收不到的島上聊天；揭曉時另帶揭曉值。
+1. `EXP_LAB`（只送該組名單成員，逐一 `to_user`，不用 ALL）：`lab = {lab_id, encounter_id, path, phase, members: [{user, status, online}], controls: {sun: {holder, value_id, rev, idle_ms, noon_any}}, predict_left_s?, shadows[], observations[]?, chat?}`（白名單以 SPEC-EXP-LAB §3.1 為準）。`predict_left_s` 只在多人組（2–4 人）`predict` 階段；`shadows[]`（`{pole_id, length}`）在 `predict` 只有 `std` 的早晨影子，高桿揭曉後才出現；`observations[]`（`{obs_id, length}`）只在 `revealed`。`phase` 為 `forming / predict / operate / revealed / closed`；成員 `status` 為 `joined / predicting / locked / observing / working`，不含任何人的選項、信心或判定；**揭曉後所有成員的 `status` 一律送 `working`**，不洩漏誰對誰錯。`idle_ms`（int）為產生這份快照時 `holder` 已閒置的毫秒數（Server 端 `clock() − idle_since`；`holder` 為 null 時為 null）；Server **不推送**閒置到期，Client 以 `lab_control_idle_s × 1000 − idle_ms` 自行倒數後亮「接手」，`take` 由 Server 以注入時鐘再驗（未滿回 `BUSY`）。`noon_any` 跨過門檻時主動推送。`chat`（`[{user, text}]`，即島上最近 `CHAT_KEEP` 30 則，同 `EXP_WORLD.chat` 格式）只在 `phase` 進入 `revealed` 或 `closed` 的那一則 `EXP_LAB` 出現，用來補回揭曉前收不到的島上聊天；揭曉時另帶揭曉值。
 2. `EXP_STATE` 增加 `private = {lab_id, attempt_id, stage, item, locked, result, assist, variant_left, guide}`，只給本人，空值為 null。`assist` 為 `["hint" | "seen_solution" | "evidence_shown"]`；`variant_left` 為本島剩餘變式次數（上限 `lab_variant_max_per_island`）；`guide` 為 P1，P0 恆為 null。`result` 帶 `line: {template_id, text} | null`（每個回饋事件至多一句範本台詞，SPEC-EXP-LAB）。`stage` 為 `idle / predicting / locked / observing / evidence / variant / done / retry_later`。
 3. `EXP_SCENE {effects: [effect_id], labs: [{lab_id, encounter_id, path, members: [user], joinable}]}`（ALL；`EXP_WORLD.labs` 同格式）：只有公開場景，不含題目、答案或成員狀態。**有活動的村民不寫入 `busy`**，也不送 `EXP_ENCOUNTER_UPDATE {busy_by}`；占用一律以 `labs` 表示（滿 `lab_group_max` 時 `joinable = false`）。其他遭遇的 `busy` 照舊。
 4. **重連順序**（擴充房）：`EXP_WORLD → EXP_LAB → EXP_STATE（含 private）→ EXP_GUIDE`（`EXP_GUIDE` 為 P1，P0 不送）。探險不送 `SESSION_SYNC`。同帳號被踢下線的處理見 SPEC-EXP-SYNC §6.2。

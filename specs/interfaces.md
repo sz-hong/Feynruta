@@ -477,15 +477,16 @@ def lesson_candidates(report: dict) -> list[dict]
     # bet_pre ≥ 2 且 success=False 的重點：{concept_id, point_id, quote: wrong_text, correction, bet_level: bet_pre}
 def challenge(entry: dict, attempts: list[dict], success: bool, occurred_at: datetime) -> dict | None
     # 〔EAI 草案，取代原契約；data-model §2.1、SPEC-EXP-SYNC §2.6〕
-    # entry：lesson_book 列（created_at、due_d1、due_d7、round_due、d1_done、resolved_at）；round_due 為 None 時視同 due_d7
+    # entry：lesson_book 列（created_at、due_d1、due_d7、d1_end、d1_done、resolved_at）；d1_end 為 None 時視同 created_at + 7 天；due_d7 是本輪 D7 到期（舊語意）
     # attempts：該錯題已有的 lesson_attempts 列 [{round_no, window, success}]；窗口一律以 occurred_at 判定，不用 now
-    # 回傳 None＝不寫嘗試、不發 XP：已結案；occurred_at < due_d1；D1 窗口內已有 (1,'d1')；due_d7 ≤ t < round_due
+    # 回傳 None＝不寫嘗試、不發 XP：已結案；occurred_at < due_d1；D1 窗口內已有 (1,'d1') 或 d1_done；d1_end ≤ t < due_d7
     # 否則 {"attempt": {"round_no", "window", "success", "xp"}, "fields": {要更新的 lesson_book 快取}, "flipped": bool}：
-    #   due_d1 ≤ t < due_d7（原本的 due_d7）且沒有 (1,'d1') → (1,'d1')；xp = 4 if success else 0；fields {d1_done: 1}
-    #   t ≥ round_due → k = 1 + attempts 中 window='d7' 且 success=0 的筆數；(k,'d7')
-    #     成功：xp 4、fields {resolved_at: t}、flipped True；失敗：xp 0、fields {round_due: t + 7 天}
+    #   due_d1 ≤ t < d1_end 且沒有 (1,'d1') 且 d1_done = 0 → (1,'d1')；xp = 4 if success else 0；fields {d1_done: 1}
+    #   t ≥ due_d7 → k = 1 + attempts 中 window='d7' 且 success=0 的筆數；(k,'d7')
+    #     成功：xp 4、fields {resolved_at: t}、flipped True；失敗：xp 0、fields {due_d7: t + 7 天, d1_done: 1}（退版保護）
     # 呼叫端：attempt 以 tx.require 寫入（主鍵衝突 → Conflict → 重讀重做一次），fields 與 XP 同一交易
-    # 只有探險合格結算事件與每日一橋的錯題題目呼叫；海上砲戰、吹牛大會不再呼叫（待 PM 確認）
+    # 呼叫者：探險合格結算事件、每日一橋的錯題題目，以及海上砲戰、吹牛大會（PM Q12 保留現行錯題挑戰行為）
+    # 四者共用 lesson_attempts 主鍵，同一到期輪次只計一次，不重複發 XP；source = daily | expedition | naval | bluff
 
 # stages.py
 STAGES = ["novice", "transition", "expert"]
@@ -948,7 +949,7 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 | `load_packs(directory)` | **P0 保留**：既有回傳與 `PackError` 不變；版本 2 的 `activities` 正規化與驗證見 [SPEC-PACK](content-pack.md) | — |
 | 活動登錄表 `resolve(model, model_version)`、`step(state, action, parameters)` | `lab.py` 直接實作 `solar_shadow`；`_on_exp_lab` 不經登錄表 | 第二種活動模型（EXT-08）有已審核內容與失敗測試；兩個模型的共同介面經技術主管複審 |
 | 策略外掛 `select_strategy(intent, candidates, history, seed)` | 規則寫死於 SPEC-EXP-LAB | 至少兩種已核可策略，且 P0 試玩資料足以比較 |
-| `assign_roles(mode, members, controls)` | P0 只有一個可讓出的控制權 `sun` | PM 依 P0 雙人試玩結果核可第二個公開控制項或角色分工 |
+| `assign_roles(mode, members, controls)` | P0 只有一個可讓出的控制權 `sun` | PM 依 P0 試玩結果核可第二個公開控制項或角色分工 |
 | 可替換儲存 `commit_action(key, expected_revision, changes)` | 由 `Database.transaction()` 與 `LabPlan` 取代（ADR-0001） | 決定換 Supabase 且已排程；ADR-0001 階段 2 完成；CI 有 PostgreSQL 容器測試 |
 | `try_enqueue(request)` | Hub 以 `ai_concurrency`、`ai_queue_max`、`ai_room_pending_max` 准入與取消（SPEC-EXP-SYNC §10） | 第一個 P1 LLM kind（`exp_dialogue`）啟用，需要去重或合併相同請求 |
 | 呈現器掛載與跨版本協商 | P0 Client 只有日影盤與證據卡，版本旗標 `exp_ai_v1` | 新模型需要不同的必要操作時，另開能力旗標（不得沿用 `exp_ai_v1`） |

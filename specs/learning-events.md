@@ -76,7 +76,8 @@
 | `answer_seen` | 曝光 | 收到含正解的更正卡或答案卡，揭曉本身除外 | `answer_kind ∈ {correction, answer_card}` | 可多筆 | 該題記 `answer` |
 | `peer_result_seen` | 曝光 | 收到他人對同一題的選項或結果 | 不記對方帳號 | 可多筆 | 該題記 `peer` |
 | `revealed` | 曝光 | 本人收到正午揭曉 | `revealed_as ∈ {locked, observing}`、`ready_at`（全組都已表態的時刻） | 每個 `lab_id` 一筆 | 該題記 `reveal`；等待隊友秒數 |
-| `skipped` | 參與 | 選「這輪先看」，或預測窗口到時仍未提交 | `skip_reason ∈ {chose_observe, predict_timeout}` | 每個 `lab_id` 一筆 | 只計觀摩，不進任何分母，不算答錯 |
+| `skipped` | 參與 | 選「這輪先看」，或預測窗口到時仍未提交 | `skip_reason ∈ {chose_observe, predict_timeout, restart_closed}` | 每個 `lab_id` 一筆 | `chose_observe`、`predict_timeout` 只計觀摩；`restart_closed`（PM Q7，已鎖但重啟前未結算）不帶選項與信心、不算首答、不算觀摩。三者都不進任何分母，不算答錯 |
+| `probe_offered` | 曝光 | 回饋卡出現「換個情境試試」（PM Q4，SPEC-PACK §1.10） | `item_id`（探針）、`probe_outcome ∈ {answered, skipped}`（離開回饋卡時補寫；作答的結果另見 `predicted`） | 每人每探針一筆 | 探針作答率 = `answered` / 本筆數 |
 | `predicted` | 結算 | 揭曉或全組關閉時，結算本人已鎖定的首答 | `confidence`、`choice_ids`、`verdict`、`assistance`、`judge = rule` | U | 首答、受助、信心校準 |
 | `answered` | 結算 | 文字入口的判定送達本人 | `confidence`、`verdict`、`assistance`、`judge ∈ {auto, ai}`、`repair_offered`（bool，Server 是否啟動重講） | U | 同上 |
 | `provided_evidence` | 結算 | `evidence` 被接受並判定 | `choice_ids`、`verdict`、`root_id` | 可多筆，分析只取第一筆 | 推理證據；不重記首答 |
@@ -95,7 +96,7 @@
 | `seen_before` | 本人在**更早的趟次**對同一 `item_id` 已有結算事件，或曾有 `covers_item_ids` 含該題的曝光事件 |
 | `independent` | `assistance` 為空，且不是 `seen_before` |
 | `is_first` | 本人對該 `item_id` 的第一筆 `predicted` 或 `answered`（跨場次，依 `occurred_at` 排序，同一時刻再依 `event_id` 字典序） |
-| `is_transfer` | 結算事件（`predicted`、`answered`、`revised`）同時符合：本人第一次在這組 `(point_id, context_id)` 結算；`independent`；本人更早已在同一 `point_id` 的**其他** `context_id` 有結算紀錄。只換外觀時 `context_id` 相同，不會成立 |
+| `is_transfer` | 結算事件（`predicted`、`answered`、`revised`）同時符合：本人第一次在這組 `(point_id, context_id)` 結算；`independent`；本人更早已在同一 `point_id` 的**其他** `context_id` 有結算紀錄；**且該題的 `variant_kind` 含 `reverse`（反推，例如由影長推太陽高度）或 `control`（改變控制變因）**（PM Q3）。活動本身的預測題不帶 `variant_kind`，因此不成立；只換數字、桿子或場景（只有 `numeric` 或外觀不同）不算遷移，只換外觀時 `context_id` 相同，也不會成立 |
 | `ai_item` | `origin = ai`。所有指標先排除這些事件 |
 
 ## 5. 新舊資料的讀取優先序
@@ -116,12 +117,12 @@
 | 步驟 | 協定動作 | `lab.phase` | `private.stage` 前 → 後 | 本人事件 | 備註 |
 | --- | --- | --- | --- | --- | --- |
 | 登島 | `add_player` | — | — | `visit_started {entry_source: unknown}` | 計時起點 |
-| 靠近村民 | `EXP_INTERACT {path: solo_lab\|group_lab}` | 雙人為 `forming` | `idle` | `encounter_entered {resume: false}` | 每趟每村民第一次即接觸 |
+| 靠近村民 | `EXP_INTERACT {path: solo_lab\|group_lab}` | 多人組為 `forming` | `idle` | `encounter_entered {resume: false}` | 每趟每村民第一次即接觸 |
 | 加入、開始 | `EXP_LAB join`、`start` | `forming → predict` | `idle → predicting` | — | 名單凍結見 SPEC-EXP-LAB |
 | 預測前用提示卷（選用） | 既有提示卷 | `predict` | `predicting` | `hint_used` | 之後的首答記 `hint` |
 | 預測（三個選項加信心）→ 鎖定 | `predict {choice_id, level, use_charm?}` | `predict`；全員已鎖定或觀摩、且至少一人鎖定 → `operate` | `predicting → locked` | 不寫事件；存進 `pending` 並記鎖定時刻 | 畫面只顯示「已放旗」 |
 | 這輪先看 | `observe` | 同上 | `predicting → observing` | `skipped {chose_observe}` | |
-| 預測窗口到時（雙人） | Server，`lab_predict_window_s` | 同上；無人鎖定 → `closed` | `predicting → observing` | `skipped {predict_timeout}` | 不判錯、不扣體力 |
+| 預測窗口到時（多人組 2–4 人） | Server，`lab_predict_window_s` | 同上；無人鎖定 → `closed` | `predicting → observing` | `skipped {predict_timeout}` | 不判錯、不扣體力 |
 | 標記晨影 | `mark` | `predict`、`operate` | `locked` | `observed` | 只送本人 |
 | 操作太陽 | `move {control_id: sun, value_id, rev}` | `operate` | 不變 | 控制者寫 `manipulated` | 舊版次回 `STALE_REVISION`，不記 |
 | 讓出、接手 | `yield`、`take` | `operate` | 不變 | — | 控制權狀態不是學習證據 |

@@ -45,7 +45,7 @@ Server 只開 1 個程序，大廳、港口、進行中的場次、token、限�
 | `concept_results` | `username`、`session_id`、`pack_id`、`chapter_id`、`concept_id`、`assigned`、`first_ok`、`played_at` | 每個概念的結果，用來判斷階段升降 |
 | `concept_mastery` | `username`、`pack_id`、`concept_id`、`interval_level`、`next_due`（主鍵：前三欄） | 間隔複習（1 → 3 → 7 → 14 → 30 天） |
 | `chapter_stage` | `username`、`pack_id`、`chapter_id`、`stage`（`novice`／`expert`）、`probe_passed`（主鍵：前三欄） | 每章的新手／熟練階段 |
-| `lesson_book` | `id`、`username`、`pack_id`、`concept_id`、`point_id`、`quote`、`correction`、`bet_level`、`created_at`、`due_d1`、`due_d7`、`d1_done`、`resolved_at`；〔EAI 草案〕`round_due` | 錯題本（第 1、7 天再挑戰）。〔EAI 草案，修正 sz-hong/Feynruta#73〕`due_d1`、`due_d7` 建立後不再修改，是第 1 輪的原始窗口；`round_due` 是本輪 D7 到期，D7 失敗時改寫。`d1_done`、`resolved_at`、`round_due` 都是 `lesson_attempts` 的快取，可以重算。見 [§2.1](#21-複習輪次eai-草案) |
+| `lesson_book` | `id`、`username`、`pack_id`、`concept_id`、`point_id`、`quote`、`correction`、`bet_level`、`created_at`、`due_d1`、`due_d7`、`d1_done`、`resolved_at`；〔EAI 草案〕`d1_end` | 錯題本（第 1、7 天再挑戰）。〔EAI 草案，修正 sz-hong/Feynruta#73〕`due_d7` **維持現行語意**（本輪 D7 到期，D7 失敗時延後），舊版 Server 讀到的值不變；新增 `d1_end`（建立後不改，= `created_at + 7 天`）作為 D1 窗口上界。`d1_done`、`resolved_at`、`due_d7` 都是 `lesson_attempts` 的快取，可以重算。見 [§2.1](#21-複習輪次eai-草案) |
 | `expedition_saves` | `username`、`pack_id`、`state`（JSON）、`updated_at`（主鍵：前兩欄） | 探險存檔（每人每個主題包一份，expedition §10） |
 | `user_badges` | `username`、`badge_code`、`tier`、`earned_at`（主鍵：前兩欄） | 獎章（game-rules §8） |
 
@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS lesson_attempts (
     window      TEXT    NOT NULL CHECK (window IN ('d1', 'd7')),
     success     INTEGER NOT NULL,              -- 1＝ok；0＝wrong 或 partial
     occurred_at TEXT    NOT NULL,              -- 作答事件的時刻（UTC ISO 8601），窗口依此判定
-    source      TEXT    NOT NULL CHECK (source IN ('daily', 'expedition')),
+    source      TEXT    NOT NULL CHECK (source IN ('daily', 'expedition', 'naval', 'bluff')),
     source_key  TEXT    NOT NULL,              -- 探險：event_id；每日一橋：見 SPEC-EXP-SYNC
     xp          INTEGER NOT NULL,
     recorded_at TEXT    NOT NULL,
@@ -79,16 +79,17 @@ CREATE TABLE IF NOT EXISTS lesson_attempts (
 
 | 狀態 | 窗口 | 寫入規則 |
 | --- | --- | --- |
-| 第 1 輪 | D1：`[due_d1, due_d7)`，上界是**原本的** `due_d7` | 第一筆合格作答寫 `(1, 'd1')`：成功 +4 XP；`d1_done = 1` |
-| 第 1 輪 | D7：`[due_d7, ∞)` | 寫 `(1, 'd7')`：成功 +4 XP 並寫 `resolved_at`；失敗 0 XP，`round_due = occurred_at + 7 天` |
-| 第 k 輪（k ≥ 2） | 只有 D7：`[round_due, ∞)` | 寫 `(k, 'd7')`，規則同上。`k` = 1 + 已有的 D7 失敗筆數 |
+| 第 1 輪 | D1：`[due_d1, d1_end)`，上界是不變的 `d1_end` | 第一筆合格作答寫 `(1, 'd1')`：成功 +4 XP；`d1_done = 1` |
+| 第 1 輪 | D7：`[due_d7, ∞)` | 寫 `(1, 'd7')`：成功 +4 XP 並寫 `resolved_at`；失敗 0 XP，`due_d7 = occurred_at + 7 天`，**並設 `d1_done = 1`**（退版保護，見下） |
+| 第 k 輪（k ≥ 2） | 只有 D7：`[due_d7, ∞)` | 寫 `(k, 'd7')`，規則同上。`k` = 1 + 已有的 D7 失敗筆數 |
 | 窗口之外 | 例如 D7 失敗後、本輪未到期前 | 不寫嘗試、不發 XP |
 
-- 合格作答：本人、同重點、`origin = pack`、無提示的結算事件，或每日一橋的錯題題目。窗口一律以 `occurred_at` 判定。
+- 合格作答：本人、同重點、`origin = pack`、無提示的結算事件，每日一橋的錯題題目，或海上砲戰、吹牛大會報告中同重點的結果（PM Q12 保留現行行為）。窗口一律以 `occurred_at` 判定。
 - 同一主鍵已存在時不覆寫，後到者只算一般練習。每日一橋與探險同時提交時，以先提交的交易為準。
 - 與 `xp_ledger` 及事件寫入同一交易（[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md)）。
-- **遷移**：`round_due` 取舊列的 `due_d7`。`due_d7` 還原為 `created_at + 7 天`，因為現行建立時固定寫 `created_at + 1／+7 天`（`backend/learning/service.py:107-109`）。舊列不補嘗試紀錄；舊的 D7 失敗沒有紀錄，所以這類錯題的下一筆嘗試仍記為第 1 輪，報告標示「含舊版紀錄」。
-- 讀取：`daily_items` 與 `review()` 判斷到期，改用「未結案，且（`now ∈ [due_d1, due_d7)` 且沒有 `(1, 'd1')`），或 `now ≥ round_due`」（現行 `service.py:34`、`:285`）。`challenge()` 的新契約由後端寫入 SPEC-IFACE（現行 `backend/learning/review.py:31-41`、`specs/interfaces.md:478-482`）。
+- **遷移**（PM：保留原到期資料）：只新增 `d1_end` 欄並回填 `created_at + 7 天`（現行建立時固定寫 `created_at + 1／+7 天`，`backend/learning/service.py:107-109`）。**不改寫**任何既有欄位，所以不需可逆備份也能退版。舊列不補嘗試紀錄；舊的 D7 失敗沒有紀錄，所以這類錯題的下一筆嘗試仍記為第 1 輪，報告標示「含舊版紀錄」。`d1_end IS NULL`（退版期間舊版新增的列）讀作 `created_at + 7 天`。
+- **退版保護**：新版在 D7 失敗時同時延後 `due_d7` 與設 `d1_done = 1`。退回舊版後，舊 `challenge()` 讀到的 `due_d7` 就是本輪到期（不會提早出題），而 `d1_done = 1` 使舊版的 D1 分支回 0 XP（不會補發 4 XP）。驗收見 SPEC-EXP-SYNC AC-SYNC-06c。
+- 讀取：`daily_items` 與 `review()` 判斷到期，改用「未結案，且（`now ∈ [due_d1, d1_end)` 且 `d1_done = 0`），或 `now ≥ due_d7`」（現行 `service.py:34`、`:285`）。`challenge()` 的新契約由後端寫入 SPEC-IFACE（現行 `backend/learning/review.py:31-41`、`specs/interfaces.md:478-482`）。
 
 ## 3. 主題包 JSON 格式
 
@@ -157,6 +158,6 @@ CREATE TABLE IF NOT EXISTS lesson_attempts (
 - **證據（P0）**　新增 SQLite `expedition_evidence`，主鍵 `(username, event_id)`；`event_id` 依事件類別組成（有 attempt：`{attempt_id}:{verb}:{seq}`，唯一結算動詞 `seq` 固定 1；沒有 attempt：`{visit_id}:{verb}[:{seq}]`、`{visit_id}:gate_reached:{zone}`、`{lab_id}:{verb}`，SPEC-EXP-SYNC §1）。欄位對齊[學習事件 §2](learning-events.md)：`schema_version, session_id, visit_id, verb, occurred_at, t_ms, settled_at, pack_id, pack_revision, encounter_id, lab_id, group_size, path, concept_id, point_id, item_id, context_id, origin, attempt_id, root_id, qtype, modality, stage, stage_after, choice_ids, confidence, assistance, verdict, judge, repair_offered, covers_item_ids, model, model_version, rubric_id, strategy_id, effect_id, detail`；`attempt_id`、`root_id` 可為 NULL；陣列存 JSON 文字，動詞專屬欄位放 `detail`。以 `(username, session_id, visit_id)`、`(username, pack_id, concept_id, point_id, occurred_at)`、`(username, item_id, occurred_at)` 與 `occurred_at` 建索引。列只新增、不更新。完整 DDL 見 SPEC-EXP-SYNC §2.2。不同人的同一實驗不得共用個人鍵。多人結果只記事實和本人的狀態。
 - **已處理動作（P0）**　新增 `exp_lab_actions`，主鍵 `(session_id, username, action_id)`，存 `lab_id, action, payload_hash, result_json, created_at`。只記成功動作，供重送回原結果與交易 guard（SPEC-EXP-SYNC §2.1、§4）。
 - **每趟報告去重（P0）**　`session_results` 加 `visit_id TEXT NOT NULL DEFAULT ''`，部分唯一索引 `(session_id, username, visit_id) WHERE visit_id <> ''`。探險用登島時核發的 `visit_id`，其他模式用 `s{session_id}`。舊列維持空字串（SPEC-EXP-SYNC §2.3）。
-- **遷移**　`db.py` 以 `PRAGMA user_version` 記版本，現有資料庫為 0，P0 為 1。遷移 1 新增 `exp_lab_actions`、`expedition_evidence`、`lesson_attempts`（§2.1）、`session_results.visit_id`、`lesson_book.round_due`，並回填 `round_due`、還原 `due_d7`。除了 `due_d7` 的回填（§2.1 的決定），遷移只新增表、欄位與索引，舊版 Server 仍能啟動（SPEC-EXP-SYNC §2.4、§2.6）。
+- **遷移**　`db.py` 以 `PRAGMA user_version` 記版本，現有資料庫為 0，P0 為 1。遷移 1 新增 `exp_lab_actions`、`expedition_evidence`、`lesson_attempts`（§2.1）、`session_results.visit_id`、`lesson_book.d1_end`，並回填 `d1_end`。遷移只新增表、欄位與索引，不改寫既有值，舊版 Server 仍能啟動（SPEC-EXP-SYNC §2.4、§2.6）。
 - **一致性**　正式首答以本人與 `attempt_id` 唯一，關主另含回合。擴充房的實驗動作：事件、已處理動作、存檔（含 `pending`）與證據同一筆交易寫入，成功後才改記憶體與通知；延後結算在揭曉或全組關閉時以單一交易完成（[ADR-0001](../docs/adr/0001-expedition-unit-of-work.md)、SPEC-EXP-SYNC §7）。每趟報告的存檔、XP 與學習紀錄合成一筆交易，依本人和 `visit_id` 去重，失敗重試不能重記 XP 或複習。`session_results.report_json` 存版本化摘要及日誌，歷史查詢按 [分析規格](expedition-learning.md) 去重。無版本報告保留原義。不得將舊資料補為獨立首答。
 - **隱私與保留**　角色記憶、分析事件與快取不存原始回答或聲音，個人航海日誌照原規則保存必要答題文字。M4 前個人分析僅本人可讀（PM A7）。`exp_lab_actions` 於場次結束 24 小時後清除；`expedition_evidence` 保留 `evidence_keep_days`（預設 365 天，待 PM 確認），並有列數上限與磁碟低水位保護（正式環境 1 GB，SPEC-EXP-SYNC §2.5）。分析證據與個人報告適用相同的授權、保留與刪除規則。
