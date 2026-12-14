@@ -70,7 +70,7 @@ P1 私人台詞的試玩事件見 [SPEC-AI §8.7](ai.md)，沿用曝光事件授
 | 動詞 | 類別 | 何時寫 | 專屬欄位 | 每人唯一性 | 可採用的證據 |
 | --- | --- | --- | --- | --- | --- |
 | `visit_started` | 趟次 | `add_player` 接受登島（`game.py:220`） | `entry_source ∈ {self, assigned, unknown}`，**M4 之前一律 `unknown`**；`arm ∈ {lab, text}`、`team_size`（試玩登錄隊伍人數 1–4，非房間容量）、`team_key`（試玩內假名隊號）、`mixed`（臨時混隊）。存 detail，未登錄者不進主要比較 | 每個 `visit_id` 一筆 | 計時起點、回訪 |
-| `first_action` | 參與 | Server 首次接受本人有效操作或正式提交的當下，含奇花、遺跡等僅有摘要的題型 | detail 只存操作類別，不存內容 | 每趟至多一次 | 只用於[第一分鐘與有效回訪](player-journey.md)，不計分 |
+| `first_action` | 參與 | Server 首次接受本人有效操作或正式提交的當下，含奇花、遺跡等僅有摘要的題型 | detail 只存 `action_kind`（遭遇種類 `villager`／`monster`／`cliff`／`flower`／`chest`／`boss`，或 `lab_control`、`lab_submit`），不存內容 | 每趟至多一次 | 只用於[第一分鐘與有效回訪](player-journey.md)，不計分 |
 | `first_zone_submit` | 參與 | 各區首次接受本人正式首答，含非教具，排除關主、探針、追問、重試 | `zone` | 每趟每區一次 | 區域參與，只計作答深度，不重算成績 |
 | `visit_ended` | 趟次 | `remove_player`，即主動離開或寬限期滿（`game.py:244`） | `end_reason ∈ {leave, grace_expired, room_closed}` | 每個 `visit_id` 一筆 | 缺漏時（Server 重啟），讀取端以本趟最後一筆事件截尾，並標示 `ended: unknown` |
 | `encounter_entered` | 曝光 | Server 接受 `EXP_INTERACT`，或重連後回到未完成的實驗 | `resume`（bool） | 可多筆 | 每趟每村民第一筆 `resume = false` 即「接觸」 |

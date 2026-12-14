@@ -33,6 +33,7 @@
 | 每趟至多一筆（`visit_started`、`visit_ended`、`first_action`） | `{visit_id}:{verb}` | 無 | 主鍵 |
 | 每區每動詞一筆（`gate_reached`、`first_zone_submit`） | `{visit_id}:{verb}:{zone}` | 無 | 主鍵即「每 `(visit_id, verb, zone)` 一筆」 |
 | 每組一筆（`revealed`、`skipped`） | `{lab_id}:{verb}` | 無 | 主鍵含 `username`，所以是每人每組一筆 |
+| 每人每島每探針一筆（`probe_offered`） | `{visit_id}:{verb}:{seq}` | 同下列 `Player.event_seq` | 「每島每重點一次」由 Server 記憶體的探針狀態保證；離開回饋卡時以同一 `event_id` 補寫 `probe_outcome` |
 | 其他可多筆（`encounter_*`、`hint_used`、`answer_seen`、`peer_result_seen`、`manipulated`、`observed`） | `{visit_id}:{verb}:{seq}` | 記憶體 `Player.event_seq`，每趟從 1 遞增，不進存檔 | 趟次只在記憶體存在，Server 重啟即結束該趟（`visit_ended` 缺漏，讀取端依 SPEC-EVENT §3 截尾），不會重用 `seq` |
 
 - 長度上限：`v_`／`lab_`／`att_` 前綴 + 32 hex 最長 36 字，此類含 seq 的最長動詞 `encounter_entered` 17 字，`seq` ≤ 6 位，合計 ≤ 62。

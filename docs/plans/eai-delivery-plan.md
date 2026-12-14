@@ -45,3 +45,20 @@
 - **G11**：語音屬 P2，需另立 ADR（裝置端轉寫在 QtWebEngine 的可用性待驗證）。
 - **G05–G10 的 AI 生成**：依 AI 契約以 FakeAI 驗證規則與備案；真實模型品質只能另以評測報告呈現，不以關閉功能結案（SPEC-DELIVERY §2）。
 - 試玩指標需要真人資料；本計畫只能交付量測功能與以測試資料驗證，不得宣稱試玩已通過。
+
+## 5. 技術主管裁定紀錄
+
+W2 起各 Agent 依此實作，不再重開。
+
+**G02（content-model）**
+- 擴充房掛上活動後若題目被排除，該區遭遇上限依排除後題數重算並重抽；只保證「沒掛活動時與一般房同佈局」。
+- 證據配對須涵蓋所有兩兩組合且每個誘答配對都有台詞；離線可完成的策略目前只認 `inquiry`；分檔包固定五檔，其他檔一律 PackError；v2 ID 限 `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`；變式 `context_id` 選填，有寫才查唯一。
+- `review: pending` 的迷霧段落不上正式島：由 G02 在 `world.py`／`questions.py` 過濾（W2 G02 小修）。
+
+**G03（learning）**
+- AC-EAI-13c-2、13d-1 的規格矛盾已修正（D7 失敗即設 `d1_done = 1`；13d-1 用 250 個不同 `item_id`）。
+- `probe_offered` 的 `event_id` 為 `{visit_id}:probe_offered:{seq}`（SYNC §1）；`first_action` 的 detail 欄位為 `action_kind`（SPEC-EVENT）。
+- 有版本的報告：talk 只從 `stats` 計，evidence 只加教具獨立首答，避免重複計算。
+- 試玩分層：`playtest_summary` 回原始值供驗收，任何對外輸出（REST、報表）必須先經 `suppress_small`。
+- 其餘暫定（p90 最近秩、鎖定與曝光同時算受助、`skipped{restart_closed}` 算未提交離開、寶箱以 `answered` 代表提交）照 G03 報告採用。
+- `game.py._visit_report` 帶 `summary_version: 1` 與 `stats`、`record_report` 單交易寫 `lesson_attempts`、寫入端 `validate_event`：W2 由 lab-engine 與 learning 分工接入。
