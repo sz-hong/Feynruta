@@ -194,3 +194,17 @@ NFR-4 建議全文：
 | --- | --- | --- | --- |
 | AC-SYNC-00a | 擴充房一組實驗，甲、乙在 `predict` | 對每種 `EXP_LAB` 動作呼叫 `_on_exp_lab`，但不呼叫 `apply` | 呼叫前後 `game.players`、`game.labs`、`shared_total`、`_saves`、`_ai_queue`、`rng.getstate()` 完全相同 |
 | AC-SYNC-00b | `Database` 開一筆交易，寫兩條語句，第二條違反主鍵 | 離開區塊 | 拋 `StorageError`；第一條也沒有寫入；之後的一般方法照常可用 |
+
+## 10. 實作備註（G01 W1，backend-core）
+
+本節只記錄實作時確定的細節，不改變上面的決定。
+
+| 項目 | 位置 | 說明 |
+| --- | --- | --- |
+| `StorageError`、`Duplicate`、`Conflict`、`UnitOfWork`、`Database.transaction()` | `backend/store/db.py` | 同 §5.1。巢狀以 contextvar 判定（同一個 task 內才算巢狀，兩個房間的交易可以並行排隊）。guard／require 也接受 `SELECT`：有一列結果才算成立。測試注入：`Database(fault=n)` 或 `db.inject_fault(n)` |
+| 語句建構器 | `UnitOfWork` | `save_expedition`、`delete_expedition_save`、`add_xp`、`log_event`、`save_session_result(..., visit_id)`（非空時為 guard）、`record_lab_action`（guard，`result` ≤ 8 KB）、`add_evidence`（guard，欄位白名單、`group_size` 1–4、列數超限時略過參與類動詞）、`add_lesson_attempt`（`(source, source_key)` 重複 → `Duplicate`；`(lesson_id, round_no, window)` 重複 → `Conflict`） |
+| `LabPlan`、`LabPlan.noop()`、`ActionLedger`、`payload_hash`、`jcs` | `backend/game/plan.py` | 同 §5.2、SPEC-EXP-SYNC §4。`noop()` 不開交易、不送訊息 |
+| 交易內由誰寫什麼 | `Hub._run_action_plan` | **Hub** 寫 `exp_lab_actions`（`EXP_LAB` 才寫）與這則訊息的 `events` 紀錄；**`plan.writes`** 只寫存檔、證據、XP、錯題等。所以 lab-engine 的 `writes` 不要再寫這兩項 |
+| 玩家動作 | `Hub._handle_lab`、`_run_action_plan` | `game.handle(...)` 回 `LabPlan` 就走新路徑（`EXP_LAB` 與帶 `path` 的 `EXP_INTERACT` 都適用）；回 tuple 走舊路徑。`STALE_REVISION` 之後推 `game.lab_resync(user)`；重送命中回原結果加 `duplicate: true` 再推 `lab_resync`。`Conflict` 時重新呼叫 `handle` 一次，仍衝突回 `STORAGE_RETRY` |
+| 伺服器端轉移 | `Hub._fire_room`、`_run_timer_items` | `on_timer(now)` 回 `list[LabPlan | Outbound]`。交易失敗：記憶體不變，`storage_retry_s` 後重試；連續失敗超過 `storage_retry_max` 記 CRITICAL 並呼叫 `game.on_timer_giveup(now)`（狀態機據此凍結該組） |
+| 時鐘 | `Hub(..., mono_clock, sleep_until)` | 既有的 `clock` 參數是日期時鐘（學習紀錄用），為了不破壞既有呼叫端，計時用的單調時鐘取名 `mono_clock`；`ExpeditionGame.clock` 由 Hub 設成同一個 |

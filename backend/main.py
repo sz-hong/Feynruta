@@ -8,10 +8,13 @@ import asyncio
 import contextlib
 import contextvars
 import json
+import logging
 import random
+import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 
 from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -39,10 +42,15 @@ from .game.harbor import Harbor
 from .game.base import AIRequest, BaseGame, Outbound
 from .game.lobby import Lobby, Room, default_machine
 from .game.naval import NavalGame
+from .game.plan import LabPlan, payload_hash
 from .learning import service as learning
 from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
-from .store.db import Database
+from .store.db import Conflict, Database, Duplicate, StorageError
+
+log = logging.getLogger("feynruta.hub")
+EXP_AI_FEATURE = "exp_ai_v1"
+LAB_MODEL = "solar_shadow"          # P0 唯一的活動模型（SPEC-PACK）
 
 # 帳號只能用字母（含中文等各國文字）、數字、底線與連字號：不會被當成 HTML 或跳脫字元（specs/deployment.md「資安」）
 USERNAME_PATTERN = r"^[\w-]{3,20}$"
@@ -90,13 +98,57 @@ class Connection:
                 await self.ws.send_text(text)
 
 
+@dataclass
+class RoomTimer:
+    """擴充房的截止時間 task（SPEC-EXP-SYNC §8）與伺服器端交易的重試狀態（ADR-0001 §5.4）。"""
+    task: Optional[asyncio.Task] = None
+    at: Optional[float] = None
+    busy: bool = False
+    retry_at: Optional[float] = None
+    retry_n: int = 0
+
+
+@dataclass(eq=False)
+class AIJob:
+    """一個已准入的 AI 請求（SPEC-EXP-SYNC §10）。waiting：玩家在等（meta.user），否則是背景請求。"""
+    room: Room
+    game: BaseGame
+    req: AIRequest
+    waiting: bool
+    state: str = "queued"                 # queued → running → done
+    task: Optional[asyncio.Task] = None
+    timeout_task: Optional[asyncio.Task] = None
+
+
+@dataclass
+class HubStats:
+    storage_retry: int = 0
+    reject_reason: dict = field(default_factory=dict)
+
+
 class Hub:
-    """把大廳、狀態機、連線與資料庫接在一起的傳輸層。"""
+    """把大廳、狀態機、連線與資料庫接在一起的傳輸層。
+
+    clock：日期時鐘（學習紀錄、複習到期）。mono_clock／sleep_until：計時用的注入時鐘（SPEC-EXP-SYNC §8）；
+    探險狀態機的 clock 用同一個 mono_clock。測試用 backend/tests/fake_clock.py 的 FakeClock。"""
 
     def __init__(self, settings: Settings, ai_backend: Optional[AIBackend] = None,
-                 clock: Optional[Callable[[], datetime]] = None):
+                 clock: Optional[Callable[[], datetime]] = None,
+                 mono_clock: Optional[Callable[[], float]] = None,
+                 sleep_until: Optional[Callable[[float], Awaitable[None]]] = None):
         self.settings = settings
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.mono_clock = mono_clock or time.monotonic
+        self.sleep_until = sleep_until or self._real_sleep_until
+        self.grace_deadline: dict[str, float] = {}      # 斷線寬限的截止時間（mono_clock 秒）
+        self._grace_room: dict[str, Room] = {}
+        self.storage_low = False                       # §2.5：磁碟低水位，拒絕建立新組
+        self.stats = HubStats()
+        self.maintenance_task: Optional[asyncio.Task] = None
+        self._user_locks: dict[str, asyncio.Lock] = {}
+        self._ai_jobs: list[AIJob] = []                 # 進行中＋排隊中（§10）
+        self._ai_queue: list[AIJob] = []                # 排隊中，先到先跑
+        self._ai_timeouts: set[asyncio.Task] = set()
         self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（每日一橋的題目）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
@@ -117,11 +169,48 @@ class Hub:
         self.harbor_task: Optional[asyncio.Task] = None
 
     def _make_machine(self, room: Room):
-        """依模式建立狀態機（interfaces §6.7）；每日一橋的題目由 _prepare 事先備好。"""
+        """依模式建立狀態機（interfaces §6.7）；每日一橋的題目由 _prepare 事先備好。
+        房間版本 exp_ai 在這裡決定且之後不變（SPEC-EXP-SYNC §5）；探險的 clock 用 Hub 的注入時鐘（§8）。"""
         judge = "ai" if self.ai is not None else "manual"
         setup, self._setup = self._setup, {}
-        return default_machine(self.packs[room.pack_id], room, judge=judge, items=setup.get("items"),
+        game = default_machine(self.packs[room.pack_id], room, judge=judge, items=setup.get("items"),
                                grace_sec=self.settings.grace_sec)
+        game.exp_ai = int(bool(setup.get("exp_ai"))) if room.mode == "expedition" else 0
+        room.exp_ai = game.exp_ai
+        if isinstance(game, ExpeditionGame):
+            game.clock = self.mono_clock
+        return game
+
+    async def _real_sleep_until(self, deadline: float) -> None:
+        while (left := deadline - self.mono_clock()) > 0:
+            await asyncio.sleep(left)
+
+    def user_lock(self, user: str) -> asyncio.Lock:
+        """同一位玩家跨房的「讀 → 寫」序列化（SPEC-EXP-SYNC §2.3、§2.6；learning 的 record_report 使用）。"""
+        lock = self._user_locks.get(user)
+        if lock is None:
+            lock = self._user_locks[user] = asyncio.Lock()
+        return lock
+
+    @staticmethod
+    def exp_ai_of(room: Optional[Room]) -> int:
+        return int(getattr(room, "exp_ai", 0) or 0) if room is not None else 0
+
+    def pack_supports_lab(self, pack) -> bool:
+        """主題包有 P0 活動（solar_shadow）才能開擴充房；沒有就降為一般房（SPEC-EXP-SYNC §5）。"""
+        if pack is None:
+            return False
+        acts = list(getattr(pack, "activities", None) or [])
+        for c in getattr(pack, "concepts", None) or []:
+            acts += list(getattr(c, "activities", None) or [])
+        return any((a.get("model") if isinstance(a, dict) else getattr(a, "model", None)) == LAB_MODEL for a in acts)
+
+    def auth_payload(self, user: str) -> dict:
+        """AUTH 的 RESULT：開關開啟時帶 features（SPEC-EXP-SYNC §5）。"""
+        out: dict = {"user": {"username": user}}
+        if self.settings.exp_ai_enabled:
+            out["features"] = [EXP_AI_FEATURE]
+        return out
 
     async def _prepare(self, user: str, pack_id: str) -> None:
         """每日一橋：建立狀態機前從資料庫取出今天的題目（interfaces §6.7）。"""
@@ -148,11 +237,14 @@ class Hub:
         if room is None:
             return
         for ob in outbound:
+            if room.mode == "expedition" and ob.message.get("type") == "EXP_WORLD":
+                ob.message.setdefault("payload", {}).setdefault("exp_ai", self.exp_ai_of(room))   # §5
             users = room.game.recipients(ob) if room.game else self.lobby.recipients(room, ob)
             for u in users:
                 if u != exclude:
                     await self.send_to(u, ob.message)
         await self._after_dispatch(room)
+        self._schedule_room_timer(room)
 
     async def _after_dispatch(self, room: Room) -> None:
         game = room.game
@@ -164,9 +256,9 @@ class Hub:
             if self.ai is None or not self.ai_budget.allow(_actor.get()):   # 沒有 AI 或額度用完：改用備案
                 await self.dispatch(room, game.on_ai_failed(req.request_id))
                 continue
-            task = asyncio.create_task(self._run_ai(room, game, req))
-            self.ai_tasks.add(task)
-            task.add_done_callback(self.ai_tasks.discard)
+            await self._ai_admit(room, game, req)
+        if game.finished:
+            self._cancel_room_ai(room)
         if game.finished and room.session_id is not None and not getattr(room, "_persisted", False):
             room._persisted = True
             totals = game.final_xp()   # 只含真人
@@ -213,7 +305,108 @@ class Hub:
         for user, payload in updates.items():
             await self.send_to(user, server_message("LEARNING_UPDATE", payload))
 
-    async def _run_ai(self, room: Room, game: BaseGame, req: AIRequest) -> None:
+    # ------------------------------------------------------------ AI 佇列（SPEC-EXP-SYNC §10）
+
+    def ai_queue_depth(self) -> tuple[int, int]:
+        """(進行中, 排隊中)。"""
+        running = sum(1 for j in self._ai_jobs if j.state == "running")
+        return running, len(self._ai_queue)
+
+    async def _ai_admit(self, room: Room, game: BaseGame, req: AIRequest) -> None:
+        """准入：本房達 ai_room_pending_max 或全站達 ai_queue_max → 立即備案（queue_full）；
+        全站滿載時，玩家在等的請求可淘汰一個排隊中、尚未開始的背景請求。"""
+        st = self.settings
+        waiting = game.ai_request_user(req.request_id) is not None
+        if sum(1 for j in self._ai_jobs if j.room is room) >= st.ai_room_pending_max:
+            await self._ai_reject(room, AIJob(room, game, req, waiting), "queue_full", room)
+            return
+        if len(self._ai_jobs) >= st.ai_queue_max:
+            victim = next((j for j in self._ai_queue if not j.waiting), None) if waiting else None
+            if victim is None:
+                await self._ai_reject(room, AIJob(room, game, req, waiting), "queue_full", room)
+                return
+            self._ai_forget(victim)
+            await self._ai_reject(victim.room, victim, "queue_full", room)
+        job = AIJob(room, game, req, waiting)
+        self._ai_jobs.append(job)
+        if self.ai_queue_depth()[0] < st.ai_concurrency:
+            self._ai_start(job)
+            return
+        self._ai_queue.append(job)
+        if waiting:                                   # 玩家在等：排隊超過 ai_queue_wait_s 走備案（timeout）
+            job.timeout_task = asyncio.create_task(self._ai_queue_timeout(job, self.mono_clock() + st.ai_queue_wait_s))
+            self._ai_timeouts.add(job.timeout_task)
+            job.timeout_task.add_done_callback(self._ai_timeouts.discard)
+
+    def _ai_start(self, job: AIJob) -> None:
+        job.state = "running"
+        job.task = asyncio.create_task(self._run_ai(job.room, job.game, job.req, job))
+        self.ai_tasks.add(job.task)
+        job.task.add_done_callback(self.ai_tasks.discard)
+
+    def _ai_forget(self, job: AIJob) -> None:
+        if job in self._ai_queue:
+            self._ai_queue.remove(job)
+        if job in self._ai_jobs:
+            self._ai_jobs.remove(job)
+        if job.timeout_task is not None and job.timeout_task is not asyncio.current_task():
+            job.timeout_task.cancel()
+        job.state = "done"
+
+    def _ai_finish(self, job: AIJob) -> None:
+        self._ai_forget(job)
+        while self._ai_queue and self.ai_queue_depth()[0] < self.settings.ai_concurrency:
+            nxt = self._ai_queue.pop(0)
+            if nxt.timeout_task is not None:
+                nxt.timeout_task.cancel()
+            self._ai_start(nxt)
+
+    async def _ai_queue_timeout(self, job: AIJob, deadline: float) -> None:
+        _actor.set(None)
+        while self.mono_clock() < deadline:
+            await self.sleep_until(deadline)
+        if job.state != "queued":
+            return
+        self._ai_forget(job)
+        await self._ai_reject(job.room, job, "timeout", None)
+
+    async def _ai_reject(self, room: Room, job: AIJob, reason: str, locked_room: Optional[Room]) -> None:
+        """備案並記 reject_reason（ai.md §8.4）。呼叫端持有 locked_room 的房鎖；其他房另取房鎖。"""
+        self.stats.reject_reason[reason] = self.stats.reject_reason.get(reason, 0) + 1
+        if room.session_id is not None:
+            await self.db.log_event(room.session_id, None, "AI_FALLBACK", {
+                "request_id": job.req.request_id, "kind": job.req.kind, "result": None, "reject_reason": reason})
+        if room.game is not job.game or job.game.finished:
+            return
+        if locked_room is room:
+            await self.dispatch(room, job.game.on_ai_failed(job.req.request_id))
+            return
+        async with self._room_lock(room):
+            if room.game is job.game:
+                await self.dispatch(room, job.game.on_ai_failed(job.req.request_id))
+
+    def _cancel_room_ai(self, room: Room) -> None:
+        """房間銷毀或場次結束：取消該房所有排隊與進行中的 AI 任務（記 stale）；結果不套用、不退額度。"""
+        for job in [j for j in self._ai_jobs if j.room is room]:
+            self.stats.reject_reason["stale"] = self.stats.reject_reason.get("stale", 0) + 1
+            task = job.task
+            self._ai_forget(job)
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+        self._ai_finish_queue()
+
+    def _ai_finish_queue(self) -> None:
+        while self._ai_queue and self.ai_queue_depth()[0] < self.settings.ai_concurrency:
+            self._ai_start(self._ai_queue.pop(0))
+
+    async def _run_ai(self, room: Room, game: BaseGame, req: AIRequest, job: Optional[AIJob] = None) -> None:
+        try:
+            await self._run_ai_inner(room, game, req)
+        finally:
+            if job is not None:
+                self._ai_finish(job)
+
+    async def _run_ai_inner(self, room: Room, game: BaseGame, req: AIRequest) -> None:
         """背景呼叫 AI（specs/ai.md §2）；結果交回狀態機，由狀態機確認請求編號。"""
         _actor.set(None)              # AI 回覆後若又觸發 AI，只算全站額度
 
@@ -255,18 +448,224 @@ class Hub:
             async with self._room_lock(room):
                 await self.dispatch(room, game.tick())
 
-    async def _grace_timer(self, room: Room, user: str) -> None:
+    # ------------------------------------------------------------ 斷線寬限與截止時間（SPEC-EXP-SYNC §8）
+
+    def _start_grace(self, room: Room, user: str) -> None:
+        """記 grace_deadline[user] = clock() + grace_sec。擴充房併入房間截止時間 task；其他房每人一個 task。"""
+        self._cancel_grace(user)
+        deadline = self.mono_clock() + self.settings.grace_sec
+        self.grace_deadline[user] = deadline
+        self._grace_room[user] = room
+        if self.exp_ai_of(room):
+            self._schedule_room_timer(room)
+        else:
+            self.grace_tasks[user] = asyncio.create_task(self._grace_timer(room, user, deadline))
+
+    def _cancel_grace(self, user: str) -> None:
+        self.grace_deadline.pop(user, None)
+        room = self._grace_room.pop(user, None)
+        task = self.grace_tasks.pop(user, None)
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+        if room is not None and self.exp_ai_of(room):
+            self._schedule_room_timer(room)
+
+    async def _grace_timer(self, room: Room, user: str, deadline: float) -> None:
         _actor.set(None)
-        await asyncio.sleep(self.settings.grace_sec)
+        while self.mono_clock() < deadline:
+            await self.sleep_until(deadline)
+        if self.grace_deadline.get(user) != deadline:
+            return
         self.grace_tasks.pop(user, None)
+        async with self._room_lock(room):
+            await self._expire_grace(room, user)
+
+    async def _expire_grace(self, room: Room, user: str) -> None:
+        """寬限期滿（呼叫端持有房鎖）：現行 on_grace_expired 與離島流程。"""
+        self.grace_deadline.pop(user, None)
+        self._grace_room.pop(user, None)
         if room.game and user in room.game.disconnected:
-            async with self._room_lock(room):
-                await self.dispatch(room, room.game.on_grace_expired(user))
+            await self.dispatch(room, room.game.on_grace_expired(user))
             if isinstance(room.game, ExpeditionGame):
                 self.lobby.leave_room(user)      # 探險不等人：寬限期滿就離開島（進度已存檔）
-                return
-            if room.game.finished and not room.game.active:
+            elif room.game.finished and not room.game.active:
                 self.lobby.close_room(room)
+            self._check_room_gone(room)
+
+    def _timer(self, room: Room) -> RoomTimer:
+        rt = getattr(room, "_timer", None)
+        if rt is None:
+            rt = room._timer = RoomTimer()
+        return rt
+
+    def room_timer_task(self, room: Room) -> Optional[asyncio.Task]:
+        rt = getattr(room, "_timer", None)
+        return rt.task if rt is not None and rt.task is not None and not rt.task.done() else None
+
+    def _alive(self, room: Room) -> bool:
+        return self.lobby.rooms.get(room.code) is room
+
+    def _room_deadline(self, room: Room) -> Optional[float]:
+        rt = self._timer(room)
+        ds = [d for u, d in self.grace_deadline.items() if self._grace_room.get(u) is room]
+        game = room.game
+        if game is not None and not game.finished:
+            g = game.next_deadline()
+            if g is not None:
+                ds.append(max(g, rt.retry_at) if rt.retry_at is not None else g)
+        return min(ds) if ds else None
+
+    def _schedule_room_timer(self, room: Room) -> None:
+        """擴充房：每次 dispatch 後與寬限變動時重新設定截止時間 task（處理中則等處理完再排）。"""
+        if not self.exp_ai_of(room):
+            return
+        rt = self._timer(room)
+        if rt.busy:
+            return
+        at = self._room_deadline(room) if self._alive(room) else None
+        if rt.task is not None and not rt.task.done():
+            if rt.at == at:
+                return
+            rt.task.cancel()
+        rt.task, rt.at = None, at
+        if at is not None:
+            rt.task = asyncio.create_task(self._room_timer(room, at))
+
+    async def _room_timer(self, room: Room, at: float) -> None:
+        _actor.set(None)
+        await self.sleep_until(at)
+        rt = self._timer(room)
+        rt.busy, rt.task = True, None
+        try:
+            async with self._room_lock(room):
+                if self._alive(room):
+                    await self._fire_room(room)
+        finally:
+            rt.busy, rt.at = False, None
+            self._schedule_room_timer(room)
+
+    async def _fire_room(self, room: Room) -> None:
+        """同一時刻多個到期：先寬限（依 user 字典序），再實驗截止（§8「順序」）。呼叫端持有房鎖。"""
+        now = self.mono_clock()
+        for user in sorted(u for u, d in self.grace_deadline.items() if d <= now and self._grace_room.get(u) is room):
+            await self._expire_grace(room, user)
+        game, rt = room.game, self._timer(room)
+        if game is None or game.finished or not self._alive(room):
+            return
+        nd = game.next_deadline()
+        if nd is None or nd > now or (rt.retry_at is not None and rt.retry_at > now):
+            return
+        await self._run_timer_items(room, game, game.on_timer(now), now)
+
+    async def _run_timer_items(self, room: Room, game: BaseGame, items: list, now: float) -> None:
+        """on_timer 的結果：Outbound 直接送；LabPlan 走交易，失敗時記憶體不變、storage_retry_s 後重試。"""
+        rt, failed, pending = self._timer(room), False, []
+        for it in items:
+            if not isinstance(it, LabPlan):
+                pending.append(it)
+                continue
+            if pending:
+                await self.dispatch(room, pending)
+                pending = []
+            try:
+                ok = await self._commit_plan(room, it)
+            except (Duplicate, Conflict) as exc:
+                log.error("server-side plan rejected by storage guard: %r", exc)
+                ok = False
+            if ok:
+                await self.dispatch(room, it.outbound())
+            else:
+                failed = True
+        if pending:
+            await self.dispatch(room, pending)
+        if not failed:
+            rt.retry_n, rt.retry_at = 0, None
+            nd = game.next_deadline() if not game.finished else None
+            if nd is not None and nd <= now:          # 狀態機沒有處理這個截止時間：退避，避免空轉
+                log.error("room %s: next_deadline still due after on_timer; backing off", room.code)
+                rt.retry_at = now + self.settings.storage_retry_s
+            return
+        rt.retry_n += 1
+        rt.retry_at = now + self.settings.storage_retry_s
+        if rt.retry_n > self.settings.storage_retry_max:
+            log.critical("room %s: server-side transition failed %s times; freezing it", room.code, rt.retry_n)
+            rt.retry_n = 0
+            await self.dispatch(room, game.on_timer_giveup(now))
+
+    async def _commit_plan(self, room: Room, plan: LabPlan, extra: Optional[Callable] = None) -> bool:
+        """ADR-0001 §5.3：writes → 單一交易 → apply。交易失敗回 False（記憶體不變）；guard／require 命中照拋。"""
+        if plan.is_noop and extra is None:
+            return True
+        try:
+            async with self.db.transaction() as tx:
+                if extra is not None:
+                    extra(tx)
+                plan.writes(tx)
+        except StorageError as exc:
+            self.stats.storage_retry += 1
+            log.warning("room %s: transaction failed: %s", room.code, exc)
+            return False
+        try:
+            plan.apply()
+        except Exception:                      # apply 只做指派，不該拋例外；萬一發生記 CRITICAL（ADR-0001 §8）
+            log.critical("room %s: LabPlan.apply raised after commit", room.code, exc_info=True)
+        return True
+
+    def _check_room_gone(self, room: Room) -> None:
+        """房間被移除（最後一人離開、close_room）或場次結束：取消它的截止時間 task 與 AI 任務（§8、§10）。"""
+        if self._alive(room) and not (room.game is not None and room.game.finished):
+            return
+        rt = getattr(room, "_timer", None)
+        if rt is not None and rt.task is not None and rt.task is not asyncio.current_task():
+            rt.task.cancel()
+            rt.task, rt.at = None, None
+        for user, r in list(self._grace_room.items()):
+            if r is room and not self._alive(room):
+                self._cancel_grace(user)
+        self._cancel_room_ai(room)
+
+
+    # ------------------------------------------------------------ 維護（SPEC-EXP-SYNC §2.5）
+
+    async def maintenance_once(self) -> dict:
+        """清除過期資料並檢查磁碟；低於 storage_min_free_mb 時記警告並拒絕建立新組。"""
+        st = self.settings
+        stats: dict = {}
+        try:
+            stats = await self.db.purge(action_keep_h=st.action_ledger_keep_h, evidence_keep_days=st.evidence_keep_days,
+                                        event_keep_days=st.session_event_keep_days,
+                                        evidence_max_rows=st.evidence_max_rows)
+        except Exception:
+            log.exception("retention purge failed")
+        self.storage_low = self.db.storage_low(st.storage_min_free_mb)
+        if self.storage_low:
+            log.warning("free disk below %s MB: new lab groups are refused", st.storage_min_free_mb)
+        return stats
+
+    async def start_maintenance(self) -> None:
+        await self.maintenance_once()                      # 啟動時一次
+        if self.maintenance_task is None or self.maintenance_task.done():
+            self.maintenance_task = asyncio.create_task(self._maintenance_loop())
+            self.tick_tasks.add(self.maintenance_task)
+            self.maintenance_task.add_done_callback(self.tick_tasks.discard)
+
+    async def _maintenance_loop(self) -> None:
+        _actor.set(None)
+        while True:
+            await self.sleep_until(self.mono_clock() + self.settings.maintenance_interval_s)
+            await self.maintenance_once()
+
+    async def shutdown(self) -> None:
+        """關閉 Server：取消所有背景工作（AI、計時器、寬限、維護）並關閉資料庫。"""
+        tasks = (list(self.ai_tasks) + list(self.tick_tasks) + list(self.grace_tasks.values())
+                 + list(self._ai_timeouts))
+        for room in list(self.lobby.rooms.values()):
+            t = self.room_timer_task(room)
+            if t is not None:
+                tasks.append(t)
+        for task in tasks:
+            task.cancel()
+        await self.db.close()
 
     # ------------------------------------------------------------ connection lifecycle
 
@@ -277,9 +676,7 @@ class Hub:
             old.kicked = True
             with contextlib.suppress(Exception):
                 await old.ws.close()
-        task = self.grace_tasks.pop(conn.user, None)
-        if task:
-            task.cancel()
+        self._cancel_grace(conn.user)
         room = self.lobby.room_of(conn.user)
         if room and room.game:
             async with self._room_lock(room):
@@ -298,10 +695,11 @@ class Hub:
             return
         if room.game.finished:
             self.lobby.leave_room(conn.user)
+            self._check_room_gone(room)
             return
         async with self._room_lock(room):
             await self.dispatch(room, room.game.on_disconnect(conn.user))
-        self.grace_tasks[conn.user] = asyncio.create_task(self._grace_timer(room, conn.user))
+            self._start_grace(room, conn.user)
 
     async def dispatch_lobby_leave(self, room: Room, user: str) -> None:
         members = room.members()
@@ -312,6 +710,8 @@ class Hub:
                     await self.send_to(u, ob.message)
 
     async def kick(self, user: str) -> None:
+        """REST 重新登入踢掉舊連線。探險房視同斷線：on_disconnect 並啟動寬限（SPEC-EXP-SYNC §6.2）；
+        其他模式維持 protocol §8.7「不算離線、不暫停」。"""
         conn = self.connections.get(user)
         if conn is None:
             return
@@ -320,6 +720,11 @@ class Hub:
         await conn.send(server_message("KICKED", {}))
         with contextlib.suppress(Exception):
             await conn.ws.close(code=4000)
+        room = self.lobby.room_of(user)
+        if room is not None and room.mode == "expedition" and room.game is not None and not room.game.finished:
+            async with self._room_lock(room):
+                await self.dispatch(room, room.game.on_disconnect(user))
+                self._start_grace(room, user)
 
     async def leave(self, user: str) -> None:
         room = self.lobby.room_of(user)
@@ -329,14 +734,13 @@ class Hub:
             await self.dispatch_lobby_leave(room, user)
             return
         game = room.game
-        task = self.grace_tasks.pop(user, None)
-        if task:
-            task.cancel()
+        self._cancel_grace(user)
         if not game.finished:
             # 主動離開不是斷線：不暫停場次，也不把這一場的訊息再送給離開的人（否則回到港口後畫面會停在「暫停／連線中斷」）
             async with self._room_lock(room):
                 await self.dispatch(room, game.on_leave(user), exclude=user)
         self.lobby.leave_room(user)
+        self._check_room_gone(room)
 
     # ------------------------------------------------------------ messages
 
@@ -358,7 +762,7 @@ class Hub:
             msg = parse_client_message(raw)
             user = conn.user
             if msg.type == "AUTH":
-                await conn.send(result(msg.req_id, {"user": {"username": user}}))
+                await conn.send(result(msg.req_id, self.auth_payload(user)))
                 return
             if msg.type in LOBBY_TYPES:
                 await self._lobby(conn, msg)
@@ -369,8 +773,16 @@ class Hub:
             room = self.lobby.room_of(user)
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
+            self._check_room_version(room, msg)
             async with self._room_lock(room):
-                data, out = room.game.handle(user, msg.type, msg.payload)
+                if msg.type == "EXP_LAB":
+                    await self._handle_lab(conn, room, msg)
+                    return
+                handled = room.game.handle(user, msg.type, msg.payload)
+                if isinstance(handled, LabPlan):
+                    await self._run_action_plan(conn, room, msg, handled)
+                    return
+                data, out = handled
                 if msg.type in ("EXP_MOVE", "SEA_STEER"):   # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
                     # 位置不回傳給送出的人；開船觸發的開火、結束等訊息照常送給所有人
                     moves = [o for o in out if msg.type == "EXP_MOVE" or o.message.get("type") == "SEA_SHIP"]
@@ -384,7 +796,89 @@ class Hub:
                     await self.db.log_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
                 await self.dispatch(room, out)
         except ProtocolError as exc:
-            await conn.send(error(req_id if isinstance(req_id, int) else None, exc.code, exc.message))
+            await conn.send(error(req_id if isinstance(req_id, int) else None, exc.code, exc.message, exc.detail))
+
+    # ------------------------------------------------------------ 擴充房的工作單元路徑（ADR-0001 §5.3、SPEC-EXP-SYNC §4）
+
+    def _check_room_version(self, room: Room, msg) -> None:
+        """§4.1 第 2 點：一般房的 EXP_LAB、EXP_RALLY_SKIP、EXP_INTERACT.path 回 WRONG_STEP；
+        §2.5：磁碟低水位時拒絕建立新組（EXP_INTERACT path → STORAGE_RETRY）。"""
+        lab_entry = msg.type == "EXP_INTERACT" and getattr(msg.payload, "path", None) is not None
+        if msg.type in ("EXP_LAB", "EXP_RALLY_SKIP") or lab_entry:
+            if not self.exp_ai_of(room):
+                raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        if lab_entry and self.storage_low:
+            raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
+
+    async def _handle_lab(self, conn: Connection, room: Room, msg) -> None:
+        """EXP_LAB（持有房鎖）：去重 → handle 回 LabPlan → 交易 → apply → RESULT → 通知。"""
+        game, user, pl = room.game, conn.user, msg.payload
+        ledger = game.action_ledger
+        if ledger.session_id is None:
+            ledger.session_id = room.session_id
+        digest = payload_hash(pl)
+        previous = ledger.check(user, pl.action_id, digest)          # 同 id 不同雜湊 → INVALID_MESSAGE
+        if previous is not None:
+            await self._send_duplicate(conn, room, msg.req_id, previous)
+            return
+        try:
+            handled = game.handle(user, msg.type, pl)
+        except ProtocolError as exc:
+            await conn.send(error(msg.req_id, exc.code, exc.message, exc.detail))
+            if exc.code == ErrorCode.STALE_REVISION:                # 先 ERROR，再推最新快照（§4.2）
+                await self.dispatch(room, game.lab_resync(user))
+            return
+        if not isinstance(handled, LabPlan):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
+        await self._run_action_plan(conn, room, msg, handled, digest)
+
+    async def _send_duplicate(self, conn: Connection, room: Room, req_id, previous: dict) -> None:
+        """§4.2：同 action_id、同雜湊 → 原 RESULT 加 duplicate: true，再推本人 EXP_LAB → EXP_STATE；不重演副作用。"""
+        await conn.send(result(req_id, {**previous, "duplicate": True}))
+        await self.dispatch(room, room.game.lab_resync(conn.user))
+
+    async def _run_action_plan(self, conn: Connection, room: Room, msg, plan: LabPlan,
+                               digest: Optional[str] = None, redo: bool = True) -> None:
+        """玩家動作的 plan → commit → apply → RESULT → outbound（ADR-0001 §5.3，持有房鎖）。
+
+        交易內由 Hub 寫：已處理動作（EXP_LAB，guard）與這則訊息的 events 紀錄；其餘由 plan.writes 寫。
+        交易失敗 → ERROR STORAGE_RETRY {action_id}，不廣播、不改狀態。require 命中（Conflict）→ 重新規劃一次。"""
+        user, pl, sid = conn.user, msg.payload, room.session_id
+        action_id = getattr(pl, "action_id", None)
+
+        def extra(tx) -> None:
+            if sid is None:
+                return
+            if msg.type == "EXP_LAB":
+                tx.record_lab_action(sid, user, pl.action_id, pl.lab_id, pl.action, digest, plan.reply)
+            tx.log_event(sid, user, msg.type, pl.model_dump(mode="json"))
+
+        try:
+            ok = await self._commit_plan(room, plan, extra)
+        except Duplicate:
+            row = await self.db.get_lab_action(sid, user, action_id) if msg.type == "EXP_LAB" and sid is not None else None
+            if row is None or row["payload_hash"] != digest:
+                raise ProtocolError(ErrorCode.INVALID_MESSAGE, "action_id reused")
+            room.game.action_ledger.record(user, action_id, digest, row["result"])
+            await self._send_duplicate(conn, room, msg.req_id, row["result"])
+            return
+        except Conflict:
+            if not redo:
+                ok = False
+            else:
+                handled = room.game.handle(user, msg.type, pl)        # 記憶體未改：重讀後重做一次（§2.6）
+                if not isinstance(handled, LabPlan):
+                    raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
+                await self._run_action_plan(conn, room, msg, handled, digest, redo=False)
+                return
+        if not ok:
+            await conn.send(error(msg.req_id, ErrorCode.STORAGE_RETRY, "storage unavailable; resend",
+                                  {"action_id": action_id} if action_id else None))
+            return
+        if msg.type == "EXP_LAB":
+            room.game.action_ledger.record(user, action_id, digest, plan.reply)
+        await conn.send(result(msg.req_id, plan.reply))
+        await self.dispatch(room, plan.outbound())
 
     async def _harbor_out(self, out) -> None:
         for users, message in out:
@@ -433,21 +927,34 @@ class Hub:
     async def _lobby(self, conn: Connection, msg) -> None:
         user = conn.user
         if msg.type == "LIST_ROOMS":
-            await conn.send(result(msg.req_id, {"rooms": self.lobby.list_rooms()}))
+            rooms = self.lobby.list_rooms()
+            for r in rooms:                                      # §5：新版 Server 一律帶 exp_ai
+                r["exp_ai"] = self.exp_ai_of(self.lobby.rooms.get(r["code"]))
+            await conn.send(result(msg.req_id, {"rooms": rooms}))
         elif msg.type == "CREATE_ROOM":
             p = msg.payload
             if p.mode == "daily":
                 await self._prepare(user, p.pack_id)
-            room, out = self.lobby.create_room(user, p)
+            # §5：只有探險、Client 宣告 exp_ai_v1、開關開啟、主題包有 P0 活動時才是擴充房；其他模式忽略旗標
+            self._setup["exp_ai"] = int(p.mode == "expedition" and p.exp_ai_v1 and self.settings.exp_ai_enabled
+                                        and self.pack_supports_lab(self.packs.get(p.pack_id)))
+            try:
+                room, out = self.lobby.create_room(user, p)
+            finally:
+                self._setup = {}
             await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
                 room.session_id = await self.db.create_session(
                     room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode}, [(user, "A")])
-            await conn.send(result(msg.req_id, {"code": room.code}))
+            await conn.send(result(msg.req_id, {"code": room.code, "exp_ai": self.exp_ai_of(room)}))
             await self.dispatch(room, out)
             if room.mode == "expedition":
                 await self._expedition_join(room, user, p.fresh)
         elif msg.type == "JOIN_ROOM":
+            # §5：版本檢查早於入房、離開港口與 fresh 清檔
+            target = self.lobby.rooms.get(msg.payload.code.strip().upper()) or self.lobby.rooms.get(msg.payload.code)
+            if self.exp_ai_of(target) and not msg.payload.exp_ai_v1:
+                raise ProtocolError(ErrorCode.CLIENT_OUTDATED, f"this island requires {EXP_AI_FEATURE}")
             room, out = self.lobby.join_room(user, msg.payload)
             await self._harbor_out(self.harbor.leave(user))
             await conn.send(result(msg.req_id, {"room": {"code": room.code, "teams": room.teams,
@@ -499,10 +1006,9 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await hub.db.init()
+        await hub.start_maintenance()
         yield
-        for task in list(hub.ai_tasks) + list(hub.tick_tasks):
-            task.cancel()
-        await hub.db.close()
+        await hub.shutdown()
 
     app = FastAPI(title="Feynruta", lifespan=lifespan)
     app.state.hub = hub
@@ -636,7 +1142,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
                 await ws.close(code=1008)
             return
         conn = Connection(ws, user, settings.ws_msgs_per_sec)
-        await conn.send(result(req_id, {"user": {"username": user}}))
+        await conn.send(result(req_id, hub.auth_payload(user)))
         await hub.on_authenticated(conn)
         try:
             while True:
