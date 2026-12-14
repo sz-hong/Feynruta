@@ -262,7 +262,7 @@ v9 起主玩法是**島嶼探險**（[expedition.md](expedition.md)）：一座�
 | NFR-1 | 語言 | Server 與 Client 皆以 Python 3.12 以上撰寫 |
 | NFR-2 | 不阻塞 | Server 事件迴圈不執行阻塞操作（密碼雜湊、SQLite、AI 皆非同步或丟到執行緒）；Client 網路不在 GUI 執行緒阻塞（使用 Qt 事件驅動的 QWebSocket） |
 | NFR-3 | 並行 | 多個場次同時進行互不影響；等待 AI 時其他場次照常運作 |
-| NFR-4 | 狀態保護 | 每個場次一把 `asyncio.Lock`（`Hub._room_lock`），同一個場次的「改狀態 → 送出」一次只做一件；等待 AI 時不持有 lock |
+| NFR-4 | 狀態保護 | 每個場次一把 `asyncio.Lock`（`Hub._room_lock`），同一場次的「驗證 → 規劃 → 交易 → 套用 → 送出」一次只做一件。擴充房的實驗動作在資料庫交易成功後才改記憶體並送出通知；失敗回 `STORAGE_RETRY`，狀態不變（[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md)）。持有 lock 時唯一允許等待的是該動作的單一資料庫交易；等待 AI 時不持有 lock |
 | NFR-5 | 可測試 | 遊戲狀態機與計分不依賴 FastAPI，可單獨測試；AI 有假實作 |
 | NFR-6 | 安全 | 本機與課堂 demo 可用 HTTP／WS；正式使用一律 HTTPS／WSS；API 金鑰只在 Server 的 `.env` 或託管平台的環境變數。防範 SQL 注入（參數化查詢）、提示詞注入（玩家文字只當資料）、XSS（顯示前跳脫、帳號字元限制） |
 | NFR-7 | 個資 | 最少蒐集；傳給 AI 前遮蔽疑似個資；不保存錄音；個人押注與校準只有本人可見 |

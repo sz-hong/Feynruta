@@ -247,7 +247,7 @@ SPEC-EXP-AI §3.1 原本要依「缺哪個因果環節、命中哪張迷思卡�
 | `off` | AI 關閉、未設金鑰或旗標未開 | 是 |
 | `budget_user` | 個人每小時額度不足 | 是 |
 | `budget_global` | 全站每小時額度不足 | 是 |
-| `queue_full` | 佇列或每房待處理數已滿（`ai_queue_max`、`ai_room_pending_max`，SPEC-ARCH） | P1 |
+| `queue_full` | 佇列或每房待處理數已滿（`ai_queue_max`、`ai_room_pending_max`，SPEC-EXP-SYNC §12） | **P0**（套用於現有 `verify_repair`、`generate_fog`） |
 | `timeout` | 超過總時限 | 是 |
 | `retry_exhausted` | 3 次都是可重試錯誤 | 是 |
 | `api_error` | 不可重試的 4xx | 是 |

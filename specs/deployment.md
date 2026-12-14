@@ -402,7 +402,7 @@ flowchart LR
    - Supabase 預設會對外開放 REST API（PostgREST）。這個專案只從 Server 直連資料庫，所以要對所有資料表開啟 Row Level Security 且不建任何 policy，讓 `anon` 和 `authenticated` 角色讀不到任何資料。
    - 不要把 Supabase 的 `service_role` 金鑰或連線字串放進 Client。
 5. **搬資料**：寫一次性的腳本，從 `/data/feynruta.db` 讀出資料寫進 PostgreSQL（使用者、場次、事件、光點、探險存檔、學習紀錄）。搬完後確認筆數一致，再切換環境變數。擴充房實驗上線後另加：
-   - `expedition_evidence`（全部搬）與 `session_results.visit_id`（含空字串的舊列）。
+   - `expedition_evidence`（全部搬；JSON 文字欄 `choice_ids`、`assistance`、`covers_item_ids`、`detail` 轉 `jsonb`）、`lesson_attempts`（全部搬，含 `UNIQUE (source, source_key)`）、`lesson_book.round_due` 與 `session_results.visit_id`（含空字串的舊列）。
    - `exp_lab_actions` 不搬：搬遷要停服，進行中的場次本來就會結束，這張表只用於當場次的重送。
    - 探險存檔的 `eai_v1` 原樣搬（JSON 欄位，不解析）。
    - 搬完後比對每位玩家的 `expedition_evidence` 筆數，以及 `session_results` 中 `visit_id` 非空的列數。

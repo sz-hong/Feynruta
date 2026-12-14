@@ -170,7 +170,9 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 - 只有 `sun` 一個控制，只在 `operate` 計時。`predict` 階段太陽不動，任何人都不能 `move`（`WRONG_STEP`），以免未提交者看到其他角度的影子。
 - 讓出（`yield`）、斷線、離組都**立即**釋出。在線且未讓出的控制者閒置 15 秒後，其他組員才能接手。
 - 接手與移動都要帶目前的 `rev`。兩人同時接手，先被 Server 接受者成功，後者收到 `STALE_REVISION` 並附最新快照。舊控制者用舊 `rev` 移動也回 `STALE_REVISION`；用新 `rev` 但已不是控制者回 `NOT_YOUR_TURN`。
-- 同帳號在別處登入（`main.py:276-286` 不呼叫 `on_disconnect`）時，控制者仍是同一使用者，閒置規則照舊，不需另外釋出。
+- 同帳號被踢分兩種，依 SPEC-EXP-SYNC §8 處理：
+  - **以 WebSocket 重新登入**（`main.py:273-286`）：新連線立即接上，視同重連，控制者仍是同一使用者，閒置規則照舊。
+  - **以 REST `/auth/login` 踢掉舊連線**（`main.py:314-322`、`:568-569`）：舊連線被移除，而 `on_disconnected` 因 `kicked` 提早返回，遊戲不會收到離線通知。此時**視同斷線**：立即釋出控制、啟動寬限計時，直到新的 WebSocket 連上為止。現行程式缺這一步，實作時要補（AC-SYNC 斷線案例涵蓋）。
 
 ### 3.4 揭曉與一次結算
 
