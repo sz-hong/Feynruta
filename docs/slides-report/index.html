@@ -58,6 +58,7 @@ a { color: inherit; text-decoration: none; }
 .cover .who { font-size: 24px; color: #dfe7ee; line-height: 1.8; }
 .cover .pic { position: absolute; right: 86px; top: 168px; width: 400px; height: 384px; border: 8px solid var(--paper); border-radius: 6px;
   box-shadow: 0 14px 40px rgba(0, 0, 0, .5); object-fit: cover; object-position: 28% 50%; }
+.demo .big { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 220px; font-weight: 800; letter-spacing: 6px; color: var(--paper); }
 .cover svg.wave { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 120px; opacity: .35; }
 /* 流程 */
 .flow { display: flex; align-items: stretch; }
@@ -145,7 +146,7 @@ svg text { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", san
   <div class="cols c3">
     <div class="card" style="padding:30px 30px 34px"><h3 style="font-size:32px;margin-bottom:14px"><span class="num">1</span>專題簡介</h3><p style="font-size:27px;line-height:1.8">研究動機<br>核心機制<br>遊戲內容</p></div>
     <div class="card" style="padding:30px 30px 34px"><h3 style="font-size:32px;margin-bottom:14px"><span class="num">2</span>系統設計</h3><p style="font-size:27px;line-height:1.8">系統架構<br>Server 的八項功能<br>Client 的五項功能</p></div>
-    <div class="card" style="padding:30px 30px 34px"><h3 style="font-size:32px;margin-bottom:14px"><span class="num">3</span>訊息流程</h3><p style="font-size:27px;line-height:1.8">海上砲戰<br>斷線處理<br>結論</p></div>
+    <div class="card" style="padding:30px 30px 34px"><h3 style="font-size:32px;margin-bottom:14px"><span class="num">3</span>訊息流程</h3><p style="font-size:27px;line-height:1.8">海上砲戰<br>斷線處理<br>Demo</p></div>
   </div>
 </section>
 
@@ -264,23 +265,15 @@ svg text { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", san
   </div>
 </section>
 
-<section class="slide" data-note="最後是這次做完的三個心得：規則全部放 Server，兩邊就不會不一致；先把協定訂好，兩個人才能分開寫；斷線的情況比想像中多，所以我們寫了一千兩百多個自動化測試。報告到這邊，接下來 Demo。">
-  <h1>結論</h1><div class="rule"></div>
-  <div class="cols c55" style="align-items:center;gap:44px">
-    <div>
-      <div class="card fn" style="flex-direction:row;align-items:center;margin-bottom:18px"><span class="num">1</span><p style="font-size:27px">規則都放 Server，Client 只負責顯示</p></div>
-      <div class="card fn" style="flex-direction:row;align-items:center;margin-bottom:18px"><span class="num">2</span><p style="font-size:27px">先訂好協定，兩個人才能分頭開發</p></div>
-      <div class="card fn" style="flex-direction:row;align-items:center"><span class="num">3</span><p style="font-size:27px">斷線要處理的情況比想像中多</p></div>
-    </div>
-    <img src="img/cover.jpg" alt="拱心群島" style="width:100%;height:340px;object-fit:cover;object-position:30% 50%;border:6px solid var(--card);border-radius:6px;box-shadow:0 6px 18px rgba(60,40,10,.35)">
-  </div>
+<section class="slide cover demo" data-note="接下來實際操作給大家看。">
+  <svg class="wave" viewBox="0 0 1280 120" preserveAspectRatio="none"><path d="M0 60 Q80 20 160 60 T320 60 T480 60 T640 60 T800 60 T960 60 T1120 60 T1280 60" fill="none" stroke="#e2b25c" stroke-width="2"/><path d="M0 90 Q80 55 160 90 T320 90 T480 90 T640 90 T800 90 T960 90 T1120 90 T1280 90" fill="none" stroke="#7fa6c4" stroke-width="2"/></svg>
+  <div class="big">Demo</div>
 </section>
 
-<section class="slide cover" data-note="報告到這邊，接下來 Demo。">
+<section class="slide cover" data-note="報告到這邊，謝謝大家。">
   <svg class="wave" viewBox="0 0 1280 120" preserveAspectRatio="none"><path d="M0 60 Q80 20 160 60 T320 60 T480 60 T640 60 T800 60 T960 60 T1120 60 T1280 60" fill="none" stroke="#e2b25c" stroke-width="2"/><path d="M0 90 Q80 55 160 90 T320 90 T480 90 T640 90 T800 90 T960 90 T1120 90 T1280 90" fill="none" stroke="#7fa6c4" stroke-width="2"/></svg>
   <div class="in" style="top:220px;width:1000px">
     <h1>謝謝大家</h1>
-    <h2>接下來是 Demo</h2>
     <div class="bar"></div>
     <div class="who">github.com/sz-hong/Feynruta</div>
   </div>
@@ -434,15 +427,17 @@ svg text { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", san
       an(s.querySelectorAll(".card"), "fromL", 0.1, 0.15, 0.5);
       an(s.querySelectorAll(".line"), "rise", 1.1, 0, 0.5);
     },
-    "結論"(s) {
-      an(s.querySelectorAll(".card"), "fromL", 0.15, 0.28, 0.55);
-      an(s.querySelectorAll(".num"), "pop", 0.45, 0.28, 0.4);
-      an(s.querySelectorAll("img"), "reveal", 0.4, 0, 1.0);
+    demo(s) {
+      an(s.querySelectorAll(".big"), "pop", 0.15, 0, 0.7);
+      s.querySelectorAll(".wave path").forEach((p, i) => {
+        p.setAttribute("pathLength", "1"); p.style.strokeDasharray = "1";
+        p.style.animation = `draw 2.2s ease-out ${0.2 + i * 0.35}s both`;
+      });
     },
     seq(s) { an(s.querySelectorAll("li"), "fromL", 0.3, 0.3, 0.5); },
   };
   slides.forEach(s => {
-    const key = s.classList.contains("cover") ? "cover" : s.querySelector(".seq") ? "seq" : s.querySelector("h1").textContent;
+    const key = s.classList.contains("demo") ? "demo" : s.classList.contains("cover") ? "cover" : s.querySelector(".seq") ? "seq" : s.querySelector("h1").textContent;
     if (FX[key]) FX[key](s);
   });
 
