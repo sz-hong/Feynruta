@@ -290,7 +290,7 @@ def build_world(pack: Pack, seed: Optional[int] = None, *, activities: bool = Fa
     activities=True 是擴充房：抽到的村民若問的是有活動的重點，就掛上該活動（ref.activity_id），
     並把活動的 spoiler_refs 從這整座島的寶箱、奇花、迷霧怪輪替排除；排除後某類沒有題目，該區此類上限為 0
     （specs/content-pack.md §1.9）。沒掛上任何活動時，結果與一般房完全相同。"""
-    from .questions import auto_quiz   # 避免循環匯入
+    from .questions import auto_quiz, pack_fog_ids   # 避免循環匯入
 
     if seed is None:
         seed = _seed(pack.pack_id) & 0x7FFFFFFF
@@ -315,7 +315,7 @@ def build_world(pack: Pack, seed: Optional[int] = None, *, activities: bool = Fa
         if zone.index == 0:
             vx, vd = t.village
             add(Encounter("scholar", 0, "scholar", vx, zone.south - vd))
-        fogs = [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1]
+        fogs = pack_fog_ids(c)                 # §1.8：pending 段落不上正式島
         quiz_ids = [q["quiz_id"] for q in auto_quiz(c)]
         scen_ids = [s.scenario_id for s in c.scenarios]
         caps = _caps(c, fogs, quiz_ids, scen_ids)
