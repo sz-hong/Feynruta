@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import copy
 import math
 import random
 import time
@@ -21,6 +22,7 @@ from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
+from .lab import LabMixin
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
 from .questions import LINES, followup_question, grade, make_question
@@ -101,6 +103,40 @@ def add_mistake(p: "Player", m: dict) -> None:
     p.mistakes.append({"id": f"m{len(p.mistakes) + 1}", **m, "repaired": False})
 
 
+_KNOWN_SAVE_KEYS = frozenset({"x", "z", "heading", "hp", "lights", "peak", "items", "done", "bosses", "attempts",
+                              "zone_lights", "chest_count", "mistakes", "log", "cleared", "peer_done", "island",
+                              "ruin_zones", "talk_bonus", "eai_v1"})
+
+
+def _eai_for_save(eai: dict) -> dict:
+    """SYNC §3.1：eai_v1 只存已有首答的紀錄（locked 以後）；predicting 與沒有旗標的 idle 不存。空的就不寫鍵，
+    一般房與沒做過實驗的存檔因此與舊版相同。"""
+    if not eai:
+        return {}
+    out = {k: copy.deepcopy(v) for k, v in eai.items() if k != "pending"}
+    pend = {}
+    for key, recs in (eai.get("pending") or {}).items():
+        kept = {}
+        for item, r in recs.items():
+            st = r.get("stage")
+            if st == "predicting":
+                r = {k: v for k, v in r.items() if k in ("variant_left", "seen_variants", "assist", "seen_visit",
+                                                          "probe")}
+                st = "idle"
+                r["stage"] = "idle"
+            if st == "idle" and not (r.get("assist") or r.get("seen_visit") or r.get("probe")):
+                continue
+            kept[item] = copy.deepcopy(r)
+        if kept:
+            pend[key] = kept
+    if pend:
+        out["pending"] = pend
+    if set(out) <= {"v"}:
+        return {}
+    out.setdefault("v", 1)
+    return out
+
+
 @dataclass
 class Player:
     user: str
@@ -129,9 +165,18 @@ class Player:
     talks: list = field(default_factory=list)           # 這一趟的再講一次與反問（§4.2；和 visit 分開，不影響校準與星等）
     talk_bonus: set = field(default_factory=set)        # 這座島上已經拿過反問加成的村民（每位村民每座島最多一次，§4.2；存檔，換島才清空）
     talk: Optional[dict] = None                         # 村民的下一步：再講一次或反問（§4.2；暫態，重連時照 EXP_STATE.talk 回到同一步）
+    # 擴充房（SPEC-EXP-SYNC §3）：存檔裡不認得的頂層鍵原樣保留（AC-SYNC-08）；eai_v1 是實驗的個人紀錄
+    extra: dict = field(default_factory=dict)
+    eai: dict = field(default_factory=dict)
     # 暫態
     current: Optional[dict] = None
     last_move: float = -1e9
+    visit_id: str = ""                                  # 擴充房這一趟的 visit_id（SYNC §1）
+    visit_t0: float = 0.0
+    event_seq: int = 0
+    event_buf: list = field(default_factory=list)       # 還沒寫入資料庫的曝光與趟次事件
+    events_mem: list = field(default_factory=list)      # 這一趟已寫入的事件（分析與報告用）
+    first_action_done: bool = True
 
     @property
     def level(self) -> int:
@@ -147,12 +192,17 @@ class Player:
         return START_HP + self.level - 1 + RUIN_HP * self.ruins
 
     def save(self) -> dict:
-        return {"x": round(self.x, 2), "z": round(self.z, 2), "heading": round(self.heading, 3), "hp": self.hp,
+        base = {"x": round(self.x, 2), "z": round(self.z, 2), "heading": round(self.heading, 3), "hp": self.hp,
                 "lights": self.lights, "peak": max(self.peak, self.lights), "items": dict(self.items), "done": sorted(self.done), "bosses": sorted(self.bosses),
                 "attempts": dict(self.attempts), "zone_lights": {str(k): v for k, v in self.zone_lights.items()},
                 "chest_count": self.chest_count, "mistakes": list(self.mistakes), "log": self.log[-200:],
                 "cleared": self.cleared, "peer_done": {str(k): list(v) for k, v in self.peer_done.items()},
                 "island": self.island, "ruin_zones": sorted(self.ruin_zones), "talk_bonus": sorted(self.talk_bonus)}
+        out = {**self.extra, **base}
+        eai = _eai_for_save(self.eai)
+        if eai:
+            out["eai_v1"] = eai
+        return out
 
     @classmethod
     def load(cls, user: str, data: dict) -> "Player":
@@ -175,6 +225,9 @@ class Player:
         p.peer_done = {int(k): list(v) for k, v in (data.get("peer_done") or {}).items()}
         p.talk_bonus = set(data.get("talk_bonus") or [])   # 舊存檔沒有這個欄位：空集合
         p.hp = max(1, min(int(data.get("hp", START_HP)), p.hp_max))
+        p.extra = {k: v for k, v in data.items() if k not in _KNOWN_SAVE_KEYS}     # AC-SYNC-08：原樣保留
+        if isinstance(data.get("eai_v1"), dict):
+            p.eai = copy.deepcopy(data["eai_v1"])
         return p
 
     def move_to_island(self, seed: int) -> None:
@@ -184,12 +237,12 @@ class Player:
             self.talk_bonus = set()                     # 新的一趟（另一座島）：反問加成重新計算
 
 
-class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
                               "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT", "EXP_RALLY_START", "EXP_JIGSAW_PLACE",
-                              "EXP_JIGSAW_AGREE"}}
+                              "EXP_JIGSAW_AGREE", "EXP_LAB", "EXP_RALLY_SKIP"}}
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
@@ -214,6 +267,23 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         self._last_chat: dict[str, float] = {}
         self._peer_init()
         self._coop_init()
+        self._lab_init()
+
+    # ------------------------------------------------------------------ 擴充房（SPEC-EXP-SYNC §5）
+
+    @property
+    def exp_ai(self) -> int:
+        return self.__dict__.get("_exp_ai", 0)
+
+    @exp_ai.setter
+    def exp_ai(self, value) -> None:
+        """Hub 在建立房間後設定、之後不變。設成 1 時（還沒有人登島）以同一個種子重建島嶼並掛上活動
+        （SPEC-PACK §1.9、build_world(..., activities=True)）。"""
+        value = int(bool(value))
+        old = self.__dict__.get("_exp_ai", 0)
+        self.__dict__["_exp_ai"] = value
+        if value and not old and not getattr(self, "players", None) and hasattr(self, "pack"):
+            self.world = build_world(self.pack, self.world.seed, activities=True)
 
     # ------------------------------------------------------------------ 成員（可以隨時加入、離開）
 
@@ -229,6 +299,8 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         if p.hp <= 0:
             p.hp = p.hp_max
         self.players[user] = p
+        if self.exp_ai:
+            self._lab_on_add(p)
         self.humans.append(user)
         self.members.append(user)
         self.teams["A"].append(user)
@@ -247,9 +319,11 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
             return []
         peer_out = self._peer_cancel_for(user)          # 先通知對方（之後這個人就不在島上了）
         p = self.players.pop(user)
+        if self.exp_ai:
+            self._lab_before_remove(p)
         rel = self._release(p)
         self._saves.append((user, p.save()))
-        if p.visit:                                   # 沒有作答的一趟不寫學習紀錄（不出現在歷史）
+        if p.visit or (self.exp_ai and p.visit_id):   # 沒有作答的一趟不寫學習紀錄；擴充房寫參與紀錄（kind participation）
             self._reports.append((user, self._visit_report(p)))
         for coll in (self.humans, self.members, self.teams["A"]):
             if user in coll:
@@ -271,7 +345,10 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         if p.talk is not None:                          # 判定中斷線：回來時重新作答這一步；之後才回來的 AI 結果丟掉
             p.talk["awaiting"] = None
             p.talk["rid"] = None
-        rel = self._release(p)
+        if self.exp_ai and p.current and p.current.get("lab"):
+            rel = self.lab_on_disconnect(p)            # P08、P10、L07：留在組內（離線），不釋放實驗占用
+        else:
+            rel = self._release(p)
         self._saves.append((user, p.save()))
         return (peer_out + rel + [Outbound(ALL, server_message("EXP_PLAYER_LEFT", {"user": user}))]
                 + self._coop_recheck() + self._states_others(user))
@@ -280,7 +357,8 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         if user not in self.players:
             return []
         self.disconnected.discard(user)
-        return (self._welcome(user) + [self._broadcast_pos(self.players[user], joined=True)]
+        extra = self.lab_on_reconnect(self.players[user]) if self.exp_ai else []
+        return (self._welcome(user) + extra + [self._broadcast_pos(self.players[user], joined=True)]
                 + self._coop_recheck() + self._states_others(user))
 
     def on_grace_expired(self, user: str) -> list[Outbound]:
@@ -303,7 +381,7 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         a = outbound.audience
         online = {u for u in self.players if u not in self.disconnected}
         if a.kind == "all":
-            return online
+            return self.lab_filter(outbound, online) if self.exp_ai else online
         return {a.key} & online
 
     # ------------------------------------------------------------------ 進度
@@ -325,12 +403,15 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
 
     def _state(self, p: Player) -> dict:
         zone = self.world.zone_of_z(p.z)
-        return {"hp": p.hp, "hp_max": p.hp_max, "lights": p.lights, "level": p.level, "items": dict(p.items),
+        out = {"hp": p.hp, "hp_max": p.hp_max, "lights": p.lights, "level": p.level, "items": dict(p.items),
                 "zone": zone, "frontier": self.frontier(p), "exploration": self.exploration(p),
                 "done": sorted(p.done), "bosses": sorted(self.opened), "cleared": p.cleared,
                 "mistakes_open": sum(1 for m in p.mistakes if not m.get("repaired")),
                 "boss_ready": {z.index: self._boss_ready(p, z.index) for z in self.world.zones},
                 "talk": self._talk_public(p), "understood": self._understood(p)}
+        if self.exp_ai:                                   # SPEC-PROTO EAI：只送本人
+            out["private"] = self.private_of(p)
+        return out
 
     def _understood(self, p: Player) -> list[dict]:
         """「講懂了」計量（uxredesign M2，唯讀，不影響規則）：每一區的村民想聽的重點裡，有幾個已經講給村民聽、而且講對了。
@@ -357,12 +438,27 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
 
     def _welcome(self, user: str) -> list[Outbound]:
         p = self.players[user]
-        others = [{"user": q.user, "x": round(q.x, 2), "z": round(q.z, 2), "heading": round(q.heading, 3)}
+        others = [self._pos_for(user, q)
                   for q in self.players.values() if q.user != user and q.user not in self.disconnected]
         world = {**self.world.public(), "me": {"user": user, "x": round(p.x, 2), "z": round(p.z, 2), "heading": round(p.heading, 3)},
                  "players": others, "busy": dict(self.busy), "first_visit": not p.log and not p.done,
                  "chat": list(self.chat), "shared": self.shared_public(), "rallies": self.rallies_public()}
-        return [Outbound(to_user(user), server_message("EXP_WORLD", world)), self._state_msg(p)]
+        lab_msgs: list[Outbound] = []
+        if self.exp_ai:                                   # SYNC §6.1：EXP_WORLD → EXP_LAB → EXP_STATE
+            world["labs"] = self.labs_public()
+            world["effects"] = list(self.effects)
+            if self.in_pre_reveal(user):
+                world["chat"] = []                        # §3.5：揭曉前的組員看不到島上聊天
+            lab = self._lab_of(user)
+            if lab is not None:
+                lab_msgs.append(Outbound(to_user(user), server_message("EXP_LAB", {
+                    "lab": self._lab_public(lab, chat=lab.phase not in ("predict", "operate"))})))
+        return [Outbound(to_user(user), server_message("EXP_WORLD", world))] + lab_msgs + [self._state_msg(p)]
+
+    def _pos_for(self, viewer: str, q: Player) -> dict:
+        fz = self.frozen_view(viewer, q) if self.exp_ai else None
+        x, z, h = fz if fz else (q.x, q.z, q.heading)
+        return {"user": q.user, "x": round(x, 2), "z": round(z, 2), "heading": round(h, 3)}
 
     def _broadcast_pos(self, p: Player, joined: bool = False) -> Outbound:
         payload = {"user": p.user, "x": round(p.x, 2), "z": round(p.z, 2), "heading": round(p.heading, 3)}
@@ -413,8 +509,10 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
             return fr >= len(self.world.zones)
         return enc.zone <= fr
 
-    def _on_exp_interact(self, user, pl) -> tuple[dict, list[Outbound]]:
+    def _on_exp_interact(self, user, pl):
         p = self._player(user)
+        if self.exp_ai and self._lab_route(p, pl):
+            return self.lab_interact(user, pl)          # 回 LabPlan（ADR-0001）
         res = self._interact(p, user, pl)               # 檢查都通過、真的開始遭遇，才結束村民的下一步（§4.2）
         p.talk = None
         return res
@@ -520,9 +618,12 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         verdict, reason = judge_talk(cur.get("text", ""), key["answer_card"], [m.wrong for m in concept.misconceptions])
         return self._apply(p, cur, verdict, {"judge": "auto", "feedback": reason})
 
-    def _on_exp_leave_encounter(self, user, pl) -> tuple[dict, list[Outbound]]:
+    def _on_exp_leave_encounter(self, user, pl):
         p = self._player(user)
         p.talk = None
+        lab = self._lab_of(user) if self.exp_ai else None
+        if lab is not None:
+            return self._lab_leave(p, lab)              # P07、P09、L05、L15、L19
         if p.current is None:
             return {}, []
         return {}, self._release(p)
@@ -548,7 +649,7 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
                 "stars": p.counts.get("stars") if p.cleared else None,
                 "visit": {"answers": len(p.visit), "lights": p.visit_lights}, "feedback": self.feedback(p)}, []
 
-    def _on_exp_use_item(self, user, pl) -> tuple[dict, list[Outbound]]:
+    def _on_exp_use_item(self, user, pl):
         p = self._player(user)
         item = pl.item
         if p.items.get(item, 0) <= 0:
@@ -559,6 +660,8 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
         elif item == "map":
             zone = self.world.zone_of_z(p.z)
             data["revealed"] = [e.encounter_id for e in self.world.zone_encounters(zone) if e.encounter_id not in p.done]
+        elif item == "hint" and self.exp_ai and self._lab_of(user) is not None:
+            return self.lab_hint(p)                     # P27：活動的 hint_pre
         elif item == "hint":
             cur = p.current
             if cur is None or "key" not in cur or cur.get("hint_used"):
@@ -568,6 +671,34 @@ class ExpeditionGame(CoopMixin, PeerMixin, BaseGame):
             data["hint"] = key.get("hint") or (key.get("correction", "")[:12] + "……")
         p.items[item] -= 1
         return data, [self._state_msg(p)]
+
+    def _on_exp_lab(self, user, pl):
+        """EXP_LAB（SPEC-PROTO EAI、SYNC §4.1）：一律回 LabPlan，由 Hub 去重、交易、apply、通知。"""
+        if not self.exp_ai:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        return self.lab_action(user, pl)
+
+    def next_deadline(self) -> Optional[float]:
+        return self.lab_next_deadline() if self.exp_ai else None
+
+    def on_timer(self, now: float) -> list:
+        return self.lab_on_timer(now) if self.exp_ai else []
+
+    def on_timer_giveup(self, now: float) -> list[Outbound]:
+        return self.lab_timer_giveup(now) if self.exp_ai else []
+
+    def lab_resync(self, user: str) -> list[Outbound]:
+        """重送命中或 STALE_REVISION 之後只給請求者：EXP_LAB（若仍是成員）→ EXP_STATE。"""
+        p = self.players.get(user)
+        if p is None or not self.exp_ai:
+            return []
+        lab = self._lab_of(user)
+        out = [Outbound(to_user(user), server_message("EXP_LAB", {"lab": self._lab_public(lab)}))] if lab else []
+        return out + [self._state_msg(p)]
+
+    def take_events(self) -> list[dict]:
+        """這一趟寫入過的事件，依玩家（learning 的 record_report／analysis 用；唯一的取用點）。"""
+        return [e for p in list(self.players.values()) + list(self._gone.values()) for e in p.events_mem]
 
     # ------------------------------------------------------------------ AI
 
