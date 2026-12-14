@@ -41,12 +41,13 @@ class Visit:
 
     def add(self, verb: str, t: float, **kw) -> dict:
         e = self._base(verb, t)
+        seq = kw.pop("seq", 1)
         e.update(kw)
         if "event_id" not in e:
             if verb in ("predicted", "answered", "revised"):
                 e["event_id"] = make_event_id(verb, attempt_id=e["attempt_id"])
             elif verb == "provided_evidence":
-                e["event_id"] = make_event_id(verb, attempt_id=e["attempt_id"], seq=kw.pop("seq", 1))
+                e["event_id"] = make_event_id(verb, attempt_id=e["attempt_id"], seq=seq)
             elif verb in ("visit_started", "visit_ended", "first_action"):
                 e["event_id"] = make_event_id(verb, visit_id=self.visit_id)
             elif verb in ("gate_reached", "first_zone_submit"):
@@ -76,11 +77,11 @@ class Visit:
                         stage_after=stage_after or "evidence", **it)
 
     def answered(self, t, n, verdict, confidence, assistance=(), repair_offered=False, stage_after=None,
-                 encounter_id="e2", judge="auto", **item):
+                 encounter_id="e2", judge="auto", qtype="talk", **item):
         it = self.item(**item)
         kw = {"stage_after": stage_after} if stage_after else {}
         return self.add("answered", t, settled_at=at(t), attempt_id=att(n), root_id=att(n), path="talk",
-                        modality="text", qtype="talk", choice_ids=[], confidence=confidence,
+                        modality="text", qtype=qtype, choice_ids=[], confidence=confidence,
                         assistance=list(assistance), verdict=verdict, judge=judge, repair_offered=repair_offered,
                         encounter_id=encounter_id, **kw, **it)
 
