@@ -356,3 +356,42 @@ def test_sync1_answered_actions_not_resent(win):
     win._on_status("reconnecting")
     win._on_status("connected")
     assert len(win.ws.sent) == 1
+
+
+# ---------------------------------------------------------------------- 技術主管補（9532701）：encounters[].lab、idle_limit_ms
+
+def _real_world(seed: int = 0) -> dict:
+    """真實形狀：Server 的 build_world(activities=True).public()（SPEC-PROTO W2 補：掛活動的村民帶 lab: true）。"""
+    from backend.game.expedition.world import build_world
+    from backend.packs.loader import load_packs
+
+    w = build_world(load_packs("content/packs")["jh-science-seasons"], seed, activities=True)
+    pub = w.public()                     # Server 自己加 lab: true（world.py Encounter.public）
+    assert {e["encounter_id"] for e in pub["encounters"] if e.get("lab") is True} == set(w.activities)
+    return {**pub, "exp_ai": 1, "me": {"user": "alice", "x": 0, "z": 28, "heading": 0}, "players": [], "busy": {},
+            "chat": [], "shared": None, "rallies": [], "labs": [], "effects": []}
+
+
+def test_protocol_world_lab_flag_kept_only_as_true_boolean(win):
+    """SPEC-PROTO（W2 補）：EXP_WORLD.encounters[] 掛活動的村民帶 lab: true（只有布林）；其他值一律拿掉，
+    也不轉 activity_id 等多餘欄位到畫面。"""
+    world = _real_world()
+    hosted = [e["encounter_id"] for e in world["encounters"] if e.get("lab")]
+    assert hosted, "seed 0 的島應該有活動村民"
+    others = [e for e in world["encounters"] if not e.get("lab")][:3]
+    others[0]["lab"] = "true"
+    others[1]["lab"] = 1
+    others[2]["activity_id"] = CANARY
+    win._on_message(server_message("EXP_WORLD", world))
+    got = win.exp["EXP_WORLD"]["encounters"]
+    assert [e["encounter_id"] for e in got if "lab" in e] == hosted
+    assert all(e["lab"] is True for e in got if "lab" in e)
+    assert CANARY not in json.dumps(win.exp["EXP_WORLD"], ensure_ascii=False)
+
+
+def test_lab_sun_idle_limit_ms_kept(win):
+    """SPEC-EXP-LAB §3.1（W2 補）：controls.sun 帶 idle_limit_ms，Client 用它倒數，不寫死 15 秒。"""
+    on_island(win)
+    win._on_message(server_message("EXP_LAB", {"lab": lab(controls={"sun": {"holder": "bob", "value_id": "a30", "rev": 2,
+                                                                          "idle_ms": 1000, "idle_limit_ms": 9000, "noon_any": False}})}))
+    assert win.exp["EXP_LAB"]["lab"]["controls"]["sun"]["idle_limit_ms"] == 9000

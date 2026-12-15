@@ -11,7 +11,7 @@ from typing import Any
 LAB_KEYS = ("lab_id", "encounter_id", "path", "phase", "members", "controls", "predict_left_s", "start",
             "continues", "shadows", "observations", "chat")
 MEMBER_STATUS = ("joined", "predicting", "locked", "observing", "working")
-SUN_KEYS = ("holder", "value_id", "rev", "idle_ms", "noon_any")
+SUN_KEYS = ("holder", "value_id", "rev", "idle_ms", "idle_limit_ms", "noon_any")   # idle_limit_ms：W2 補
 SCENE_LAB_KEYS = ("lab_id", "encounter_id", "path", "members", "joinable")
 PRIVATE_KEYS = ("lab_id", "attempt_id", "stage", "item", "locked", "result", "assist", "variant_left", "guide",
                 "variant", "demo", "probe", "notices")       # 後四個依 Server private_of（lab.py）的實際位置
@@ -65,6 +65,17 @@ def sanitize_scene(payload: Any) -> dict:
         y["members"] = [u for u in x.get("members") or [] if _s(u)]
         labs.append(y)
     return {"effects": sanitize_effects(p.get("effects")), "labs": labs}
+
+
+def sanitize_world_encounters(encounters: Any) -> list:
+    """SPEC-PROTO（W2 補）：掛活動的村民 lab: true（只有布林）。其他值拿掉；activity_id 不該出現在公開世界，也拿掉。"""
+    out = []
+    for e in encounters if isinstance(encounters, list) else []:
+        if not isinstance(e, dict):
+            continue
+        e = {k: v for k, v in e.items() if k not in ("lab", "activity_id")} | ({"lab": True} if e.get("lab") is True else {})
+        out.append(e)
+    return out
 
 
 def sanitize_effects(effects: Any) -> list[str]:

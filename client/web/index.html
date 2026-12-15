@@ -141,7 +141,8 @@
   .bubbletext b { color: #8a4a0c; }
 
   /* ---------- 提示訊息 ---------- */
-  #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px;
+  #toasts { position: fixed; top: 108px;   /* 在左上「下一步」列（top 58px）之下，窄視窗不互相蓋住（W2b 目視檢查） */
+            left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px;
             align-items: center; pointer-events: none; z-index: 50; }
   .toast { background: rgba(10,20,34,.92); border: 1px solid rgba(255,255,255,.16); border-left: 4px solid var(--gold);
            padding: 9px 16px; border-radius: 10px; font-size: 15px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
@@ -418,6 +419,7 @@
   .lab-ticks { align-items: center; }
   .lab-ticks .btn { height: auto; min-height: 0; padding: 4px 10px; }
   .lab-dial { width: min(260px, 60vw); height: auto; }
+  @media (max-height: 720px) { .lab-dial { width: min(170px, 45vw); } }   /* 矮視窗：旗位與信心按鈕不被推到摺線下（W2b 目視檢查） */
   .lab-dial .lab-morning { fill: none; stroke: #ffd36b; stroke-dasharray: 4 3; }
   .lab-dial .lab-shadow { stroke: #2a3550; stroke-width: 6; stroke-linecap: round; }
   .lab-dial.animated .lab-shadow { transition: all .25s ease-out; }
@@ -426,6 +428,20 @@
   .lab-line, .lab-note, .lab-hint, .lab-correction { margin: 6px 0; line-height: 1.5; }
   .lab-demo-pick { outline: 2px dashed var(--gold-2); }
   .lab-count { font-size: 13px; opacity: .8; }
+  /* 個人學習分析（js/explore/analysis.js，SPEC-UI §7「回港與圖書塔」） */
+  .an-panel { margin: 8px 0; padding: 8px 10px; border-radius: 10px; background: rgba(120,80,20,.10); line-height: 1.55; }
+  .an-heading { font-weight: 700; margin-bottom: 4px; }
+  .an-line { display: flex; gap: 6px; align-items: baseline; }
+  .an-line > b { white-space: nowrap; }
+  .an-more { margin-top: 6px; }
+  .an-more summary { cursor: pointer; font-weight: 700; }
+  .an-block { margin: 6px 0; }
+  .an-title { font-weight: 700; margin: 4px 0 2px; }
+  .an-row { display: grid; grid-template-columns: 9em 1fr; column-gap: 8px; font-size: 14px; }
+  .an-row .an-extra { grid-column: 2; opacity: .75; }
+  .an-val { font-variant-numeric: tabular-nums; }
+  .an-note { font-size: 13px; opacity: .8; margin: 4px 0; }
+  .an-island { margin-top: 8px; padding-top: 6px; border-top: 1px dashed rgba(90,52,16,.35); font-size: 14px; }
   .ai-origin { margin-left: 6px; background: #3b5b8a; color: #fff; }       /* SPEC-AI §1.1 第 1 條 */
   .exp-shared .bar { height: 8px; margin: 4px 0 3px; border-radius: 99px; background: rgba(255,255,255,.15); overflow: hidden; }
   .exp-shared .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ff9a3c, #ffd36b); }
@@ -683,6 +699,7 @@
 <script src="js/explore/island.js"></script>
 <script src="js/explore/lantern.js"></script>
 <script src="js/explore/lab.js"></script>
+<script src="js/explore/analysis.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
 <script src="js/mock_naval.js"></script>

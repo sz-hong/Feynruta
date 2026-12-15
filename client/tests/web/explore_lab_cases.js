@@ -1,8 +1,8 @@
 /* 探險畫面接上日影盤（client/web/js/screens/explore.js ＋ mock_explore.js 的 &preset=lab）：SPEC-UI §7、§7.1；SPEC-JOURNEY §1。
- * 用法：node explore_lab_cases.js REPO → stdout 一行 JSON {案例名: {ok, detail}}；由 client/tests/test_lab_web.py 逐案斷言。 */
+ * 用法：node explore_lab_cases.js REPO → stdout 一行 JSON {案例名: {ok, detail, ms}}；由 client/tests/test_lab_web.py 逐案斷言。
+ * 時間全部走暫停的假時鐘（clocked.js）：等待是「條件成立為止」，不等牆上時間；ONLY=案例名 只跑一案。 */
 "use strict";
 const path = require("path");
-const { chromium } = require("playwright");
 
 const REPO = process.argv[2];
 const URL = preset => "file://" + path.join(REPO, "client/web/index.html") + "?mock&user=alice&mode=explore" + (preset ? "&preset=" + preset : "");
@@ -159,6 +159,35 @@ const CASES = {
     return [!plain, { plain }];
   },
 
+  async probe_button_follows_probe_available_only(page) {     // SPEC-PROTO（W2 補）：只看 probe_available，不自行推斷
+    await island(page);
+    const id = await labVillager(page);
+    await approach(page, id);
+    await page.click(".exp-panel [data-labpath=talk]");
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question"; });
+    await page.click(".exp-panel >> text=大概懂");
+    const show = res => page.evaluate(([id, r]) => APP.screens.explore.onExp({ type: "EXP_RESULT", payload: { encounter_id: id, lights: 0, detail: { judge: "ai" }, ...r } }), [id, res]);
+    const btn = () => page.evaluate(() => !!document.querySelector(".exp-panel [data-probe-entry]"));
+    await show({ verdict: "wrong", probe_available: true });
+    const wrongTrue = await btn();
+    await show({ verdict: "ok" });
+    const okMissing = await btn();
+    await show({ verdict: "ok", probe_available: false });
+    const okFalse = await btn();
+    await show({ verdict: "partial", probe_available: "true" });
+    const strTrue = await btn();
+    return [wrongTrue && !okMissing && !okFalse && !strTrue, { wrongTrue, okMissing, okFalse, strTrue }];
+  },
+  async chooser_needs_server_lab_flag_not_scene(page) {       // SPEC-PROTO（W2 補）：選擇由 encounters[].lab 決定
+    await island(page);
+    const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "villager" && e.zone === 0 && !e.lab).encounter_id);
+    await page.evaluate(id => APP.screens.explore.onExp({ type: "EXP_SCENE", payload: { effects: [], labs: [{ lab_id: "L9", encounter_id: id, path: "group_lab", members: ["小華"], joinable: true }] } }), id);
+    await approach(page, id);
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase; });
+    const r = await page.evaluate(() => ({ phase: APP.screens.explore.debug().enc.phase, chooser: !!document.querySelector("[data-labpath]") }));
+    return [r.phase === "question" && !r.chooser, r];
+  },
+
   // ---------------------------------------------------------------- 場景成果（SPEC-EXP-SYNC §1 effect_id、SPEC-PACK §1.9 第 5 條）
   async scene_effect_applied_once(page) {
     await island(page);
@@ -244,24 +273,4 @@ const CASES = {
   },
 };
 
-(async () => {
-  const only = process.argv[3];
-  const browser = await chromium.launch({ args: ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"] });
-  const out = {};
-  for (const [name, fn] of Object.entries(CASES)) {
-    if (only && name !== only) continue;
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    page.setDefaultTimeout(15000);   // 整頁 3D（swiftshader）在測試全套同時跑時很慢
-    const errors = [];
-    page.on("pageerror", e => errors.push(String(e)));
-    try {
-      const [ok, detail] = await fn(page);
-      out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
-    } catch (e) {
-      out[name] = { ok: false, detail: String(e).slice(0, 1500), errors };
-    }
-    await page.close();
-  }
-  await browser.close();
-  process.stdout.write(JSON.stringify(out));
-})();
+require("./clocked").run(CASES, { gl: true, noRender: true, viewport: { width: 960, height: 600 } });
