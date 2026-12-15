@@ -361,15 +361,13 @@ def test_sync1_answered_actions_not_resent(win):
 # ---------------------------------------------------------------------- 技術主管補（9532701）：encounters[].lab、idle_limit_ms
 
 def _real_world(seed: int = 0) -> dict:
-    """真實形狀：Server 的 build_world(activities=True).public()，依 SPEC-PROTO（W2 補）在掛活動的村民加 lab: true。"""
+    """真實形狀：Server 的 build_world(activities=True).public()（SPEC-PROTO W2 補：掛活動的村民帶 lab: true）。"""
     from backend.game.expedition.world import build_world
     from backend.packs.loader import load_packs
 
     w = build_world(load_packs("content/packs")["jh-science-seasons"], seed, activities=True)
-    pub = w.public()
-    for e in pub["encounters"]:
-        if e["encounter_id"] in w.activities:
-            e["lab"] = True
+    pub = w.public()                     # Server 自己加 lab: true（world.py Encounter.public）
+    assert {e["encounter_id"] for e in pub["encounters"] if e.get("lab") is True} == set(w.activities)
     return {**pub, "exp_ai": 1, "me": {"user": "alice", "x": 0, "z": 28, "heading": 0}, "players": [], "busy": {},
             "chat": [], "shared": None, "rallies": [], "labs": [], "effects": []}
 

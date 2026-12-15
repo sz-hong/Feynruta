@@ -4,7 +4,6 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const { chromium } = require("playwright");
 
 const HARNESS = "file://" + path.resolve(__dirname, "analysis_harness.html");
 const FX = JSON.parse(fs.readFileSync(process.argv[2], "utf-8"));
@@ -90,25 +89,4 @@ const CASES = {
   },
 };
 
-(async () => {
-  const only = process.env.ONLY;
-  const browser = await chromium.launch();
-  const out = {};
-  for (const [name, fn] of Object.entries(CASES)) {
-    if (only && name !== only) continue;
-    const page = await browser.newPage();
-    page.setDefaultTimeout(3000);
-    const errors = [];
-    page.on("pageerror", e => errors.push(String(e)));
-    await page.goto(HARNESS);
-    try {
-      const [ok, detail] = await fn(page);
-      out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
-    } catch (e) {
-      out[name] = { ok: false, detail: String(e).slice(0, 800), errors };
-    }
-    await page.close();
-  }
-  await browser.close();
-  process.stdout.write(JSON.stringify(out));
-})();
+require("./clocked").run(CASES, { prepare: page => page.goto(HARNESS) });

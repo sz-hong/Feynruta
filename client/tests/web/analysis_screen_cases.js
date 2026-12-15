@@ -4,7 +4,6 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const { chromium } = require("playwright");
 
 const FX = JSON.parse(fs.readFileSync(process.argv[2], "utf-8"));
 const REPO = process.argv[3];
@@ -79,24 +78,4 @@ const CASES = {
   },
 };
 
-(async () => {
-  const only = process.env.ONLY;
-  const browser = await chromium.launch({ args: ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"] });
-  const out = {};
-  for (const [name, fn] of Object.entries(CASES)) {
-    if (only && name !== only) continue;
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    page.setDefaultTimeout(15000);
-    const errors = [];
-    page.on("pageerror", e => errors.push(String(e)));
-    try {
-      const [ok, detail] = await fn(page);
-      out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
-    } catch (e) {
-      out[name] = { ok: false, detail: String(e).slice(0, 1200), errors };
-    }
-    await page.close();
-  }
-  await browser.close();
-  process.stdout.write(JSON.stringify(out));
-})();
+require("./clocked").run(CASES, { gl: true, noRender: true });
