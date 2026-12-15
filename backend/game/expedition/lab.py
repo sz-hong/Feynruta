@@ -157,6 +157,7 @@ class LabMixin:
         self._orphan_events: list[dict] = []
         self._flush_due = False
         self._lab_queue: list[tuple] = []                  # 舊路徑（離島）觸發、要走交易的轉移
+        self._pending_at: Optional[float] = None           # SYNC §8：flush／離島佇列第一次排入時的單調時間（W3 DEFECT-3）
         self._solar_cache: dict[str, SolarLab] = {}
         self._pack_rev: Optional[str] = None
         self.effects: list[str] = []
@@ -266,6 +267,16 @@ class LabMixin:
             return
         p.event_buf.extend(tmp.events)
         self._flush_due = True
+        self._mark_pending()
+
+    def _mark_pending(self) -> None:
+        """SYNC §8（W3 DEFECT-3）：有東西要在下一次觸發寫入時，記下「排入時」的單調時間一次；
+        next_deadline 回傳這個固定值（<= Hub 之後讀到的 now），不在 next_deadline 裡讀時鐘。"""
+        if self._pending_at is None:
+            self._pending_at = self.clock()
+
+    def _has_pending(self) -> bool:
+        return bool(self._flush_due or self._lab_queue or self._orphan_events)
 
     def _to_row(self, e: dict) -> dict:
         """事件 → expedition_evidence 的列（learning 的 event_to_row：再驗證一次、動詞專屬欄位併入 detail）。"""
@@ -433,6 +444,8 @@ class LabMixin:
                     self.effects.append(eff)
             for fn in w.assign:
                 fn()
+            if not self._has_pending():
+                self._pending_at = None
             for u in list(self._gone):
                 if not self._still_needed(u):
                     self._gone.pop(u, None)
@@ -1510,8 +1523,8 @@ class LabMixin:
 
     def lab_next_deadline(self) -> Optional[float]:
         ds: list[float] = []
-        if self._flush_due or self._lab_queue:
-            ds.append(self.clock())
+        if self._has_pending() and self._pending_at is not None:
+            ds.append(self._pending_at)                     # 排入時的時間：穩定、不讀時鐘（W3 DEFECT-3）
         for lab in self.labs.values():
             if lab.frozen:
                 continue
@@ -1525,60 +1538,89 @@ class LabMixin:
         return min(ds) if ds else None
 
     def lab_on_timer(self, now: float) -> list:
+        """SYNC §8：同一次觸發的所有伺服器端轉移依序折疊進「一個」工作副本、一個 LabPlan（W3 DEFECT-4）：
+        離島佇列（依排入順序）→ 各組的窗口到期與暫存貢獻到期 → 待寫事件 flush。後一步看得到前一步留下的狀態，
+        所以多人同時離島也只會關組結算一次；記憶體只在 apply 改，交易失敗或 Conflict 重新規劃都從 live 狀態重來。"""
         items: list = []
-        for entry in list(self._lab_queue):
+        w = _Work(self)
+        outs: list[Callable[[], list[Outbound]]] = []
+        departed_labs: dict[str, LabGroup] = {}
+        queued = list(self._lab_queue)
+        for entry in queued:
+            w.assign.append(lambda e=entry: self._lab_queue.remove(e) if e in self._lab_queue else None)
             kind, user = entry
-            plan = self._queued_plan(kind, user, now, entry)
-            if plan is not None:
-                items.append(plan)
-            else:
-                self._lab_queue.remove(entry)                # 沒有要寫的：不必等交易
-        for lab in sorted(self.labs.values(), key=lambda x: x.lab_id):
-            if lab.frozen:
+            for g in self._w_queued(w, user, now):
+                departed_labs[g.lab_id] = g
+        if departed_labs:
+            outs.append(self._departed_out(list(departed_labs.values())))
+        timed_out: list[LabGroup] = []
+        for lid in sorted(set(self.labs) | set(w.labs)):
+            if lid in w.drop:
+                continue
+            lab = w.labs.get(lid) or self.labs.get(lid)
+            if lab is None or lab.frozen:
                 continue
             if lab.phase == "predict" and lab.group_size >= 2 and lab.predict_deadline is not None \
                     and now >= lab.predict_deadline:
-                items.append(self._timeout_plan(lab, now))
+                g = w.lab(lid)
+                self._w_timeout(w, g, now)
+                timed_out.append(g)
             elif lab.phase == "operate" and not lab.noon_any and not lab.continues \
                     and lab.operate_since is not None and now >= lab.operate_since + self._cfg("lab_noon_any_s"):
-                lab.noon_any = True                                          # L14：只改公開布林，不寫資料庫
-                items += self._members_msgs(lab)
+                if lid in w.labs:                                            # 已在這筆 plan 裡：apply 時一起指派
+                    w.labs[lid].noon_any = True
+                    if lid not in departed_labs:
+                        outs.append(lambda lid=lid: self._members_msgs(self.labs[lid]) if lid in self.labs else [])
+                else:
+                    lab.noon_any = True                                      # L14：只改公開布林，不寫資料庫
+                    items += self._members_msgs(lab)
+            if lid in w.drop:
+                continue
             for hold in list(lab.departed_shared):
                 if not hold.get("wrapped") and not hold.get("timed_out") and now >= hold["deadline"]:
-                    items.append(self._hold_timeout_plan(lab, hold))
+                    self._w_hold_timeout(w, w.lab(lid), hold)
+        if timed_out:
+            outs.append(self._timeout_out(timed_out))
+        if departed_labs or timed_out:
+            outs.append(lambda: [self._scene_msg()])
         if self._flush_due or self._orphan_events:
-            items.append(self._flush_plan())
+            self._w_flush(w)
+        if queued or w.labs or w.players or w.events or w.flush_done:
+            items.append(self._plan(w, {}, lambda: [m for fn in outs for m in fn()]))
         return items
 
-    def _queued_plan(self, kind: str, user: str, now: float, entry=None) -> Optional[LabPlan]:
-        """離島（remove_player）造成的組轉移，走交易（L15 關組結算、收尾點 ③）。佇列項目在 apply 才移除，
-        所以交易失敗或 Conflict 後再呼叫 on_timer(now) 會重新規劃同一件事（W2c）。"""
-        c_live = self._gone.get(user) or self.players.get(user)
-        if c_live is None:
-            return None
-        w = _Work(self)
-        if entry is not None:
-            w.assign.append(lambda: self._lab_queue.remove(entry) if entry in self._lab_queue else None)
+    def _w_queued(self, w: _Work, user: str, now: float) -> list[LabGroup]:
+        """離島（remove_player）造成的組轉移，走交易（L15 關組結算、收尾點 ③）。在同一個工作副本上依序處理，
+        所以看得到前面離島者留下的組狀態（W3 DEFECT-4）。佇列項目在 apply 才移除（W2c）。"""
+        if (self._gone.get(user) or self.players.get(user)) is None:
+            return []
         c = w.p(user)
-        touched = []
-        for lab in list(self.labs.values()):
-            if user in lab.members:
-                g = w.lab(lab.lab_id)
+        touched: list[LabGroup] = []
+        for lid in sorted(set(self.labs) | set(w.labs)):
+            if lid in w.drop:
+                continue
+            cur = w.labs.get(lid) or self.labs.get(lid)
+            if cur is None:
+                continue
+            if user in cur.members:
+                g = w.lab(lid)
                 self._w_leave(w, g, c, now, reason="visit_ended")
                 touched.append(g)
-            for hold in lab.departed_shared:
-                if hold["user"] == user and not hold.get("wrapped"):
-                    g = w.lab(lab.lab_id)
-                    for h in g.departed_shared:
-                        if h["user"] == user:
-                            h["wrapped"] = True
-                            if not self._gate_active(g):
-                                self._w_shared_add(w, self._w_publish_hold(w, g, h), g.item_id)
-                    touched.append(g)
-        if not touched and not w.events:
-            return None
+                if lid in w.drop:
+                    continue
+                cur = g
+            if any(h["user"] == user and not h.get("wrapped") for h in cur.departed_shared):
+                g = w.lab(lid)
+                for h in g.departed_shared:
+                    if h["user"] == user and not h.get("wrapped"):
+                        h["wrapped"] = True
+                        if not self._gate_active(g):
+                            self._w_shared_add(w, self._w_publish_hold(w, g, h), g.item_id)
+                touched.append(g)
+        return touched
 
-        def out():
+    def _departed_out(self, touched: list[LabGroup]) -> Callable[[], list[Outbound]]:
+        def out() -> list[Outbound]:
             msgs: list[Outbound] = []
             for g in touched:
                 lab_now = self.labs.get(g.lab_id)
@@ -1588,48 +1630,43 @@ class LabMixin:
                     for u in g.roster:
                         if self._online(u):
                             msgs.append(self._state_msg(self.players[u]))
-            msgs.append(self._scene_msg())
             return msgs
-        return self._plan(w, {}, out)
+        return out
 
-    def _timeout_plan(self, lab: LabGroup, now: float) -> LabPlan:
+    def _w_timeout(self, w: _Work, g: LabGroup, now: float) -> None:
         """P06／M3：窗口到期，未表態者轉 observing（不判錯、不扣體力），L06 再判斷 operate／closed。"""
-        w = _Work(self)
-        g = w.lab(lab.lab_id)
         for u in list(g.members):
             if g.status.get(u) == "predicting":
                 self._w_observe(w, g, w.p(u), "predict_timeout")
         self._w_declared(w, g, now)
-        roster = list(g.roster)
 
-        def out():
-            lab_now = self.labs.get(g.lab_id)
+    def _timeout_out(self, labs: list[LabGroup]) -> Callable[[], list[Outbound]]:
+        snaps = [(g, list(g.roster)) for g in labs]
+
+        def out() -> list[Outbound]:
             msgs: list[Outbound] = []
-            if lab_now is not None:
-                msgs += self._members_msgs(lab_now, state=True)
-            else:
-                pub = self._lab_public(g, chat=True)
-                for u in roster:
-                    if self._online(u):
-                        msgs.append(Outbound(to_user(u), server_message("EXP_LAB", {"lab": pub})))
-                        msgs.append(self._state_msg(self.players[u]))
-            msgs.append(self._scene_msg())
+            for g, roster in snaps:
+                lab_now = self.labs.get(g.lab_id)
+                if lab_now is not None:
+                    msgs += self._members_msgs(lab_now, state=True)
+                else:
+                    pub = self._lab_public(g, chat=True)
+                    for u in roster:
+                        if self._online(u):
+                            msgs.append(Outbound(to_user(u), server_message("EXP_LAB", {"lab": pub})))
+                            msgs.append(self._state_msg(self.players[u]))
             return msgs
-        return self._plan(w, {}, out)
+        return out
 
-    def _hold_timeout_plan(self, lab: LabGroup, hold: dict) -> LabPlan:
+    def _w_hold_timeout(self, w: _Work, g: LabGroup, hold: dict) -> None:
         """收尾點 ④：P30 後 lab_departed_hold_s，本人仍在實例內 → 只推送暫存的全島貢獻，不跳回位置。"""
-        w = _Work(self)
-        g = w.lab(lab.lab_id)
         h = next(x for x in g.departed_shared if x["user"] == hold["user"] and x["attempt_id"] == hold["attempt_id"])
         h["timed_out"] = True
         if not self._gate_active(g):
             self._w_shared_add(w, self._w_publish_hold(w, g, h), g.item_id)
-        return self._plan(w, {}, lambda: [])
 
-    def _flush_plan(self) -> LabPlan:
+    def _w_flush(self, w: _Work) -> None:
         """緩衝中的曝光與趟次事件（SYNC §1 寫入時機）。"""
-        w = _Work(self)
         for u in list(self.players) + list(self._gone):
             q = self.players.get(u) or self._gone.get(u)
             if q is not None and q.event_buf:
@@ -1637,7 +1674,6 @@ class LabMixin:
         w.events.extend(self._orphan_events)
         w.orphans_taken = True
         w.flush_done = True
-        return self._plan(w, {}, lambda: [])
 
     def lab_timer_giveup(self, now: float) -> list[Outbound]:
         """ADR-0001 §5.4：伺服器端轉移連續失敗 → 凍結到期的組，不再回到 next_deadline。"""
@@ -1649,6 +1685,7 @@ class LabMixin:
         self._flush_due = False
         self._lab_queue = []
         self._orphan_events = []
+        self._pending_at = None
         return []
 
     # ------------------------------------------------------------------ 斷線、重連、離島（舊路徑掛鉤）
@@ -1693,10 +1730,12 @@ class LabMixin:
         if involved:
             self._gone[p.user] = p
             self._lab_queue.append(("remove", p.user))
+            self._mark_pending()
         if p.event_buf:
             self._orphan_events.extend(p.event_buf)
             p.event_buf = []
             self._flush_due = True
+            self._mark_pending()
 
     # ------------------------------------------------------------------ 隔離（§3.5、§2.5 閘門）
 
