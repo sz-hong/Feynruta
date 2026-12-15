@@ -157,3 +157,23 @@ def test_real_pack_activity_inventory(tmp_path):
     for c in d["concepts"]:
         c.pop("activities", None)
     assert hub.pack_supports_lab(Pack.model_validate(d)) is False
+
+
+# ---------------------------------------------------------------------- 迷霧題 key 帶 origin（SPEC-AI §1.1 第 1 條）
+
+def test_fog_key_carries_origin():
+    """SPEC-AI §1.1 第 1 條：make_question 的迷霧題 key 帶段落的 origin（pack／ai），lab-engine 不必再比對錯句推回。
+    公開題目欄位不變（key 只留在 Server）。"""
+    pack = _pending([])
+    ai = FogSegment(fog_id="ai-solar-altitude-1", origin="ai", reason_choices=["甲", "乙", "丙"], correct_choice=1,
+                    sentences=[{"id": "s0", "text": "AI 錯句", "is_error": True, "misconception": "m2"},
+                               {"id": "s1", "text": "陽光直線前進。"}, {"id": "s2", "text": "地球會自轉。"}])
+    rng = random.Random(5)
+    q0, k0 = make_question(pack, "fog", SA, {"fog_ids": ["f1", "f2"]}, 0, rng, ai_fogs=[ai])
+    q1, k1 = make_question(pack, "fog", SA, {"fog_ids": ["f1", "f2"]}, 1, rng, ai_fogs=[ai])
+    assert k0["origin"] == "pack" and q0["sentences"][0]["text"] != "AI 錯句"
+    assert k1["origin"] == "ai" and k1["wrong_text"] == "AI 錯句"
+    assert set(q0) == set(q1) == {"type", "concept_id", "sentences", "reason_choices"}
+    rng = random.Random(1)
+    _, kb = boss_round_question(pack, SA, "fog", 0, rng)
+    assert kb["origin"] == "pack"
