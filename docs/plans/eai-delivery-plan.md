@@ -94,3 +94,8 @@ W2 起各 Agent 依此實作，不再重開。
 - EAI 訊息改為嚴格型別（拒絕 `"2"`、`true` 等轉型）；布林 `req_id` 一律無效（G01）。
 - Client 待辦：學習分析顯示（client-ui §7「回港與圖書塔」）、改用上列欄位、目視檢查。每個 `effect_id` 的美術 P0 先用通用燈與提示；提示鈕 Tab 順序由 client 決定並記錄；「3 次仍失敗」指總共 3 次；P30 提示以 Server `private.notices` 為準。
 - Client 尚未對真 Server 端到端執行：W3 qa-security 必須以真 Server 跑多人流程。
+
+**G04 W2b**
+- 變異驗證 71 個、67 個被抓到、4 個為等價變異（已逐一說明）；新增 7 個測試殺死存活者。
+- 裁定：效果在無事件的發布時不另寫證據列；重啟補套 `shared_hold` 只補區域燈火；探針在 `retry_later` 只在無剩餘變式時提供；文字入口的 `answered` 嘗試寫在寫入該事件列的交易。已補入 SYNC §1、SPEC-EXP-LAB。
+- 瀏覽器測試（`client/tests/test_lab_web.py`）在多工負載下會逾時失敗，CI 不執行：交給 client 改成可重現且快速，W3 前必須穩定。
