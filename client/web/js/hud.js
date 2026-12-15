@@ -27,7 +27,8 @@
   }
 
   const hud = document.getElementById("hud");
-  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  // 單引號也要跳脫（QA 安全審查 Low）：字串可能放進單引號屬性
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   function clear() { hud.innerHTML = ""; }
   function mount(node) { hud.appendChild(node); return node; }

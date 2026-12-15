@@ -87,6 +87,19 @@ const CASES = {
     const open = await page.evaluate(() => document.querySelector("#root details.an-more").open);
     return [open, { open }];
   },
+  // QA 安全審查（Low）：APP.ui.esc 也要跳脫單引號，放進單引號屬性時不能跳出屬性
+  async esc_escapes_single_quote_in_attribute_context(page) {
+    const name = `'>"<img src=x onerror=window.__pwned=1>`;
+    const r = await page.evaluate(n => {
+      const root = document.getElementById("root");
+      root.innerHTML = `<span id="who" title='${APP.ui.esc(n)}'>x</span>`;
+      return { imgs: root.querySelectorAll("img").length, title: (document.getElementById("who") || {}).title,
+        quote: APP.ui.esc("'"), all: APP.ui.esc(`&<>"'`) };
+    }, name);
+    await page.clock.runFor(100);
+    const pwned = await page.evaluate(() => window.__pwned);
+    return [r.imgs === 0 && r.title === name && r.quote === "&#39;" && r.all === "&amp;&lt;&gt;&quot;&#39;" && pwned === undefined, { ...r, pwned }];
+  },
 };
 
 require("./clocked").run(CASES, { prepare: page => page.goto(HARNESS) });
