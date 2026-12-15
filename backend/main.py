@@ -718,8 +718,12 @@ class Hub:
             return
         await self._run_timer_items(room, game, game.on_timer(now), now)
 
-    async def _run_timer_items(self, room: Room, game: BaseGame, items: list, now: float) -> None:
-        """on_timer 的結果：Outbound 直接送；LabPlan 走交易，失敗時記憶體不變、storage_retry_s 後重試。"""
+    async def _run_timer_items(self, room: Room, game: BaseGame, items: list, now: float,
+                               replanned: bool = False) -> None:
+        """on_timer 的結果：Outbound 直接送；LabPlan 走交易，失敗時記憶體不變、storage_retry_s 後重試。
+
+        LabPlan 撞 Conflict（錯題快取過期，SYNC §2.6）：先為 plan.users（空的就是房內所有玩家）重讀學習資料，
+        再呼叫一次 on_timer(now) 重新規劃；重新規劃仍撞 Conflict 才走 storage_retry_s。"""
         rt, failed, pending = self._timer(room), False, []
         for it in items:
             if not isinstance(it, LabPlan):
@@ -730,7 +734,18 @@ class Hub:
                 pending = []
             try:
                 ok = await self._commit_plan(room, it)
-            except (Duplicate, Conflict) as exc:
+            except Conflict as exc:
+                if replanned:
+                    log.warning("room %s: server-side plan conflicted again after reload: %r", room.code, exc)
+                    ok = False
+                else:
+                    for user in (it.users or tuple(sorted(getattr(game, "players", {}) or {}))):
+                        await self._reload_learning(room, user)
+                    if pending:
+                        await self.dispatch(room, pending)
+                    await self._run_timer_items(room, game, game.on_timer(now), now, replanned=True)
+                    return
+            except Duplicate as exc:
                 log.error("server-side plan rejected by storage guard: %r", exc)
                 ok = False
             if ok:
