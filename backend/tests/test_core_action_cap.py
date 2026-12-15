@@ -58,7 +58,7 @@ async def test_ac_sync_44_300_moves_in_one_second_write_at_most_20_ledger_rows(r
     events = await rows(h, "SELECT COUNT(*) FROM events WHERE session_id=? AND username='alice' "
                            "AND type='EXP_LAB'", sid)
     assert events[0][0] <= 20 + 3                    # start、predict 加上被接受的 move
-    h.clock.advance(1.0)                             # 補回額度後轉到正午結算：證據也只有被接受的轉動
+    await h.clock.advance(1.0)                             # 補回額度後轉到正午結算：證據也只有被接受的轉動
     r = await h.send("alice", "EXP_LAB", move(lab_id, "noon", "a60", rev))
     assert r["type"] == "RESULT", r
     manip = await rows(h, "SELECT COUNT(*) FROM expedition_evidence WHERE session_id=? AND username='alice' "
@@ -77,9 +77,9 @@ async def test_rate_limited_action_writes_nothing_pushes_nothing_and_can_be_rese
     assert r["type"] == "ERROR" and r["payload"]["code"] == "RATE_LIMITED", r
     assert (await rows(h, "SELECT COUNT(*) FROM events WHERE session_id=?", sid))[0][0] == before_ev
     assert (await rows(h, "SELECT COUNT(*) FROM exp_lab_actions WHERE action_id='again'"))[0][0] == 0
-    h.clock.advance(0.2)                             # 不含合併的延後推送：只看被拒的那則有沒有推送
+    await h.clock.advance(0.2)                             # 不含合併的延後推送：只看被拒的那則有沒有推送
     assert [m for m in h.sent("bob")[before_bob:] if m["type"] != "EXP_LAB"] == []
-    h.clock.advance(1.0)
+    await h.clock.advance(1.0)
     r = await h.send("alice", "EXP_LAB", move(lab_id, "again", "a15", rev))     # 同一 action_id 重送：沒處理過
     assert r["type"] == "RESULT" and not r["payload"].get("duplicate"), r
 
@@ -91,7 +91,7 @@ async def test_cap_is_per_member_and_refills_on_the_injected_clock(real_lab):
     assert counts(replies)[1] > 0
     r = await h.send("bob", "EXP_LAB", {"lab_id": lab_id, "action_id": "bob-take", "action": "take", "control_id": "sun", "rev": rev})
     assert not (r["type"] == "ERROR" and r["payload"]["code"] == "RATE_LIMITED"), r    # 乙的額度不受甲影響
-    h.clock.advance(0.5)                             # 半秒補 10 個
+    await h.clock.advance(0.5)                             # 半秒補 10 個
     replies, _ = await spam(h, lab_id, rev, 15, prefix="later")
     assert counts(replies)[1] >= 5
 
@@ -121,11 +121,11 @@ async def test_moves_within_100ms_are_coalesced_for_peers_and_the_latest_is_sent
     assert counts(replies) == (5, 0)                 # 請求者的 RESULT 不合併
     pushed = [m for m in h.sent("bob")[base:] if m["type"] == "EXP_LAB"]
     assert len(pushed) == 1                          # 第一則立即送，其餘暫存
-    h.clock.advance(0.1)
+    await h.clock.advance(0.1)
     pushed = [m for m in h.sent("bob")[base:] if m["type"] == "EXP_LAB"]
     assert len(pushed) == 2
     assert pushed[-1]["payload"]["lab"]["controls"]["sun"]["rev"] == rev
-    h.clock.advance(1.0)
+    await h.clock.advance(1.0)
     assert len([m for m in h.sent("bob")[base:] if m["type"] == "EXP_LAB"]) == 2     # 沒有多送
 
 
@@ -138,7 +138,7 @@ async def test_any_other_push_flushes_the_held_move_first(real_lab):
     assert r["type"] == "RESULT", r
     pushed = [m["payload"]["lab"]["controls"]["sun"]["rev"] for m in h.sent("bob")[base:] if m["type"] == "EXP_LAB"]
     assert pushed == [rev, r["payload"]["lab"]["controls"]["sun"]["rev"]]   # 暫存的轉動先送，順序不變
-    h.clock.advance(1.0)
+    await h.clock.advance(1.0)
     assert len([m for m in h.sent("bob")[base:] if m["type"] == "EXP_LAB"]) == 2
 
 

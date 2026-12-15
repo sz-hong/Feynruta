@@ -200,6 +200,18 @@ class RoomTimer:
     idle_at: Optional[float] = None       # 上一次觸發時讀到的時間，且那次沒有事可做（DEFECT-3 保護）
 
 
+@dataclass
+class MoveHold:
+    """SPEC-EXP-SYNC §4.3 轉動合併：一位組員上一次送出 move 推送的時間、暫存中的最新一則與送出它的 task。"""
+    sent_at: float
+    pending: Optional[list] = None
+    task: Optional[asyncio.Task] = None
+
+
+# SPEC-EXP-SYNC §4.3：計入每場次動作上限的訊息（EXP_PEER_* 另外以前綴判斷）；EXP_MOVE 不算
+SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP"})
+
+
 @dataclass(eq=False)
 class AIJob:
     """一個已准入的 AI 請求（SPEC-EXP-SYNC §10）。waiting：玩家在等（meta.user），否則是背景請求。"""
@@ -271,6 +283,8 @@ class Hub:
         self.login_fail = RateLimiter.per(settings.login_fail_per_user, 900)
         self.register_ip = RateLimiter.per(settings.register_per_hour, 3600)
         self.register_all = RateLimiter.per(settings.register_global_hour, 3600)
+        n = settings.session_actions_per_sec                  # SYNC §4.3：每位玩家每場次的動作上限
+        self.session_actions = RateLimiter(n, n, clock=lambda: self.mono_clock()) if n > 0 else None
         self.packs = load_packs(settings.packs_dir)
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
         self.harbor = Harbor()
@@ -369,6 +383,13 @@ class Hub:
     async def dispatch(self, room: Optional[Room], outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         if room is None:
             return
+        if outbound:
+            await self._flush_moves(room)        # §4.3：房間有其他推送，先送出暫存的轉動，順序不變
+        await self._deliver(room, outbound, exclude)
+        await self._after_dispatch(room)
+        self._schedule_room_timer(room)
+
+    async def _deliver(self, room: Room, outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         for ob in outbound:
             if room.mode == "expedition" and ob.message.get("type") == "EXP_WORLD":
                 ob.message.setdefault("payload", {}).setdefault("exp_ai", self.exp_ai_of(room))   # §5
@@ -376,8 +397,59 @@ class Hub:
             for u in users:
                 if u != exclude:
                     await self.send_to(u, ob.message)
-        await self._after_dispatch(room)
-        self._schedule_room_timer(room)
+
+    # ------------------------------------------------------------ §4.3 轉動合併（持有房鎖）
+
+    @staticmethod
+    def _move_holds(room: Room) -> dict:
+        holds = getattr(room, "_move_holds", None)
+        if holds is None:
+            holds = room._move_holds = {}
+        return holds
+
+    def _hold_move(self, room: Room, user: str, out: list[Outbound]) -> bool:
+        """這則 move 的推送要不要暫存：上一則送出不到 lab_move_coalesce_ms → 暫存（只留最新），回 True。
+        推送裡有 EXP_LAB 以外的訊息（例如轉到正午揭曉）不合併，照常送（會先送出暫存的）。"""
+        window = self.settings.lab_move_coalesce_ms / 1000
+        if window <= 0 or not out or any(ob.message.get("type") != "EXP_LAB" for ob in out):
+            return False
+        holds, now = self._move_holds(room), self.mono_clock()
+        h = holds.get(user)
+        if h is None or (h.pending is None and now - h.sent_at >= window):
+            holds[user] = MoveHold(sent_at=now)                   # 第一則立即送
+            return False
+        h.pending = out
+        if h.task is None or h.task.done():
+            h.task = asyncio.create_task(self._release_move(room, user, h))
+            self.tick_tasks.add(h.task)
+            h.task.add_done_callback(self.tick_tasks.discard)
+        return True
+
+    async def _release_move(self, room: Room, user: str, h: MoveHold) -> None:
+        """時間到才送出暫存的最新一則轉動。"""
+        _actor.set(None)
+        window = self.settings.lab_move_coalesce_ms / 1000
+        while self.mono_clock() < h.sent_at + window:
+            await self.sleep_until(h.sent_at + window)
+        async with self._room_lock(room):
+            h.task = None
+            holds = self._move_holds(room)
+            if holds.get(user) is not h:
+                return
+            if h.pending is None:
+                holds.pop(user, None)
+                return
+            out, h.pending, h.sent_at = h.pending, None, self.mono_clock()
+            await self._deliver(room, out)
+
+    async def _flush_moves(self, room: Room) -> None:
+        holds = getattr(room, "_move_holds", None)
+        if not holds:
+            return
+        for h in list(holds.values()):
+            if h.pending is not None:
+                out, h.pending, h.sent_at = h.pending, None, self.mono_clock()
+                await self._deliver(room, out)
 
     async def _after_dispatch(self, room: Room) -> None:
         game = room.game
@@ -1088,6 +1160,7 @@ class Hub:
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
             self._check_room_version(room, msg)
+            self._check_session_cap(room, user, msg.type)
             async with self._room_lock(room):
                 if msg.type == "EXP_LAB":
                     await self._handle_lab(conn, room, msg)
@@ -1123,6 +1196,16 @@ class Hub:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
         if lab_entry and self.storage_low:
             raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
+
+    def _check_session_cap(self, room: Room, user: str, msg_type: str) -> None:
+        """§4.3：每位玩家每場次的探險動作上限（連線上限之後檢查）。超過 → RATE_LIMITED，不經狀態機、不寫任何列。"""
+        if self.session_actions is None or room.mode != "expedition":
+            return
+        if msg_type not in SESSION_CAPPED and not msg_type.startswith("EXP_PEER_"):
+            return
+        session = room.session_id if room.session_id is not None else f"room:{room.code}"
+        if not self.session_actions.allow(f"{session}:{user}"):
+            raise ProtocolError(ErrorCode.RATE_LIMITED, "too many actions")
 
     async def _handle_lab(self, conn: Connection, room: Room, msg) -> None:
         """EXP_LAB（持有房鎖）：去重 → handle 回 LabPlan → 交易 → apply → RESULT → 通知。"""
@@ -1201,8 +1284,11 @@ class Hub:
             return
         if msg.type == "EXP_LAB":
             room.game.action_ledger.record(user, action_id, digest, plan.reply)
-        await conn.send(result(msg.req_id, plan.reply))
-        await self.dispatch(room, plan.outbound())
+        await conn.send(result(msg.req_id, plan.reply))          # 請求者的 RESULT 不合併（§4.3）
+        out = plan.outbound()
+        if msg.type == "EXP_LAB" and pl.action == "move" and self._hold_move(room, user, out):
+            out = []
+        await self.dispatch(room, out)
 
     async def _harbor_out(self, out) -> None:
         for users, message in out:

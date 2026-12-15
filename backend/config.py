@@ -30,6 +30,8 @@ class Settings:
     exp_ai_enabled: bool = False         # §5：開啟時 AUTH 的 RESULT 帶 features: ["exp_ai_v1"]
     # §11.4：有設定才提供 GET /debug/stats（Bearer）。直接讀環境變數，測試與正式啟動都一樣
     report_queue_max: int = 1000         # SYNC §2.3：報告重試佇列上限，滿了丟最舊的
+    session_actions_per_sec: int = 20    # SYNC §4.3：每位玩家每場次每秒的探險動作（最多累積同數）；0 表示不限
+    lab_move_coalesce_ms: float = 100    # SYNC §4.3：同一位組員的 move 推送合併間隔；0 表示不合併
     stats_token: str = field(default_factory=lambda: os.environ.get("FEYNRUTA_STATS_TOKEN", ""))
     lab_predict_window_s: float = 30     # 多人組共用預測窗口（SPEC-EXP-LAB）
     lab_control_idle_s: float = 15       # 控制閒置多久可被接手
@@ -86,14 +88,14 @@ def get_settings() -> Settings:
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
     s.client_ip_header = os.environ.get("FEYNRUTA_CLIENT_IP_HEADER", s.client_ip_header)
     for name in ("lab_group_max", "lab_evidence_tries", "lab_variant_max_per_island", "storage_retry_max",
-                 "report_queue_max",
+                 "report_queue_max", "session_actions_per_sec",
                  "evidence_max_rows", "ai_concurrency", "ai_queue_max", "ai_room_pending_max"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, int(os.environ["FEYNRUTA_" + name.upper()]))
     for name in ("grace_sec", "lab_predict_window_s", "lab_control_idle_s", "lab_start_open_s", "lab_departed_hold_s",
                  "lab_noon_any_s", "boss_invite_timeout_s", "storage_retry_s", "storage_min_free_mb",
                  "action_ledger_keep_h", "evidence_keep_days", "session_event_keep_days", "maintenance_interval_s",
-                 "ai_queue_wait_s"):
+                 "ai_queue_wait_s", "lab_move_coalesce_ms"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
     s.exp_ai_enabled = os.environ.get("FEYNRUTA_EXP_AI_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
