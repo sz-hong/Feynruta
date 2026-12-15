@@ -251,8 +251,9 @@ async def test_room_timer_cancelled_when_room_is_destroyed(make):
     assert h.hub.room_timer_task(room) is not None
     await h.send("alice", "LEAVE_ROOM")
     assert h.hub.room_timer_task(room) is None
+    assert room.game.calls == [("timer", h.clock())]     # 最後一人離開：拆房前跑一次 on_timer（W2b R5）
     await h.clock.advance(200)
-    assert room.game.calls == []
+    assert room.game.calls == [("timer", 1000.0)]        # 之後不再觸發
 
 
 async def test_stuck_deadline_does_not_spin(make, caplog):
