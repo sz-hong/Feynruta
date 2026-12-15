@@ -21,7 +21,7 @@ from typing import Awaitable, Callable, Optional
 from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from shared.protocol import (
     HARBOR_TYPES,
@@ -33,6 +33,7 @@ from shared.protocol import (
     parse_client_message,
     result,
     server_message,
+    strip_unsafe,
 )
 
 from .ai.client import AIBackend, AIRunner, AIUnavailable
@@ -72,10 +73,20 @@ class Credentials(BaseModel):
     username: str = Field(min_length=3, max_length=20, pattern=USERNAME_PATTERN)
     password: str = Field(min_length=8, max_length=PASSWORD_MAX)
 
+    @field_validator("username", mode="before")
+    @classmethod
+    def _clean(cls, v):
+        return strip_unsafe(v, keep_newline=False) if isinstance(v, str) else v
+
 
 class LoginBody(BaseModel):
     username: str = Field(max_length=20)
     password: str = Field(max_length=PASSWORD_MAX)
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _clean(cls, v):
+        return strip_unsafe(v, keep_newline=False) if isinstance(v, str) else v
 
 
 class _TimedLock:
