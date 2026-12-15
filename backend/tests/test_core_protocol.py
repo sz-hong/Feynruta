@@ -188,3 +188,72 @@ def test_create_and_join_accept_exp_ai_v1_flag():
 def test_server_types_include_lab_messages():
     assert server_message("EXP_LAB", {"lab": {}})["type"] == "EXP_LAB"
     assert server_message("EXP_SCENE", {"effects": []})["type"] == "EXP_SCENE"
+
+
+# ---------------------------------------------------------------- W2d：EAI 訊息只接受確切的 JSON 型別（不轉型）
+
+@pytest.mark.parametrize("action,fields", [
+    ("predict", {"choice_id": "inside", "level": "2"}),
+    ("predict", {"choice_id": "inside", "level": True}),
+    ("predict", {"choice_id": "inside", "level": 2.0}),
+    ("predict", {"choice_id": "inside", "level": 2, "use_charm": "yes"}),
+    ("predict", {"choice_id": "inside", "level": 2, "use_charm": "true"}),
+    ("predict", {"choice_id": "inside", "level": 2, "use_charm": 1}),
+    ("predict", {"choice_id": "inside", "level": 2, "use_charm": 0}),
+    ("predict", {"choice_id": 5, "level": 2}),
+    ("take", {"control_id": "sun", "rev": "3"}),
+    ("take", {"control_id": "sun", "rev": True}),
+    ("take", {"control_id": "sun", "rev": 3.0}),
+    ("move", {"control_id": "sun", "value_id": 45, "rev": 0}),
+    ("evidence", {"item_id": 1, "choice_ids": ["c1"]}),
+    ("evidence", {"item_id": "i1", "choice_ids": [1]}),
+    ("evidence", {"item_id": "i1", "choice_ids": "c1"}),
+])
+def test_w2d_exp_lab_rejects_coerced_types(action, fields):
+    bad(lab(action, **fields))
+
+
+@pytest.mark.parametrize("payload", [
+    {"lab_id": 1, "action_id": "a1", "action": "join"},
+    {"lab_id": "lab_1", "action_id": 7, "action": "join"},
+])
+def test_w2d_exp_lab_rejects_coerced_ids(payload):
+    bad({"type": "EXP_LAB", "req_id": 1, "payload": payload})
+
+
+@pytest.mark.parametrize("msg_type,payload", [
+    ("EXP_INTERACT", {"encounter_id": 5}),
+    ("EXP_INTERACT", {"encounter_id": "z1-v1", "path": True}),
+    ("EXP_RALLY_SKIP", {"encounter_id": 12}),
+    ("EXP_RALLY_START", {"encounter_id": 12}),
+])
+def test_w2d_interact_and_rally_reject_coerced_types(msg_type, payload):
+    bad({"type": msg_type, "req_id": 1, "payload": payload})
+
+
+def test_w2d_boolean_req_id_is_invalid():
+    bad({"type": "EXP_LAB", "req_id": True, "payload": {"lab_id": "lab_1", "action_id": "a1", "action": "join"}})
+
+
+def test_w2d_omitted_use_charm_still_normalises_to_false():
+    m = parse_client_message(lab("predict", choice_id="inside", level=2))
+    assert m.payload.use_charm is False
+
+
+@pytest.mark.parametrize("fields,digest", [   # 收緊前算好的值：合法 payload 的去重雜湊不變（SYNC §4.1）
+    ({"action": "predict", "choice_id": "inside", "level": 2},
+     "844fc5ec82f80c44c1bedde8332a8ff149076e94fa183163d642f3e5e5cd78f6"),
+    ({"action": "predict", "choice_id": "inside", "level": 3, "use_charm": True},
+     "175e76a566d15fd80884e31298c02b1558ac466b4b6731ccb8b5904de9046fa7"),
+    ({"action": "take", "control_id": "sun", "rev": 4},
+     "7ff786228eda5b1f01b8957cd0f232d7ee88041deca887678ca9204ea04ba2ce"),
+    ({"action": "move", "control_id": "sun", "value_id": "a45", "rev": 0},
+     "5e708d88a843e3d913c4d14ca6eb664efe27b5a81c1526df0fafece9a17d3b38"),
+    ({"action": "evidence", "item_id": "i1", "choice_ids": ["c1", "c2"]},
+     "bc54b3af5574d11391aaa09ee4131ed7abaac1dc31085df570f40c431555cccd"),
+    ({"action": "join"}, "ab3ea205fb9c35b08edc0e6846d2335cf8f98eeb9d9a18f2720472695bb6b869"),
+])
+def test_w2d_strictness_does_not_change_hashes_of_valid_payloads(fields, digest):
+    from backend.game.plan import payload_hash
+    m = parse_client_message({"type": "EXP_LAB", "req_id": 1, "payload": {"lab_id": "lab_1", "action_id": "a1", **fields}})
+    assert payload_hash(m.payload) == digest

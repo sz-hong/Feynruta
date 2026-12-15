@@ -65,6 +65,11 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class _Exact(_Strict):
+    """EAI 訊息：只接受確切的 JSON 型別（"1"、true、2.0 不會轉成整數；"yes"、1 不會轉成布林）。"""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
 # ---------- Client → Server payloads ----------
 
 
@@ -121,7 +126,7 @@ class ExpMovePayload(_Strict):
     heading: float = Field(ge=-1000, le=1000)
 
 
-class ExpInteractPayload(_Strict):
+class ExpInteractPayload(_Exact):
     encounter_id: str = Field(min_length=1, max_length=40)
     path: Optional[Literal["solo_lab", "group_lab"]] = None   # EAI：擴充房建立實驗；省略走原講解
 
@@ -145,7 +150,7 @@ _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {      # action -> (必填
 _LAB_COMMON = frozenset({"lab_id", "action_id", "action"})
 
 
-class ExpLabPayload(_Strict):
+class ExpLabPayload(_Exact):
     """EXP_LAB：每個 action 只接受自己的欄位（多餘欄位、缺欄位一律 INVALID_MESSAGE）。
 
     不得附帶玩家身分、傷害、正解、判定；predict 的 use_charm 省略時補成 false，
@@ -256,7 +261,7 @@ class ExpPeerIdPayload(_Strict):
 
 
 # 合作（expedition §4.1、§6.1）：集合、拼圖遺跡
-class ExpEncounterPayload(_Strict):
+class ExpEncounterPayload(_Exact):
     encounter_id: str = Field(min_length=1, max_length=40)
 
 
@@ -375,7 +380,7 @@ def parse_client_message(raw: Any) -> ClientMessage:
     if msg_type not in CLIENT_PAYLOADS:
         raise ProtocolError(ErrorCode.INVALID_MESSAGE, f"unknown type: {msg_type!r}")
     req_id = raw.get("req_id")
-    if req_id is not None and not isinstance(req_id, int):
+    if req_id is not None and (not isinstance(req_id, int) or isinstance(req_id, bool)):
         raise ProtocolError(ErrorCode.INVALID_MESSAGE, "req_id must be an integer")
     try:
         payload = CLIENT_PAYLOADS[msg_type].model_validate(raw.get("payload") or {})
