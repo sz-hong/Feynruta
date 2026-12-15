@@ -27,6 +27,10 @@ ERROR_TEXT = {
     "LOCKED": "這裡還沒開放：先完成這一區的事件，或打倒前一區的關主。",
     "BUSY": "有人正在進行這個事件，或你已經在另一個事件裡。",
     "RATE_LIMITED": "操作太頻繁了，請稍等一下再試。",
+    # SPEC-UI §7.1 錯誤訊息（STALE_REVISION 平常不顯示，只在沒有情境時當後備）
+    "STALE_REVISION": "畫面已更新成最新狀態，請再操作一次。",
+    "CLIENT_OUTDATED": "這個房間需要新版遊戲，請更新後再加入。",
+    "STORAGE_RETRY": "存檔忙碌，請再試一次",
 }
 
 
