@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -28,6 +28,8 @@ class Settings:
     harbor_flush_sec: float = 0.1        # 港口合併廣播的間隔
     # ---- EAI（specs/expedition-sync.md §12）
     exp_ai_enabled: bool = False         # §5：開啟時 AUTH 的 RESULT 帶 features: ["exp_ai_v1"]
+    # §11.4：有設定才提供 GET /debug/stats（Bearer）。直接讀環境變數，測試與正式啟動都一樣
+    stats_token: str = field(default_factory=lambda: os.environ.get("FEYNRUTA_STATS_TOKEN", ""))
     lab_predict_window_s: float = 30     # 多人組共用預測窗口（SPEC-EXP-LAB）
     lab_control_idle_s: float = 15       # 控制閒置多久可被接手
     lab_start_open_s: float = 15         # 第二位組員加入後多久任一在線組員可開始

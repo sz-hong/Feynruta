@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import asyncio
+import collections
+import hmac
 import contextlib
 import contextvars
 import json
@@ -73,6 +75,33 @@ class Credentials(BaseModel):
 class LoginBody(BaseModel):
     username: str = Field(max_length=20)
     password: str = Field(max_length=PASSWORD_MAX)
+
+
+class _TimedLock:
+    """房鎖：`async with` 時記下等了多久（毫秒，GET /debug/stats）。"""
+
+    def __init__(self, lock: asyncio.Lock, sink) -> None:
+        self.lock, self.sink = lock, sink
+
+    async def __aenter__(self):
+        t0 = time.perf_counter()
+        await self.lock.acquire()
+        self.sink.append((time.perf_counter() - t0) * 1000)
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self.lock.release()
+
+    def locked(self) -> bool:
+        return self.lock.locked()
+
+
+def _pcts(values) -> dict:
+    v = sorted(values)
+    if not v:
+        return {"p50": None, "p95": None, "count": 0}
+    pick = lambda q: round(v[min(len(v) - 1, int(q * len(v)))], 3)       # noqa: E731
+    return {"p50": pick(0.5), "p95": pick(0.95), "count": len(v)}
 
 
 class BodyLimit:
@@ -189,6 +218,7 @@ class ReportJob:
 @dataclass
 class HubStats:
     storage_retry: int = 0
+    reports_dropped: int = 0              # 報告重試佇列滿了丟掉的筆數（SYNC §2.3）
     reject_reason: dict = field(default_factory=dict)
 
 
@@ -210,6 +240,7 @@ class Hub:
         self._grace_room: dict[str, Room] = {}
         self.storage_low = False                       # §2.5：磁碟低水位，拒絕建立新組
         self.stats = HubStats()
+        self.lock_wait_ms: collections.deque = collections.deque(maxlen=1000)   # 房鎖等待（SYNC §11.4）
         self.maintenance_task: Optional[asyncio.Task] = None
         self._user_locks: dict[str, asyncio.Lock] = {}
         self._ai_jobs: list[AIJob] = []                 # 進行中＋排隊中（§10）
@@ -315,14 +346,13 @@ class Hub:
         if conn is not None:
             await conn.send(message)
 
-    @staticmethod
-    def _room_lock(room: Room) -> asyncio.Lock:
+    def _room_lock(self, room: Room) -> "_TimedLock":
         """同一個場次的「改狀態 → 送出」一次只做一件，訊息才會照狀態改變的順序送到
         （否則兩人幾乎同時送出時，較舊的 EXP_STATE 可能比較新的晚到，畫面停在舊的數字）。"""
         lock = getattr(room, "_lock", None)
         if lock is None:
             lock = room._lock = asyncio.Lock()
-        return lock
+        return _TimedLock(lock, self.lock_wait_ms)
 
     async def dispatch(self, room: Optional[Room], outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         if room is None:
@@ -1364,6 +1394,21 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
         ]
 
     # ---------------------------------------------------------------- M3：歷史與學習歷程（interfaces §5.6）
+
+    @app.get("/debug/stats")
+    async def debug_stats(authorization: Optional[str] = Header(default=None)):
+        """SPEC-EXP-SYNC §11.4：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對 → 401。"""
+        token = settings.stats_token
+        if not token:
+            raise ApiError(404, ErrorCode.INVALID_MESSAGE, "not found")
+        scheme, _, given = (authorization or "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode()):
+            raise ApiError(401, ErrorCode.UNAUTHORIZED)
+        running, queued = hub.ai_queue_depth()
+        return {"room_lock_wait_ms": _pcts(hub.lock_wait_ms), "tx_ms": _pcts(hub.db.tx_ms),
+                "ai_queue": {"running": running, "queued": queued},
+                "reject_reason": dict(hub.stats.reject_reason), "storage_retry": hub.stats.storage_retry,
+                "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped}}
 
     @app.get("/me/history")
     async def me_history(authorization: Optional[str] = Header(default=None)):

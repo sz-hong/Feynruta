@@ -8,6 +8,7 @@ EAI 基礎（G01）：
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextvars
 import json
 import logging
@@ -478,6 +479,7 @@ class Database:
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
         self._fault = fault
+        self.tx_ms: collections.deque = collections.deque(maxlen=1000)   # 最近的交易耗時（毫秒）
         self.evidence_capped = False      # §2.5：列數超限，停止寫入參與類動詞
 
     def inject_fault(self, count: int = 1) -> None:
@@ -516,6 +518,13 @@ class Database:
         return _Transaction(self)
 
     def _commit(self, ops: list[tuple[str, str, tuple]]) -> None:
+        t0 = time.perf_counter()
+        try:
+            self._commit_locked(ops)
+        finally:
+            self.tx_ms.append((time.perf_counter() - t0) * 1000)      # GET /debug/stats（SYNC §11.4）
+
+    def _commit_locked(self, ops: list[tuple[str, str, tuple]]) -> None:
         with self._lock:
             c = self._connect()
             try:
