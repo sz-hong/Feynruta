@@ -88,3 +88,9 @@ W2 起各 Agent 依此實作，不再重開。
 - AC-AI-01–06 原本沒有測試，且 W2 lab-engine 把「關主戰不用 AI 段落」只套在擴充房；依 §1.1「第 2、3 條一般房仍適用」更正為所有房間。
 - 分工：content-model 公開題目帶 `origin`、AC-AI-04；lab-engine 結果／日誌／報告帶 `origin`、AC-AI-01–03、06 與擴充房計分；backend-core AC-AI-05（`AI_RESULT` 只在遊戲接受後寫）；learning AC-AI-02；client 顯示「AI 練習段落」。
 - 與既有測試衝突的斷言可依 §1.1 修改，須在報告逐條列出。
+
+**Client W2 與相關協定補充**
+- 協定補三欄（技術主管補，W2）：擴充房 `EXP_WORLD.encounters[].lab: true`（只布林）、文字入口 `EXP_RESULT.probe_available`（含 `retry_later`）、`controls.sun.idle_limit_ms`。分別由 content-model、lab-engine 實作，Client 不得自行推斷。
+- EAI 訊息改為嚴格型別（拒絕 `"2"`、`true` 等轉型）；布林 `req_id` 一律無效（G01）。
+- Client 待辦：學習分析顯示（client-ui §7「回港與圖書塔」）、改用上列欄位、目視檢查。每個 `effect_id` 的美術 P0 先用通用燈與提示；提示鈕 Tab 順序由 client 決定並記錄；「3 次仍失敗」指總共 3 次；P30 提示以 Server `private.notices` 為準。
+- Client 尚未對真 Server 端到端執行：W3 qa-security 必須以真 Server 跑多人流程。
