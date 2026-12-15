@@ -990,7 +990,8 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
                 self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
                 result["talk"] = self._talk_public(p)
         if cur.get("lab_text") and qtype == "talk":
-            self.lab_text_settled(p, cur, verdict, detail)   # P25：文字首答 → done／variant、answered 事件
+            # P25：文字首答 → done／variant、answered 事件；結果只給作答者，帶這次是否提供探針（SPEC-PROTO）
+            result["probe_available"] = bool(self.lab_text_settled(p, cur, verdict, detail))
         if p.hp <= 0:
             out += self._knock_out(p, result)
         out.append(self._state_msg(p))

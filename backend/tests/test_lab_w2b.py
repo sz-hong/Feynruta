@@ -535,3 +535,167 @@ def test_ac_sync_33_general_room_battle_pushes_shared_immediately_and_lists_last
         g.handle("amy", "EXP_RALLY_SKIP", ExpEncounterPayload(encounter_id="z0-boss"))
     except Exception as exc:                                  # 一般房沒有「先不參戰」
         assert getattr(exc, "code", None) == ErrorCode.WRONG_STEP
+
+
+# ====================================================================== C（客戶端審查補）：probe_available、idle_limit_ms
+
+def _text(b, user, ok: bool, level=2):
+    b.near(user)
+    b.interact(user, None)
+    cur = b.p(user).current
+    text = cur["key"]["answer_card"]["content"] if ok else "我不知道"
+    reply, outs = b.g.handle(user, "EXP_ANSWER", ExpAnswerPayload(encounter_id=b.enc_id, answer=text, level=level))
+    b.deliver(outs)
+    return reply["result"]
+
+
+def test_protocol_text_route_result_carries_probe_available_for_done_and_retry_later_only_once():
+    """SPEC-PROTO（客戶端審查補）、SPEC-EXP-LAB §2.4：擴充房文字入口的結果帶 probe_available（只給作答者）：
+    這次作答走到 done 或 retry_later 且這座島這個重點的探針還沒提供過 → true；走到 variant → false；
+    探針已提供過（終身一次）→ false。一般房不帶。"""
+    b = Box(("amy", "ben", "cal"))
+    r = _text(b, "amy", ok=True)
+    assert r["probe_available"] is True and b.rec("amy")["stage"] == "done"
+    r = _text(b, "ben", ok=False)
+    assert r["probe_available"] is False and b.rec("ben")["stage"] == "variant"
+    s = b.g._solar(b.item)
+    b.g._rec(b.p("cal"), b.item)["seen_variants"] = list(s.variants)          # 沒有變式可出 → retry_later
+    r = _text(b, "cal", ok=False)
+    assert b.rec("cal")["stage"] == "retry_later" and r["probe_available"] is True
+    assert "probe_available" not in json.dumps([m for u, m in b.sent if u not in ("amy", "ben", "cal")])
+    seen = b.p("amy").save()                                                    # 換島：終身一次，不再提供
+    d = Box(("zed",), session_id=8)
+    d.add("amy", seen)
+    d.p("amy").done.discard(d.enc_id)                                          # 新島的這位村民還沒完成
+    r = _text(d, "amy", ok=True)
+    assert r["probe_available"] is False and not d.rec("amy").get("probe")
+
+
+def test_protocol_text_route_general_room_result_has_no_probe_available():
+    """回歸：一般房文字作答的 result 不帶 probe_available。"""
+    from backend.game.expedition.game import ExpeditionGame
+    g = ExpeditionGame(PACK, "amy", rng=random.Random(0), clock=Clock())
+    g.add_player("amy")
+    enc = next(e for e in g.world.encounters.values() if e.kind == "villager" and e.zone == 0)
+    p = g.players["amy"]
+    p.x, p.z = enc.x, enc.z + 1
+    g.handle("amy", "EXP_INTERACT", ExpInteractPayload(encounter_id=enc.encounter_id))
+    reply, _ = g.handle("amy", "EXP_ANSWER", ExpAnswerPayload(
+        encounter_id=enc.encounter_id, answer=p.current["key"]["answer_card"]["content"], level=2))
+    assert "probe_available" not in reply["result"]
+
+
+def test_spec_exp_lab_3_1_controls_sun_carries_idle_limit_ms_from_lab_cfg():
+    """SPEC-EXP-LAB §3.1、SPEC-PROTO EXP_LAB：lab.controls.sun.idle_limit_ms = lab_control_idle_s × 1000
+    （讀 lab_cfg，非預設值也生效）。"""
+    b = Box(("amy", "ben"))
+    b.g.lab_cfg = {**b.g.lab_cfg, "lab_control_idle_s": 12.5}
+    r = b.interact("amy", "group_lab")
+    assert r["lab"]["controls"]["sun"]["idle_limit_ms"] == 12500
+    b.lab("ben", "join", lab_id=b.lab_id("amy"))
+    assert all(m["payload"]["lab"]["controls"]["sun"]["idle_limit_ms"] == 12500 for m in b.got("amy", "EXP_LAB"))
+
+
+# ====================================================================== A：突變存活後補強（red first）
+
+def test_ac_lab_01_only_bet_two_or_three_wrong_first_answers_enter_the_mistake_book():
+    """AC-LAB-01、SPEC-EXP-LAB §2.3（沿用 game.py 錯題規則）：押 1 答錯不進錯題本；押 2 答錯進一筆。"""
+    b = Box(("amy", "ben"))
+    for u, level in (("amy", 1), ("ben", 2)):
+        b.interact(u, "solo_lab")
+        b.lab(u, "predict", choice_id="outside", level=level)
+        b.noon(u)
+    assert len(b.p("amy").mistakes) == 0 and len(b.p("ben").mistakes) == 1
+
+
+def test_ac_lab_18_wrong_reveal_uses_the_reveal_wrong_template_and_right_uses_reveal_ok():
+    """AC-LAB-18、SPEC-PACK §1.2：揭曉台詞依判定選範本（reveal_ok／reveal_wrong），各一句。"""
+    act = next(a for _, a in PACK.activities() if a.item_id == "sa-p2-flagpole")
+    tid = {ln.event: ln.template_id for ln in act.lines}
+    b = Box(("amy", "ben"))
+    for u, choice in (("amy", "outside"), ("ben", "inside")):
+        b.interact(u, "solo_lab")
+        b.lab(u, "predict", choice_id=choice, level=1)
+    assert b.noon("amy")["result"]["line"]["template_id"] == tid["reveal_wrong"]
+    assert b.noon("ben")["result"]["line"]["template_id"] == tid["reveal_ok"]
+
+
+def test_l08_holder_is_the_earliest_online_locker_not_the_first_member():
+    """SPEC-EXP-LAB L08：進 operate 時 holder = 最早鎖定且在線者（乙先鎖、甲後鎖 → 乙），不是第一位組員。"""
+    b = Box(("amy", "ben"))
+    b.interact("amy", "group_lab")
+    b.lab("ben", "join", lab_id=b.lab_id("amy"))
+    b.lab("amy", "start")
+    b.lab("ben", "predict", choice_id="inside", level=1)
+    r = b.lab("amy", "predict", choice_id="inside", level=1)
+    assert r["lab"]["phase"] == "operate" and r["lab"]["controls"]["sun"]["holder"] == "ben"
+
+
+def test_ac_lab_31_probe_is_lifetime_once_across_islands():
+    """AC-LAB-31、§2.4（PM Q4）：每人每探針終身一次——換島（新場次）再完成同一重點，不再提供探針。"""
+    b = Box(("amy",))
+    b.interact("amy", "solo_lab")
+    b.lab("amy", "predict", choice_id="inside", level=1)
+    b.noon("amy")
+    assert b.lab("amy", "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)["private"].get("probe")
+    st = b.p("amy").save()
+    d = Box(("zed",), session_id=8)
+    d.add("amy", st)
+    d.interact("amy", "solo_lab")
+    d.lab("amy", "predict", choice_id="inside", level=1)
+    d.noon("amy")
+    r = d.lab("amy", "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)
+    assert r["private"]["stage"] == "done" and not r["private"].get("probe") and not d.rec("amy").get("probe")
+
+
+def _p30_in_predict(window=300.0):
+    """甲乙同組在 predict（窗口拉長）；甲鎖定、離組、S1 正午（P30 +2），停在 S1 內。"""
+    b = Box(("amy", "ben", "eve"))
+    b.g.lab_cfg = {**b.g.lab_cfg, "lab_predict_window_s": window}
+    b.interact("amy", "group_lab")
+    l1 = b.lab_id("amy")
+    b.lab("ben", "join", lab_id=l1)
+    b.lab("amy", "start")
+    b.lab("amy", "predict", choice_id="inside", level=2)
+    b.leave("amy")
+    b.interact("amy", None)
+    assert b.noon("amy")["result"]["lights"] == 2
+    return b, l1
+
+
+def test_s2_5_gate_release_does_not_publish_a_hold_whose_owner_is_still_in_s1():
+    """§2.5、收尾點 ②／④：原組離開 predict 時只發布已收尾（離開或逾時）的暫存貢獻；甲仍在 S1 → 不發布，
+    之後甲離開才恰一則。"""
+    b, l1 = _p30_in_predict()
+    total = b.g.shared_total
+    b.clear_sent()
+    b.lab("ben", "predict", choice_id="inside", level=1)                       # 原組離開 predict → operate
+    assert b.g.labs[l1].phase == "operate" and b.g.shared_total == total and not b.got("eve", "EXP_SHARED")
+    b.leave("amy")
+    assert [m["payload"]["total"] for m in b.got("eve", "EXP_SHARED")] == [total + 2]
+
+
+def test_s2_5_hold_timeout_while_original_group_still_predicts_waits_for_the_gate():
+    """§2.5、收尾點 ④＋發布閘門：P30 + lab_departed_hold_s 到期時原組仍在 predict（窗口 300 秒）→ 不推送；
+    原組離開 predict 的同一步才恰一則 EXP_SHARED。"""
+    b, l1 = _p30_in_predict()
+    total = b.g.shared_total
+    b.clear_sent()
+    b.tick(b.g._cfg("lab_departed_hold_s") + 1)
+    assert b.g.labs[l1].phase == "predict" and b.g.shared_total == total and not b.got("eve", "EXP_SHARED")
+    b.lab("ben", "predict", choice_id="inside", level=1)
+    assert [m["payload"]["total"] for m in b.got("eve", "EXP_SHARED")] == [total + 2]
+
+
+def test_sync_s1_effect_applied_by_hold_timeout_pushes_exp_scene_effects():
+    """SYNC §1：收尾點 ④（逾時發布、沒有其他場景訊息的那筆交易）第一次發布正貢獻 → 同一步推 EXP_SCENE.effects。"""
+    from backend.tests.test_lab_continuation import _e
+    b, l1 = _e()
+    b.leave("amy")
+    b.clock.advance(10)
+    b.interact("amy", None)
+    b.noon("amy")
+    b.clear_sent()
+    b.tick(b.g._cfg("lab_departed_hold_s") + 1)
+    assert b.g.effects == [EFFECT] and b.got("ben", "EXP_SHARED")
+    assert [m["payload"]["effects"] for m in b.got("ben", "EXP_SCENE")] == [[EFFECT]]

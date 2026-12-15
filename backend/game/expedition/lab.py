@@ -302,6 +302,7 @@ class LabMixin:
                          "online": self._online(u)} for u in lab.members],
             "controls": {"sun": {"holder": h, "value_id": lab.value_id or self._solar(lab.item_id).model.morning,
                                  "rev": lab.rev,
+                                 "idle_limit_ms": int(round(self._cfg("lab_control_idle_s") * 1000)),   # §3.1
                                  "idle_ms": int((now - lab.idle_since) * 1000) if h and lab.idle_since is not None else None,
                                  "noon_any": lab.noon_any}},
         }
@@ -1762,7 +1763,7 @@ class LabMixin:
         if stage not in ("idle", "predicting"):
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "first answer already given")
 
-    def lab_text_settled(self, p, cur: dict, verdict: str, detail: dict) -> None:
+    def lab_text_settled(self, p, cur: dict, verdict: str, detail: dict) -> bool:
         """P25：沿用 _apply 立即結算之後，把文字首答記進個人紀錄（ok → done，否則 → variant），寫 answered。
         舊路徑（非 LabPlan）：紀錄隨 _saves 存檔，事件進 event_buf 併入下一筆交易。"""
         item = cur["lab_text"]
@@ -1780,8 +1781,10 @@ class LabMixin:
             nxt = s.next_variant(r.get("seen_variants", []))
             r["stage"], r["variant_id"] = ("variant", nxt) if nxt else ("retry_later", None)
             r["seen_variants"] = r.get("seen_variants", []) + ([nxt] if nxt else [])
-        if r["stage"] in ("done", "retry_later"):          # §2.4 探針：文字版也在原回饋卡提供一次
+        offered = False
+        if r["stage"] in ("done", "retry_later"):          # §2.4 探針：文字版也在原回饋卡提供一次（首答前不會有探針）
             self._offer_probe(p, r, item, None, cur["encounter_id"])
+            offered = bool(r.get("probe"))
         f = self._item_fields(item)
         enc_id = cur["encounter_id"]
         judge = "ai" if detail.get("judge") == "ai" else "auto"
@@ -1791,6 +1794,7 @@ class LabMixin:
                            stage_after=r["stage"], choice_ids=[], confidence=cur.get("level", 1),
                            assistance=assist, verdict=verdict, judge=judge, repair_offered=verdict != "ok",
                            concept_id=f["concept_id"], point_id=f["point_id"])
+        return offered                                  # SPEC-PROTO：文字入口結果的 probe_available
 
     # ------------------------------------------------------------------ 學習分析與試玩指標（SPEC-EXP-LEARN）
 
