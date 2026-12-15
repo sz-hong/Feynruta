@@ -119,6 +119,71 @@ const CASES = {
     const gone = await page.evaluate(() => !document.querySelector(".lab-rally"));
     return [s.length === 1 && s[0].payload.encounter_id === "z0-boss" && gone, { s, gone }];
   },
+  // ---------------------------------------------------------------- 探針文字版入口（SPEC-EXP-LAB §2.4，技術主管補 W2）
+  async text_route_probe_entry(page) {
+    await island(page);
+    await spy(page);
+    const id = await labVillager(page);
+    await approach(page, id);
+    await page.click(".exp-panel [data-labpath=talk]");
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question" && d.enc.type === "talk"; });
+    await page.fill(".exp-panel textarea", "太陽越高影子越短，正午太陽最高所以影子最短");
+    await page.click(".exp-panel >> text=大概懂");
+    await page.click(".exp-panel >> text=\"送出 ▸\"");
+    await page.waitForSelector(".exp-panel [data-probe-entry]", { timeout: 10000 });
+    await page.click(".exp-panel [data-probe-entry]");
+    await page.waitForSelector(".lab-root [data-probe]");
+    const view = await page.evaluate(() => ({ n: document.querySelectorAll(".lab-root [data-probe]").length, charm: !!document.querySelector(".lab-root [data-tab=charm]") }));
+    await page.click(".lab-root [data-probe=m_a]");
+    await page.click(".lab-root [data-level='1']");
+    await page.click(".lab-root [data-tab=probe_submit]");
+    await page.waitForFunction(() => /不計分/.test(document.querySelector(".lab-root").textContent));
+    await page.click(".lab-root [data-tab=leave]");
+    await page.waitForFunction(() => !document.querySelector(".exp-panel"));
+    const all = await sends(page);
+    const inter = all.filter(x => x.action === "EXP_INTERACT").map(x => x.payload);
+    const labs = all.filter(x => x.action === "EXP_LAB").map(x => x.payload);
+    const pred = labs.find(x => x.action === "predict");
+    return [view.n >= 2 && !view.charm && inter.length === 2 && !("path" in inter[0]) && inter[1].path === "solo_lab" && inter[1].encounter_id === id
+      && pred && JSON.stringify(Object.keys(pred).sort()) === JSON.stringify(["action", "action_id", "choice_id", "lab_id", "level"])
+      && labs[labs.length - 1].action === "leave", { view, inter, labs }];
+  },
+  async text_route_no_probe_button_in_plain_room_or_wrong(page) {
+    await island(page, "solo");
+    const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "villager" && e.zone === 0).encounter_id);
+    await approach(page, id);
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question"; });
+    await page.click(".exp-panel >> text=大概懂");
+    await page.evaluate(id => APP.screens.explore.onExp({ type: "EXP_RESULT", payload: { encounter_id: id, verdict: "ok", lights: 2, detail: { judge: "ai" } } }), id);
+    const plain = await page.evaluate(() => !!document.querySelector(".exp-panel [data-probe-entry]"));
+    return [!plain, { plain }];
+  },
+
+  // ---------------------------------------------------------------- 場景成果（SPEC-EXP-SYNC §1 effect_id、SPEC-PACK §1.9 第 5 條）
+  async scene_effect_applied_once(page) {
+    await island(page);
+    const toastsWith = () => page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].filter(t => /點亮/.test(t.textContent)).length);
+    const scene = effects => page.evaluate(e => APP.screens.explore.onExp({ type: "EXP_SCENE", payload: { effects: e, labs: [] } }), effects);
+    await scene(["builder-awning", "<img src=x onerror=window.__pwned=1>", "UPPER"]);
+    const a = await page.evaluate(() => ({ fx: APP.screens.explore.debug().effects, lights: APP.screens.explore.debug().effectLights }));
+    const t1 = await toastsWith();
+    await scene(["builder-awning"]);
+    const t2 = await toastsWith();
+    const b = await page.evaluate(() => APP.screens.explore.debug().effectLights);
+    return [JSON.stringify(a.fx) === JSON.stringify(["builder-awning"]) && a.lights === 1 && t1 === 1 && t2 === 1 && b === 1
+      && await page.evaluate(() => window.__pwned === undefined), { a, t1, t2, b }];
+  },
+  async world_effects_restore_silently(page) {
+    await page.goto(URL("lab"), { timeout: 30000 });
+    await page.waitForFunction(() => { const d = APP.screens.explore && APP.screens.explore.debug(); return d && d.world && d.isle && !d.cutscene; }, null, { timeout: 15000 });
+    const w = await page.evaluate(() => APP.screens.explore.debug().world);
+    await page.evaluate(w => APP.screens.explore.onExp({ type: "EXP_WORLD", payload: { ...w, effects: ["builder-awning"] } }), w);
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.isle && d.effectLights === 1; }, null, { timeout: 15000 }).catch(() => {});
+    const r = await page.evaluate(() => ({ fx: APP.screens.explore.debug().effects, lights: APP.screens.explore.debug().effectLights,
+      toasts: [...document.querySelectorAll("#toasts .toast")].filter(t => /點亮/.test(t.textContent)).length }));
+    return [JSON.stringify(r.fx) === JSON.stringify(["builder-awning"]) && r.lights === 1 && r.toasts === 0, r];
+  },
+
   // ---------------------------------------------------------------- SPEC-AI §1.1 第 1 條：迷霧段落的 origin
   async fog_origin_label_on_question(page) {
     const r = {};

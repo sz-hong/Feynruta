@@ -33,7 +33,7 @@
     const labMode = opts.preset === "lab";                // 擴充房日影盤預覽（SPEC-UI §7.1）：只有自己，第一區第一位村民掛活動
     const solo = opts.preset === "solo" || labMode;
     const LAB_VILLAGER = labMode ? (W.encounters.find(e => e.kind === "villager" && e.zone === 0) || {}).encounter_id : null;
-    let labRun = null;
+    let labRun = null, labTextOk = false, probeSeen = false;
     const shared = { total: 0, reached: 0 };
     const NPC = "小華";
     const out = (type, payload) => emit({ kind: "exp", type, payload });
@@ -446,6 +446,8 @@
     };
     const LAB_VARIANT = { item_id: "sa-p2-bamboo", prompt: "曬穀場的同一根竹竿，同一天量了三次影長：0.9 公尺、1.6 公尺、2.4 公尺。哪一次最接近正午？",
       choices: [{ choice_id: "b_09", text: "0.9 公尺那次" }, { choice_id: "b_16", text: "1.6 公尺那次" }, { choice_id: "b_24", text: "2.4 公尺那次" }] };
+    const LAB_PROBE = { item_id: "sa-p2-probe-mast", prompt: "港口的船桅在早上的影子很長。正午時，同一根船桅的影子會？",
+      choices: [{ choice_id: "m_a", text: "變短" }, { choice_id: "m_b", text: "變長" }, { choice_id: "m_c", text: "一樣長" }] };
     const shadowLen = (h, a) => Math.round(h / Math.tan(+a.slice(1) * Math.PI / 180) * 100) / 100;
     function labPub() {
       const L = labRun, revealed = L.phase === "revealed";
@@ -462,7 +464,9 @@
       let item = L.stage === "variant" ? LAB_VARIANT : JSON.parse(JSON.stringify(LAB_ITEM));
       if (L.phase === "revealed" && item.parameters) item.parameters.poles.push({ pole_id: "tall", label: "高桿", height: 2, show_from: "revealed" });
       if (["idle", "done"].includes(L.stage) && L.phase === "forming") item = null;
-      return { lab_id: L.lab_id, attempt_id: "mock-t1", stage: L.stage, item, locked: L.locked, result: L.result, assist: L.assist, variant_left: L.variantLeft, guide: null };
+      const out = { lab_id: L.lab_id, attempt_id: "mock-t1", stage: L.stage, item, locked: L.locked, result: L.result, assist: L.assist, variant_left: L.variantLeft, guide: null };
+      if (L.probe && !L.probeOutcome) out.probe = LAB_PROBE;           // Server private_of 的位置
+      return out;
     }
     function labOut() { out("EXP_SCENE", { effects: [], labs: labRun && labRun.phase !== "closed" ? [{ lab_id: labRun.lab_id, encounter_id: labRun.encounter_id, path: labRun.path, members: [p.user], joinable: labRun.phase === "forming" }] : [] }); }
     function labState() { out("EXP_STATE", { ...state(), private: labRun ? labPriv() : null }); }
@@ -470,7 +474,13 @@
     const LAB = {
       start() { const L = labRun; if (L.phase !== "forming") return "現在還不能做這件事。"; L.phase = "predict"; L.stage = "predicting"; L.status = "predicting"; labOut(); return labReply(); },
       predict(pl) {
-        const L = labRun; if (L.stage !== "predicting") return "這一步你已經送出過了。";
+        const L = labRun;
+        if (L.probe && !L.probeOutcome && ["done", "retry_later"].includes(L.stage)) {      // 探針：立即判定、不計分
+          if ("use_charm" in pl) return "內容格式不正確，請檢查後再送出。";
+          L.probeOutcome = "answered";
+          const ok = pl.choice_id === "m_a";
+          return { ...labReply(), result: { probe: { verdict: ok ? "ok" : "wrong", correction: "太陽越高，影子越短；正午太陽最高。", source: "課本 第 2 章" } } };
+        } if (L.stage !== "predicting") return "這一步你已經送出過了。";
         L.locked = { choice_id: pl.choice_id, level: pl.level, use_charm: !!pl.use_charm };
         L.stage = "locked"; L.status = "locked"; L.phase = "operate"; L.holder = p.user; L.value = "a30"; L.rev = 0;
         return labReply();
@@ -516,7 +526,8 @@
       observe() { return "現在還不能做這件事。"; },
       join() { return "有人正在進行這個事件，或你已經在另一個事件裡。"; },
       leave() {
-        const keep = ["evidence", "variant", "retry_later", "locked"].includes(labRun.stage);
+        if (labRun.probe && !labRun.probeOutcome) labRun.probeOutcome = "skipped";      // 離開即略過
+        const keep = ["evidence", "variant", "retry_later", "locked"].includes(labRun.stage) && !labRun.probe;
         p.cur = null; labRun.phase = "closed";
         labOut();
         const res = { lab: labPub(), private: labPriv() };
@@ -575,6 +586,14 @@
         const fr = frontier();
         if (e.zone === -1 ? fr < W.zones.length : e.zone > fr) return "這裡還沒開放：先完成這一區的事件，或打倒前一區的關主。";
         if (Math.hypot(p.x - e.x, p.z - e.z) > 3.5) return "離得太遠了，再走近一點。";
+        if (pl.path === "solo_lab" && e.encounter_id === LAB_VILLAGER && labTextOk && !probeSeen && !p.cur) {   // 探針文字版入口
+          probeSeen = true;
+          labRun = { lab_id: "S2", encounter_id: e.encounter_id, path: "solo_lab", phase: "revealed", stage: "done", status: "working",
+                     holder: null, value: "a60", rev: 0, locked: null, result: null, assist: [], variantLeft: 2, probe: true };
+          p.cur = { id: e.encounter_id, lab: true };
+          labOut();
+          return labReply();
+        }
         if (pl.path && e.encounter_id === LAB_VILLAGER) {        // SPEC-EXP-LAB P01、L01、P23
           if (labRun && labRun.held) { labRun.held = false; labRun.phase = labRun.stage === "locked" ? "operate" : "revealed"; labRun.path = "solo_lab"; }
           else labRun = { lab_id: "S1", encounter_id: e.encounter_id, path: pl.path, phase: pl.path === "solo_lab" ? "predict" : "forming",
@@ -619,6 +638,7 @@
           cur.text = String(pl.answer);
           // 假伺服器：用字數粗估。judge=manual 模擬沒有 AI（自動比對），否則模擬 AI 判定
           const v = cur.text.length >= 14 ? "ok" : cur.text.length >= 6 ? "partial" : "wrong";
+          if (cur.id === LAB_VILLAGER && v === "ok") labTextOk = true;
           if (judge === "manual") {
             const feedback = { ok: "講到重點了。", partial: "講到一部分，還少了關鍵的地方。", wrong: "說得太少了，村民還聽不懂。" }[v];
             return { result: apply(cur, v, { judge: "auto", feedback }) };

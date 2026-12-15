@@ -58,6 +58,10 @@
   let shared = null;          // 全島共同燈火（expedition §7.1）：{total, goals, reached, next}
   let peer = null, peerDraft = {}, peerShown = null;     // 互問（expedition §7）：最近一次的 EXP_PEER 與本機草稿
   let labCtl = null, labSnap = { lab: null, priv: null }, sceneLabs = [], rallyChip = null;   // 日影盤（SPEC-UI §7.1）
+  let labProbeIntent = false;                   // 文字入口的「換個情境試試」：下一個開啟的實例直接顯示探針
+  const probeTried = new Set();                 // 每位村民只提供一次（SPEC-EXP-LAB §2.4）
+  let effects = new Set(), effectObjs = [];     // 場景成果（SPEC-EXP-SYNC §1 effect_id）
+  const EFFECT_ID = /^[a-z0-9_-]{1,48}$/;
   let rallies = new Map();                               // 合作（expedition §4.1、§6.1）：遭遇 id → 正在集合的 EXP_RALLY
   const RALLY_EXTRA = 3.0;                               // 集合可以站遠一點加入（Server 6 單位）
   const busy = () => !!(enc || cutscene || (peer && peer.status === "active"));
@@ -135,6 +139,8 @@
     applyState();
     paintLabels();
     paintShared();
+    effects = new Set(validEffects(w.effects));     // 重連：已套用的成果照畫，不再提示
+    paintEffects();
     landing(!!w.first_visit);
   }
 
@@ -146,7 +152,7 @@
     others.forEach(o => APP.world.scene.remove(o.obj));
     others.clear();
     if (isle) { APP.world.scene.remove(isle.group); isle.dispose(); }
-    isle = null; me = null; world = null; revealed.clear();
+    isle = null; me = null; world = null; revealed.clear(); effectObjs = [];
   }
 
   function upsertOther(p, toast) {
@@ -652,7 +658,8 @@
     if (labCtl) labCtl.destroy();
     const root = ui.el("div.lab-root");
     card.append(root);
-    labCtl = APP.expLab.create({ root, me: myName(), send: (a, pl) => APP.api.send(a, pl), reducedMotion: () => APP.reducedMotion() });
+    labCtl = APP.expLab.create({ root, me: myName(), send: (a, pl) => APP.api.send(a, pl), reducedMotion: () => APP.reducedMotion(), probe: labProbeIntent });
+    labProbeIntent = false;
     labCtl.update(labSnapshot());
   }
   function closeLab() {
@@ -669,6 +676,39 @@
       return;
     }
     openLab(lab);
+  }
+  /** SPEC-EXP-SYNC §1：effect_id 只收 ^[a-z0-9_-]{1,48}$。 */
+  function validEffects(list) {
+    return (Array.isArray(list) ? list : []).filter(e => typeof e === "string" && EFFECT_ID.test(e));
+  }
+  /** 場景成果：在掛活動的村民旁點一盞燈（SPEC-PACK §1.9 第 5 條：不畫影長對照）。 */
+  function paintEffects() {
+    if (!isle || !window.THREE) return;
+    effectObjs.forEach(o => isle.group.remove(o));
+    effectObjs = [];
+    const host = [...isle.encounters.values()].find(e => e.data.lab === true)
+      || [...isle.encounters.values()].find(e => sceneLabs.some(l => l.encounter_id === e.data.encounter_id))
+      || [...isle.encounters.values()].find(e => e.data.kind === "villager");
+    if (!host) return;
+    [...effects].forEach((id, i) => {
+      const g = new THREE.Group();
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffd36b }));
+      lamp.position.set(0, 2.6 + i * 0.5, 0);
+      const light = new THREE.PointLight(0xffd36b, 1.4, 7);
+      light.position.copy(lamp.position);
+      g.add(lamp, light);
+      g.position.set(host.data.x + 1.2, 0, host.data.z);
+      g.name = "effect:" + id;
+      isle.group.add(g);
+      effectObjs.push(g);
+    });
+  }
+  function onSceneEffects(list) {
+    const fresh = validEffects(list).filter(e => !effects.has(e));
+    if (!fresh.length) return;
+    fresh.forEach(e => effects.add(e));
+    paintEffects();
+    ui.toast("✨ 大家的燈火把村民那裡點亮了！");
   }
   /** SPEC-EXP-LAB §3.7：擴充房的關主集合，未到場者可以「先不參戰」。 */
   function paintRallyChip(r) {
@@ -1196,6 +1236,18 @@
     }
     else if (r.next_question) next = button("下一回合 ▸", () => { enc.q = r.next_question; enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.phase = "question"; renderPanel(); }, "small");
     else next = button("繼續探索", () => closeEncounter(false), "small");
+    // 探針文字版入口（SPEC-EXP-LAB §2.4，技術主管補 W2）：活動村民的文字首答講對後，回饋卡提供一次「換個情境試試」
+    if (villager && world && world.exp_ai === 1 && enc.e.data.lab === true && r.verdict === "ok" && !probeTried.has(enc.id)) {
+      const id = enc.id;
+      const pb = button("換個情境試試", () => {
+        probeTried.add(id);
+        labProbeIntent = true;
+        closeEncounter(false);
+        later(80, () => APP.api.send("EXP_INTERACT", { encounter_id: id, path: "solo_lab" }).then(err => { if (err) { labProbeIntent = false; ui.toast(err, "error"); } }));
+      }, "small ghost");
+      pb.setAttribute("data-probe-entry", "1");
+      card.append(el("div.row", { style: { margin: "6px 0" } }, [pb]));
+    }
     card.append(nav(el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next));
   }
   const e_kind = () => (enc ? enc.e.data.kind : "");
@@ -1920,6 +1972,7 @@
       case "EXP_SCENE":
         sceneLabs = Array.isArray(p.labs) ? p.labs : [];
         paintLabels();
+        onSceneEffects(p.effects);
         break;
     }
   }
@@ -2022,6 +2075,7 @@
       return {
         me: me && { x: me.x, z: me.z, h: me.h, speed: Math.hypot(vel.x, vel.z) }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
         others: [...others.keys()], state: st, cutscene, lab: labSnap, labOpen: !!labCtl, sceneLabs, rallies: [...rallies.values()],
+        effects: [...effects], effectLights: effectObjs.length,
         coop: enc && { rally: enc.rally || null, jigsaw: enc.jig || null, battle: enc.battle || null, result: enc.result || null }, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
           answered: peer.answered, graded: peer.graded, question: !!peer.question, to_grade: !!peer.to_grade, result: peer.result },
         world, isle, mapCanvas: isle && isle.mapImage.canvas, height: isle && isle.height,
