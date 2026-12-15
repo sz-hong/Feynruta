@@ -950,6 +950,9 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         if cur.get("hint_used"):
             delta = min(delta, HINT_CAP)
         hp_loss = HP_LOSS[level] if verdict == "wrong" else 0
+        origin = (key.get("origin") or "pack") if qtype == "fog" else None
+        if origin == "ai" and self.exp_ai:               # SPEC-AI §1.1 第 6 條：擴充房 AI 段落答錯不扣燈火、不扣體力
+            delta, hp_loss = max(0, delta), 0
         charm_used = False
         if (hp_loss or delta < 0) and cur.get("use_charm") and p.items["charm"] > 0:   # 護符：這一題不扣體力也不扣燈火
             p.items["charm"] -= 1
@@ -962,17 +965,19 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
                  "point_id": key.get("point_id"), "prompt": self._prompt_text(cur), "answer": cur.get("text") or cur.get("answer_text"),
                  "level": level, "verdict": verdict, "lights": gained, "hp_loss": hp_loss,
                  "correction": key.get("correction"), "source": key.get("source", "")}
-        if key.get("origin") == "ai":                       # SPEC-EXP-LEARN：stats 把 AI 練習另計
-            entry["origin"] = "ai"
+        if origin is not None:                             # SPEC-AI §1.1 第 1 條：來源跟著段落進日誌與本趟紀錄
+            entry["origin"] = origin
         p.log.append(entry)
         p.visit.append({**entry, "calibration": calibration_points(level, success)})
         result = {"encounter_id": enc.encounter_id, "verdict": verdict, "detail": detail, "lights": gained,
                   "hp_loss": hp_loss, "charm_used": charm_used, "correction": key.get("correction"),
                   "source": key.get("source", ""), "reward": None, "completed": False}
+        if origin is not None:
+            result["origin"] = origin
         if leveled:
             result["level_up"] = p.level
         # 錯題（押 2–3 答錯）
-        if verdict == "wrong" and level >= 2 and cur.get("mistake") is None:
+        if verdict == "wrong" and level >= 2 and cur.get("mistake") is None and origin != "ai":   # §1.1 第 2 條
             add_mistake(p, {"concept_id": key["concept_id"], "point_id": key["point_id"],
                             "prompt": entry["prompt"], "wrong": entry["answer"] if qtype == "talk" else None,
                             "correction": key.get("correction"), "source": key.get("source", ""), "level": level})
@@ -985,7 +990,8 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
                 self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
                 result["talk"] = self._talk_public(p)
         if cur.get("lab_text") and qtype == "talk":
-            self.lab_text_settled(p, cur, verdict, detail)   # P25：文字首答 → done／variant、answered 事件
+            # P25：文字首答 → done／variant、answered 事件；結果只給作答者，帶這次是否提供探針（SPEC-PROTO）
+            result["probe_available"] = bool(self.lab_text_settled(p, cur, verdict, detail))
         if p.hp <= 0:
             out += self._knock_out(p, result)
         out.append(self._state_msg(p))
@@ -1138,11 +1144,14 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         counts = {k: v for k, v in p.counts.items() if isinstance(v, int) and k != "stars"}
         keep = ("kind", "qtype", "concept_id", "prompt", "answer", "level", "verdict", "lights", "hp_loss", "correction", "source")
         # 學習歷程裡看得到這一趟的每一題；再講一次與反問（§4.2）依時間插在它接著的那一題後面
-        rows = [(i, 0, {k: v.get(k) for k in keep}) for i, v in enumerate(p.visit)]
+        rows = [(i, 0, {**{k: v.get(k) for k in keep}, **({"origin": v["origin"]} if v.get("origin") else {})})
+                for i, v in enumerate(p.visit)]
         rows += [(t["after"] - 1, 1, {k: t.get(k) for k in keep + ("original", "repaired")}) for t in p.talks]
         log = [r for _, _, r in sorted(rows, key=lambda x: (x[0], x[1]))][-LOG_MAX:]
         report = {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": max(0, p.visit_lights),
-                  "concepts": concepts, "calibration": [v["calibration"] for v in p.visit],
+                  "concepts": concepts,
+                  # SPEC-AI §1.1 第 2 條：AI 段落的作答不進校準（一般房也適用；徽章用這份清單）
+                  "calibration": [v["calibration"] for v in p.visit if v.get("origin") != "ai"],
                   "flags": list(p.counts.get("boss_bet3", [])), "counts": counts, "log": log,
                   "expedition": {"pack_id": self.pack.pack_id, "cleared": p.cleared, "answers": len(p.visit),
                                  "exploration": self.exploration(p), "feedback": self.feedback(p)},
@@ -1158,7 +1167,9 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
 
     def _point_extra(self, v: dict) -> dict:
         """learning W2：報告的每個重點帶 verdict、origin。只在擴充房加，一般房報告維持原樣。"""
-        return {"verdict": v["verdict"], "origin": v.get("origin", "pack")} if self.exp_ai else {}
+        if self.exp_ai:
+            return {"verdict": v["verdict"], "origin": v.get("origin", "pack")}
+        return {"origin": "ai"} if v.get("origin") == "ai" else {}      # SPEC-AI §1.1 第 2 條：一般房也標 AI 練習
 
     def _visit_events(self, p: Player) -> list[dict]:
         seen, out = set(), []

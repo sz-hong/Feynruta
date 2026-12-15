@@ -21,7 +21,7 @@
 | `attempt_id` | Server。教具：玩家在某題實例**第一次進入 `predicting`** 時（單人 `start`；多人組 `start` 時名單內每人各一）。文字入口：Server 送出 `EXP_INTERACT` 題目時。變式、重講另發新的 `attempt_id`。曝光、趟次、參與類事件**沒有** `attempt_id`（欄位為 NULL） | `att_` + 32 hex | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
 | `root_id` | Server。首答的 `root_id` = 自己的 `attempt_id`；同一 pending 題的證據、變式沿用首答的 `root_id` | 同 `attempt_id` | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
 | `event_id` | Server。每寫一筆事件時，規則見下表 | 見下表；總長 ≤ 64 | `(username, event_id)` | `expedition_evidence` 主鍵 | §2.5 |
-| `effect_id` | 主題包作者（SPEC-PACK 的 `activities[].effect_id`）。**套用時機**（技術主管補，W2）：該活動在這座島**第一次發布正的全島燈火貢獻**的那一則 `EXP_SHARED`（組揭曉、單人結算或離組收尾發布，受發布閘門限制）；同一筆交易把 `effect_id` 加入 `game.effects` 並推 `EXP_SCENE.effects` | `^[a-z0-9_-]{1,48}$` | 同一座島 `(session_id, effect_id)` 只套用一次 | 記憶體 `game.effects`；套用時寫一筆證據的 `effect_id` 欄 | 隨主題包 |
+| `effect_id` | 主題包作者（SPEC-PACK 的 `activities[].effect_id`）。**套用時機**（技術主管補，W2）：該活動在這座島**第一次發布正的全島燈火貢獻**的那一則 `EXP_SHARED`（組揭曉、單人結算或離組收尾發布，受發布閘門限制）；同一筆交易把 `effect_id` 加入 `game.effects` 並推 `EXP_SCENE.effects`；該交易有這個活動的事件時，證據列的 `effect_id` 寫在其中第一筆，沒有（例如掛機上限 ④ 的發布）則不另寫證據列。重啟後依 `shared_hold` 補套用時只補本人區域燈火，不把效果加到新島場景（新島的公共場景由當場任務推進） | `^[a-z0-9_-]{1,48}$` | 同一座島 `(session_id, effect_id)` 只套用一次 | 記憶體 `game.effects`；套用時寫一筆證據的 `effect_id` 欄 | 隨主題包 |
 | `action_id` | **Client**。每個邏輯動作產生一個（建議 uuid4），網路重送、斷線後佇列重送都沿用 | `^[A-Za-z0-9_-]{1,64}$` | `(session_id, username, action_id)`；Server **不單獨信任** `action_id` | 記憶體 `game.action_ledger`；`exp_lab_actions` | 場次結束後 `action_ledger_keep_h`（24 h） |
 
 **`event_id` 組成**（[SPEC-EVENT §2](learning-events.md) 的 PK 與 U 由這裡保證）
