@@ -181,7 +181,8 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
         correction = f"{m.correct}。{m.why}" if m else (fog.reason_choices[fog.correct_choice] if fog.reason_choices else "")
         public = {"type": "fog", "concept_id": c.concept_id,
                   "sentences": [{"sentence_id": s.id, "text": s.text} for s in fog.sentences],
-                  "reason_choices": list(fog.reason_choices)}
+                  "reason_choices": list(fog.reason_choices),
+                  "origin": fog.origin}                # SPEC-AI §1.1 第 1 條（P0）：Client 顯示「AI 練習段落」
         key = {"error_id": err.id, "correct_choice": fog.correct_choice, "has_reasons": bool(fog.reason_choices),
                "concept_id": c.concept_id, "point_id": _closest_point(c, correction), "correction": correction,
                "wrong_text": err.text, "source": m.source if m else "",
