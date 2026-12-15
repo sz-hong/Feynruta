@@ -483,6 +483,9 @@ async def run_lab(args) -> LabStats:
 
         async def loop_room(room: list[LabClient]) -> None:
             while time.perf_counter() < until:
+                if any(c.task is not None and c.task.done() for c in room):
+                    st.err("room stopped: a client socket closed")             # 不在死掉的連線上空轉
+                    return
                 try:
                     await _lab_round(hub, room, st, args)
                 except Exception as e:                                  # noqa: BLE001
@@ -497,6 +500,10 @@ async def run_lab(args) -> LabStats:
         active = sum(1 for rm in hub.lobby.rooms.values() if rm.game is not None
                      for lab in getattr(rm.game, "labs", {}).values() if lab.phase != "closed")
         st.stuck += active
+        # 收工時仍開著的場次（組未關、或有人在斷線寬限中）：已鎖首答依 SYNC §3.2 在下次登島記 restart_closed，
+        # 不算遺漏；--check-db 分開列出
+        st.inflight = {rm.session_id for rm in hub.lobby.rooms.values()
+                       if rm.game is not None and not rm.game.finished and getattr(rm, "session_id", None) is not None}
         for room in clients:
             for c in room:
                 await c.ws.close()
@@ -510,10 +517,19 @@ async def run_lab(args) -> LabStats:
         locked = con.execute("SELECT COUNT(*) FROM exp_lab_actions WHERE action = 'predict'").fetchone()[0]
         predicted = con.execute("SELECT COUNT(*) FROM expedition_evidence WHERE verb = 'predicted'").fetchone()[0]
         rows = con.execute("SELECT COUNT(*) FROM expedition_evidence").fetchone()[0]
+        inflight = sorted(getattr(st, "inflight", set()))
+        marks = ",".join("?" * len(inflight)) or "NULL"
+        missing_closed = con.execute(
+            "SELECT COUNT(*) FROM exp_lab_actions a WHERE a.action = 'predict' "
+            f"AND a.session_id NOT IN ({marks}) AND NOT EXISTS (SELECT 1 FROM expedition_evidence e "
+            "WHERE e.session_id = a.session_id AND e.username = a.username AND e.lab_id = a.lab_id "
+            "AND e.verb = 'predicted')", inflight).fetchone()[0]
         size = os.path.getsize(db_path) / 1e6
         con.close()
         st.check = {"duplicate_settlements": dup, "locked_predicts": locked, "predicted_rows": predicted,
-                    "missing_settlements": max(0, locked - predicted), "evidence_rows": rows, "db_mb": round(size, 2)}
+                    "missing_settlements": max(0, locked - predicted),
+                    "inflight_sessions_at_stop": len(inflight), "missing_in_finished_sessions": missing_closed,
+                    "evidence_rows": rows, "db_mb": round(size, 2)}
     return st
 
 
