@@ -38,12 +38,15 @@ from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
 from .config import Settings, get_settings
 from .game.expedition import ExpeditionGame
+from .game.expedition.lab import LAB_DEFAULTS
 from .game.harbor import Harbor
 from .game.base import AIRequest, BaseGame, Outbound
 from .game.lobby import Lobby, Room, default_machine
 from .game.naval import NavalGame
 from .game.plan import LabPlan, payload_hash
+from .learning import analysis as learning_analysis
 from .learning import service as learning
+from .learning.review import lesson_due
 from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Conflict, Database, Duplicate, StorageError
@@ -197,7 +200,31 @@ class Hub:
         room.exp_ai = game.exp_ai
         if isinstance(game, ExpeditionGame):
             game.clock = self.mono_clock
+            game.wall_clock = self.clock                                        # 事件的 occurred_at（SYNC §1）
+            game.lab_cfg = {k: getattr(self.settings, k) for k in LAB_DEFAULTS}   # SYNC §13
+            pack_id = room.pack_id
+            game.learning_loader = lambda user: self._load_learning_ctx(user, pack_id)
         return game
+
+    def _set_session(self, room: Room, session_id: int) -> None:
+        """建立場次後：房間與狀態機都要知道 session_id（擴充房的事件列沒有它就不寫；SYNC §1）。"""
+        room.session_id = session_id
+        if room.game is not None and hasattr(room.game, "session_id"):
+            room.game.session_id = session_id
+
+    async def _load_learning_ctx(self, user: str, pack_id: str) -> dict:
+        """登島前（房鎖外）讀好本人的學習資料，給 LabPlan 規劃用（SYNC §2.6；規劃不能讀資料庫）。
+
+        history：本人全部事件（learning.analysis.load_history）；due_points：{(concept_id, point_id)}
+        這個主題包已到期、未結案的錯題（review.lesson_due）；lessons：這個主題包未結案的錯題本列；
+        attempts_by_lesson：{lesson_id: db.lesson_attempts(lesson_id)}。"""
+        now = self.clock()
+        history = await learning_analysis.load_history(self.db, user)
+        lessons = [e for e in await self.db.lessons(user) if e["pack_id"] == pack_id and e.get("resolved_at") is None]
+        return {"history": list(history),
+                "due_points": {(e["concept_id"], e["point_id"]) for e in lessons if lesson_due(e, now)},
+                "lessons": lessons,
+                "attempts_by_lesson": {e["id"]: await self.db.lesson_attempts(e["id"]) for e in lessons}}
 
     async def _real_sleep_until(self, deadline: float) -> None:
         while (left := deadline - self.mono_clock()) > 0:
@@ -266,7 +293,11 @@ class Hub:
         game = room.game
         if game is None:
             return
+        await self._log_ai_outcomes(room, game)
         if isinstance(game, ExpeditionGame):
+            if game.finished and self.exp_ai_of(room) and not getattr(room, "_final_timer", False):
+                room._final_timer = True
+                await self._final_timer(room, game)
             await self._expedition_persist(room, game)
         for req in game.take_ai_requests():
             if self.ai is None or not self.ai_budget.allow(_actor.get()):   # 沒有 AI 或額度用完：改用備案
@@ -312,12 +343,71 @@ class Hub:
                                            expansion=expansion, evidence=evidence))
         await self._drain_reports()
 
+    async def _log_ai_outcomes(self, room: Room, game: BaseGame) -> None:
+        """遊戲收下的 AI 結果記 AI_RESULT；驗證不過的記一筆 AI_FALLBACK reject_reason=validation（AC-AI-05）。"""
+        take = getattr(game, "take_ai_log", None)
+        if take is None:
+            return
+        entries = take()
+        if room.session_id is None:
+            return
+        for e in entries:
+            if e.outcome == "accepted":
+                await self.db.log_event(room.session_id, None, "AI_RESULT",
+                                        {"request_id": e.request_id, "kind": e.kind, "result": e.result})
+            else:
+                self.stats.reject_reason["validation"] = self.stats.reject_reason.get("validation", 0) + 1
+                await self.db.log_event(room.session_id, None, "AI_FALLBACK",
+                                        {"request_id": e.request_id, "kind": e.kind, "result": None,
+                                         "reject_reason": "validation"})
+
+    async def _final_timer(self, room: Room, game: ExpeditionGame) -> None:
+        """最後一人離開（game.finished）：拆房前跑一次 on_timer(now)，提交它交出的 LabPlan，
+        暫存的事件與排隊中的關組才不會遺失（ADR-0001 §10）。交易失敗 → storage_retry_s 後重試。"""
+        failed: list[LabPlan] = []
+        for it in game.on_timer(self.mono_clock()):
+            if not isinstance(it, LabPlan):
+                await self.dispatch(room, [it])
+                continue
+            if not await self._commit_final(room, it):
+                failed.append(it)
+                continue
+            await self.dispatch(room, it.outbound())
+        if failed:
+            task = asyncio.create_task(self._final_retry(room, failed))
+            self.tick_tasks.add(task)
+            task.add_done_callback(self.tick_tasks.discard)
+
+    async def _commit_final(self, room: Room, plan: LabPlan) -> bool:
+        try:
+            return await self._commit_plan(room, plan)
+        except (Duplicate, Conflict) as exc:
+            log.error("room %s: final plan rejected by storage guard: %r", room.code, exc)
+            return True                                  # guard 命中：已寫過或不可能再寫，不再重試
+
+    async def _final_retry(self, room: Room, plans: list[LabPlan]) -> None:
+        _actor.set(None)
+        for n in range(1, self.settings.storage_retry_max + 1):
+            await self.sleep_until(self.mono_clock() + self.settings.storage_retry_s)
+            left = []
+            for plan in plans:
+                if await self._commit_final(room, plan):
+                    await self.dispatch(room, plan.outbound())
+                else:
+                    left.append(plan)
+            if not (plans := left):
+                return
+        log.critical("room %s: %s final lab plans lost after %s retries", room.code, len(plans),
+                     self.settings.storage_retry_max)
+
     async def _expedition_join(self, room: Room, user: str, fresh: bool = False) -> None:
         if fresh:                                      # 開新的一局：清掉這個主題包的存檔（學習紀錄保留）
             await self.db.delete_expedition_save(user, room.pack_id)
         save = None if fresh else await self.db.get_expedition_save(user, room.pack_id)
         if room.session_id is not None:
             await self.db.add_session_member(room.session_id, user)
+        if self.exp_ai_of(room):                       # 房鎖外讀好，add_player 之前放進去（SYNC §2.6）
+            room.game.learning_ctx[user] = await self._load_learning_ctx(user, room.pack_id)
         async with self._room_lock(room):
             await self.dispatch(room, room.game.add_player(user, save))
 
@@ -491,7 +581,8 @@ class Hub:
             data = None
         if room.game is not game or game.finished:
             return
-        if room.session_id is not None:
+        if room.session_id is not None and (data is None or not hasattr(game, "take_ai_log")):
+            # AI 沒有回覆：記 AI_FALLBACK。有回覆時等遊戲驗證後才記（_log_ai_outcomes，SPEC-AI §1.1）
             await self.db.log_event(room.session_id, None, "AI_RESULT" if data is not None else "AI_FALLBACK",
                                     {"request_id": req.request_id, "kind": req.kind, "result": data})
         async with self._room_lock(room):
@@ -909,6 +1000,15 @@ class Hub:
             raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
         await self._run_action_plan(conn, room, msg, handled, digest)
 
+    async def _reload_learning(self, room: Room, user: str) -> None:
+        """Conflict 之後、重新規劃之前：遊戲有 reload_learning 就交給它，否則 Hub 直接重讀 learning_ctx。"""
+        game = room.game
+        reload = getattr(game, "reload_learning", None)
+        if reload is not None:
+            await reload(user)
+        elif self.exp_ai_of(room) and isinstance(getattr(game, "learning_ctx", None), dict):
+            game.learning_ctx[user] = await self._load_learning_ctx(user, room.pack_id)
+
     async def _send_duplicate(self, conn: Connection, room: Room, req_id, previous: dict) -> None:
         """§4.2：同 action_id、同雜湊 → 原 RESULT 加 duplicate: true，再推本人 EXP_LAB → EXP_STATE；不重演副作用。"""
         await conn.send(result(req_id, {**previous, "duplicate": True}))
@@ -943,6 +1043,7 @@ class Hub:
             if not redo:
                 ok = False
             else:
+                await self._reload_learning(room, user)              # §2.6：先重讀錯題快取
                 handled = room.game.handle(user, msg.type, pl)        # 記憶體未改：重讀後重做一次（§2.6）
                 if not isinstance(handled, LabPlan):
                     raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
@@ -1021,8 +1122,8 @@ class Hub:
                 self._setup = {}
             await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
-                room.session_id = await self.db.create_session(
-                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode}, [(user, "A")])
+                self._set_session(room, await self.db.create_session(
+                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode}, [(user, "A")]))
             await conn.send(result(msg.req_id, {"code": room.code, "exp_ai": self.exp_ai_of(room)}))
             await self.dispatch(room, out)
             if room.mode == "expedition":
@@ -1045,9 +1146,9 @@ class Hub:
         elif msg.type == "START_GAME":
             room = self.lobby.room_of(user)
             out = self.lobby.start_game(user)
-            room.session_id = await self.db.create_session(
+            self._set_session(room, await self.db.create_session(
                 room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode, "team_size": room.team_size},
-                [(u, t) for t, ms in room.teams.items() for u in ms])
+                [(u, t) for t, ms in room.teams.items() for u in ms]))
             await conn.send(result(msg.req_id, {}))
             await self.dispatch(room, out)
             self._start_ticker(room)

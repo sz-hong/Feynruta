@@ -43,6 +43,19 @@ class AIRequest:
     data: dict
 
 
+@dataclass(frozen=True)
+class AILogEntry:
+    """on_ai_result 的結果（SPEC-AI §1.1「日誌」）：Hub 依 outcome 記 AI_RESULT 或 AI_FALLBACK。
+
+    outcome：accepted（遊戲收下；result 是原始結果）／rejected（驗證不過、走備案；result 為 None，
+    Hub 記 reject_reason = "validation"）。未知、過期、場次已結束的請求不產生紀錄；暫停中延後套用的結果
+    在真正套用時才產生紀錄。"""
+    request_id: str
+    kind: str
+    outcome: Literal["accepted", "rejected"]
+    result: Optional[dict] = None
+
+
 class BaseGame:
     mode: str = ""
     ALLOWED: dict[Step, set[str]] = {}
@@ -72,6 +85,7 @@ class BaseGame:
         self._ai_queue: list[AIRequest] = []
         self._ai_open: dict[str, tuple[str, dict]] = {}     # request_id -> (kind, meta)
         self._deferred: list[tuple[str, Optional[dict]]] = []
+        self._ai_log: list[AILogEntry] = []
         from .plan import ActionLedger              # 避免循環匯入（plan 匯入本模組的 Outbound）
         self.action_ledger = ActionLedger()         # 動作去重（SPEC-EXP-SYNC §4）；Hub 查詢與記錄
 
@@ -173,6 +187,11 @@ class BaseGame:
         """這個 AI 請求是哪位玩家在等（meta.user）；背景請求回 None。Hub 用來決定佇列優先序。"""
         return (self._ai_open.get(request_id, ("", {}))[1] or {}).get("user")
 
+    def take_ai_log(self) -> list[AILogEntry]:
+        """取出（並清空）自上次以來 on_ai_result 的結果紀錄。"""
+        out, self._ai_log = self._ai_log, []
+        return out
+
     def on_ai_result(self, request_id: str, result: dict) -> list[Outbound]:
         if request_id not in self._ai_open or self.finished:
             return []
@@ -185,7 +204,9 @@ class BaseGame:
         except (KeyError, TypeError, ValueError, AttributeError, IndexError):
             out = None
         if out is None:
+            self._ai_log.append(AILogEntry(request_id, kind, "rejected"))
             return self._fail(request_id)
+        self._ai_log.append(AILogEntry(request_id, kind, "accepted", result))
         self._ai_open.pop(request_id, None)
         return out
 

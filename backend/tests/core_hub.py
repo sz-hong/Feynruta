@@ -58,8 +58,22 @@ class TimedExpedition(ExpeditionGame):
 class Harness:
     def __init__(self, hub, clock: FakeClock) -> None:
         self.hub, self.clock = hub, clock
+        clock.busy_checks.append(self._timer_busy)
         self.conns: dict = {}
         self._req = itertools.count(100)
+
+    def _timer_busy(self) -> bool:
+        """擴充房的截止時間 task 正在處理（或已到期、還沒開始）：FakeClock 等它跑完再前進。"""
+        for room in list(self.hub.lobby.rooms.values()):
+            rt = getattr(room, "_timer", None)
+            if rt is None:
+                continue
+            if rt.busy:
+                return True
+            if rt.task is not None and not rt.task.done() and rt.at is not None and rt.at <= self.clock() \
+                    and not self.clock._blocked_on_clock(rt.task):
+                return True
+        return False
 
     async def connect(self, user: str):
         from backend.main import Connection
