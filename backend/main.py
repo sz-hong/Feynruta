@@ -109,6 +109,7 @@ class RoomTimer:
     busy: bool = False
     retry_at: Optional[float] = None
     retry_n: int = 0
+    idle_at: Optional[float] = None       # 上一次觸發時讀到的時間，且那次沒有事可做（DEFECT-3 保護）
 
 
 @dataclass(eq=False)
@@ -684,6 +685,11 @@ class Hub:
         if rt.busy:
             return
         at = self._room_deadline(room) if self._alive(room) else None
+        if at is not None and rt.idle_at is not None and at <= max(rt.idle_at, self.mono_clock()):
+            # 上一次觸發（idle_at）沒事可做，新的截止時間卻已經到了：立即重排只會再空轉一次，退避
+            log.error("room %s: deadline %.6f already due after an idle firing at %.6f; backing off",
+                      room.code, at, rt.idle_at)
+            at = rt.idle_at + self.settings.storage_retry_s
         if rt.task is not None and not rt.task.done():
             if rt.at == at:
                 return
@@ -706,17 +712,43 @@ class Hub:
             self._schedule_room_timer(room)
 
     async def _fire_room(self, room: Room) -> None:
-        """同一時刻多個到期：先寬限（依 user 字典序），再實驗截止（§8「順序」）。呼叫端持有房鎖。"""
+        """同一時刻多個到期：先寬限（依 user 字典序），再實驗截止（§8「順序」）。呼叫端持有房鎖。
+
+        每次觸發只讀一次時鐘（now）；觸發期間遊戲的 clock 也固定回傳 now，next_deadline() 回傳「現在」時
+        才會 <= now 而觸發（DEFECT-3）。沒有任何事可做時記下 idle_at，_schedule_room_timer 不會在它之前重排。"""
         now = self.mono_clock()
+        rt = self._timer(room)
+        with self._frozen_clock(room.game, now):
+            fired = await self._fire_room_at(room, now)
+        rt.idle_at = None if fired else now
+
+    async def _fire_room_at(self, room: Room, now: float) -> bool:
+        fired = False
         for user in sorted(u for u, d in self.grace_deadline.items() if d <= now and self._grace_room.get(u) is room):
             await self._expire_grace(room, user)
+            fired = True
         game, rt = room.game, self._timer(room)
         if game is None or game.finished or not self._alive(room):
-            return
+            return fired
         nd = game.next_deadline()
         if nd is None or nd > now or (rt.retry_at is not None and rt.retry_at > now):
-            return
+            return fired
         await self._run_timer_items(room, game, game.on_timer(now), now)
+        return True
+
+    @contextlib.contextmanager
+    def _frozen_clock(self, game, now: float):
+        """觸發期間遊戲讀到的時間固定為 Hub 讀到的 now；結束後恢復。"""
+        if game is None or not callable(getattr(game, "clock", None)):
+            yield
+            return
+        old = game.clock
+        game.clock = lambda: now
+        try:
+            yield
+        finally:
+            if game.clock is not old:
+                game.clock = old
 
     async def _run_timer_items(self, room: Room, game: BaseGame, items: list, now: float,
                                replanned: bool = False) -> None:
