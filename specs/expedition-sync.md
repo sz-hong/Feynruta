@@ -138,6 +138,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | 讀取 | `record_report` 需要的 mastery、錯題、獎章在交易前讀好。同一位玩家的「讀 → 寫」以 `Hub._user_lock(user)` 包住，避免探險離島與另一房的每日一橋同時更新同一列 |
 | 舊資料 | 既有列的 `visit_id` 為 `''`，不受唯一索引約束，查詢不變 |
 | 退版 | 舊版 Server 寫入時 `visit_id` 取預設 `''`，同場次兩趟仍能寫入（部分索引不擋） |
+| 重試佇列上限（W3 裁定） | 寫入失敗的報告留在 Hub 的重試佇列（ADR-0001 §10），**最多 1000 筆**（`report_queue_max`）。滿了再加一筆時丟掉**最舊**的一筆：記一筆 ERROR，只含 `visit_id`、`session_id` 與帳號，不含任何作答文字；`reports_dropped` 計數加一，`GET /debug/stats`（§11.4）會列出。正常關閉 Server 時最後再寫一次，最多等 5 秒；仍沒寫入的記 CRITICAL（同樣不含作答文字） |
 
 ### 2.4 `PRAGMA user_version` 遷移
 
@@ -313,6 +314,20 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-16 | 注入下一筆交易在 COMMIT 前失敗 | 甲送 `predict` `a3`；移除注入後重送 `a3` | 第一次 `ERROR STORAGE_RETRY {action_id: a3}`，甲的 `private.stage` 仍是 `predicting`，乙沒有收到訊息；第二次一般 `RESULT`（沒有 `duplicate`），乙收到 `EXP_LAB` |
 | AC-SYNC-17 | 交易成功，但讓甲的連線在送出 `RESULT` 時失敗 | 乙觀察；甲重連後重送同一動作 | 乙照常收到 `EXP_LAB`；甲重送得到 `duplicate: true` |
 | AC-SYNC-18 | 甲的 `move` `a4` 得到 `STALE_REVISION` | 甲以 `a4`、新的 `rev` 重送 | 視為新動作並成功（前次錯誤沒有記入） |
+
+### 4.3 每個場次的動作上限（W3 裁定；docs/security/eai-p0-review.md S-2）
+
+| 項目 | 規則 |
+| --- | --- |
+| 範圍 | 擴充房與一般探險房裡會寫入資料庫或推給別人的探險動作：`EXP_LAB`、`EXP_INTERACT`、`EXP_ANSWER`、`EXP_RALLY_START`、`EXP_RALLY_SKIP`、`EXP_PEER_*`。走路的 `EXP_MOVE` 不算（不寫資料庫；Client 每秒 10 則，另有連線上限） |
+| 上限 | 每位玩家在每個場次（`session_id`, `username`）一個 token bucket：每秒補 20、最多累積 20（`session_actions_per_sec` = 20）。用注入的單調時鐘計算 |
+| 超過 | 回 `ERROR RATE_LIMITED`（帶 `req_id`）；不經狀態機、不查去重帳本，**不寫** `exp_lab_actions`、證據與 `events`，也不推送任何訊息。之後可用同一 `action_id` 重送（未處理過） |
+| 與連線上限 | 先檢查連線上限（protocol §1，每秒 30 則），再檢查本節；兩者都過才處理 |
+| 轉動合併 | 同一位組員的 `EXP_LAB move` 推給其他組員時，100 ms 內的多次只送最後一則（`lab_move_coalesce_ms` = 100）：第一則立即送，之後 100 ms 內的推送暫存、只留最新一則，時間到才送出。這段期間這個房間有任何其他推送，先送出暫存的那一則，順序不變。請求者自己的 `RESULT` 不合併 |
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-44 | 擴充房，甲在 `operate` 握 `sun`；注入時鐘 1 秒內不前進 | 甲送 300 則 `move` | 最多 20 則（＋時鐘前進補回的額度）回 `RESULT`，其餘回 `RATE_LIMITED`；`exp_lab_actions` 最多約 20 列、`manipulated` 證據最多約 20 列 |
 
 ## 5. 版本協商
 
@@ -597,5 +612,9 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `session_event_keep_days` | 30（PM Q10 暫定上限） | §2.5 |
 | `evidence_max_rows` | 250,000 | §2.5 |
 | `ai_concurrency`／`ai_queue_max`／`ai_room_pending_max`／`ai_queue_wait_s` | 8／32／8／3 | §10 |
+| `session_actions_per_sec` | 20 | §4.3：每位玩家每場次每秒的探險動作（token bucket，最多累積 20）；0 表示不限 |
+| `lab_move_coalesce_ms` | 100 | §4.3：同一位組員的 `move` 推送合併間隔 |
+| `report_queue_max` | 1000 | §2.3：報告重試佇列上限 |
+| `FEYNRUTA_STATS_TOKEN` | 未設定 | §11.4：設定時才提供 `GET /debug/stats` |
 
 所有鍵照 `backend/config.py` 的慣例，可用 `FEYNRUTA_<名稱大寫>` 覆寫。
