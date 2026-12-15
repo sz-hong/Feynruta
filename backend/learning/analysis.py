@@ -125,15 +125,28 @@ def _qualifies(e: Mapping) -> bool:
             and e.get("qtype") not in ("retell", "followup") and bool(e.get("point_id")))
 
 
+_LESSON_TIMES = ("created_at", "due_d1", "due_d7", "d1_end", "resolved_at")
+
+
+def _lesson_times(e: Mapping) -> dict:
+    """快取列的時間欄可能是 ISO 字串（遊戲在同一趟稍早自己補進快取的錯題）；一律轉成 datetime。"""
+    out = dict(e)
+    for k in _LESSON_TIMES:
+        if isinstance(out.get(k), str):
+            out[k] = parse_time(out[k])
+    return out
+
+
 def settlement_lesson_ops(lessons: Iterable[Mapping], attempts_by_lesson: Mapping[int, list],
                           events: Iterable[Mapping]) -> list[dict]:
     """依結算事件（依 occurred_at）算出要寫的 lesson_attempts 與錯題快取更新。純計算。
 
-    lessons：本人的錯題本列（db.lessons）；attempts_by_lesson：{lesson_id: db.lesson_attempts(id)}。
+    lessons：本人的錯題本列（db.lessons；None／空 = 沒有錯題）；attempts_by_lesson：{lesson_id: db.lesson_attempts(id)}，
+    缺少的 lesson_id 視為還沒有嘗試（例如同一趟稍早才建立的錯題）。擴充房的結算事件只由這裡寫嘗試（§2.6）。
     回傳 [{lesson_id, attempt: {round_no, window, success, xp}, fields, flipped, occurred_at, source, source_key}]，
     交給 apply_lesson_ops 在同一筆結算交易內寫入。同一事件（source_key）已寫過的不再產生動作。"""
-    book = [dict(e) for e in lessons if e.get("resolved_at") is None]
-    attempts = {lid: list(a) for lid, a in attempts_by_lesson.items()}
+    book = [_lesson_times(e) for e in (lessons or ()) if e.get("resolved_at") is None]
+    attempts = {lid: list(a) for lid, a in (attempts_by_lesson or {}).items()}
     ops = []
     for e in sorted((dict(x) for x in events if _qualifies(x)), key=order_key):
         entry = next((x for x in book if x["resolved_at"] is None and x["pack_id"] == e["pack_id"]
