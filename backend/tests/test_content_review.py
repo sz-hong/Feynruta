@@ -173,7 +173,49 @@ def test_fog_key_carries_origin():
     q1, k1 = make_question(pack, "fog", SA, {"fog_ids": ["f1", "f2"]}, 1, rng, ai_fogs=[ai])
     assert k0["origin"] == "pack" and q0["sentences"][0]["text"] != "AI 錯句"
     assert k1["origin"] == "ai" and k1["wrong_text"] == "AI 錯句"
-    assert set(q0) == set(q1) == {"type", "concept_id", "sentences", "reason_choices"}
+    # SPEC-AI §1.1 第 1 條（P0，技術主管 W2b 裁定）：公開題目也帶 origin，Client 顯示「AI 練習段落」
+    assert set(q0) == set(q1) == {"type", "concept_id", "sentences", "reason_choices", "origin"}
+    assert (q0["origin"], q1["origin"]) == ("pack", "ai")
     rng = random.Random(1)
     _, kb = boss_round_question(pack, SA, "fog", 0, rng)
     assert kb["origin"] == "pack"
+
+
+# ---------------------------------------------------------------------- AC-AI-04、AC-AI-01（題目部分）
+
+def test_ac_ai_04_pack_fog_origin_ai_rejected(tmp_path):
+    """AC-AI-04：主題包 fog 段落寫 origin: "ai" → 載入失敗並指出段落 ID；伺服器不以這份主題包開房。"""
+    from backend.config import Settings
+    from backend.main import Hub
+    from backend.packs.loader import PackError
+    d = _dict()
+    d["concepts"][0]["fog"][0]["origin"] = "ai"
+    fog_id = d["concepts"][0]["fog"][0]["fog_id"]
+    (tmp_path / "jh.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(PackError) as exc:
+        load_packs(str(tmp_path))
+    assert "jh.json" in str(exc.value) and "concepts[0].fog[0].origin" in str(exc.value)
+    assert f"fog_id {fog_id!r}" in str(exc.value)
+    with pytest.raises(PackError):
+        Hub(Settings(packs_dir=str(tmp_path), db_path=str(tmp_path / "x.db")))
+
+
+def test_ac_ai_01_monster_first_pack_retry_ai():
+    """AC-AI-01（題目部分）：judge=ai、FakeAI 預設輸出、季節包、固定種子。同一隻迷霧怪第 1 次題目與 key 的
+    origin 為 pack；重試抽到 AI 段落時為 ai。EXP_RESULT 與航海日誌由 lab-engine 驗。"""
+    from backend.ai.fake import default_output
+    from backend.game.expedition import ExpeditionGame
+    pack = load_packs("content/packs")["jh-science-seasons"]
+    g = ExpeditionGame(pack, "alice", judge="ai", rng=random.Random(7), clock=lambda: 0.0)
+    g.add_player("alice")
+    for req in [r for r in g.take_ai_requests() if r.kind == "generate_fog"]:
+        g.on_ai_result(req.request_id, default_output("generate_fog", req.data))
+    monster = next(e for e in g.world.encounters.values() if e.kind == "monster")
+    ai = g.ai_fogs[monster.concept_id]
+    assert ai and all(seg.origin == "ai" for seg in ai)
+    rng = random.Random(7)
+    q0, k0 = make_question(pack, "fog", monster.concept_id, monster.ref, 0, rng, ai_fogs=ai)
+    q1, k1 = make_question(pack, "fog", monster.concept_id, monster.ref, 1, rng, ai_fogs=ai)
+    assert (q0["origin"], k0["origin"]) == ("pack", "pack")
+    assert (q1["origin"], k1["origin"]) == ("ai", "ai")
+    assert [s["text"] for s in q1["sentences"]] == [s.text for s in ai[0].sentences]
