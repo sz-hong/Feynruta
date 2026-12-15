@@ -93,7 +93,7 @@ def report_tallies(report: Mapping, evidence: Iterable[Mapping] | None = None,
     if log is not None:
         capped = len(log) >= LEGACY_LOG_CAP
         for v in log:
-            if v.get("qtype") in ("retell", "followup"):
+            if v.get("qtype") in ("retell", "followup") or v.get("origin") == "ai":
                 continue
             sc = VERDICT_SCORE.get(v.get("verdict"), 0.0)
             if v.get("qtype") in SKILLS:
@@ -103,6 +103,8 @@ def report_tallies(report: Mapping, evidence: Iterable[Mapping] | None = None,
     else:
         for c in report.get("concepts", []):
             for pt in c.get("points", []):
+                if pt.get("origin") == "ai":             # SPEC-AI §1.1 第 2 條
+                    continue
                 add(concepts, c["concept_id"], 1, 1.0 if pt.get("success") else 0.0)
     legacy = report.get("mode") == "expedition"
     return {"concepts": {k: tuple(v) for k, v in concepts.items()},

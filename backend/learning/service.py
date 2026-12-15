@@ -191,10 +191,14 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
     source = _SOURCE_OF_MODE.get(report["mode"])
     for c in report["concepts"]:
         cid, ch = c["concept_id"], c["chapter_id"]
-        assigned = len(c["points"])
-        first_ok = sum(1 for p in c["points"] if p["success"])
+        # SPEC-AI §1.1 第 2 條（AC-AI-02）：origin = ai 的重點不進掌握度、階段的分子分母，也不挑戰錯題
+        points = [p for p in c["points"] if p.get("origin") != "ai"]
+        if c["points"] and not points:
+            continue                                      # 只有 AI 段落：這個概念本趟沒有評量依據
+        assigned = len(points)
+        first_ok = sum(1 for p in points if p["success"])
         ok_by_point: dict[str, bool] = {}
-        for p in c["points"]:
+        for p in points:
             if versioned:
                 ok_by_point.setdefault(p["point_id"], p["success"])     # §5.2：新版取第一筆
             else:
