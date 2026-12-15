@@ -58,10 +58,6 @@ def _settlements(srv, user):
                     "AND item_id = 'sa-p2-flagpole'", user)
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT-3: lab_next_deadline() returns a moving clock() for _lab_queue/_flush_due, "
-                                       "_fire_room compares it to an earlier now -> room timer spins (~1e5 fires/s "
-                                       "with time.monotonic) and never flushes (lab-engine lab.py:1513 + backend-core "
-                                       "main.py:716; SYNC §8, §1 寫入時機)")
 def test_island_departure_flushes_events_without_spinning(srv):
     """SPEC-EXP-SYNC §8：截止時間到了就在房鎖內處理一次；§1：離島的 visit_ended 在離島後寫入證據表。
     一人離開擴充房（沒有任何實驗）後 2 秒內：visit_ended 已寫入，截止時間 task 只觸發少數幾次（不空轉）。"""
@@ -78,9 +74,6 @@ def test_island_departure_flushes_events_without_spinning(srv):
     assert fires <= 10, f"room timer fired {fires} times in 2 s"
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT-3: queued lab departures (_lab_queue) are not processed until an unrelated "
-                                       "deadline (operate + lab_noon_any_s) comes due; L15 close/settle is late "
-                                       "(lab-engine + backend-core; LAB L15/P09, SYNC §8)")
 def test_last_member_leaving_island_closes_and_settles_promptly(srv):
     """SPEC-EXP-LAB L15（最後一位組員離組 → 關閉，已鎖者照 §2.3 結算）、P09；SYNC §8。
     三位組員都 LEAVE_ROOM 後 2 秒內：組已關閉、cal 的已鎖首答有一筆 predicted。"""
@@ -93,10 +86,6 @@ def test_last_member_leaving_island_closes_and_settles_promptly(srv):
     assert _settlements(srv, "cal03") == [("predicted",)]
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT-4: lab_on_timer builds one plan per queued departure from the same "
-                                       "pre-state; applied in sequence they lose each other's removals -> group stuck "
-                                       "in operate with departed members, locked first answer never settled "
-                                       "(lab-engine lab.py:1527-1576; LAB P09/L15, SYNC §11.3 遺漏結算 0)")
 def test_departures_handled_in_one_timer_firing_still_settle(srv):
     """SPEC-EXP-LAB P09／L15、SPEC-EXP-SYNC §11.3「遺漏結算 0」。截止時間 task 晚到（忙碌、房鎖競爭，或 DEFECT-3）時，
     三筆離島在同一次 on_timer 處理：組仍須關閉，cal 的已鎖首答仍須結算一次（predicted 1 筆）。"""
