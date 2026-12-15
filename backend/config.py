@@ -29,6 +29,7 @@ class Settings:
     # ---- EAI（specs/expedition-sync.md §12）
     exp_ai_enabled: bool = False         # §5：開啟時 AUTH 的 RESULT 帶 features: ["exp_ai_v1"]
     # §11.4：有設定才提供 GET /debug/stats（Bearer）。直接讀環境變數，測試與正式啟動都一樣
+    report_queue_max: int = 1000         # SYNC §2.3：報告重試佇列上限，滿了丟最舊的
     stats_token: str = field(default_factory=lambda: os.environ.get("FEYNRUTA_STATS_TOKEN", ""))
     lab_predict_window_s: float = 30     # 多人組共用預測窗口（SPEC-EXP-LAB）
     lab_control_idle_s: float = 15       # 控制閒置多久可被接手
@@ -85,6 +86,7 @@ def get_settings() -> Settings:
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
     s.client_ip_header = os.environ.get("FEYNRUTA_CLIENT_IP_HEADER", s.client_ip_header)
     for name in ("lab_group_max", "lab_evidence_tries", "lab_variant_max_per_island", "storage_retry_max",
+                 "report_queue_max",
                  "evidence_max_rows", "ai_concurrency", "ai_queue_max", "ai_room_pending_max"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, int(os.environ["FEYNRUTA_" + name.upper()]))

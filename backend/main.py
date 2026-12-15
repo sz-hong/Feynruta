@@ -61,6 +61,7 @@ LAB_MODEL = "solar_shadow"          # P0 唯一的活動模型（SPEC-PACK）
 USERNAME_PATTERN = r"^[\w-]{3,20}$"
 PASSWORD_MAX = 128          # PBKDF2 對超長密碼很耗 CPU，設上限避免被拿來拖慢伺服器
 MAX_BODY_BYTES = 16 * 1024  # REST 請求的 body 上限
+SHUTDOWN_FLUSH_S = 5.0      # 關閉 Server 時寫入剩下報告最多等幾秒（SYNC §2.3）
 WS_DROP_LIMIT = 200         # 一條連線被丟掉這麼多則訊息就斷線
 
 # 觸發這次處理的玩家（AI 額度記在他身上）；背景工作（計時器、AI 回覆）是 None，只算全站額度
@@ -416,7 +417,7 @@ class Hub:
                 continue
             report = dict(report)
             evidence = report.pop("events", None)
-            self._reports.append(ReportJob(user, room.pack_id, report, room.session_id, self.clock(),
+            self._enqueue_report(ReportJob(user, room.pack_id, report, room.session_id, self.clock(),
                                            visit_id=report.get("visit_id"), xp=int(report.get("xp") or 0),
                                            expansion=expansion, evidence=evidence))
         await self._drain_reports()
@@ -495,7 +496,7 @@ class Hub:
         await self.db.save_replay(room.session_id, game.replay_data())
         now = self.clock()
         for user, report in reports.items():
-            self._reports.append(ReportJob(user, room.pack_id, report, room.session_id, now))
+            self._enqueue_report(ReportJob(user, room.pack_id, report, room.session_id, now))
         await self._drain_reports()
 
     async def _write_report(self, job: ReportJob) -> Optional[dict]:
@@ -531,6 +532,16 @@ class Hub:
                     await self.send_to(job.user, server_message("LEARNING_UPDATE", update))
             if self._reports:
                 self._schedule_report_retry()
+
+    def _enqueue_report(self, job: ReportJob) -> None:
+        """報告重試佇列最多 report_queue_max 筆（SYNC §2.3）：滿了丟最舊的一筆，只記識別資訊、不記作答文字。"""
+        cap = max(1, int(self.settings.report_queue_max))
+        while len(self._reports) >= cap:
+            old = self._reports.pop(0)
+            self.stats.reports_dropped += 1
+            log.error("report queue full (%s): dropped learning report visit_id=%s session=%s user=%s",
+                      cap, old.visit_id or "", old.session_id, old.user)
+        self._reports.append(job)
 
     def _schedule_report_retry(self) -> None:
         if self._report_task is not None and not self._report_task.done():
@@ -953,10 +964,10 @@ class Hub:
         for task in tasks:
             task.cancel()
         if self._reports:
-            with contextlib.suppress(Exception):
-                await self._drain_reports()            # 最後再試一次；仍失敗的記 CRITICAL
+            with contextlib.suppress(Exception):       # 最後再寫一次，最多等 SHUTDOWN_FLUSH_S；仍失敗的記 CRITICAL
+                await asyncio.wait_for(self._drain_reports(), SHUTDOWN_FLUSH_S)
             for job in self._reports:
-                log.critical("shutdown: learning report for %s (session %s) lost", job.user, job.session_id)
+                log.critical("shutdown: learning report lost visit_id=%s session=%s user=%s", job.visit_id or "", job.session_id, job.user)
         await self.db.close()
 
     # ------------------------------------------------------------ connection lifecycle
