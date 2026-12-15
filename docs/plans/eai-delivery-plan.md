@@ -83,3 +83,8 @@ W2 起各 Agent 依此實作，不再重開。
 - `model_version` 傳字串 `"1"`；變式無 `context_id` 時以 `variant_id` 代替；Q8（新欄位只在擴充房）、Q9（走去集合是一個 LabPlan）照採。
 - `solar-altitude` 的 `spoiler_terms` 為單字，AI 迷霧多半被篩掉並退回主題包段落：符合 §1.9.6 的保守規則，P0 照用。
 - TDD 補救：lab 測試多為實作後補，比照 G01 做逐項變異驗證。
+
+**SPEC-AI §1.1（AI 迷霧來源，P0）補漏**
+- AC-AI-01–06 原本沒有測試，且 W2 lab-engine 把「關主戰不用 AI 段落」只套在擴充房；依 §1.1「第 2、3 條一般房仍適用」更正為所有房間。
+- 分工：content-model 公開題目帶 `origin`、AC-AI-04；lab-engine 結果／日誌／報告帶 `origin`、AC-AI-01–03、06 與擴充房計分；backend-core AC-AI-05（`AI_RESULT` 只在遊戲接受後寫）；learning AC-AI-02；client 顯示「AI 練習段落」。
+- 與既有測試衝突的斷言可依 §1.1 修改，須在報告逐條列出。
