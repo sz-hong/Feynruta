@@ -98,10 +98,14 @@ class Encounter:
     concept_id: Optional[str] = None
     ref: dict = field(default_factory=dict)      # 題目來源（point_id、fog_ids、quiz_ids……）
     variant: int = 0                             # 模型樣式
+    lab: bool = False                            # 擴充房：這位村民掛了活動
 
     def public(self) -> dict:
-        return {"encounter_id": self.encounter_id, "zone": self.zone, "kind": self.kind,
-                "x": round(self.x, 2), "z": round(self.z, 2), "concept_id": self.concept_id, "variant": self.variant}
+        out = {"encounter_id": self.encounter_id, "zone": self.zone, "kind": self.kind,
+               "x": round(self.x, 2), "z": round(self.z, 2), "concept_id": self.concept_id, "variant": self.variant}
+        if self.lab:     # protocol.md EXP_WORLD（技術主管補，W2）：只有布林，不送 activity_id、題目或答案
+            out["lab"] = True
+        return out
 
 
 @dataclass
@@ -358,7 +362,7 @@ def build_world(pack: Pack, seed: Optional[int] = None, *, activities: bool = Fa
                 ref["activity_id"] = acts[k].item_id
                 hosted_items[eid] = acts[k].item_id
             add(Encounter(eid, zone.index, kind, x, round(zone.south - d, 2), c.concept_id, ref,
-                          rng.randrange(VARIANTS[kind])))
+                          rng.randrange(VARIANTS[kind]), lab=eid in hosted_items))
         add(Encounter(f"z{zone.index}-boss", zone.index, "boss", 0.0, zone.north + 4, c.concept_id, {"hp": BOSS_HP}))
     summit_south = zones[-1].north
     summit_north = summit_south - SUMMIT_DEPTH
