@@ -66,10 +66,6 @@ BAD_LAB = [
 ]
 
 
-# 協定模型（非 strict）會轉型接受，但 Client 不送錯型別（已回報技術主管：建議 ExpLabPayload 用 strict）
-LAX_COERCED = {"predict level bool", "predict use_charm 非布林", "move rev 字串", "move rev 布林"}
-
-
 def test_p0_action_list_matches_protocol():
     """SPEC-UI §7.1：`action` 屬 P0 清單（與 shared/protocol.LAB_ACTIONS 相同，不含已刪除的 split）。"""
     assert tuple(LAB_ACTIONS_P0) == tuple(LAB_ACTIONS)
@@ -86,10 +82,7 @@ def test_ui71_valid_lab_actions_pass_and_match_protocol(payload):
 def test_ui71_malformed_lab_actions_rejected_before_send(why, payload):
     problem = validate_expedition("EXP_LAB", payload, True)
     assert isinstance(problem, str) and problem.strip(), why
-    if why in LAX_COERCED:      # pydantic 寬鬆模式會把 "1"、True、"yes" 轉型接受；Client 送出前一律要求原型別
-        CLIENT_PAYLOADS["EXP_LAB"].model_validate(payload)
-        return
-    with pytest.raises(ValidationError):           # Client 擋下的，協定本來也不收（不會比協定嚴而誤擋）
+    with pytest.raises(ValidationError):           # Client 擋下的，協定也不收；協定已改嚴格型別（SPEC-EXP-SYNC §4.2，G01 W2d）
         CLIENT_PAYLOADS["EXP_LAB"].model_validate(payload)
 
 
