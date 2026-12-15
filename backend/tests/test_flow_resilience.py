@@ -288,3 +288,54 @@ def test_storage_fault_on_reveal_keeps_memory_and_no_shared(srv):
     assert r["type"] == "RESULT" and r["payload"]["lab"]["phase"] == "revealed"
     assert {u: o.player(u).lights for u in l0} == {u: v + 2 for u, v in l0.items()}
     assert len(ben.of_type("EXP_SHARED", mb)) == 1
+
+
+def test_ac_lab_37_release_gate_freezes_departed_position_and_holds_shared(srv):
+    """SPEC-EXP-LAB §2.5 發布閘門、P24、P30、AC-LAB-37、SYNC §7.4 第 6 點：
+    甲鎖定後離組、自己提前揭曉；原組仍有人在 predicting 時，組員看不到甲的新位置與任何 EXP_SHARED；組外者照常看到位置。
+    預測關閉的那一刻發布一則 EXP_SHARED 並補送位置。"""
+    o = Oracle(srv)
+    users = [srv.user(n) for n in ("amy01", "ben02", "cal03", "dee04")]
+    amy, ben, cal, dee = users
+    land(srv, users)
+    to_lab_zone(srv, o, users)
+    for u in (amy, ben, cal):
+        walk_to(u, LAB_ENC)
+    lab_id = amy.ok("EXP_INTERACT", {"encounter_id": LAB_ENC, "path": "group_lab"})["lab"]["lab_id"]
+    ben.lab_ok("join", lab_id)
+    cal.lab_ok("join", lab_id)
+    amy.lab_ok("start", lab_id)
+    amy.lab_ok("predict", lab_id, choice_id=PREDICT_OK, level=2)
+    amy.lab_ok("leave", lab_id)                                         # P09：掛 departed
+    marks = {u.name: u.mark() for u in users}
+    l0 = o.player("amy01").lights
+    c = amy.ok("EXP_INTERACT", {"encounter_id": LAB_ENC, "path": "solo_lab"})     # P24：個人續做
+    sid = c["lab"]["lab_id"]
+    assert c["lab"]["phase"] == "operate" and c["lab"]["continues"] and c["lab"]["controls"]["sun"]["holder"] == "amy01"
+    lab_noon(amy, sid)                                                  # P30：個人提前揭曉
+    assert o.player("amy01").lights == l0 + 2                           # 本人立即結算
+    amy.lab_ok("leave", sid)                                            # 收尾點 ②
+    e = amy.encounter("z2-monster-0")
+    amy.move(e["x"], e["z"] + 1)                                        # 本人不延後：可立即走開
+    for u in (ben, cal):                                                # 原組仍可預測：全部暫緩
+        u.barrier()
+        assert u.of_type("EXP_SHARED", marks[u.name]) == []
+        assert [f for f in u.of_type("EXP_PLAYERS", marks[u.name]) if f["payload"]["user"] == "amy01"] == []
+    assert dee.of_type("EXP_SHARED", marks["dee04"]) == []
+    assert [f for f in dee.of_type("EXP_PLAYERS", marks["dee04"]) if f["payload"]["user"] == "amy01"]   # 組外照常
+    ben.disconnect()                                                    # 重連快照也用凍結值（§2.5）
+    srv.advance(1)
+    bm = len(ben.frames)
+    ben.connect()
+    ben.barrier()
+    world = next(f for f in ben.frames[bm:] if f["type"] == "EXP_WORLD")["payload"]
+    seen = next(p for p in world["players"] if p["user"] == "amy01")
+    assert abs(seen["z"] - e["z"] - 1) > 0.5                            # 不是甲的新位置
+    ben.lab_ok("predict", lab_id, choice_id=PREDICT_OK, level=1)
+    cm = cal.mark()
+    cal.lab_ok("observe", lab_id)                                       # 全員表態 → 預測關閉 → 發布
+    for u in (ben, cal, dee):
+        u.barrier()
+    shared = cal.of_type("EXP_SHARED", cm)
+    assert len(shared) == 1
+    assert [f for f in cal.of_type("EXP_PLAYERS", cm) if f["payload"]["user"] == "amy01"]   # 補送位置
