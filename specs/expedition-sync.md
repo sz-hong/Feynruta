@@ -21,7 +21,7 @@
 | `attempt_id` | Server。教具：玩家在某題實例**第一次進入 `predicting`** 時（單人 `start`；多人組 `start` 時名單內每人各一）。文字入口：Server 送出 `EXP_INTERACT` 題目時。變式、重講另發新的 `attempt_id`。曝光、趟次、參與類事件**沒有** `attempt_id`（欄位為 NULL） | `att_` + 32 hex | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
 | `root_id` | Server。首答的 `root_id` = 自己的 `attempt_id`；同一 pending 題的證據、變式沿用首答的 `root_id` | 同 `attempt_id` | 全域 | `eai_v1.pending`；`expedition_evidence` | 隨所在列 |
 | `event_id` | Server。每寫一筆事件時，規則見下表 | 見下表；總長 ≤ 64 | `(username, event_id)` | `expedition_evidence` 主鍵 | §2.5 |
-| `effect_id` | 主題包作者（SPEC-PACK 的 `activities[].effect_id`） | `^[a-z0-9_-]{1,48}$` | 同一座島 `(session_id, effect_id)` 只套用一次 | 記憶體 `game.effects`；套用時寫一筆證據的 `effect_id` 欄 | 隨主題包 |
+| `effect_id` | 主題包作者（SPEC-PACK 的 `activities[].effect_id`）。**套用時機**（技術主管補，W2）：該活動在這座島**第一次發布正的全島燈火貢獻**的那一則 `EXP_SHARED`（組揭曉、單人結算或離組收尾發布，受發布閘門限制）；同一筆交易把 `effect_id` 加入 `game.effects` 並推 `EXP_SCENE.effects` | `^[a-z0-9_-]{1,48}$` | 同一座島 `(session_id, effect_id)` 只套用一次 | 記憶體 `game.effects`；套用時寫一筆證據的 `effect_id` 欄 | 隨主題包 |
 | `action_id` | **Client**。每個邏輯動作產生一個（建議 uuid4），網路重送、斷線後佇列重送都沿用 | `^[A-Za-z0-9_-]{1,64}$` | `(session_id, username, action_id)`；Server **不單獨信任** `action_id` | 記憶體 `game.action_ledger`；`exp_lab_actions` | 場次結束後 `action_ledger_keep_h`（24 h） |
 
 **`event_id` 組成**（[SPEC-EVENT §2](learning-events.md) 的 PK 與 U 由這裡保證）
@@ -193,6 +193,8 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | 海上砲戰、吹牛大會 | `naval`、`bluff` | `{session_id}:{username}:{concept_id}:{point_id}` | `record_report` 的 `now` | `record_report` 的單一交易 |
 
 - 一筆作答只寫一列：`challenge()`（SPEC-IFACE §5.4）決定 `(round_no, window)` 或不寫。
+- **探險的結算交易怎麼拿到錯題資料**（技術主管補，W2）：`LabPlan` 規劃不能讀資料庫，所以遊戲在登島時（`add_player` 之前、房間鎖外）載入本人的錯題與既有嘗試快取，結算時以 `settlement_lesson_ops` 規劃、在 `plan.writes` 內以 `apply_lesson_ops` 寫入，套用後更新快取。撞到 `Conflict` 時 Hub 先 `await game.reload_learning(user)` 重讀快取，再重新規劃一次（即上一點的「重讀一次再重做」）；仍衝突回 `STORAGE_RETRY`。
+- 擴充房的教具與文字入口結算事件**只在結算交易**寫 `lesson_attempts`；`record_report` 收到同一趟的 `evidence` 時不再為這些事件寫嘗試（避免 `Duplicate` 讓整份報告被當成重送）。離組者在報告交出後才結算（SPEC-EXP-LAB 情境 (a)(iii)）也因此不漏。一般房仍由 `record_report` 依報告寫。
 - 主鍵 `(lesson_id, round_no, window)` 撞到既有列（例如每日一橋與探險同時命中同一輪）：該語句以 `tx.require` 執行，0 列就丟 `Conflict`，**整筆交易回滾**；呼叫端在 `Hub._user_lock(user)` 內重讀一次再重做，重做時 `challenge()` 看到既有嘗試，回「不寫」，這一題只算一般練習。最多重做 1 次，仍衝突就記錯誤並回 `STORAGE_RETRY`。
 - `UNIQUE (source, source_key)` 撞到：表示同一事件重送，視同 `Duplicate`，不重發 XP。
 - 海上砲戰、吹牛大會**保留**現行的錯題挑戰行為（PM Q12，現行 `service.py:91-99`），改走 `challenge()` 新契約並寫 `lesson_attempts`。同一到期輪次已有任何來源的嘗試時，不再發 XP。每個模式都要有回歸測試（AC-SYNC-06d）。
@@ -427,7 +429,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-28 | 甲、乙都已鎖 | 兩人都 `leave` | 組關閉時結算一次；再次觸發關閉不增加證據列 |
 | AC-SYNC-29 | 甲、乙在 `predict`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；甲送 `EXP_CHAT "我選內圈"`；之後乙揭曉 | 甲的聊天成功（不是錯誤），丙與甲本人收到、乙收不到；揭曉前甲、乙都沒有收到丙的那則；揭曉時甲、乙的 `EXP_LAB`（`phase = revealed`）`chat` 依原順序含這兩則；揭曉後沒有逐則補送的 `EXP_CHAT`（同 AC-LAB-13） |
 | AC-SYNC-42 | 甲、乙在 `operate`；丙不在組內 | 丙送 `EXP_CHAT "答案是外圈"`；乙斷線後重連；之後乙揭曉 | 乙重連收到的 `EXP_WORLD.chat` 為 `[]`，重連快照中沒有任何訊息含 "答案是外圈"；丙重連時 `EXP_WORLD.chat` 照常含該則；揭曉時乙的 `EXP_LAB.chat` 含該則 |
-| AC-SYNC-43 | 甲、乙、丁同組在 `predict`；甲已鎖後離組，P30 答對 +2，並離開實例走到別處；乙 `predicting`；丁斷線 | 丁在窗口內重連；乙鎖定使預測關閉 | 丁重連收到的 `EXP_WORLD`：`shared` 不含 +2、甲的座標等於離組當下、沒有 `boss_ready`；第三者戊（不在組內）在同一時刻的快照含 +2 與甲的新座標。預測關閉的同一處理步驟內，乙與丁恰收到一則 `EXP_SHARED` 與甲的 `EXP_PLAYERS` 新位置；所有訊息不含甲的 `choice_id`、`level`、`verdict` |
+| AC-SYNC-43 | 甲、乙、丁同組在 `predict`；甲已鎖後離組，P30 答對 +2，並離開實例走到別處；乙 `predicting`；丁斷線 | 丁在窗口內重連；乙鎖定使預測關閉 | 丁重連收到的 `EXP_WORLD`：`shared` 不含 +2、甲的座標等於離組當下、沒有 `boss_ready`；第三者戊（不在組內）在同一時刻的快照含甲的新座標，但**不含** +2（SPEC-EXP-LAB §2.5 發布閘門：暫緩期間任何人都看不到）。預測關閉的同一處理步驟內，乙與丁恰收到一則 `EXP_SHARED` 與甲的 `EXP_PLAYERS` 新位置；所有訊息不含甲的 `choice_id`、`level`、`verdict` |
 | AC-SYNC-30 | 甲、乙都已鎖；注入下一筆交易失敗 | 乙 `move` 到正午；移除注入後以同一 `action_id` 重送 | 第一次 `STORAGE_RETRY`，`sun` 角度不變、沒有 `EXP_SHARED`；重送後結算一次 |
 
 ## 8. 計時器

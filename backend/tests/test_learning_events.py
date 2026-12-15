@@ -117,7 +117,7 @@ def test_p1_verbs_rejected_in_p0():
 @pytest.mark.parametrize("verb,kw", [
     ("visit_started", {}),                                           # 已由建構器寫好
     ("visit_ended", {"end_reason": "grace_expired"}),
-    ("first_action", {}),
+    ("first_action", {"action_kind": "lab_submit"}),
     ("first_zone_submit", {"zone": 1}),
     ("gate_reached", {"zone": 1}),
     ("encounter_entered", {"encounter_id": "e1", "path": "solo_lab", "resume": False}),
@@ -128,8 +128,7 @@ def test_p1_verbs_rejected_in_p0():
     ("revealed", {"encounter_id": "e1", "lab_id": lab(1), "covers_item_ids": ["i1"], "revealed_as": "observing",
                   "ready_at": at(30)}),
     ("skipped", {"encounter_id": "e1", "lab_id": lab(1), "skip_reason": "restart_closed"}),
-    ("probe_offered", {"encounter_id": "e1", "item_id": "probe1", "probe_outcome": "skipped",
-                       "event_id": f"{vid(1)}:probe_offered:probe1"}),  # event_id 規則待補（見報告）
+    ("probe_offered", {"encounter_id": "e1", "item_id": "probe1", "probe_outcome": "skipped"}),
     ("manipulated", {"encounter_id": "e1", "lab_id": lab(1), "control_id": "sun", "value_id": "noon"}),
     ("observed", {"encounter_id": "e1", "lab_id": lab(1), "value_id": "m1"}),
 ])
@@ -261,3 +260,27 @@ def test_ai_item_flag_and_excluded_from_first_and_transfer_history():
     f = _flags(v.events, {"var_r": {"variant_kind": ["reverse"]}})
     assert f[a["event_id"]]["ai_item"]
     assert not f[r["event_id"]]["is_transfer"]        # AI 段落不構成「更早的其他情境」
+
+
+# ---------------------------------------------------------------- 技術主管裁定（eai-delivery-plan §5）
+
+def test_probe_offered_event_id_uses_visit_seq():
+    """SPEC-EXP-SYNC §1：probe_offered 為 {visit_id}:probe_offered:{seq}。"""
+    v = vid(1)
+    assert make_event_id("probe_offered", visit_id=v, seq=3) == f"{v}:probe_offered:3"
+    e = Visit("amy", 1).add("probe_offered", 5, encounter_id="e1", item_id="probe1",
+                             event_id=f"{v}:probe_offered:probe1")
+    with pytest.raises(EventError):
+        validate_event(e)
+
+
+@pytest.mark.parametrize("kind", ["villager", "monster", "cliff", "flower", "chest", "boss", "lab_control",
+                                  "lab_submit"])
+def test_first_action_kind_enum(kind):
+    """SPEC-EVENT §3：first_action 的 detail 只存 action_kind（列舉）。"""
+    assert validate_event(Visit("amy", 1).add("first_action", 5, action_kind=kind))["action_kind"] == kind
+
+
+def test_first_action_kind_rejects_unknown():
+    with pytest.raises(EventError):
+        validate_event(Visit("amy", 1).add("first_action", 5, action_kind="teleport"))

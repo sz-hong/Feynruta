@@ -1,0 +1,1743 @@
+"""同島合作實驗（日影委託 P0）的伺服器狀態機：個人階段 P01–P31、小組階段 L01–L20、延後結算（§2.3）、
+離組續做的收尾與發布閘門（§2.5）、控制權（§3.3）、揭曉（§3.4）、揭曉前隔離（§3.5）、占用（§3.6）。
+
+規格：specs/expedition-lab.md（SPEC-EXP-LAB）、specs/expedition-sync.md（SPEC-EXP-SYNC）、
+specs/learning-events.md（SPEC-EVENT）、ADR-0001。
+
+工作單元（ADR-0001 §4、§5.2）：每個會寫資料庫的轉移都回傳 `LabPlan`。plan 只在 `_Work` 的工作副本
+（玩家、組、全島燈火計數）上計算，不碰正式狀態、不消耗 `self.rng`、不排 `_saves`／`_reports`／`_ai_queue`；
+`apply()` 只把工作副本指派回正式物件；通知在 `apply()` 之後才由 `outbound()` 組裝。
+
+由 ExpeditionGame 混入；需要 game.py 的 players、world、pack、chat、clock、Player、lights_delta 等。
+"""
+from __future__ import annotations
+
+import copy
+import logging
+import math
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+
+from shared.protocol import ErrorCode, ProtocolError, server_message
+
+from ..base import ALL, Outbound, to_user
+from ..plan import LabPlan
+from .coop import RALLY_REACH
+from .solar import InvalidChoice, Lab as SolarLab, probe_for, public_probe, grade_probe
+
+log = logging.getLogger(__name__)
+
+# SPEC-EXP-LAB §4、SPEC-EXP-SYNC §12 的預設值（與 backend/config.py Settings 相同；Hub 可覆寫 game.lab_cfg）
+LAB_DEFAULTS = {
+    "lab_predict_window_s": 30.0, "lab_control_idle_s": 15.0, "lab_start_open_s": 15.0,
+    "lab_departed_hold_s": 120.0, "lab_noon_any_s": 45.0, "lab_group_max": 4, "lab_evidence_tries": 2,
+    "lab_variant_max_per_island": 2, "boss_invite_timeout_s": 30.0,
+}
+PERSIST_STAGES = ("locked", "observing", "evidence", "variant", "done", "retry_later")   # SYNC §3.1
+ACTIVE_PHASES = ("forming", "predict", "operate")
+PRE_REVEAL = ("predict", "operate")                                   # §3.5：揭曉前隔離的組階段
+NOTICE_HOLD = "你的燈火已記下，隊友還能預測時，島上進度會稍後更新。"          # §2.5
+NOTICE_KNOCK = "體力耗盡：離開這位村民時會回到區域入口並回滿體力。"            # §2.5
+NOTICE_LEAVE = "離開後你的證據進度會保留，可以之後回到這位村民接著做；你的貢獻會在離開且隊友完成預測後公布。"
+NOTICE_CONTINUE = "原組還沒揭曉，你可以自己轉到正午看結果。"                 # P24
+NOTICE_RETRY = "換一座島再試"                                                # P22
+_PLAYER_DEEP = ("items", "done", "bosses", "attempts", "zone_lights", "mistakes", "log", "visit", "counts",
+                "peer_done", "talks", "talk_bonus", "ruin_zones", "eai", "extra", "event_buf", "events_mem")
+
+
+def _clone_player(p):
+    """工作副本：可變欄位深複製；`current`、`talk` 只換參照（plan 不就地修改它們）。"""
+    c = copy.copy(p)
+    for f in _PLAYER_DEEP:
+        if hasattr(p, f):
+            setattr(c, f, copy.deepcopy(getattr(p, f)))
+    return c
+
+
+@dataclass
+class LabGroup:
+    """SPEC-EXP-LAB §3.1 的 Server 內部結構。只在記憶體（SYNC §3.3：控制鎖不寫資料庫）。"""
+    lab_id: str
+    encounter_id: str
+    item_id: str
+    path: str                                   # solo_lab / group_lab
+    phase: str                                  # forming / predict / operate / revealed / closed
+    created_at: float
+    members: list = field(default_factory=list)          # 目前在組內（加入順序）
+    roster: list = field(default_factory=list)           # start 時凍結的名單
+    status: dict = field(default_factory=dict)           # user → joined / predicting / locked / observing
+    attempts: dict = field(default_factory=dict)         # user → attempt_id（start 時核發）
+    lock_order: list = field(default_factory=list)
+    holder: Optional[str] = None
+    value_id: str = ""
+    rev: int = 0
+    idle_since: Optional[float] = None
+    predict_deadline: Optional[float] = None
+    operate_since: Optional[float] = None
+    noon_any: bool = False
+    departed: list = field(default_factory=list)         # 已離組、首答未結算（P09）
+    departed_shared: list = field(default_factory=list)  # 個人提前揭曉的暫存全島貢獻（§2.5）
+    frozen_pos: dict = field(default_factory=dict)       # 預測中離組者的凍結位置（§2.5 閘門）
+    initiator: Optional[str] = None
+    start_open_at: Optional[float] = None
+    continues: Optional[str] = None                      # P24：個人續做實例續的 attempt_id
+    origin_lab: Optional[str] = None
+    group_size: int = 1
+    settled: bool = False
+    frozen: bool = False                                 # 伺服器端轉移放棄後凍結（ADR-0001 §5.4）
+    ready_at: Optional[str] = None
+    revealed_to: list = field(default_factory=list)      # 已寫 revealed 曝光的人
+    p30_at: Optional[float] = None
+
+
+class _Work:
+    """一個 plan 的工作副本（ADR-0001 §4）：玩家、組、全島燈火計數、要寫的事件與存檔。"""
+
+    def __init__(self, g) -> None:
+        self.g = g
+        self.players: dict[str, Any] = {}
+        self.labs: dict[str, LabGroup] = {}
+        self.drop: set[str] = set()
+        self.shared_total, self.shared_reached = g.shared_total, g.shared_reached
+        self.shared_gain = 0
+        self.milestone: Optional[int] = None
+        self.events: list[dict] = []
+        self.saves: list[str] = []
+        self.orphans_taken = False
+        self.flush_done = False
+        self.assign: list[Callable[[], None]] = []
+        self.post: list[Callable[[], list]] = []
+
+    def p(self, user: str):
+        if user not in self.players:
+            live = self.g.players.get(user) or self.g._gone.get(user)
+            if live is None:
+                return None
+            c = _clone_player(live)
+            if getattr(c, "event_buf", None):
+                self.events.extend(c.event_buf)
+                c.event_buf = []
+            self.players[user] = c
+        return self.players[user]
+
+    def lab(self, lab_id: Optional[str]) -> Optional[LabGroup]:
+        if lab_id is None or lab_id in self.drop:
+            return None
+        if lab_id not in self.labs:
+            live = self.g.labs.get(lab_id)
+            if live is None:
+                return None
+            self.labs[lab_id] = copy.deepcopy(live)
+        return self.labs[lab_id]
+
+    def add_lab(self, lab: LabGroup) -> None:
+        self.labs[lab.lab_id] = lab
+
+    def save(self, user: str) -> None:
+        if user not in self.saves:
+            self.saves.append(user)
+
+
+class LabMixin:
+    """擴充房（exp_ai = 1）的實驗。一般房完全不走這裡。"""
+
+    # ------------------------------------------------------------------ 初始化與小工具
+
+    def _lab_init(self) -> None:
+        self.labs: dict[str, LabGroup] = {}
+        self.lab_cfg = dict(LAB_DEFAULTS)
+        self.session_id: Optional[int] = None              # 由 Hub 在建立場次後設定（見報告的請求）
+        self.wall_clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+        self.id_factory: Optional[Callable[[str], str]] = None   # SYNC §1：測試注入
+        self.strict_ids = True
+        self._gone: dict[str, Any] = {}                    # 已離島、仍掛在組或暫存貢獻上的玩家
+        self._orphan_events: list[dict] = []
+        self._flush_due = False
+        self._lab_queue: list[tuple] = []                  # 舊路徑（離島）觸發、要走交易的轉移
+        self._solar_cache: dict[str, SolarLab] = {}
+        self._pack_rev: Optional[str] = None
+        self.effects: list[str] = []
+        self.learning_ctx: dict[str, dict] = {}            # Hub 在登島前讀好：{user: {history, due_points}}（見報告的請求）
+        self._leave_pairs: list[tuple[str, str]] = []      # SPEC-EXP-LEARN §7.2 離開回應延遲（收到離開, 解除）
+        self._continuation_labs: set[str] = set()          # §7.2 continuation_stats 用的續做實例 lab_id
+
+    def _new_id(self, prefix: str) -> str:
+        if self.id_factory is not None:
+            return self.id_factory(prefix)
+        return f"{prefix}_{uuid.uuid4().hex}"
+
+    def _cfg(self, key: str):
+        return self.lab_cfg.get(key, LAB_DEFAULTS[key])
+
+    def _solar(self, item_id: str) -> SolarLab:
+        lab = self._solar_cache.get(item_id)
+        if lab is None:
+            lab = self._solar_cache[item_id] = SolarLab.from_pack(self.pack, item_id)
+        return lab
+
+    def pack_revision(self) -> str:
+        if self._pack_rev is None:
+            from ...packs.loader import pack_revision
+            self._pack_rev = pack_revision(self.pack)
+        return self._pack_rev
+
+    def _pkey(self) -> str:
+        """SYNC §3.1：pending 的鍵 "{session_id}:{island_seed}:{pack_revision}"。"""
+        return f"{self.session_id or 0}:{self.world.seed}:{self.pack_revision()}"
+
+    def _iso(self, offset_s: float = 0.0) -> str:
+        from ...learning.events import iso_ms
+        return iso_ms(self.wall_clock() + timedelta(seconds=offset_s))
+
+    def _t_ms(self, p) -> int:
+        return max(0, int(round((self.clock() - getattr(p, "visit_t0", self.clock())) * 1000)))
+
+    def activity_of(self, encounter_id: str) -> Optional[str]:
+        return self.world.activities.get(encounter_id) if self.exp_ai else None
+
+    @staticmethod
+    def _rec_ro(p, key: str, item_id: str) -> dict:
+        return ((p.eai.get("pending") or {}).get(key) or {}).get(item_id) or {"stage": "idle"}
+
+    def _rec(self, c, item_id: str) -> dict:
+        """工作副本上的個人紀錄（不存在就建立 idle）。只能對 _Work 的副本呼叫。"""
+        pend = c.eai.setdefault("v", 1) and c.eai.setdefault("pending", {})
+        recs = pend.setdefault(self._pkey(), {})
+        r = recs.get(item_id)
+        if r is None:
+            r = recs[item_id] = {"stage": "idle", "variant_left": self._cfg("lab_variant_max_per_island"),
+                                 "assist": [], "seen_variants": [], "seq": 0}
+        return r
+
+    def _lab_of(self, user: str) -> Optional[LabGroup]:
+        p = self.players.get(user)
+        cur = p.current if p is not None else None
+        if cur and cur.get("lab"):
+            return self.labs.get(cur["lab"])
+        return None
+
+    def _gate_active(self, lab: Optional[LabGroup]) -> bool:
+        """§2.5 發布閘門：原組在 predict，且至少一位組員仍是 predicting（含離線者）。"""
+        return bool(lab) and lab.phase == "predict" and any(lab.status.get(m) == "predicting" for m in lab.members)
+
+    def _online(self, user: str) -> bool:
+        return user in self.players and user not in self.disconnected
+
+    # ------------------------------------------------------------------ 事件（SPEC-EVENT、SYNC §1）
+
+    def _event(self, w: _Work, c, verb: str, **f) -> None:
+        """組一筆事件，經 validate_event 驗證後加進這筆交易。session 尚未知道時不寫（見報告的請求）。"""
+        from ...learning.events import validate_event, make_event_id
+        if self.session_id is None or not getattr(c, "visit_id", ""):
+            return
+        occurred = f.pop("occurred_at", None) or self._iso()
+        t_ms = f.pop("t_ms", None)
+        row = {"schema_version": 1, "username": c.user, "session_id": self.session_id, "visit_id": c.visit_id,
+               "verb": verb, "occurred_at": occurred, "t_ms": self._t_ms(c) if t_ms is None else int(t_ms),
+               "pack_id": self.pack.pack_id, "pack_revision": self.pack_revision(), **{k: v for k, v in f.items() if v is not None}}
+        if verb == "provided_evidence":
+            eid = make_event_id(verb, attempt_id=row["attempt_id"], seq=f["_seq"])
+        elif verb in ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
+                      "manipulated", "observed", "probe_offered"):
+            c.event_seq += 1
+            eid = make_event_id(verb, visit_id=c.visit_id, seq=c.event_seq)
+        else:
+            eid = make_event_id(verb, attempt_id=row.get("attempt_id"), visit_id=c.visit_id,
+                                lab_id=row.get("lab_id"), zone=row.get("zone"))
+        row.pop("_seq", None)
+        row["event_id"] = eid
+        valid = validate_event(row, strict_ids=self.strict_ids)
+        w.events.append(valid)
+        if hasattr(c, "events_mem"):
+            c.events_mem.append(valid)
+
+    def _buffer_event(self, p, verb: str, **f) -> None:
+        """舊路徑（不在 plan 內）的曝光與趟次事件：先放 Player.event_buf，併入下一筆交易（SYNC §1 寫入時機）。"""
+        if not self.exp_ai or self.session_id is None:
+            return
+        tmp = _Work(self)
+        try:
+            self._event(tmp, p, verb, **f)
+        except Exception:                                   # 事件不合格只記錄，不影響遊戲（不記原始答案）
+            log.exception("lab: dropped invalid %s event", verb)
+            return
+        p.event_buf.extend(tmp.events)
+        self._flush_due = True
+
+    def _to_row(self, e: dict) -> dict:
+        """事件 → expedition_evidence 的列（learning 的 event_to_row：再驗證一次、動詞專屬欄位併入 detail）。"""
+        from ...learning.events import event_to_row
+        return event_to_row(e, strict_ids=self.strict_ids)
+
+    def _item_fields(self, item_id: str) -> dict:
+        s = self._solar(item_id)
+        a = s.activity
+        return {"concept_id": next(c.concept_id for c, x in self.pack.activities() if x is a), "point_id": a.point_id,
+                "model": a.model, "model_version": str(a.model_version), "rubric_id": a.rubric_id}
+
+    def _assistance(self, c, rec: dict) -> list[str]:
+        """SPEC-EXP-LAB §2.1 的 assist → SPEC-EVENT assistance：hint→hint、peer→peer、本趟揭曉→reveal。"""
+        tags = set()
+        for a in rec.get("assist", []):
+            if a == "hint":
+                tags.add("hint")
+            elif a == "peer":
+                tags.add("peer")
+            elif a == "seen_solution" and rec.get("seen_visit") == getattr(c, "visit_id", None):
+                tags.add("reveal")
+        return sorted(tags)
+
+    # ------------------------------------------------------------------ 公開投影（§3.1、§3.6）
+
+    def _lab_public(self, lab: LabGroup, chat: bool = False, players: Optional[dict] = None) -> dict:
+        now = self.clock()
+        post = lab.phase in ("revealed", "closed")
+        h = lab.holder
+        pub: dict = {
+            "lab_id": lab.lab_id, "encounter_id": lab.encounter_id, "path": lab.path, "phase": lab.phase,
+            "members": [{"user": u, "status": "working" if post else lab.status.get(u, "joined"),
+                         "online": self._online(u)} for u in lab.members],
+            "controls": {"sun": {"holder": h, "value_id": lab.value_id or self._solar(lab.item_id).model.morning,
+                                 "rev": lab.rev,
+                                 "idle_ms": int((now - lab.idle_since) * 1000) if h and lab.idle_since is not None else None,
+                                 "noon_any": lab.noon_any}},
+        }
+        s = self._solar(lab.item_id)
+        shadow_phase = "predict" if lab.phase == "forming" else ("revealed" if post else lab.phase)
+        value = lab.value_id or s.model.morning
+        try:
+            pub["shadows"] = s.shadows(shadow_phase, None if shadow_phase in ("predict",) else value)
+        except InvalidChoice:
+            pub["shadows"] = s.shadows("predict")
+        if lab.phase == "predict" and lab.group_size >= 2 and lab.predict_deadline is not None:
+            pub["predict_left_s"] = max(0, math.ceil(lab.predict_deadline - now))
+        if lab.phase == "forming":
+            n = len(lab.members)
+            open_ms = None if n < 2 or lab.start_open_at is None else max(0, int(round((lab.start_open_at - now) * 1000)))
+            pub["start"] = {"initiator": lab.initiator, "open_in_ms": open_ms}
+        if lab.continues:
+            pub["continues"] = lab.continues
+        if lab.phase == "revealed":
+            pub["observations"] = s.observations("revealed")
+        if chat:
+            pub["chat"] = list(self.chat)
+        return pub
+
+    def labs_public(self) -> list[dict]:
+        """EXP_WORLD.labs、EXP_SCENE.labs：{lab_id, encounter_id, path, members: [user], joinable}（§3.6）。"""
+        out = []
+        for lab in self.labs.values():
+            if lab.phase == "closed" or not lab.members:
+                continue
+            out.append({"lab_id": lab.lab_id, "encounter_id": lab.encounter_id, "path": lab.path,
+                        "members": list(lab.members),
+                        "joinable": lab.path == "group_lab" and lab.phase == "forming"
+                        and len(lab.members) < self._cfg("lab_group_max")})
+        return out
+
+    def _scene_msg(self) -> Outbound:
+        return Outbound(ALL, server_message("EXP_SCENE", {"effects": list(self.effects), "labs": self.labs_public()}))
+
+    def _current_item(self, p) -> Optional[str]:
+        cur = p.current
+        if cur and cur.get("lab") and cur["lab"] in self.labs:
+            return self.labs[cur["lab"]].item_id
+        recs = (p.eai.get("pending") or {}).get(self._pkey()) or {}
+        return next(iter(recs), None)
+
+    def private_of(self, p) -> Optional[dict]:
+        """EXP_STATE.private（SPEC-PROTO EAI §2）：只送本人。"""
+        if not self.exp_ai:
+            return None
+        item = self._current_item(p)
+        if item is None:
+            return None
+        rec = self._rec_ro(p, self._pkey(), item)
+        s = self._solar(item)
+        stage = rec.get("stage", "idle")
+        revealed = stage in ("evidence", "variant", "done", "retry_later") or bool(rec.get("seen_visit"))
+        locked = ({"choice_id": rec["choice_id"], "level": rec["level"], "use_charm": rec.get("use_charm", False)}
+                  if rec.get("choice_id") else None)
+        out = {"lab_id": rec.get("lab_id"), "attempt_id": rec.get("attempt_id"), "stage": stage,
+               "item": s.public_item(revealed), "locked": locked, "result": rec.get("result"),
+               "assist": sorted(set(rec.get("assist", []))), "variant_left": rec.get("variant_left",
+                                                                                      self._cfg("lab_variant_max_per_island")),
+               "guide": None}
+        if stage == "variant" and rec.get("variant_id"):
+            out["variant"] = s.public_variant(rec["variant_id"])
+        if rec.get("demo"):
+            out["demo"] = rec["demo"]
+        if rec.get("probe") and not rec["probe"].get("outcome"):
+            out["probe"] = rec["probe"]["public"]
+        notices = []
+        if rec.get("shared_hold"):
+            notices.append(NOTICE_HOLD)
+        if rec.get("knock_pending"):
+            notices.append(NOTICE_KNOCK)
+        if notices:
+            out["notices"] = notices
+        return out
+
+    # ------------------------------------------------------------------ plan 組裝
+
+    def _plan(self, w: _Work, reply: dict, outbound: Callable[[], list[Outbound]]) -> LabPlan:
+        """把工作副本包成 LabPlan：writes 寫存檔與證據；apply 指派；outbound 在 apply 之後組裝。"""
+        pack_id = self.pack.pack_id
+
+        def writes(tx) -> None:
+            for u in w.saves:
+                c = w.players.get(u)
+                if c is not None:
+                    tx.save_expedition(u, pack_id, c.save())
+            for e in w.events:
+                tx.add_evidence(self._to_row(e))
+
+        def apply() -> None:
+            for u, c in w.players.items():
+                live = self.players.get(u) or self._gone.get(u)
+                if live is not None:
+                    live.__dict__.update(c.__dict__)
+            for lid, lab in w.labs.items():
+                if lid in w.drop:
+                    continue
+                self.labs[lid] = lab
+            for lid in w.drop:
+                self.labs.pop(lid, None)
+            self.shared_total, self.shared_reached = w.shared_total, w.shared_reached
+            if w.orphans_taken:
+                self._orphan_events = []
+            if w.flush_done:
+                self._flush_due = False
+            for fn in w.assign:
+                fn()
+            for u in list(self._gone):
+                if not self._still_needed(u):
+                    self._gone.pop(u, None)
+
+        def out() -> list[Outbound]:
+            msgs: list[Outbound] = []
+            for fn in w.post:
+                try:
+                    msgs += fn()
+                except Exception:                    # 通知組裝失敗不影響已提交的狀態
+                    log.exception("lab: post-apply step failed")
+            msgs += outbound()
+            if w.shared_gain > 0:                    # §2.3：全島燈火一筆交易只推一則；島民的 boss_ready 一起更新
+                msgs += self._shared_msgs(w.milestone, w.shared_gain)
+                stated = {ob.audience.key for ob in msgs if ob.message.get("type") == "EXP_STATE"}
+                msgs += [self._state_msg(self.players[u]) for u in self.online() if u not in stated]
+            return msgs
+
+        return LabPlan(reply=reply, writes=writes, apply=apply, outbound=out)
+
+    def _still_needed(self, user: str) -> bool:
+        if user in self.players:
+            return False
+        for lab in self.labs.values():
+            if user in lab.departed or any(h["user"] == user for h in lab.departed_shared):
+                return True
+        return False
+
+    def _shared_msgs(self, milestone: Optional[int], gained: int) -> list[Outbound]:
+        """全島燈火只推一則（§2.3）；跨過里程碑時在線者的狀態一起更新。"""
+        if gained <= 0:
+            return []
+        payload = self.shared_public()
+        if milestone is not None:
+            payload = {**payload, "milestone": milestone, "reward": {"item": "hint"}}
+        return [Outbound(ALL, server_message("EXP_SHARED", payload))]
+
+    def _w_shared_add(self, w: _Work, n: int) -> None:
+        """_shared_add 的純函式版本（SYNC §7.3 第 5 點）：在線者的燈塔提示與存檔進同一筆交易。"""
+        from .game import ITEM_MAX, SHARED_GOALS
+        if n <= 0:
+            return
+        w.shared_total += n
+        w.shared_gain += n
+        while w.shared_reached < len(SHARED_GOALS) and w.shared_total >= SHARED_GOALS[w.shared_reached]:
+            w.milestone = SHARED_GOALS[w.shared_reached]
+            w.shared_reached += 1
+            for u in self.online():
+                c = w.p(u)
+                c.items["hint"] = min(ITEM_MAX, c.items["hint"] + 1)
+                w.save(u)
+
+    @staticmethod
+    def _w_award(c, delta: int, zone: Optional[int]) -> tuple[int, bool]:
+        """_award 的工作副本版本（不推 EXP_SHARED；由呼叫端合計後只推一則）。"""
+        level_before, before = c.level, c.lights
+        c.lights = max(0, c.lights + delta)
+        actual = c.lights - before
+        c.peak = max(c.peak, c.lights)
+        c.visit_lights += actual
+        if zone is not None:
+            c.zone_lights[zone] = max(0, c.zone_lights.get(zone, 0) + actual)
+        leveled = c.level > level_before
+        if leveled:
+            c.hp = min(c.hp_max, c.hp + 1)
+        return actual, leveled
+
+    # ------------------------------------------------------------------ 入口：EXP_INTERACT（P01、P02、P21–P24、L01、L02）
+
+    def lab_interact(self, user: str, pl) -> LabPlan:
+        from .game import REACH
+        p = self._player(user)
+        enc = self.world.encounters.get(pl.encounter_id)
+        if enc is None:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown encounter")
+        item = self.activity_of(enc.encounter_id)
+        if item is None:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no lab at this encounter")
+        if self.in_peer(user):
+            raise ProtocolError(ErrorCode.BUSY, "in a peer session")
+        cur = p.current
+        if cur is not None:
+            lab = self.labs.get(cur.get("lab")) if cur.get("lab") else None
+            if lab is not None and lab.encounter_id == enc.encounter_id:      # 已在這個實例：回目前快照
+                w = _Work(self)
+                return self._plan(w, {"lab": self._lab_public(lab), "private": self.private_of(p)}, lambda: [])
+            raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
+        if not self._unlocked(p, enc):
+            raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
+        rec = self._rec_ro(p, self._pkey(), item)
+        stage = rec.get("stage", "idle")
+        if stage == "done":
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already completed")
+        dist = math.hypot(p.x - enc.x, p.z - enc.z)
+        if stage in ("evidence", "variant", "retry_later", "locked"):
+            if dist > REACH:
+                raise ProtocolError(ErrorCode.TOO_FAR)
+            return self._continue_instance(p, enc, item, rec)
+        group = next((lab for lab in self.labs.values() if lab.encounter_id == enc.encounter_id
+                      and lab.path == "group_lab" and lab.phase in ACTIVE_PHASES), None)
+        if pl.path == "group_lab" and group is not None:
+            if group.phase != "forming":
+                raise ProtocolError(ErrorCode.BUSY, "this group already started; try it yourself")   # L03
+            return self._join(p, group)
+        if dist > REACH:
+            raise ProtocolError(ErrorCode.TOO_FAR)
+        return self._create(p, enc, item, pl.path)
+
+    def _create(self, p, enc, item: str, path: str) -> LabPlan:
+        """L01（多人組 forming）或單人實例（建立即 predict，無窗口、無 observe，§3.2 末段）。"""
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        lab = LabGroup(self._new_id("lab"), enc.encounter_id, item, path, "forming", now, members=[p.user],
+                       status={p.user: "joined"}, initiator=p.user, value_id=self._solar(item).model.morning)
+        w.add_lab(lab)
+        c.current = {"encounter_id": enc.encounter_id, "kind": "villager", "lab": lab.lab_id}
+        c.talk = None
+        self._event(w, c, "encounter_entered", encounter_id=enc.encounter_id, path=path, resume=False,
+                    lab_id=lab.lab_id)
+        if path == "solo_lab":
+            self._w_start(w, lab, now)
+        reply = {"lab": self._lab_public(lab), "private": self._w_private(c, item)}
+        return self._plan(w, reply, lambda: [self._scene_msg()])
+
+    def _join(self, p, lab: LabGroup) -> LabPlan:
+        """L02：forming 且未滿 lab_group_max；距離用 RALLY_REACH（P02）。"""
+        enc = self.world.encounters[lab.encounter_id]
+        if math.hypot(p.x - enc.x, p.z - enc.z) > RALLY_REACH:
+            raise ProtocolError(ErrorCode.TOO_FAR)
+        if len(lab.members) >= self._cfg("lab_group_max"):
+            raise ProtocolError(ErrorCode.BUSY, "the group is full")
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if rec.get("stage", "idle") != "idle":
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already answered this one")
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        g.members.append(p.user)
+        g.status[p.user] = "joined"
+        if len(g.members) == 2:
+            g.start_open_at = now + self._cfg("lab_start_open_s")        # L04：第二位組員加入時起算
+        c.current = {"encounter_id": g.encounter_id, "kind": "villager", "lab": g.lab_id}
+        c.talk = None
+        self._event(w, c, "encounter_entered", encounter_id=g.encounter_id, path="group_lab", resume=False,
+                    lab_id=g.lab_id)
+        reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id)}
+
+        def out():
+            lab_now = self.labs[g.lab_id]
+            return self._members_msgs(lab_now, skip=p.user) + [self._scene_msg()]
+        return self._plan(w, reply, out)
+
+    def _continue_instance(self, p, enc, item: str, rec: dict) -> LabPlan:
+        """P21–P24：已有首答的人回到村民。evidence／variant → 單人續做（revealed）；retry_later → 下一題變式；
+        locked（已離組、原組未揭曉）→ 個人續做實例（operate、continues、自己是 holder）。"""
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        r = self._rec(c, item)
+        s = self._solar(item)
+        stage = r["stage"]
+        if stage == "retry_later":
+            if r.get("variant_left", 0) <= 0:                         # P22
+                r["result"] = {**(r.get("result") or {}), "notice": NOTICE_RETRY}
+                return self._plan(w, {"lab": None, "private": self._w_private(c, item)}, lambda: [])
+            nxt = s.next_variant(r.get("seen_variants", []))
+            if nxt is None:
+                return self._plan(w, {"lab": None, "private": self._w_private(c, item)}, lambda: [])
+            r["stage"], r["variant_id"] = "variant", nxt                 # P21
+            r["seen_variants"] = r.get("seen_variants", []) + [nxt]
+            w.save(p.user)
+        phase = "operate" if stage == "locked" else "revealed"
+        lab = LabGroup(self._new_id("lab"), enc.encounter_id, item, "solo_lab", phase, now, members=[p.user],
+                       roster=[p.user], status={p.user: "locked" if stage == "locked" else "joined"},
+                       value_id=s.model.morning if phase == "operate" else s.model.noon)
+        if stage == "locked":                                            # P24
+            w.assign.append(lambda lid=lab.lab_id: self._continuation_labs.add(lid))
+            lab.continues = r.get("attempt_id")
+            lab.origin_lab = r.get("lab_id")
+            lab.holder, lab.idle_since, lab.operate_since = p.user, now, now
+            lab.attempts[p.user] = r.get("attempt_id")
+            r["result"] = {**(r.get("result") or {}), "notice": NOTICE_CONTINUE}
+        w.add_lab(lab)
+        c.current = {"encounter_id": enc.encounter_id, "kind": "villager", "lab": lab.lab_id}
+        c.talk = None
+        self._event(w, c, "encounter_entered", encounter_id=enc.encounter_id, path="solo_lab", resume=True,
+                    lab_id=lab.lab_id)
+        reply = {"lab": self._lab_public(lab), "private": self._w_private(c, item)}
+        return self._plan(w, reply, lambda: [self._scene_msg()])
+
+    def _w_private(self, c, item: str) -> Optional[dict]:
+        """工作副本上的 private（回覆用；與 private_of 相同格式）。"""
+        saved = c.current
+        try:
+            return self.private_of(c)
+        finally:
+            c.current = saved
+
+    # ------------------------------------------------------------------ L04 開始
+
+    def _w_start(self, w: _Work, lab: LabGroup, now: float) -> None:
+        """凍結名單、每人核發 attempt_id、多人組設共用預測窗口（L04、SYNC §1 attempt_id）。"""
+        lab.phase = "predict"
+        lab.roster = list(lab.members)
+        lab.group_size = max(1, min(4, len(lab.members)))
+        if lab.group_size >= 2:
+            lab.predict_deadline = now + self._cfg("lab_predict_window_s")
+        for u in lab.members:
+            c = w.p(u)
+            r = self._rec(c, lab.item_id)
+            att = self._new_id("att")
+            lab.attempts[u] = att
+            lab.status[u] = "predicting"
+            r.update(stage="predicting", lab_id=lab.lab_id, attempt_id=att, root_id=att, path=lab.path,
+                     group_size=lab.group_size, encounter_id=lab.encounter_id, ev_tries=0, seq=0, settled=False,
+                     hint_used=False)
+            r.pop("result", None)
+            r.pop("demo", None)
+            if r.get("seen_visit") and "seen_solution" not in r.get("assist", []):
+                r.setdefault("assist", []).append("seen_solution")
+
+    # ------------------------------------------------------------------ EXP_LAB
+
+    def lab_action(self, user: str, pl) -> LabPlan:
+        """SYNC §4.1 第 4 點的驗證順序：組存在且未關閉 → 名單成員 → 組階段 → rev → 控制權 → 值域 → 首答 → 距離。"""
+        if not self.exp_ai:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        p = self._player(user)
+        lab = self.labs.get(pl.lab_id)
+        if lab is None or lab.phase == "closed":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "this lab is closed")            # L20
+        if lab.frozen:
+            raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage unavailable; resend", detail={"action_id": pl.action_id})
+        a = pl.action
+        if a == "join":
+            if lab.phase != "forming":
+                raise ProtocolError(ErrorCode.BUSY, "the group already started; try it yourself")   # L03
+            if user in lab.members:
+                return self._plan(_Work(self), {"lab": self._lab_public(lab), "private": self.private_of(p)}, lambda: [])
+            if p.current is not None:
+                raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
+            if self.in_peer(user):
+                raise ProtocolError(ErrorCode.BUSY, "in a peer session")
+            if not self._unlocked(p, self.world.encounters[lab.encounter_id]):
+                raise ProtocolError(ErrorCode.LOCKED)
+            if lab.encounter_id in p.done:
+                raise ProtocolError(ErrorCode.ALREADY_SUBMITTED)
+            return self._join(p, lab)
+        if user not in lab.members:
+            raise ProtocolError(ErrorCode.NOT_YOUR_TURN, "not a member of this lab")
+        return getattr(self, "_lab_" + a)(p, lab, pl)
+
+    def _lab_start(self, p, lab: LabGroup, pl) -> LabPlan:
+        if lab.phase != "forming":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "already started")                 # L04 同時 start 的後到者
+        now = self.clock()
+        open_ok = lab.start_open_at is not None and now >= lab.start_open_at and self._online(p.user)
+        if p.user != lab.initiator and not open_ok:
+            raise ProtocolError(ErrorCode.NOT_YOUR_TURN, "only the initiator can start yet")
+        w = _Work(self)
+        g = w.lab(lab.lab_id)
+        self._w_start(w, g, now)
+        c = w.p(p.user)
+        reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id)}
+
+        def out():
+            lab_now = self.labs[g.lab_id]
+            return self._members_msgs(lab_now, skip=p.user, state=True) + [self._state_msg(p)] + [self._scene_msg()]
+        return self._plan(w, reply, out)
+
+    def _check_first_answer(self, p, lab: LabGroup) -> dict:
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if rec.get("stage") not in ("idle", "predicting", "observing"):
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "first answer already given")
+        return rec
+
+    def _lab_predict(self, p, lab: LabGroup, pl) -> LabPlan:
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        probe = rec.get("probe")
+        if rec.get("stage") in ("done", "retry_later") and probe and not probe.get("outcome"):
+            return self._probe_answer(p, lab, pl)
+        self._check_first_answer(p, lab)                                    # P26 反向、AC-LAB-20
+        if lab.phase != "predict" or rec.get("stage") != "predicting":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not predicting")
+        s = self._solar(lab.item_id)
+        try:
+            s.grade_predict(pl.choice_id)
+        except InvalidChoice as exc:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, str(exc)) from None
+        if pl.use_charm and p.items.get("charm", 0) < 1:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        r = self._rec(c, lab.item_id)
+        if pl.use_charm:
+            c.items["charm"] -= 1                                           # P04：護符先預扣
+        r.update(stage="locked", choice_id=pl.choice_id, level=pl.level, use_charm=bool(pl.use_charm),
+                 locked_at=self._iso(), locked_t_ms=self._t_ms(c), settled=False, awarded=[])
+        r["result"] = {"line": s.line("locked", False)}                     # 揭曉前只用 after_reveal_only: false
+        g.status[p.user] = "locked"
+        g.lock_order.append(p.user)
+        w.save(p.user)
+        self._first_action(w, c, "lab_submit")
+        trans = self._w_declared(w, g, now)
+        return self._after_member_change(w, g, p.user, trans)
+
+    def _lab_observe(self, p, lab: LabGroup, pl) -> LabPlan:
+        """P05：只限多人組（2–4 人）；單人回 WRONG_STEP（AC-LAB-03）。"""
+        if lab.phase != "predict" or lab.group_size < 2:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "observe is only for groups while predicting")
+        rec = self._check_first_answer(p, lab)
+        if rec.get("stage") != "predicting":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not predicting")
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        self._w_observe(w, g, c, "chose_observe")
+        trans = self._w_declared(w, g, now)
+        return self._after_member_change(w, g, p.user, trans)
+
+    def _w_observe(self, w: _Work, g: LabGroup, c, reason: str) -> None:
+        r = self._rec(c, g.item_id)
+        r["stage"] = "observing"
+        g.status[c.user] = "observing"
+        w.save(c.user)
+        self._event(w, c, "skipped", lab_id=g.lab_id, encounter_id=g.encounter_id, skip_reason=reason,
+                    group_size=g.group_size, path=g.path, item_id=g.item_id, **self._ids(g.item_id))
+
+    def _ids(self, item_id: str) -> dict:
+        f = self._item_fields(item_id)
+        return {"concept_id": f["concept_id"], "point_id": f["point_id"]}
+
+    def _w_declared(self, w: _Work, g: LabGroup, now: float) -> Optional[str]:
+        """L06：全部組員都 locked 或 observing → 至少一人 locked 進 operate，否則 closed（不結算）。"""
+        if g.phase != "predict" or not g.members:
+            return None
+        if any(g.status.get(u) not in ("locked", "observing") for u in g.members):
+            return None
+        if any(g.status.get(u) == "locked" for u in g.members) or any(
+                self._rec(w.p(u), g.item_id).get("stage") == "locked" for u in g.departed):
+            self._w_operate(g, now)
+            self._w_gate_release(w, g)
+            return "operate"
+        self._w_gate_release(w, g)
+        self._w_close(w, g, now, reveal=False)
+        return "closed"
+
+    def _w_operate(self, g: LabGroup, now: float) -> None:
+        """L08：holder = 最早鎖定且在線者；沒有就最早在線者；都不在線為 null。"""
+        g.phase = "operate"
+        g.predict_deadline = None
+        g.ready_at = self._iso()
+        locked = [u for u in g.lock_order if u in g.members and self._online(u)]
+        online = [u for u in g.members if self._online(u)]
+        g.holder = (locked or online or [None])[0]
+        g.value_id = self._solar(g.item_id).model.morning
+        g.rev, g.operate_since, g.idle_since, g.noon_any = 0, now, now, False
+
+    def _after_member_change(self, w: _Work, g: LabGroup, user: str, trans: Optional[str]) -> LabPlan:
+        c = w.p(user)
+        reply = {"lab": self._lab_public(g, chat=g.phase in ("revealed", "closed")),
+                 "private": self._w_private(c, g.item_id)}
+
+        def out():
+            lab_now = self.labs.get(g.lab_id) or g
+            msgs = self._members_msgs(lab_now, skip=user, chat=lab_now.phase in ("closed",),
+                                      state=lab_now.phase == "closed")
+            if trans:
+                msgs.append(self._scene_msg())
+            return msgs
+        return self._plan(w, reply, out)
+
+    def _members_msgs(self, lab: LabGroup, skip: Optional[str] = None, chat: bool = False,
+                      state: bool = False, extra: tuple = ()) -> list[Outbound]:
+        """EXP_LAB 只送名單成員，逐一 to_user（SPEC-PROTO EAI 推送 1）。"""
+        out: list[Outbound] = []
+        pub = self._lab_public(lab, chat=chat)
+        for u in list(lab.members) + [x for x in extra if x not in lab.members]:
+            if u == skip or not self._online(u):
+                continue
+            out.append(Outbound(to_user(u), server_message("EXP_LAB", {"lab": pub})))
+            if state:
+                out.append(self._state_msg(self.players[u]))
+        return out
+
+    def _first_action(self, w: _Work, c, kind: str) -> None:
+        if getattr(c, "first_action_done", True):
+            return
+        c.first_action_done = True
+        self._event(w, c, "first_action", action_kind=kind)
+
+    # ------------------------------------------------------------------ 控制（L09–L14、§3.3）
+
+    def _check_rev(self, lab: LabGroup, pl) -> None:
+        if pl.rev != lab.rev:
+            raise ProtocolError(ErrorCode.STALE_REVISION, "stale revision",
+                                detail={"control_id": "sun", "rev": lab.rev})
+
+    def _lab_move(self, p, lab: LabGroup, pl) -> LabPlan:
+        if lab.phase != "operate":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "the sun cannot move now")          # §3.3、L18
+        self._check_rev(lab, pl)
+        s = self._solar(lab.item_id)
+        noon = s.model.is_noon(pl.value_id)
+        if lab.holder != p.user and not (lab.noon_any and noon):
+            raise ProtocolError(ErrorCode.NOT_YOUR_TURN, "you are not holding the sun")
+        if not s.model.can_move_to(pl.value_id):
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown angle")
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        g.value_id, g.rev, g.idle_since = pl.value_id, g.rev + 1, now
+        self._first_action(w, c, "lab_control")
+        self._event(w, c, "manipulated", lab_id=g.lab_id, encounter_id=g.encounter_id, control_id="sun",
+                    value_id=pl.value_id)
+        if not noon:
+            reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id)}
+            return self._plan(w, reply, lambda: self._members_msgs(self.labs[g.lab_id], skip=p.user))
+        if g.continues:
+            return self._personal_reveal(w, g, c)
+        return self._reveal(w, g, trigger=p.user)
+
+    def _lab_yield(self, p, lab: LabGroup, pl) -> LabPlan:
+        if lab.phase != "operate":
+            raise ProtocolError(ErrorCode.WRONG_STEP)
+        if lab.holder != p.user:
+            raise ProtocolError(ErrorCode.NOT_YOUR_TURN, "you are not holding the sun")
+        w = _Work(self)
+        g = w.lab(lab.lab_id)
+        g.holder, g.rev, g.idle_since = None, g.rev + 1, None
+        return self._plan(w, {"lab": self._lab_public(g)}, lambda: self._members_msgs(self.labs[g.lab_id], skip=p.user))
+
+    def _lab_take(self, p, lab: LabGroup, pl) -> LabPlan:
+        if lab.phase != "operate":
+            raise ProtocolError(ErrorCode.WRONG_STEP)
+        self._check_rev(lab, pl)
+        now = self.clock()
+        h = lab.holder
+        idle = lab.idle_since is not None and now - lab.idle_since >= self._cfg("lab_control_idle_s")
+        if h is not None and h != p.user and self._online(h) and not idle:
+            raise ProtocolError(ErrorCode.BUSY, "the holder is still using the sun")       # L11、L13
+        w = _Work(self)
+        g = w.lab(lab.lab_id)
+        g.holder, g.rev, g.idle_since = p.user, g.rev + 1, now
+        return self._plan(w, {"lab": self._lab_public(g)}, lambda: self._members_msgs(self.labs[g.lab_id], skip=p.user))
+
+    # ------------------------------------------------------------------ 揭曉與結算（§2.3、§3.4、L15、L16）
+
+    def _settle_one(self, w: _Work, c, r: dict, g_item: str, zone: int, hold: bool) -> tuple[int, dict]:
+        """一筆已鎖首答的結算（§2.3）。hold=True（P30）時區域燈火暫存，不計入 zone_lights。"""
+        from .game import HINT_CAP, HP_LOSS, add_mistake, lights_delta
+        from ..scoring import calibration_points
+        s = self._solar(g_item)
+        enc_id = r.get("encounter_id") or next(e for e, i in self.world.activities.items() if i == g_item)
+        verdict = s.grade_predict(r["choice_id"])
+        level = r["level"]
+        assisted = bool(set(r.get("assist", [])) & {"hint", "seen_solution", "peer"})
+        delta = lights_delta(level, verdict)
+        if assisted:
+            delta = min(delta, HINT_CAP)
+        hp_loss = HP_LOSS[level] if verdict == "wrong" else 0
+        charm_used = False
+        if r.get("use_charm"):
+            if hp_loss or delta < 0:
+                hp_loss, delta, charm_used = 0, 0, True
+            else:
+                c.items["charm"] = c.items.get("charm", 0) + 1               # 答對：退回預扣的護符
+        c.attempts[enc_id] = c.attempts.get(enc_id, 0) + 1
+        actual, leveled = self._w_award(c, delta, None if hold else zone)
+        c.hp = max(0, c.hp - hp_loss)
+        corr = s.predict_correction()
+        f = self._item_fields(g_item)
+        entry = {"encounter_id": enc_id, "kind": "villager", "qtype": "predict", "concept_id": f["concept_id"],
+                 "point_id": f["point_id"], "prompt": s.activity.prompt, "answer": r["choice_id"], "level": level,
+                 "verdict": verdict, "lights": actual, "hp_loss": hp_loss, "correction": corr["correction"],
+                 "source": corr["source"]}
+        c.log.append(entry)
+        c.visit.append({**entry, "calibration": calibration_points(level, verdict == "ok")})
+        if verdict == "wrong" and level >= 2:
+            add_mistake(c, {"concept_id": f["concept_id"], "point_id": f["point_id"], "prompt": entry["prompt"],
+                            "wrong": None, "correction": corr["correction"], "source": corr["source"], "level": level})
+        result = {"verdict": verdict, "lights": actual, "hp_loss": hp_loss, "charm_used": charm_used,
+                  "correction": corr["correction"], "source": corr["source"],
+                  "line": s.line("reveal_ok" if verdict == "ok" else "reveal_wrong", True)}
+        if leveled:
+            result["level_up"] = c.level
+        r.update(stage="evidence", settled=True, awarded=["lights", "hp"], first_verdict=verdict, result=result,
+                 ev_tries=0)
+        self._event(w, c, "predicted", occurred_at=r["locked_at"], t_ms=r.get("locked_t_ms", 0),
+                    settled_at=self._iso(), lab_id=r.get("lab_id"), group_size=r.get("group_size", 1),
+                    path=r.get("path", "solo_lab"), encounter_id=enc_id, item_id=g_item,
+                    context_id=s.activity.context_id, origin="pack", attempt_id=r["attempt_id"],
+                    root_id=r["attempt_id"], qtype="predict", modality="operate", stage="locked",
+                    stage_after="evidence", choice_ids=[r["choice_id"]], confidence=level,
+                    assistance=self._assistance(c, r), verdict=verdict, judge="rule", **f)
+        w.save(c.user)
+        return actual, result
+
+    def _w_knock(self, w: _Work, c, g: Optional[LabGroup], result: dict) -> None:
+        """P12：體力歸零 → 回區域入口、體力回滿、離組。目前在其他遭遇（關主戰）時於 apply 後經 _release 釋放。"""
+        zone = min(self.world.zone_of_z(c.z), len(self.world.zones) - 1)
+        c.x, c.z = self.world.zones[zone].entrance
+        c.hp = c.hp_max
+        result["knocked_out"] = {"x": c.x, "z": c.z}
+        cur = c.current
+        if cur and cur.get("lab"):
+            c.current = None
+            if g is not None and c.user in g.members:
+                g.members.remove(c.user)
+        elif cur is not None and c.user in self.players:
+            user = c.user
+
+            def release() -> list[Outbound]:
+                live = self.players.get(user)
+                return self._release(live) if live is not None else []
+            w.post.append(release)
+        if c.user in self.players:
+            w.post.append(lambda u=c.user: [self._broadcast_pos(self.players[u])] if u in self.players else [])
+
+    def _reveal(self, w: _Work, g: LabGroup, trigger: Optional[str]) -> LabPlan:
+        """L16：揭曉。一筆交易結算全部已鎖首答（含 departed）；全島一則 EXP_SHARED。"""
+        self._w_settle_group(w, g, reveal=True)
+        g.phase, g.holder = "revealed", None
+        g.value_id = self._solar(g.item_id).model.noon
+        return self._settlement_plan(w, g, trigger)
+
+    def _w_close(self, w: _Work, g: LabGroup, now: float, reveal: bool) -> None:
+        """L06 無人鎖定或 L15 最後一位離組：關閉；有已鎖者（含 departed）照 §2.3 結算。"""
+        self._w_settle_group(w, g, reveal=False)
+        g.phase, g.holder = "closed", None
+        for u in list(g.members):
+            c = w.p(u)
+            if c is not None and c.current and c.current.get("lab") == g.lab_id:
+                c.current = None
+        w.drop.add(g.lab_id)
+
+    def _w_settle_group(self, w: _Work, g: LabGroup, reveal: bool) -> None:
+        if g.settled:
+            return
+        g.settled = True
+        zone = self.world.encounters[g.encounter_id].zone
+        users = list(dict.fromkeys(list(g.roster) + list(g.departed)))
+        positive = 0
+        for u in users:
+            c = w.p(u)
+            if c is None:
+                continue
+            r = self._rec(c, g.item_id)
+            if r.get("attempt_id") != g.attempts.get(u):
+                continue
+            if r.get("stage") == "locked" and not r.get("settled"):
+                actual, result = self._settle_one(w, c, r, g.item_id, zone, hold=False)
+                positive += max(0, actual)
+                if c.hp <= 0:
+                    self._w_knock(w, c, g, result)
+                if reveal and self._online(u):
+                    self._w_revealed(w, g, c, "locked")
+            elif r.get("stage") == "observing":
+                if reveal:                                                   # P13：無獎懲、seen_solution
+                    r["stage"] = "idle"
+                    r["seen_visit"] = c.visit_id
+                    r["assist"] = sorted(set(r.get("assist", [])) | {"seen_solution"})
+                    r["result"] = {"observed": True, "line": self._solar(g.item_id).line("observe_reveal", True)}
+                    if self._online(u):
+                        self._w_revealed(w, g, c, "observing")
+                else:                                                        # P14：沒看到正午
+                    r["stage"] = "idle"
+                r.pop("attempt_id", None)
+                w.save(u)
+            elif r.get("stage") == "predicting" and not reveal:
+                r["stage"] = "idle"
+        for hold in list(g.departed_shared):                                # §2.5 收尾點 ①：併入這一則
+            positive += self._w_publish_hold(w, g, hold)
+        g.departed = []                                                      # 延後結算完成（SYNC §7.3）
+        self._w_shared_add(w, positive)
+
+    def _w_revealed(self, w: _Work, g: LabGroup, c, as_: str) -> None:
+        if c.user in g.revealed_to:
+            return
+        g.revealed_to.append(c.user)
+        self._event(w, c, "revealed", lab_id=g.lab_id, encounter_id=g.encounter_id, revealed_as=as_,
+                    ready_at=g.ready_at, covers_item_ids=[g.item_id], group_size=g.group_size, path=g.path,
+                    item_id=g.item_id, **self._ids(g.item_id))
+
+    def _settlement_plan(self, w: _Work, g: LabGroup, trigger: Optional[str]) -> LabPlan:
+        users = list(dict.fromkeys(list(g.roster) + list(g.departed)))
+        reply: dict = {}
+        if trigger is not None:
+            c = w.p(trigger)
+            r = self._rec(c, g.item_id)
+            reply = {"lab": self._lab_public(g, chat=True), "private": self._w_private(c, g.item_id)}
+            if r.get("result"):
+                reply["result"] = r["result"]
+
+        def out():
+            lab_now = self.labs.get(g.lab_id) or g
+            msgs: list[Outbound] = []
+            pub = self._lab_public(lab_now, chat=True)
+            for u in users:
+                if u == trigger or not self._online(u):
+                    continue
+                msgs.append(Outbound(to_user(u), server_message("EXP_LAB", {"lab": pub})))
+                msgs.append(self._state_msg(self.players[u]))
+            if trigger is not None and self._online(trigger):
+                msgs.append(self._state_msg(self.players[trigger]))
+            msgs.append(self._scene_msg())
+            return msgs
+        return self._plan(w, reply, out)
+
+    # ------------------------------------------------------------------ 離組續做：P24、P30、P31、§2.5
+
+    def _personal_reveal(self, w: _Work, g: LabGroup, c) -> LabPlan:
+        """P30：個人提前揭曉。個人部分立即結算、只送本人；全島貢獻暫存在原組 departed_shared（§2.5）。"""
+        r = self._rec(c, g.item_id)
+        zone = self.world.encounters[g.encounter_id].zone
+        actual, result = self._settle_one(w, c, r, g.item_id, zone, hold=True)
+        g.phase, g.holder, g.value_id = "revealed", None, self._solar(g.item_id).model.noon
+        g.p30_at = self.clock()
+        self._w_revealed(w, g, c, "locked")
+        hold = {"user": c.user, "attempt_id": r["attempt_id"], "zone": zone, "lights": actual,
+                "effect_id": self._solar(g.item_id).activity.effect_id,
+                "deadline": self.clock() + self._cfg("lab_departed_hold_s"), "wrapped": False}
+        orig = w.lab(g.origin_lab)
+        published = 0
+        if orig is not None and orig.phase in ACTIVE_PHASES:
+            orig.departed_shared.append(hold)
+            r["shared_hold"] = {k: hold[k] for k in ("effect_id", "zone", "lights")}
+            result["notice"] = NOTICE_HOLD
+        else:                                                              # 原組已不存在：同一筆交易推送
+            self._w_apply_hold(w, c, hold)
+            published = max(0, actual)
+        if c.hp <= 0:
+            r["knock_pending"] = True                                      # 位置跳回等收尾點 ② 或 ③
+            result["notice_knock"] = NOTICE_KNOCK
+        result["leave_notice"] = NOTICE_LEAVE
+        self._w_shared_add(w, published)
+        reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
+        return self._plan(w, reply, lambda: [self._state_msg(self.players[c.user])])
+
+    def _w_apply_hold(self, w: _Work, c, hold: dict) -> int:
+        c.zone_lights[hold["zone"]] = max(0, c.zone_lights.get(hold["zone"], 0) + hold["lights"])
+        for rec in ((c.eai.get("pending") or {}).get(self._pkey()) or {}).values():
+            if rec.get("attempt_id") == hold["attempt_id"]:
+                rec.pop("shared_hold", None)
+        w.save(c.user)
+        return max(0, hold["lights"])
+
+    def _w_publish_hold(self, w: _Work, orig: LabGroup, hold: dict) -> int:
+        c = w.p(hold["user"])
+        orig.departed_shared = [h for h in orig.departed_shared if h is not hold and h != hold]
+        if c is None:
+            return 0
+        return self._w_apply_hold(w, c, hold)
+
+    def _w_gate_release(self, w: _Work, g: LabGroup) -> None:
+        """原組離開 predict 的同一處理步驟：發布已到收尾點的暫存貢獻、補送凍結位置、觀摩者加 peer（§2.5）。"""
+        published = 0
+        for hold in list(g.departed_shared):
+            if hold.get("wrapped") or hold.get("timed_out"):
+                published += self._w_publish_hold(w, g, hold)
+        if published > 0:
+            for u in g.members:
+                if g.status.get(u) == "observing":
+                    r = self._rec(w.p(u), g.item_id)
+                    r["assist"] = sorted(set(r.get("assist", [])) | {"peer"})
+                    r["peer_visit"] = w.p(u).visit_id
+                    w.save(u)
+        self._w_shared_add(w, published)
+        frozen = list(g.frozen_pos)
+        g.frozen_pos = {}
+        members = list(g.members)
+        if frozen:
+            def positions() -> list[Outbound]:
+                msgs = []
+                for d in frozen:
+                    q = self.players.get(d)
+                    if q is None:
+                        continue
+                    payload = {"user": q.user, "x": round(q.x, 2), "z": round(q.z, 2), "heading": round(q.heading, 3)}
+                    msgs += [Outbound(to_user(m), server_message("EXP_PLAYERS", payload)) for m in members
+                             if self._online(m)]
+                return msgs
+            w.post.append(positions)
+
+    # ------------------------------------------------------------------ leave（P07、P09、P28、L05、L12、L15、L19、收尾點 ②）
+
+    def _lab_leave(self, p, lab: LabGroup, pl=None) -> LabPlan:
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        result = self._w_leave(w, g, c, now, reason="leave")
+        received = self._iso()
+        w.assign.append(lambda: self._leave_pairs.append((received, self._iso())))   # 解除＝交易提交後 apply 的時刻
+        reply = {"lab": None, "private": self._w_private(c, g.item_id)}
+        if result:
+            reply["result"] = result
+
+        def out():
+            msgs: list[Outbound] = []
+            lab_now = self.labs.get(g.lab_id)
+            if lab_now is not None:
+                msgs += self._members_msgs(lab_now)
+            msgs.append(self._state_msg(self.players[p.user]))
+            msgs.append(self._scene_msg())
+            return msgs
+        return self._plan(w, reply, out)
+
+    def _w_leave(self, w: _Work, g: LabGroup, c, now: float, reason: str) -> Optional[dict]:
+        """組員離開實例（主動、或離島佇列）。回傳要給本人的提示（收尾點 ② 的位置跳回）。"""
+        user = c.user
+        r = self._rec(c, g.item_id)
+        result = None
+        if c.current and c.current.get("lab") == g.lab_id:
+            c.current = None
+        self._event(w, c, "encounter_left", encounter_id=g.encounter_id, left_reason=reason,
+                    lab_id=g.lab_id) if c.user in self.players or reason == "visit_ended" else None
+        if user in g.members:
+            g.members.remove(user)
+        was_holder = g.holder == user
+        if g.phase == "forming":                                             # L05
+            g.status.pop(user, None)
+            if g.initiator == user:
+                g.initiator = g.members[0] if g.members else None
+            if len(g.members) < 2:
+                g.start_open_at = None
+            if not g.members:
+                g.phase = "closed"
+                w.drop.add(g.lab_id)
+            return None
+        if g.continues:                                                      # 個人續做實例：收尾點 ②
+            if r.get("knock_pending"):
+                r.pop("knock_pending", None)
+                result = {}
+                self._w_knock(w, c, None, result)
+            orig = w.lab(g.origin_lab)
+            if orig is not None:
+                for hold in list(orig.departed_shared):
+                    if hold["user"] == user:
+                        hold["wrapped"] = True
+                        if not self._gate_active(orig):
+                            self._w_shared_add(w, self._w_publish_hold(w, orig, hold))
+            g.phase = "closed"
+            w.drop.add(g.lab_id)
+            w.save(user)
+            return result
+        stage = r.get("stage")
+        if g.phase in PRE_REVEAL:
+            if stage == "predicting":                                        # P07
+                r["stage"] = "idle"
+                r.pop("attempt_id", None)
+            elif stage == "observing":
+                r["stage"] = "idle"
+                r.pop("attempt_id", None)
+                w.save(user)
+            elif stage == "locked":                                          # P09：保留首答，掛在 departed
+                if user not in g.departed:
+                    g.departed.append(user)
+                if g.phase == "predict":
+                    g.frozen_pos[user] = (c.x, c.z, c.heading)
+                result = {"notice": NOTICE_CONTINUE}
+            g.status.pop(user, None)
+            if was_holder:                                                   # L12：立即釋出
+                g.holder, g.rev, g.idle_since = None, g.rev + 1, None
+            if not g.members:                                                # L15：最後一位組員離組
+                self._w_gate_release(w, g)
+                self._w_close(w, g, now, reveal=False)
+            elif g.phase == "predict":
+                self._w_declared(w, g, now)
+            return result
+        if g.phase == "revealed":                                            # L19、P28
+            if stage in ("done", "retry_later"):
+                self._w_probe_skip(w, c, g)
+            if not g.members:
+                g.phase = "closed"
+                w.drop.add(g.lab_id)
+        return None
+
+    # ------------------------------------------------------------------ 證據與變式（P15–P22）
+
+    def _lab_evidence(self, p, lab: LabGroup, pl) -> LabPlan:
+        if lab.phase != "revealed":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "nothing revealed yet")
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if rec.get("stage") != "evidence":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not choosing evidence")
+        s = self._solar(lab.item_id)
+        if pl.item_id != s.activity.evidence.item_id:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "not your current evidence item")
+        demo = rec.get("demo")
+        if demo and not s.matches_demo(demo, pl.choice_ids):                 # P18a
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "follow the demonstration")
+        try:
+            ev = s.grade_evidence(pl.choice_ids)
+        except InvalidChoice as exc:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, str(exc)) from None
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        r = self._rec(c, lab.item_id)
+        r["seq"] = r.get("seq", 0) + 1
+        r["ev_tries"] = r.get("ev_tries", 0) + 1
+        before = r["stage"]
+        result: dict = {"evidence": {"verdict": ev.verdict, "kind": ev.kind}, "line": ev.line}
+        if ev.verdict == "ok":
+            if r.get("first_verdict") == "ok":                               # P15
+                self._w_done(w, c, r, g, result, first_ok=not demo and self._independent(c, r))
+            else:                                                            # P16
+                nxt = s.next_variant(r.get("seen_variants", []))
+                r["stage"], r["variant_id"] = "variant", nxt
+                r["seen_variants"] = r.get("seen_variants", []) + ([nxt] if nxt else [])
+                result["variant"] = s.public_variant(nxt) if nxt else None
+            r.pop("demo", None)
+        elif r["ev_tries"] >= self._cfg("lab_evidence_tries"):              # P18
+            kept = ev.kept_pair or r.get("kept_pair")
+            r["demo"] = s.demo(kept)
+            r["assist"] = sorted(set(r.get("assist", [])) | {"evidence_shown"})
+            result["demo"] = r["demo"]
+        elif ev.kept_pair:
+            r["kept_pair"] = list(ev.kept_pair)
+        r["result"] = {**(r.get("result") or {}), **result}
+        w.save(p.user)
+        f = self._item_fields(lab.item_id)
+        self._event(w, c, "provided_evidence", _seq=r["seq"], settled_at=self._iso(), lab_id=g.lab_id,
+                    group_size=r.get("group_size", 1), path=r.get("path", "solo_lab"), encounter_id=g.encounter_id,
+                    item_id=s.activity.evidence.item_id, context_id=s.activity.context_id, origin="pack",
+                    attempt_id=r["attempt_id"], root_id=r.get("root_id", r["attempt_id"]), qtype="evidence",
+                    modality="operate", stage=before, stage_after=r["stage"], choice_ids=list(pl.choice_ids),
+                    assistance=["answer"] if demo else [], verdict=ev.verdict, judge="rule", **f)
+        reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
+        return self._plan(w, reply, lambda: self._done_msgs(p.user, g, result))
+
+    def _independent(self, c, r: dict) -> bool:
+        return not (set(r.get("assist", [])) & {"hint", "seen_solution", "peer"})
+
+    def _w_done(self, w: _Work, c, r: dict, g: LabGroup, result: dict, first_ok: bool) -> None:
+        """P15、P19：done +1、提示卷 +1（沿用村民獎勵）。首答獨立且第一次作答時 points_first_ok +1。"""
+        from .game import ITEM_MAX
+        r["stage"] = "done"
+        if "done" not in r.get("awarded", []):
+            c.done.add(g.encounter_id)
+            c.items["hint"] = min(ITEM_MAX, c.items["hint"] + 1)
+            r["awarded"] = r.get("awarded", []) + ["done", "item:hint"]
+            if first_ok and c.attempts.get(g.encounter_id, 0) <= 1:
+                c.counts["points_first_ok"] = c.counts.get("points_first_ok", 0) + 1
+        result["completed"] = True
+        result["reward"] = {"item": "hint"}
+        self._w_offer_probe(w, c, r, g)
+
+    def _w_offer_probe(self, w: _Work, c, r: dict, g: LabGroup) -> None:
+        """§2.4 探針（PM Q4）：本人在這座島第一次走到 done／retry_later 時提供一次；每人每探針終身一次。"""
+        f = self._item_fields(g.item_id)
+        probe = probe_for(self.pack, f["concept_id"], f["point_id"])
+        seen = c.eai.setdefault("probes_seen", [])
+        if probe is None or probe.variant_id in seen or r.get("probe"):
+            return
+        seen.append(probe.variant_id)
+        r["probe"] = {"item_id": probe.variant_id, "public": public_probe(probe), "outcome": None,
+                      "lab_id": g.lab_id, "encounter_id": g.encounter_id}
+
+    def _done_msgs(self, user: str, g: LabGroup, result: dict) -> list[Outbound]:
+        msgs = [self._state_msg(self.players[user])]
+        if result.get("completed"):
+            msgs.append(Outbound(to_user(user), server_message("EXP_ENCOUNTER_UPDATE", {
+                "encounter_id": g.encounter_id, "completed": True})))
+        return msgs
+
+    def _lab_transfer(self, p, lab: LabGroup, pl) -> LabPlan:
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if rec.get("stage") != "variant":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no variant to answer")
+        if pl.item_id != rec.get("variant_id"):
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "not your current variant")
+        s = self._solar(lab.item_id)
+        try:
+            v = s.grade_variant(pl.item_id, pl.choice_ids)
+        except InvalidChoice as exc:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, str(exc)) from None
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        r = self._rec(c, lab.item_id)
+        result: dict = {"transfer": {"verdict": v.verdict}, "line": v.line}
+        if v.verdict == "ok":                                                # P19：不給燈火、不修錯題
+            self._w_done(w, c, r, g, result, first_ok=False)
+        else:                                                                # P20
+            r["stage"] = "retry_later"
+            r["variant_left"] = max(0, r.get("variant_left", 0) - 1)
+            result.update(correction=v.correction, source=v.source)
+            self._event(w, c, "answer_seen", encounter_id=g.encounter_id, answer_kind="correction",
+                        covers_item_ids=[pl.item_id], lab_id=g.lab_id, item_id=pl.item_id, **self._ids(g.item_id))
+            self._w_offer_probe(w, c, r, g)
+        r["result"] = {**(r.get("result") or {}), **result}
+        w.save(p.user)
+        variant = s.variants[pl.item_id]
+        f = self._item_fields(g.item_id)
+        self._event(w, c, "revised", settled_at=self._iso(), lab_id=g.lab_id, group_size=r.get("group_size", 1),
+                    path=r.get("path", "solo_lab"), encounter_id=g.encounter_id, item_id=pl.item_id,
+                    context_id=variant.context_id or variant.variant_id, origin="pack", attempt_id=self._new_id("att"),
+                    root_id=r.get("root_id") or r.get("attempt_id"), qtype="variant", modality="operate",
+                    stage="variant", stage_after=r["stage"], choice_ids=list(pl.choice_ids), assistance=[],
+                    verdict=v.verdict, judge="rule", **f)
+        reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
+        return self._plan(w, reply, lambda: self._done_msgs(p.user, g, result))
+
+    def _probe_answer(self, p, lab: LabGroup, pl) -> LabPlan:
+        """探針作答：以實例的 predict 送出、立即判定；不改燈火、體力、錯題、done（SPEC-PACK §1.10）。"""
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        probe_id = rec["probe"]["item_id"]
+        try:
+            v = grade_probe(self.pack, probe_id, pl.choice_id)
+        except InvalidChoice as exc:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, str(exc)) from None
+        if pl.use_charm:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm on probes")
+        w = _Work(self)
+        c = w.p(p.user)
+        r = self._rec(c, lab.item_id)
+        r["probe"]["outcome"] = "answered"
+        variant = self.pack.variant(probe_id)
+        f = self._item_fields(lab.item_id)
+        att = self._new_id("att")
+        self._event(w, c, "probe_offered", encounter_id=lab.encounter_id, item_id=probe_id, probe_outcome="answered",
+                    lab_id=lab.lab_id, concept_id=f["concept_id"], point_id=f["point_id"])
+        self._event(w, c, "predicted", settled_at=self._iso(), lab_id=lab.lab_id, group_size=1, path="solo_lab",
+                    encounter_id=lab.encounter_id, item_id=probe_id,
+                    context_id=variant.context_id or variant.variant_id, origin="pack", attempt_id=att, root_id=att,
+                    qtype="predict", modality="operate", choice_ids=[pl.choice_id], confidence=pl.level,
+                    assistance=[], verdict=v.verdict, judge="rule", **f)
+        w.save(p.user)
+        result = {"probe": {"verdict": v.verdict, "correction": v.correction, "source": v.source}}
+        return self._plan(w, {"lab": self._lab_public(lab), "private": self._w_private(c, lab.item_id),
+                              "result": result}, lambda: [])
+
+    def _w_probe_skip(self, w: _Work, c, g: LabGroup) -> None:
+        r = self._rec(c, g.item_id)
+        probe = r.get("probe")
+        if not probe or probe.get("outcome"):
+            return
+        probe["outcome"] = "skipped"
+        self._event(w, c, "probe_offered", encounter_id=g.encounter_id, item_id=probe["item_id"],
+                    probe_outcome="skipped", lab_id=g.lab_id, **self._ids(g.item_id))
+        w.save(c.user)
+
+    # ------------------------------------------------------------------ 提示卷（P27）
+
+    def lab_hint(self, p) -> LabPlan:
+        lab = self._lab_of(p.user)
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if rec.get("stage") != "predicting" or rec.get("hint_used"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint while predicting, once")
+        if p.items.get("hint", 0) <= 0:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no such item left")
+        w = _Work(self)
+        c = w.p(p.user)
+        r = self._rec(c, lab.item_id)
+        c.items["hint"] -= 1
+        r["hint_used"] = True
+        r["assist"] = sorted(set(r.get("assist", [])) | {"hint"})
+        self._event(w, c, "hint_used", encounter_id=lab.encounter_id, covers_item_ids=[lab.item_id],
+                    lab_id=lab.lab_id, item_id=lab.item_id, **self._ids(lab.item_id))
+        hint = self._solar(lab.item_id).hint("predicting")                  # 活動的 hint_pre，不是重點 hint
+        return self._plan(w, {"hint": hint}, lambda: [self._state_msg(self.players[p.user])])
+
+    # ------------------------------------------------------------------ 計時（SYNC §8）
+
+    def lab_next_deadline(self) -> Optional[float]:
+        ds: list[float] = []
+        if self._flush_due or self._lab_queue:
+            ds.append(self.clock())
+        for lab in self.labs.values():
+            if lab.frozen:
+                continue
+            if lab.phase == "predict" and lab.group_size >= 2 and lab.predict_deadline is not None:
+                ds.append(lab.predict_deadline)
+            if lab.phase == "operate" and not lab.noon_any and lab.operate_since is not None and not lab.continues:
+                ds.append(lab.operate_since + self._cfg("lab_noon_any_s"))
+            for hold in lab.departed_shared:
+                if not hold.get("wrapped") and not hold.get("timed_out"):
+                    ds.append(hold["deadline"])
+        return min(ds) if ds else None
+
+    def lab_on_timer(self, now: float) -> list:
+        items: list = []
+        while self._lab_queue:
+            kind, user = self._lab_queue[0]
+            plan = self._queued_plan(kind, user, now)
+            self._lab_queue.pop(0)
+            if plan is not None:
+                items.append(plan)
+        for lab in sorted(self.labs.values(), key=lambda x: x.lab_id):
+            if lab.frozen:
+                continue
+            if lab.phase == "predict" and lab.group_size >= 2 and lab.predict_deadline is not None \
+                    and now >= lab.predict_deadline:
+                items.append(self._timeout_plan(lab, now))
+            elif lab.phase == "operate" and not lab.noon_any and not lab.continues \
+                    and lab.operate_since is not None and now >= lab.operate_since + self._cfg("lab_noon_any_s"):
+                lab.noon_any = True                                          # L14：只改公開布林，不寫資料庫
+                items += self._members_msgs(lab)
+            for hold in list(lab.departed_shared):
+                if not hold.get("wrapped") and not hold.get("timed_out") and now >= hold["deadline"]:
+                    items.append(self._hold_timeout_plan(lab, hold))
+        if self._flush_due or self._orphan_events:
+            items.append(self._flush_plan())
+        return items
+
+    def _queued_plan(self, kind: str, user: str, now: float) -> Optional[LabPlan]:
+        """離島（remove_player）造成的組轉移，走交易（L15 關組結算、收尾點 ③）。"""
+        c_live = self._gone.get(user) or self.players.get(user)
+        if c_live is None:
+            return None
+        w = _Work(self)
+        c = w.p(user)
+        touched = []
+        for lab in list(self.labs.values()):
+            if user in lab.members:
+                g = w.lab(lab.lab_id)
+                self._w_leave(w, g, c, now, reason="visit_ended")
+                touched.append(g)
+            for hold in lab.departed_shared:
+                if hold["user"] == user and not hold.get("wrapped"):
+                    g = w.lab(lab.lab_id)
+                    for h in g.departed_shared:
+                        if h["user"] == user:
+                            h["wrapped"] = True
+                            if not self._gate_active(g):
+                                self._w_shared_add(w, self._w_publish_hold(w, g, h))
+                    touched.append(g)
+        if not touched and not w.events:
+            return None
+
+        def out():
+            msgs: list[Outbound] = []
+            for g in touched:
+                lab_now = self.labs.get(g.lab_id)
+                if lab_now is not None:
+                    msgs += self._members_msgs(lab_now)
+                else:
+                    for u in g.roster:
+                        if self._online(u):
+                            msgs.append(self._state_msg(self.players[u]))
+            msgs.append(self._scene_msg())
+            return msgs
+        return self._plan(w, {}, out)
+
+    def _timeout_plan(self, lab: LabGroup, now: float) -> LabPlan:
+        """P06／M3：窗口到期，未表態者轉 observing（不判錯、不扣體力），L06 再判斷 operate／closed。"""
+        w = _Work(self)
+        g = w.lab(lab.lab_id)
+        for u in list(g.members):
+            if g.status.get(u) == "predicting":
+                self._w_observe(w, g, w.p(u), "predict_timeout")
+        self._w_declared(w, g, now)
+        roster = list(g.roster)
+
+        def out():
+            lab_now = self.labs.get(g.lab_id)
+            msgs: list[Outbound] = []
+            if lab_now is not None:
+                msgs += self._members_msgs(lab_now, state=True)
+            else:
+                pub = self._lab_public(g, chat=True)
+                for u in roster:
+                    if self._online(u):
+                        msgs.append(Outbound(to_user(u), server_message("EXP_LAB", {"lab": pub})))
+                        msgs.append(self._state_msg(self.players[u]))
+            msgs.append(self._scene_msg())
+            return msgs
+        return self._plan(w, {}, out)
+
+    def _hold_timeout_plan(self, lab: LabGroup, hold: dict) -> LabPlan:
+        """收尾點 ④：P30 後 lab_departed_hold_s，本人仍在實例內 → 只推送暫存的全島貢獻，不跳回位置。"""
+        w = _Work(self)
+        g = w.lab(lab.lab_id)
+        h = next(x for x in g.departed_shared if x["user"] == hold["user"] and x["attempt_id"] == hold["attempt_id"])
+        h["timed_out"] = True
+        if not self._gate_active(g):
+            self._w_shared_add(w, self._w_publish_hold(w, g, h))
+        return self._plan(w, {}, lambda: [])
+
+    def _flush_plan(self) -> LabPlan:
+        """緩衝中的曝光與趟次事件（SYNC §1 寫入時機）。"""
+        w = _Work(self)
+        for u in list(self.players) + list(self._gone):
+            q = self.players.get(u) or self._gone.get(u)
+            if q is not None and q.event_buf:
+                w.p(u)
+        w.events.extend(self._orphan_events)
+        w.orphans_taken = True
+        w.flush_done = True
+        return self._plan(w, {}, lambda: [])
+
+    def lab_timer_giveup(self, now: float) -> list[Outbound]:
+        """ADR-0001 §5.4：伺服器端轉移連續失敗 → 凍結到期的組，不再回到 next_deadline。"""
+        for lab in self.labs.values():
+            due = (lab.phase == "predict" and lab.predict_deadline is not None and now >= lab.predict_deadline) \
+                or any(now >= h["deadline"] for h in lab.departed_shared if not h.get("timed_out"))
+            if due:
+                lab.frozen = True
+        self._flush_due = False
+        self._lab_queue = []
+        self._orphan_events = []
+        return []
+
+    # ------------------------------------------------------------------ 斷線、重連、離島（舊路徑掛鉤）
+
+    def lab_on_disconnect(self, p) -> list[Outbound]:
+        """P08、P10、L07、L12：留在組內（離線），控制者立即釋出。"""
+        lab = self._lab_of(p.user)
+        if lab is None:
+            return []
+        self._buffer_event(p, "encounter_left", encounter_id=lab.encounter_id, left_reason="disconnect",
+                           lab_id=lab.lab_id)
+        if lab.holder == p.user:
+            lab.holder, lab.rev, lab.idle_since = None, lab.rev + 1, None
+        return self._members_msgs(lab, skip=p.user)
+
+    def lab_on_reconnect(self, p) -> list[Outbound]:
+        """SYNC §6.1：EXP_WORLD → EXP_LAB → EXP_STATE（由 _welcome 組）；補寫離線期間揭曉的 revealed 曝光。"""
+        lab = self._lab_of(p.user)
+        if lab is None:
+            return []
+        if lab.phase == "revealed" and p.user not in lab.revealed_to:
+            lab.revealed_to.append(p.user)
+            rec = self._rec_ro(p, self._pkey(), lab.item_id)
+            as_ = "observing" if rec.get("result", {}).get("observed") else "locked"
+            self._buffer_event(p, "revealed", lab_id=lab.lab_id, encounter_id=lab.encounter_id, revealed_as=as_,
+                               ready_at=lab.ready_at, covers_item_ids=[lab.item_id], group_size=lab.group_size,
+                               path=lab.path, item_id=lab.item_id, **self._ids(lab.item_id))
+        self._buffer_event(p, "encounter_entered", encounter_id=lab.encounter_id, path=lab.path, resume=True,
+                           lab_id=lab.lab_id)
+        return self._members_msgs(lab, skip=p.user)
+
+    def lab_on_remove(self, p) -> None:
+        """離島：保留玩家物件給延後結算與收尾點 ③（存檔寫成入口、體力回滿）。"""
+        for item_recs in ((p.eai.get("pending") or {}).get(self._pkey()) or {}).values():
+            if item_recs.get("knock_pending"):
+                item_recs.pop("knock_pending", None)
+                zone = min(self.world.zone_of_z(p.z), len(self.world.zones) - 1)
+                p.x, p.z = self.world.zones[zone].entrance
+                p.hp = p.hp_max
+        involved = any(p.user in lab.members or p.user in lab.departed
+                       or any(h["user"] == p.user for h in lab.departed_shared) for lab in self.labs.values())
+        if involved:
+            self._gone[p.user] = p
+            self._lab_queue.append(("remove", p.user))
+        if p.event_buf:
+            self._orphan_events.extend(p.event_buf)
+            p.event_buf = []
+            self._flush_due = True
+
+    # ------------------------------------------------------------------ 隔離（§3.5、§2.5 閘門）
+
+    def lab_filter(self, outbound: Outbound, users: set[str]) -> set[str]:
+        """EXP_CHAT：predict／operate 組內成員收不到（本人回顯除外）。EXP_PLAYERS：閘門開著時對原組成員凍結離組者。"""
+        if not self.exp_ai or not self.labs:
+            return users
+        t = outbound.message.get("type")
+        if t == "EXP_CHAT":
+            sender = (outbound.message.get("payload") or {}).get("user")
+            hidden = {u for lab in self.labs.values() if lab.phase in PRE_REVEAL for u in lab.members}
+            return {u for u in users if u not in hidden or u == sender}
+        if t == "EXP_PLAYERS":
+            mover = (outbound.message.get("payload") or {}).get("user")
+            hidden = {u for lab in self.labs.values() if mover in lab.frozen_pos and self._gate_active(lab)
+                      for u in lab.members}
+            return users - hidden
+        return users
+
+    def frozen_view(self, viewer: str, other) -> Optional[tuple]:
+        for lab in self.labs.values():
+            if viewer in lab.members and other.user in lab.frozen_pos and self._gate_active(lab):
+                return lab.frozen_pos[other.user]
+        return None
+
+    def in_pre_reveal(self, user: str) -> bool:
+        lab = self._lab_of(user)
+        return lab is not None and lab.phase in PRE_REVEAL
+
+    def lab_then_rally(self, p, enc) -> LabPlan:
+        """實驗中的人走到關主集合（AC-LAB-15、AC-SYNC-34）：同一筆交易先離組（已鎖首答保留，P09），
+        apply 之後加入集合。加入的檢查先做，apply 不會失敗。"""
+        from .coop import RALLY_REACH as _RR, REACH as _R
+        lab = self._lab_of(p.user)
+        if not self._unlocked(p, enc):
+            raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
+        if enc.encounter_id in self.opened:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already defeated")
+        if enc.encounter_id in self.battles:
+            raise ProtocolError(ErrorCode.BUSY, "a battle is in progress")
+        if enc.zone >= 0 and not self._boss_ready(p, enc.zone):
+            raise ProtocolError(ErrorCode.LOCKED, "complete more encounters in this zone first")
+        if math.hypot(p.x - enc.x, p.z - enc.z) > (_RR if enc.encounter_id in self.rallies else _R):
+            raise ProtocolError(ErrorCode.TOO_FAR)
+        leave = self._lab_leave(p, lab)
+        joined: dict = {}
+
+        def apply() -> None:
+            leave.apply()
+            joined["reply"], joined["out"] = self._rally_join(self.players[p.user], enc)
+
+        def out() -> list[Outbound]:
+            return leave.outbound() + joined.get("out", [])
+        reply = {**leave.reply, "rally": {"encounter_id": enc.encounter_id}}
+        return LabPlan(reply=reply, writes=leave.writes, apply=apply, outbound=out)
+
+    # ------------------------------------------------------------------ 文字入口（P25、P26）
+
+    def lab_check_text_answer(self, p, encounter_id: str) -> None:
+        item = self.activity_of(encounter_id)
+        if item is None:
+            return
+        stage = self._rec_ro(p, self._pkey(), item).get("stage", "idle")
+        if stage not in ("idle", "predicting"):
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "first answer already given")
+
+    def lab_text_settled(self, p, cur: dict, verdict: str, detail: dict) -> None:
+        """P25：沿用 _apply 立即結算之後，把文字首答記進個人紀錄（ok → done，否則 → variant），寫 answered。
+        舊路徑（非 LabPlan）：紀錄隨 _saves 存檔，事件進 event_buf 併入下一筆交易。"""
+        item = cur["lab_text"]
+        s = self._solar(item)
+        r = self._rec(p, item)                           # 舊路徑：直接改正式玩家
+        att = cur["attempt_id"]
+        assist = ["hint"] if cur.get("hint_used") else []
+        r.update(attempt_id=att, root_id=att, path="talk", group_size=1, encounter_id=cur["encounter_id"],
+                 settled=True, first_verdict=verdict, awarded=["lights", "hp"], assist=sorted(set(r.get("assist", []))
+                                                                                          | set(assist)))
+        if verdict == "ok":
+            r["stage"] = "done"
+            r["awarded"] += ["done", "item:hint"]            # _encounter_outcome 已給 done 與提示卷
+        else:
+            nxt = s.next_variant(r.get("seen_variants", []))
+            r["stage"], r["variant_id"] = ("variant", nxt) if nxt else ("retry_later", None)
+            r["seen_variants"] = r.get("seen_variants", []) + ([nxt] if nxt else [])
+        f = self._item_fields(item)
+        enc_id = cur["encounter_id"]
+        judge = "ai" if detail.get("judge") == "ai" else "auto"
+        self._buffer_event(p, "answered", occurred_at=cur.get("answered_at"), settled_at=self._iso(), path="talk",
+                           encounter_id=enc_id, item_id=item, context_id=s.activity.context_id, origin="pack",
+                           attempt_id=att, root_id=att, qtype="talk", modality="text", stage="idle",
+                           stage_after=r["stage"], choice_ids=[], confidence=cur.get("level", 1),
+                           assistance=assist, verdict=verdict, judge=judge, repair_offered=verdict != "ok",
+                           concept_id=f["concept_id"], point_id=f["point_id"])
+
+    # ------------------------------------------------------------------ 學習分析與試玩指標（SPEC-EXP-LEARN）
+
+    def analysis_for(self, p) -> Optional[dict]:
+        """EXP_LOG／EXP_CLEAR 的 analysis：本人歷史（Hub 登島前讀好）＋本趟事件，指標只計本趟。"""
+        if not self.exp_ai:
+            return None
+        from ...learning.analysis import build_analysis, pack_items, point_order
+        ctx = self.learning_ctx.get(p.user) or {}
+        try:
+            return build_analysis(list(ctx.get("history", ())) + list(p.events_mem), items=pack_items(self.pack),
+                                  point_order=point_order(self.pack), due_points=ctx.get("due_points", ()),
+                                  pack_id=self.pack.pack_id, visit_id=p.visit_id or None)
+        except Exception:                      # 分析失敗不影響遊戲（不記原始答案）
+            log.exception("lab: analysis failed")
+            return None
+
+    def playtest_inputs(self) -> dict:
+        """§7.2 試玩指標的輸入：leave_latency(pairs, never_left) 與 continuation_stats(events, continuation_labs)。"""
+        never_left = sum(1 for lab in self.labs.values() if lab.continues and lab.members)
+        return {"leave_pairs": list(self._leave_pairs), "never_left": never_left,
+                "continuation_labs": set(self._continuation_labs)}
+
+    # ------------------------------------------------------------------ game.py 的掛鉤
+
+    def _lab_route(self, p, pl) -> bool:
+        """EXP_INTERACT 是否走實驗：帶 path（solo_lab／group_lab）、已在這個實例、或本人已有首答（P21–P24、P26）。
+        不帶 path 且本人還是 idle → 文字入口（P25，沿用村民題）。"""
+        item = self.activity_of(pl.encounter_id)
+        if item is None:
+            return False
+        if getattr(pl, "path", None) in ("solo_lab", "group_lab"):
+            return True
+        cur = p.current
+        if cur and cur.get("lab") and cur.get("encounter_id") == pl.encounter_id:
+            return True
+        return self._rec_ro(p, self._pkey(), item).get("stage", "idle") != "idle"
+
+    def _lab_on_add(self, p) -> None:
+        """擴充房登島：新的 visit_id（SYNC §1）、pending 清理（§3.2）、visit_started。"""
+        p.visit_id = self._new_id("v")
+        p.visit_t0 = self.clock()
+        p.event_seq = 0
+        p.first_action_done = False
+        p.events_mem = []
+        self.lab_on_join(p)
+        self._buffer_event(p, "visit_started", entry_source="self")
+
+    def _lab_before_remove(self, p) -> None:
+        """離島（remove_player）：visit_ended、把組內的人交給計時器走交易（L15、收尾點 ③）。"""
+        reason = "grace_expired" if p.user in self.disconnected else "leave"
+        self._buffer_event(p, "visit_ended", end_reason=reason)
+        self.lab_on_remove(p)
+        if p.current and p.current.get("lab"):
+            p.current = None                             # 實驗不占 busy，_release 不需要處理
+
+    # ------------------------------------------------------------------ 登島清理（SYNC §3.2）
+
+    def lab_on_join(self, p) -> None:
+        """擴充房登島：pending 中鍵 ≠ 目前島的項目——已結算的移除；未結算的 locked 記 skipped{restart_closed}
+        （不扣不獎、不寫 predicted、不帶選項與信心）後移除。"""
+        pend = p.eai.get("pending") or {}
+        key = self._pkey()
+        for k in [k for k in pend if k != key]:
+            for item_id, r in list(pend[k].items()):
+                hold = r.pop("shared_hold", None)
+                if hold:                     # AC-LAB-34 (iii)：重啟後 P30 暫存的區域貢獻只套用一次（存檔即清除）
+                    z = int(hold.get("zone", 0))
+                    p.zone_lights[z] = max(0, p.zone_lights.get(z, 0) + int(hold.get("lights", 0)))
+                if not r.get("settled") and r.get("stage") == "locked" and r.get("locked_at"):
+                    try:
+                        enc = r.get("encounter_id")
+                        f = self._ids(item_id) if item_id in {a.item_id for _, a in self.pack.activities()} else {}
+                        self._buffer_event(p, "skipped", occurred_at=r["locked_at"], t_ms=0,
+                                           lab_id=r.get("lab_id"), encounter_id=enc, skip_reason="restart_closed",
+                                           item_id=item_id, **f)
+                    except Exception:
+                        log.exception("lab: could not record restart_closed")
+            del pend[k]
