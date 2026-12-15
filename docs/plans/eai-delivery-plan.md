@@ -99,3 +99,15 @@ W2 起各 Agent 依此實作，不再重開。
 - 變異驗證 71 個、67 個被抓到、4 個為等價變異（已逐一說明）；新增 7 個測試殺死存活者。
 - 裁定：效果在無事件的發布時不另寫證據列；重啟補套 `shared_hold` 只補區域燈火；探針在 `retry_later` 只在無剩餘變式時提供；文字入口的 `answered` 嘗試寫在寫入該事件列的交易。已補入 SYNC §1、SPEC-EXP-LAB。
 - 瀏覽器測試（`client/tests/test_lab_web.py`）在多工負載下會逾時失敗，CI 不執行：交給 client 改成可重現且快速，W3 前必須穩定。
+
+### W3 QA 裁定（fecfd08）
+- QA W3 已合併：AC-FLOW-01 1–4 人旅程、韌性、隱私 canary、安全、AC-LAB-37、負載 `lab` 情境、資安審查 `docs/security/eai-p0-review.md`。結論：P0 尚不可出貨。
+- DEFECT-3（High，計時器忙等）：lab-engine 修 `next_deadline` 回傳穩定時間；backend-core 加 Hub 單次讀鐘與「deadline <= now 必觸發」防護。
+- DEFECT-4（High，批次離場互相覆寫、結算遺失）：lab-engine 依序折疊離場計畫。
+- DEFECT-1（Medium，chunked body 繞過 16 KB）、DEFECT-2（Low，`/debug/stats`）：backend-core。
+- 裁定：每 session 世界/實驗動作上限 20/s（token bucket，burst 20），超限回 RATE_LIMITED 且不寫 ledger/evidence/events；同成員 100 ms 內 move 合併轉發。先寫 SPEC-EXP-SYNC 條文與 AC。
+- 裁定：報告重試佇列上限 1000，溢出丟最舊並記錄（僅 visit_id）與計數；正常關機嘗試一次 5 s 清空。
+- 裁定：聊天與使用者名稱於輸入時移除 bidi 控制字元與 C0/C1 控制字元（保留 \n）。
+- 客戶端 `esc()` 補跳脫 `'`（client）。
+- 延後交 PM：同形字/大小寫變體使用者名稱、`events` 表保留期限（SYNC §2.5 開放項）、實驗村民在兩隻 Boss 之後導致負載測試無法遠端重複實驗。
+- AC-SYNC-40/41 判定待 DEFECT-3 修復後，以 Docker `--cpus 0.5`、10 分鐘、客戶端分離程序重跑。
