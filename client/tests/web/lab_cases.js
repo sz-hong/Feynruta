@@ -34,16 +34,16 @@ const priv = (o = {}) => ({ lab_id: "L1", attempt_id: "t1", stage: "predicting",
   assist: [], variant_left: 2, guide: null, ...o });
 
 /** 頁面裡建一個控制器；sent 收集送出的訊息；回傳 handle。 */
-async function setup(page, snap) {
-  await page.evaluate(s => {
+async function setup(page, snap, extra = {}) {
+  await page.evaluate(([s, x]) => {
     window.sent = [];
     window.ctl = APP.expLab.create({
       root: document.getElementById("root"), me: "alice",
       send: (action, payload) => { window.sent.push({ action, payload }); return Promise.resolve(""); },
-      reducedMotion: () => true,
+      reducedMotion: () => true, ...x,
     });
     window.ctl.update(s);
-  }, snap);
+  }, [snap, extra]);
 }
 const key = (page, k, opts = {}) => page.evaluate(([k, o]) => {
   const ev = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...o });
@@ -388,6 +388,75 @@ const CASES = {
       result: { verdict: "wrong", correction: "同一根竹竿，影子越短表示太陽越高。", source: "課本 第 2 章" } }), hp: 10, items: {} });
     const t = await text(page);
     return [t.includes("換一座島再試") && t.includes("同一根竹竿") && t.includes("課本 第 2 章"), t];
+  },
+
+  // ---------------------------------------------------------------- Server 實際位置（lab.py private_of）：private.variant、private.demo、private.notices
+  async variant_from_private_variant(page) {
+    const v = { item_id: "sa-p2-bamboo", prompt: "哪一次最接近正午？", choices: [{ choice_id: "b_09", text: "0.9 公尺那次" }, { choice_id: "b_16", text: "1.6 公尺那次" }] };
+    await setup(page, { lab: lab({ phase: "revealed", path: "solo_lab", observations: OBS }), priv: priv({ stage: "variant", item: ITEM_REVEALED, variant: v }), hp: 10, items: {} });
+    const t = await text(page);
+    await page.click("#root [data-variant=b_16]");
+    await page.click("#root [data-tab=submit]");
+    const s = await sent(page);
+    return [t.includes("哪一次最接近正午？") && s.length === 1 && s[0].payload.action === "transfer" && s[0].payload.item_id === "sa-p2-bamboo"
+      && s[0].payload.choice_ids[0] === "b_16", { t, s }];
+  },
+  async evidence_demo_from_private_demo(page) {
+    await setup(page, { lab: lab({ phase: "revealed", observations: OBS }), priv: priv({ stage: "evidence", item: ITEM_REVEALED, assist: ["evidence_shown"],
+      result: { verdict: "wrong" }, demo: { choice_ids: ["std@a30", "std@a60", "c_sun_higher", "c_shadow_shorter"], line: null, correction: "c", source: "s" } }), hp: 10, items: {} });
+    const r = await page.evaluate(() => ({
+      tabbable: [...document.querySelectorAll("#root [data-ev]")].filter(n => !n.disabled).map(n => n.dataset.ev).sort(),
+      text: document.getElementById("root").textContent }));
+    return [JSON.stringify(r.tabbable) === JSON.stringify(["c_shadow_shorter", "c_sun_higher", "std@a30", "std@a60"]) && r.text.includes("示範"), r];
+  },
+  async p30_notices_from_server(page) {
+    await setup(page, { lab: lab({ path: "solo_lab", phase: "revealed", continues: "t1", observations: OBS, members: [{ user: "alice", status: "working", online: true }] }),
+      priv: priv({ stage: "evidence", item: ITEM_REVEALED, result: { verdict: "ok", lights: 2 }, notices: ["伺服器提示<b>甲</b>"] }), hp: 5, items: {} });
+    const r = await page.evaluate(() => ({ text: document.getElementById("root").textContent, b: [...document.querySelectorAll("#root b")].filter(n => n.textContent === "甲").length }));
+    return [r.text.includes("伺服器提示<b>甲</b>") && r.b === 0 && !r.text.includes("你的燈火已記下"), r];
+  },
+
+  // ---------------------------------------------------------------- 探針（SPEC-EXP-LAB §2.4 探針、探針文字版入口；SPEC-PACK §1.10）
+  async probe_offer_on_feedback_card(page) {
+    const probe = { item_id: "sa-p2-probe-mast", prompt: "<i>桅杆</i>的影子正午在哪？", choices: [{ choice_id: "m_a", text: "變短" }, { choice_id: "m_b", text: "變長" }] };
+    await setup(page, { lab: lab({ phase: "revealed", path: "solo_lab" }), priv: priv({ stage: "done", item: ITEM_REVEALED, probe }), hp: 10, items: { charm: 2 } });
+    const a = await page.evaluate(() => ({ text: document.getElementById("root").textContent, probeBtn: !!document.querySelector("#root [data-tab=probe]"),
+      choices: document.querySelectorAll("#root [data-probe]").length }));
+    await page.click("#root [data-tab=probe]");
+    const b = await page.evaluate(() => ({ text: document.getElementById("root").textContent, i: document.querySelectorAll("#root i").length,
+      choices: [...document.querySelectorAll("#root [data-probe]")].map(n => n.dataset.probe), charm: !!document.querySelector("#root [data-tab=charm]"),
+      submitDisabled: document.querySelector("#root [data-tab=probe_submit]").disabled }));
+    await page.click("#root [data-probe=m_b]");
+    const c = await page.evaluate(() => document.querySelector("#root [data-tab=probe_submit]").disabled);
+    await page.click("#root [data-level='2']");
+    await page.click("#root [data-tab=probe_submit]");
+    const s = await sent(page);
+    await page.evaluate(() => {
+      const req = window.sent[0].payload;
+      window.ctl.onReply({ action: "EXP_LAB", ok: true, request: req, payload: { result: { probe: { verdict: "wrong", correction: "太陽越高，影子越短。", source: "課本 第 2 章" } } } });
+    });
+    await page.evaluate(pv => window.ctl.update(pv), { lab: { lab_id: "L1", encounter_id: "z2-villager-1", path: "solo_lab", phase: "revealed", members: [{ user: "alice", status: "working", online: true }], controls: {} },
+      priv: { lab_id: "L1", stage: "done", item: null, result: null, assist: [], variant_left: 2 }, hp: 10, items: { charm: 2 } });
+    const d = await text(page);
+    const okKeys = s.length === 1 && s[0].payload.action === "predict" && s[0].payload.choice_id === "m_b" && s[0].payload.level === 2
+      && JSON.stringify(Object.keys(s[0].payload).sort()) === JSON.stringify(["action", "action_id", "choice_id", "lab_id", "level"]);
+    return [a.probeBtn && a.choices === 0 && a.text.includes("換個情境試試") && b.text.includes("<i>桅杆</i>") && b.i === 0
+      && JSON.stringify(b.choices) === JSON.stringify(["m_a", "m_b"]) && !b.charm && b.submitDisabled && c === true && okKeys
+      && d.includes("太陽越高，影子越短。") && d.includes("課本 第 2 章") && d.includes("不計分") && !d.includes("換個情境試試"), { a, b, c, s, d }];
+  },
+  async probe_opened_directly_from_text_route(page) {
+    const probe = { item_id: "sa-p2-probe-mast", prompt: "桅杆", choices: [{ choice_id: "m_a", text: "變短" }, { choice_id: "m_b", text: "變長" }] };
+    await setup(page, { lab: lab({ phase: "revealed", path: "solo_lab", members: [{ user: "alice", status: "working", online: true }] }),
+      priv: priv({ stage: "done", item: ITEM_REVEALED, probe }), hp: 10, items: {} }, { probe: true });
+    const r = await page.evaluate(() => ({ choices: document.querySelectorAll("#root [data-probe]").length, live: null }));
+    await page.click("#root [data-tab=leave]");
+    const s = await sent(page);
+    return [r.choices === 2 && s.length === 1 && s[0].payload.action === "leave", { r, s }];
+  },
+  async probe_not_offered_without_private_probe(page) {
+    await setup(page, { lab: lab({ phase: "revealed", path: "solo_lab" }), priv: priv({ stage: "done", item: ITEM_REVEALED }), hp: 10, items: {} }, { probe: true });
+    const t = await text(page);
+    return [!t.includes("換個情境試試") && !t.includes("不計分") && t.includes("委託完成"), t];
   },
 
   // ---------------------------------------------------------------- 離組續做（P24、P30、§2.5）

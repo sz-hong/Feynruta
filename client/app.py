@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow
 from client.bridge import GameBridge
 from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
-from client.rules.lab import sanitize_lab, sanitize_private, sanitize_scene
+from client.rules.lab import sanitize_effects, sanitize_lab, sanitize_private, sanitize_scene
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
 from client.ui.common import error_text
@@ -411,6 +411,8 @@ class MainWindow(QMainWindow):
             self.exp.pop("EXP_SCENE", None)
             if "labs" in payload:
                 payload = {**payload, "labs": sanitize_scene({"labs": payload["labs"]})["labs"]}
+            if "effects" in payload:
+                payload = {**payload, "effects": sanitize_effects(payload["effects"])}
         if t == "EXP_STATE" and "private" in payload:
             payload = {**payload, "private": sanitize_private(payload["private"])}
         if t in ("EXP_WORLD", "EXP_STATE"):

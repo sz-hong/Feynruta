@@ -303,6 +303,38 @@ def test_lab31_own_private_kept_but_not_others(win):
     assert priv["locked"]["choice_id"] == "inside" and "others" not in priv
 
 
+def test_lab_private_keeps_server_variant_demo_probe_notices(win):
+    """Server 的 private_of（lab.py）把變式放在 private.variant、示範在 private.demo、探針在 private.probe
+    （SPEC-EXP-LAB 探針文字版入口）、收尾提示在 private.notices；這些是本人的，要保留，其餘照舊剝掉。"""
+    on_island(win)
+    choices = [{"choice_id": "m_a", "text": "<b>A</b>"}, {"choice_id": "m_b", "text": "B"}]
+    win._on_message(server_message("EXP_STATE", {"hp": 10, "private": {
+        "lab_id": "L1", "stage": "done", "item": None, "result": None, "assist": [], "variant_left": 2, "guide": None,
+        "variant": {"item_id": "v1", "prompt": "竹竿", "choices": choices},
+        "demo": {"choice_ids": ["std@a30", "std@a60", "c1", "c2"], "line": None, "correction": "c", "source": "s"},
+        "probe": {"item_id": "sa-p2-probe-mast", "prompt": "桅杆", "choices": choices, "answer": CANARY},
+        "notices": ["你的燈火已記下", {"x": CANARY}, 3], "others": CANARY}}))
+    priv = win.exp["EXP_STATE"]["private"]
+    assert priv["variant"]["item_id"] == "v1" and priv["demo"]["choice_ids"][0] == "std@a30"
+    assert priv["probe"] == {"item_id": "sa-p2-probe-mast", "prompt": "桅杆", "choices": choices}
+    assert priv["notices"] == ["你的燈火已記下"]
+    assert CANARY not in json.dumps(priv, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("bad", ["<script>", "Builder", "a" * 49, "", 7, None, "x y"])
+def test_sync1_scene_effect_ids_must_match_pattern(win, bad):
+    """SPEC-EXP-SYNC §1：effect_id 為 ^[a-z0-9_-]{1,48}$；其他值不轉給畫面。"""
+    on_island(win)
+    win._on_message(server_message("EXP_SCENE", {"effects": ["builder-awning", bad], "labs": []}))
+    assert win.exp["EXP_SCENE"]["effects"] == ["builder-awning"]
+
+
+def test_sync1_world_effects_sanitised(win):
+    on_island(win)
+    win._on_message(server_message("EXP_WORLD", {**WORLD, "effects": ["builder-awning", "<img>", "builder-awning"]}))
+    assert win.exp["EXP_WORLD"]["effects"] == ["builder-awning"]
+
+
 # ---------------------------------------------------------------------- SPEC-EXP-SYNC §1：斷線後以同一 action_id 重送
 
 def test_sync1_inflight_lab_action_resent_after_reconnect(win):

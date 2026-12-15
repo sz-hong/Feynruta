@@ -93,7 +93,9 @@
     let snap = { lab: null, priv: null, hp: null, items: {} };
     let labAt = Date.now();                  // 收到這份 lab 快照的時間（start、idle、predict 倒數的起點）
     const local = { choice: null, level: null, charm: false, preview: null, ev: [], cards: [], variant: null,
-                    hint: null, lineHidden: null, note: null };
+                    hint: null, lineHidden: null, note: null,
+                    // 探針（SPEC-EXP-LAB §2.4；探針文字版入口）：opts.probe 表示從文字入口的「換個情境試試」進來，直接顯示探針
+                    probeOpen: !!opts.probe, probeChoice: null, probeLevel: null, probeResult: null };
     let moveTimer = null, noonReq = null, sig = "", prev = {};
     let liveAt = -Infinity, livePending = null, liveTimer = null;
     const ticker = setInterval(tick, TICK_MS);
@@ -304,19 +306,27 @@
         const ln = lineBox();
         if (ln) parts.push(ln);
         if (pv.stage === "evidence") evidence(parts, nav, !p30);
-        else if (pv.stage === "variant" && it && it.choices) variant(parts, nav, !p30);
+        else if (pv.stage === "variant" && variantItem()) variant(parts, nav, !p30);
         else if (pv.stage === "retry_later") {
           const r = pv.result || {};
           if (r.correction) parts.push(el("div.lab-correction", [r.correction, r.source ? el("small", `（${r.source}）`) : null]));
           parts.push(el("div.lab-note", pv.variant_left === 0 ? "換一座島再試" : "先回島上探索，之後再回來試另一題"));
         } else if (pv.stage === "done") parts.push(el("div.lab-note", "委託完成！"));
+        const probing = (pv.stage === "done" || pv.stage === "retry_later") && pv.probe && Array.isArray(pv.probe.choices);
+        if (local.probeResult) probeResult(parts);
+        if (probing && local.probeOpen) probeView(parts, nav);
+        else if (probing) nav.push(button("換個情境試試", "probe", () => { local.probeOpen = true; render(); }, { ghost: true }));   // 原回饋卡上一次可選
         else if (lab.phase === "revealed" && !pv.locked) parts.push(dial(), el("div.lab-note", "正午的影子在這裡，下次換你先放旗。"));
         if (p30) {                                                      // P30、§2.5 收尾點 ②
-          parts.push(el("div.lab-note", "你的燈火已記下，隊友還能預測時，島上進度會稍後更新。"));
-          if (snap.hp === 0) parts.push(el("div.lab-note", "體力耗盡：離開這位村民時會回到區域入口並回滿體力"));
+          const notices = Array.isArray(pv.notices) ? pv.notices.filter(n => typeof n === "string") : [];
+          if (notices.length) notices.forEach(n => parts.push(el("div.lab-note", n)));      // Server 的 private.notices 優先
+          else {
+            parts.push(el("div.lab-note", "你的燈火已記下，隊友還能預測時，島上進度會稍後更新。"));
+            if (snap.hp === 0) parts.push(el("div.lab-note", "體力耗盡：離開這位村民時會回到區域入口並回滿體力"));
+          }
           parts.push(el("div.lab-note", "離開後你的證據進度會保留，可以之後回到這位村民接著做；你的貢獻會在離開且隊友完成預測後公布。"));
           nav.push(button(snap.hp === 0 ? "回到入口，繼續探索" : "離開，繼續探索", "finish", () => send("leave", {}), { primary: true }));
-        } else nav.push(button("離開", "leave", () => send("leave", {}), { ghost: true, primary: pv.stage === "done" || pv.stage === "retry_later" }));
+        } else nav.push(button("離開", "leave", () => send("leave", {}), { ghost: true, primary: !(probing && local.probeOpen) && (pv.stage === "done" || pv.stage === "retry_later") }));
       } else {
         parts.push(el("div.lab-note", "實驗準備中……"));
         nav.push(leaveBtn());
@@ -342,7 +352,8 @@
       const pv = P(), it = item(), lab = L();
       if (!it || !it.evidence) return;
       const g = geo(it);
-      const demo = pv.result && pv.result.demo && Array.isArray(pv.result.demo.choice_ids) ? pv.result.demo.choice_ids : null;   // P18
+      const dm = pv.demo || (pv.result && pv.result.demo);            // P18：Server 放在 private.demo
+      const demo = dm && Array.isArray(dm.choice_ids) ? dm.choice_ids : null;
       parts.push(el("div.lab-prompt", it.evidence.prompt || ""));
       if (demo) parts.push(el("span.tag.lab-demo", "示範"));
       const label = id => { const [pole, ang] = id.split("@"); return `${g.pole(pole).label}・太陽 ${g.deg(ang)} 度`; };
@@ -369,8 +380,33 @@
       nav.push(button("送出", "submit", () => send("evidence", { item_id: it.evidence.item_id, choice_ids: [...local.ev, ...local.cards] }),
         { primary, disabled: local.ev.length !== 2 || local.cards.length !== 2 }));
     }
-    function variant(parts, nav, primary) {
+    function variantItem() {                  // Server 放在 private.variant；item 仍是日影盤題目
+      const pv = P(), v = pv.variant;
+      if (v && Array.isArray(v.choices)) return v;
       const it = item();
+      return it && Array.isArray(it.choices) ? it : null;
+    }
+    function probeView(parts, nav) {          // 三選一＋信心，不能用護符、不給提示、不計分（SPEC-PACK §1.10）
+      const pr = P().probe;
+      parts.push(el("div.lab-prompt", pr.prompt || ""));
+      const g = el("div.lab-group", { role: "radiogroup", "aria-label": "探針選項" }, pr.choices.map(c =>
+        radio("probe_choice", c.choice_id, c.text, local.probeChoice === c.choice_id, () => { local.probeChoice = c.choice_id; render(); }, { probe: c.choice_id })));
+      const levels = el("div.lab-group", { role: "radiogroup", "aria-label": "信心" }, LEVELS.map(l =>
+        radio("level", l.level, l.text, local.probeLevel === l.level, () => { local.probeLevel = l.level; render(); }, { level: String(l.level) })));
+      rove(g); rove(levels);
+      parts.push(g, levels, el("div.lab-note", "換個情境看看，不計分，答錯也不扣體力。"));
+      nav.push(button("送出", "probe_submit", () => send("predict", { choice_id: local.probeChoice, level: local.probeLevel }),
+        { primary: true, disabled: !(local.probeChoice && local.probeLevel) }));
+    }
+    function probeResult(parts) {
+      const r = local.probeResult;
+      parts.push(el("div.lab-result", r.verdict === "ok" ? "換個情境也想得通！" : "這個情境不太一樣，看看重點："));
+      if (r.correction) parts.push(el("div.lab-correction", [r.correction, r.source ? el("small", `（${r.source}）`) : null]));
+      parts.push(el("div.lab-note", "探針不計分，只是看看換個情境還想得通嗎。"));
+    }
+    function variant(parts, nav, primary) {
+      const it = variantItem();
+      if (it.prompt && it !== item()) parts.push(el("div.lab-prompt", it.prompt));
       const g = el("div.lab-group", { role: "radiogroup", "aria-label": "選項" }, it.choices.map(c =>
         radio("variant", c.choice_id, c.text, local.variant === c.choice_id, () => { local.variant = c.choice_id; render(); }, { variant: c.choice_id })));
       rove(g);
@@ -416,7 +452,17 @@
       if (!ev || dead) return;
       const p = ev.payload || {};
       if (ev.action === "EXP_USE_ITEM" && ev.ok && p.hint) { local.hint = p.hint; render(); return; }
-      if (ev.action !== "EXP_LAB" || ev.ok) return;
+      if (ev.action === "EXP_LAB" && ev.ok) {
+        const req = ev.request || {}, res = p.result || {};
+        if (req.action === "predict" && res.probe && typeof res.probe === "object") {      // 探針的判定只在回覆裡
+          local.probeResult = { verdict: res.probe.verdict, correction: res.probe.correction, source: res.probe.source };
+          local.probeOpen = false;
+          say(local.probeResult.verdict === "ok" ? "換個情境也想得通" : "探針作答完成");
+          render();
+        }
+        return;
+      }
+      if (ev.action !== "EXP_LAB") return;
       if (p.code === "STALE_REVISION") {
         const req = ev.request || {};
         if (noonReq && req.action_id === noonReq.action_id && !noonReq.retried && typeof p.rev === "number") {

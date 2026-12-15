@@ -5,6 +5,7 @@ Server 依 SPEC-EXP-LAB §3.1、SPEC-PROTO「EAI 草案 推送與快照」只送
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 LAB_KEYS = ("lab_id", "encounter_id", "path", "phase", "members", "controls", "predict_left_s", "start",
@@ -12,7 +13,10 @@ LAB_KEYS = ("lab_id", "encounter_id", "path", "phase", "members", "controls", "p
 MEMBER_STATUS = ("joined", "predicting", "locked", "observing", "working")
 SUN_KEYS = ("holder", "value_id", "rev", "idle_ms", "noon_any")
 SCENE_LAB_KEYS = ("lab_id", "encounter_id", "path", "members", "joinable")
-PRIVATE_KEYS = ("lab_id", "attempt_id", "stage", "item", "locked", "result", "assist", "variant_left", "guide")
+PRIVATE_KEYS = ("lab_id", "attempt_id", "stage", "item", "locked", "result", "assist", "variant_left", "guide",
+                "variant", "demo", "probe", "notices")       # 後四個依 Server private_of（lab.py）的實際位置
+PROBE_KEYS = ("item_id", "prompt", "choices")                # public_probe：不含答案
+EFFECT_ID = re.compile(r"^[a-z0-9_-]{1,48}$")                # SPEC-EXP-SYNC §1
 
 
 def _s(v: Any) -> bool:
@@ -60,10 +64,25 @@ def sanitize_scene(payload: Any) -> dict:
         y = {k: x[k] for k in SCENE_LAB_KEYS if k in x}
         y["members"] = [u for u in x.get("members") or [] if _s(u)]
         labs.append(y)
-    return {"effects": [e for e in p.get("effects") or [] if _s(e)], "labs": labs}
+    return {"effects": sanitize_effects(p.get("effects")), "labs": labs}
+
+
+def sanitize_effects(effects: Any) -> list[str]:
+    """SPEC-EXP-SYNC §1：effect_id 只收 ^[a-z0-9_-]{1,48}$，去重保序。"""
+    out: list[str] = []
+    for e in effects if isinstance(effects, list) else []:
+        if _s(e) and EFFECT_ID.fullmatch(e) and e not in out:
+            out.append(e)
+    return out
 
 
 def sanitize_private(priv: Any) -> dict | None:
     if not isinstance(priv, dict):
         return None
-    return {k: priv[k] for k in PRIVATE_KEYS if k in priv}
+    out = {k: priv[k] for k in PRIVATE_KEYS if k in priv}
+    if "probe" in out:                    # 探針只留題面（SPEC-PACK §1.10），即使 Server 誤送答案也不轉
+        pr = out["probe"]
+        out["probe"] = {k: pr[k] for k in PROBE_KEYS if k in pr} if isinstance(pr, dict) else None
+    if "notices" in out:
+        out["notices"] = [n for n in out["notices"] or [] if _s(n)] if isinstance(out["notices"], list) else []
+    return out
