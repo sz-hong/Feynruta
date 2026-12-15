@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 MAX_FRAME_BYTES = 64 * 1024
 
@@ -59,6 +59,15 @@ class Step(str, Enum):
     FIB_VOTE = "FIB_VOTE"
     EXPLORE = "EXPLORE"          # 島嶼探險（specs/expedition.md）
     NAVAL = "NAVAL"              # 海上砲戰（specs/naval.md）
+
+
+_UNSAFE = frozenset([*range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0x00, 0x20), *range(0x7F, 0xA0)])
+
+
+def strip_unsafe(text: str, keep_newline: bool = True) -> str:
+    """刪除雙向文字控制字元（U+202A–202E、U+2066–2069）與 C0／C1 控制字元（deployment.md 登入與註冊）。
+    keep_newline：聊天文字保留 \n；帳號不保留。"""
+    return "".join(ch for ch in text if ord(ch) not in _UNSAFE or (keep_newline and ch == "\n"))
 
 
 class _Strict(BaseModel):
@@ -231,6 +240,11 @@ class ExpPeerInvitePayload(_Strict):
 
 class ExpChatPayload(_Strict):
     text: str = Field(min_length=1, max_length=100)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _clean(cls, v):
+        return strip_unsafe(v) if isinstance(v, str) else v          # 先刪再檢查長度（刪完變空 → INVALID_MESSAGE）
 
 
 class ExpPeerReplyPayload(_Strict):

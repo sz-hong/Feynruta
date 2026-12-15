@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import asyncio
+import collections
+import hmac
 import contextlib
 import contextvars
 import json
@@ -19,7 +21,7 @@ from typing import Awaitable, Callable, Optional
 from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from shared.protocol import (
     HARBOR_TYPES,
@@ -31,6 +33,7 @@ from shared.protocol import (
     parse_client_message,
     result,
     server_message,
+    strip_unsafe,
 )
 
 from .ai.client import AIBackend, AIRunner, AIUnavailable
@@ -59,6 +62,7 @@ LAB_MODEL = "solar_shadow"          # P0 唯一的活動模型（SPEC-PACK）
 USERNAME_PATTERN = r"^[\w-]{3,20}$"
 PASSWORD_MAX = 128          # PBKDF2 對超長密碼很耗 CPU，設上限避免被拿來拖慢伺服器
 MAX_BODY_BYTES = 16 * 1024  # REST 請求的 body 上限
+SHUTDOWN_FLUSH_S = 5.0      # 關閉 Server 時寫入剩下報告最多等幾秒（SYNC §2.3）
 WS_DROP_LIMIT = 200         # 一條連線被丟掉這麼多則訊息就斷線
 
 # 觸發這次處理的玩家（AI 額度記在他身上）；背景工作（計時器、AI 回覆）是 None，只算全站額度
@@ -69,10 +73,94 @@ class Credentials(BaseModel):
     username: str = Field(min_length=3, max_length=20, pattern=USERNAME_PATTERN)
     password: str = Field(min_length=8, max_length=PASSWORD_MAX)
 
+    @field_validator("username", mode="before")
+    @classmethod
+    def _clean(cls, v):
+        return strip_unsafe(v, keep_newline=False) if isinstance(v, str) else v
+
 
 class LoginBody(BaseModel):
     username: str = Field(max_length=20)
     password: str = Field(max_length=PASSWORD_MAX)
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _clean(cls, v):
+        return strip_unsafe(v, keep_newline=False) if isinstance(v, str) else v
+
+
+class _TimedLock:
+    """房鎖：`async with` 時記下等了多久（毫秒，GET /debug/stats）。"""
+
+    def __init__(self, lock: asyncio.Lock, sink) -> None:
+        self.lock, self.sink = lock, sink
+
+    async def __aenter__(self):
+        t0 = time.perf_counter()
+        await self.lock.acquire()
+        self.sink.append((time.perf_counter() - t0) * 1000)
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self.lock.release()
+
+    def locked(self) -> bool:
+        return self.lock.locked()
+
+
+def _pcts(values) -> dict:
+    v = sorted(values)
+    if not v:
+        return {"p50": None, "p95": None, "count": 0}
+    pick = lambda q: round(v[min(len(v) - 1, int(q * len(v)))], 3)       # noqa: E731
+    return {"p50": pick(0.5), "p95": pick(0.95), "count": len(v)}
+
+
+class BodyLimit:
+    """REST 請求的 body 上限（deployment.md REST）：以實際收到的位元組計算，分塊上傳也算。
+
+    Content-Length 超過就不讀直接回 413；沒有 Content-Length 時邊讀邊數，超過就回 413、不再讀，
+    應用程式之後送出的回應與因此拋出的例外都丟掉。"""
+
+    def __init__(self, app, limit: int) -> None:
+        self.app, self.limit = app, limit
+
+    async def _reject(self, send) -> None:
+        body = json.dumps({"code": ErrorCode.INVALID_MESSAGE.value, "message": "body too large"}).encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        length = dict(scope.get("headers") or []).get(b"content-length")
+        if length is not None and (not length.isdigit() or int(length) > self.limit):
+            await self._reject(send)
+            return
+        state = {"total": 0, "over": False}
+
+        async def limited_receive():
+            if state["over"]:
+                return {"type": "http.disconnect"}
+            msg = await receive()
+            if msg["type"] == "http.request":
+                state["total"] += len(msg.get("body", b""))
+                if state["total"] > self.limit:
+                    state["over"] = True
+                    await self._reject(send)
+                    return {"type": "http.disconnect"}
+            return msg
+
+        async def guarded_send(msg):
+            if not state["over"]:
+                await send(msg)
+        try:
+            await self.app(scope, limited_receive, guarded_send)
+        except Exception:
+            if not state["over"]:
+                raise
 
 
 class ApiError(Exception):
@@ -109,6 +197,19 @@ class RoomTimer:
     busy: bool = False
     retry_at: Optional[float] = None
     retry_n: int = 0
+    idle_at: Optional[float] = None       # 上一次觸發時讀到的時間，且那次沒有事可做（DEFECT-3 保護）
+
+
+@dataclass
+class MoveHold:
+    """SPEC-EXP-SYNC §4.3 轉動合併：一位組員上一次送出 move 推送的時間、暫存中的最新一則與送出它的 task。"""
+    sent_at: float
+    pending: Optional[list] = None
+    task: Optional[asyncio.Task] = None
+
+
+# SPEC-EXP-SYNC §4.3：計入每場次動作上限的訊息（EXP_PEER_* 另外以前綴判斷）；EXP_MOVE 不算
+SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP"})
 
 
 @dataclass(eq=False)
@@ -141,6 +242,7 @@ class ReportJob:
 @dataclass
 class HubStats:
     storage_retry: int = 0
+    reports_dropped: int = 0              # 報告重試佇列滿了丟掉的筆數（SYNC §2.3）
     reject_reason: dict = field(default_factory=dict)
 
 
@@ -162,6 +264,7 @@ class Hub:
         self._grace_room: dict[str, Room] = {}
         self.storage_low = False                       # §2.5：磁碟低水位，拒絕建立新組
         self.stats = HubStats()
+        self.lock_wait_ms: collections.deque = collections.deque(maxlen=1000)   # 房鎖等待（SYNC §11.4）
         self.maintenance_task: Optional[asyncio.Task] = None
         self._user_locks: dict[str, asyncio.Lock] = {}
         self._ai_jobs: list[AIJob] = []                 # 進行中＋排隊中（§10）
@@ -180,6 +283,8 @@ class Hub:
         self.login_fail = RateLimiter.per(settings.login_fail_per_user, 900)
         self.register_ip = RateLimiter.per(settings.register_per_hour, 3600)
         self.register_all = RateLimiter.per(settings.register_global_hour, 3600)
+        n = settings.session_actions_per_sec                  # SYNC §4.3：每位玩家每場次的動作上限
+        self.session_actions = RateLimiter(n, n, clock=lambda: self.mono_clock()) if n > 0 else None
         self.packs = load_packs(settings.packs_dir)
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
         self.harbor = Harbor()
@@ -267,18 +372,24 @@ class Hub:
         if conn is not None:
             await conn.send(message)
 
-    @staticmethod
-    def _room_lock(room: Room) -> asyncio.Lock:
+    def _room_lock(self, room: Room) -> "_TimedLock":
         """同一個場次的「改狀態 → 送出」一次只做一件，訊息才會照狀態改變的順序送到
         （否則兩人幾乎同時送出時，較舊的 EXP_STATE 可能比較新的晚到，畫面停在舊的數字）。"""
         lock = getattr(room, "_lock", None)
         if lock is None:
             lock = room._lock = asyncio.Lock()
-        return lock
+        return _TimedLock(lock, self.lock_wait_ms)
 
     async def dispatch(self, room: Optional[Room], outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         if room is None:
             return
+        if outbound:
+            await self._flush_moves(room)        # §4.3：房間有其他推送，先送出暫存的轉動，順序不變
+        await self._deliver(room, outbound, exclude)
+        await self._after_dispatch(room)
+        self._schedule_room_timer(room)
+
+    async def _deliver(self, room: Room, outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         for ob in outbound:
             if room.mode == "expedition" and ob.message.get("type") == "EXP_WORLD":
                 ob.message.setdefault("payload", {}).setdefault("exp_ai", self.exp_ai_of(room))   # §5
@@ -286,8 +397,59 @@ class Hub:
             for u in users:
                 if u != exclude:
                     await self.send_to(u, ob.message)
-        await self._after_dispatch(room)
-        self._schedule_room_timer(room)
+
+    # ------------------------------------------------------------ §4.3 轉動合併（持有房鎖）
+
+    @staticmethod
+    def _move_holds(room: Room) -> dict:
+        holds = getattr(room, "_move_holds", None)
+        if holds is None:
+            holds = room._move_holds = {}
+        return holds
+
+    def _hold_move(self, room: Room, user: str, out: list[Outbound]) -> bool:
+        """這則 move 的推送要不要暫存：上一則送出不到 lab_move_coalesce_ms → 暫存（只留最新），回 True。
+        推送裡有 EXP_LAB 以外的訊息（例如轉到正午揭曉）不合併，照常送（會先送出暫存的）。"""
+        window = self.settings.lab_move_coalesce_ms / 1000
+        if window <= 0 or not out or any(ob.message.get("type") != "EXP_LAB" for ob in out):
+            return False
+        holds, now = self._move_holds(room), self.mono_clock()
+        h = holds.get(user)
+        if h is None or (h.pending is None and now - h.sent_at >= window):
+            holds[user] = MoveHold(sent_at=now)                   # 第一則立即送
+            return False
+        h.pending = out
+        if h.task is None or h.task.done():
+            h.task = asyncio.create_task(self._release_move(room, user, h))
+            self.tick_tasks.add(h.task)
+            h.task.add_done_callback(self.tick_tasks.discard)
+        return True
+
+    async def _release_move(self, room: Room, user: str, h: MoveHold) -> None:
+        """時間到才送出暫存的最新一則轉動。"""
+        _actor.set(None)
+        window = self.settings.lab_move_coalesce_ms / 1000
+        while self.mono_clock() < h.sent_at + window:
+            await self.sleep_until(h.sent_at + window)
+        async with self._room_lock(room):
+            h.task = None
+            holds = self._move_holds(room)
+            if holds.get(user) is not h:
+                return
+            if h.pending is None:
+                holds.pop(user, None)
+                return
+            out, h.pending, h.sent_at = h.pending, None, self.mono_clock()
+            await self._deliver(room, out)
+
+    async def _flush_moves(self, room: Room) -> None:
+        holds = getattr(room, "_move_holds", None)
+        if not holds:
+            return
+        for h in list(holds.values()):
+            if h.pending is not None:
+                out, h.pending, h.sent_at = h.pending, None, self.mono_clock()
+                await self._deliver(room, out)
 
     async def _after_dispatch(self, room: Room) -> None:
         game = room.game
@@ -338,7 +500,7 @@ class Hub:
                 continue
             report = dict(report)
             evidence = report.pop("events", None)
-            self._reports.append(ReportJob(user, room.pack_id, report, room.session_id, self.clock(),
+            self._enqueue_report(ReportJob(user, room.pack_id, report, room.session_id, self.clock(),
                                            visit_id=report.get("visit_id"), xp=int(report.get("xp") or 0),
                                            expansion=expansion, evidence=evidence))
         await self._drain_reports()
@@ -417,7 +579,7 @@ class Hub:
         await self.db.save_replay(room.session_id, game.replay_data())
         now = self.clock()
         for user, report in reports.items():
-            self._reports.append(ReportJob(user, room.pack_id, report, room.session_id, now))
+            self._enqueue_report(ReportJob(user, room.pack_id, report, room.session_id, now))
         await self._drain_reports()
 
     async def _write_report(self, job: ReportJob) -> Optional[dict]:
@@ -453,6 +615,16 @@ class Hub:
                     await self.send_to(job.user, server_message("LEARNING_UPDATE", update))
             if self._reports:
                 self._schedule_report_retry()
+
+    def _enqueue_report(self, job: ReportJob) -> None:
+        """報告重試佇列最多 report_queue_max 筆（SYNC §2.3）：滿了丟最舊的一筆，只記識別資訊、不記作答文字。"""
+        cap = max(1, int(self.settings.report_queue_max))
+        while len(self._reports) >= cap:
+            old = self._reports.pop(0)
+            self.stats.reports_dropped += 1
+            log.error("report queue full (%s): dropped learning report visit_id=%s session=%s user=%s",
+                      cap, old.visit_id or "", old.session_id, old.user)
+        self._reports.append(job)
 
     def _schedule_report_retry(self) -> None:
         if self._report_task is not None and not self._report_task.done():
@@ -684,6 +856,11 @@ class Hub:
         if rt.busy:
             return
         at = self._room_deadline(room) if self._alive(room) else None
+        if at is not None and rt.idle_at is not None and at <= max(rt.idle_at, self.mono_clock()):
+            # 上一次觸發（idle_at）沒事可做，新的截止時間卻已經到了：立即重排只會再空轉一次，退避
+            log.error("room %s: deadline %.6f already due after an idle firing at %.6f; backing off",
+                      room.code, at, rt.idle_at)
+            at = rt.idle_at + self.settings.storage_retry_s
         if rt.task is not None and not rt.task.done():
             if rt.at == at:
                 return
@@ -706,17 +883,43 @@ class Hub:
             self._schedule_room_timer(room)
 
     async def _fire_room(self, room: Room) -> None:
-        """同一時刻多個到期：先寬限（依 user 字典序），再實驗截止（§8「順序」）。呼叫端持有房鎖。"""
+        """同一時刻多個到期：先寬限（依 user 字典序），再實驗截止（§8「順序」）。呼叫端持有房鎖。
+
+        每次觸發只讀一次時鐘（now）；觸發期間遊戲的 clock 也固定回傳 now，next_deadline() 回傳「現在」時
+        才會 <= now 而觸發（DEFECT-3）。沒有任何事可做時記下 idle_at，_schedule_room_timer 不會在它之前重排。"""
         now = self.mono_clock()
+        rt = self._timer(room)
+        with self._frozen_clock(room.game, now):
+            fired = await self._fire_room_at(room, now)
+        rt.idle_at = None if fired else now
+
+    async def _fire_room_at(self, room: Room, now: float) -> bool:
+        fired = False
         for user in sorted(u for u, d in self.grace_deadline.items() if d <= now and self._grace_room.get(u) is room):
             await self._expire_grace(room, user)
+            fired = True
         game, rt = room.game, self._timer(room)
         if game is None or game.finished or not self._alive(room):
-            return
+            return fired
         nd = game.next_deadline()
         if nd is None or nd > now or (rt.retry_at is not None and rt.retry_at > now):
-            return
+            return fired
         await self._run_timer_items(room, game, game.on_timer(now), now)
+        return True
+
+    @contextlib.contextmanager
+    def _frozen_clock(self, game, now: float):
+        """觸發期間遊戲讀到的時間固定為 Hub 讀到的 now；結束後恢復。"""
+        if game is None or not callable(getattr(game, "clock", None)):
+            yield
+            return
+        old = game.clock
+        game.clock = lambda: now
+        try:
+            yield
+        finally:
+            if game.clock is not old:
+                game.clock = old
 
     async def _run_timer_items(self, room: Room, game: BaseGame, items: list, now: float,
                                replanned: bool = False) -> None:
@@ -844,10 +1047,10 @@ class Hub:
         for task in tasks:
             task.cancel()
         if self._reports:
-            with contextlib.suppress(Exception):
-                await self._drain_reports()            # 最後再試一次；仍失敗的記 CRITICAL
+            with contextlib.suppress(Exception):       # 最後再寫一次，最多等 SHUTDOWN_FLUSH_S；仍失敗的記 CRITICAL
+                await asyncio.wait_for(self._drain_reports(), SHUTDOWN_FLUSH_S)
             for job in self._reports:
-                log.critical("shutdown: learning report for %s (session %s) lost", job.user, job.session_id)
+                log.critical("shutdown: learning report lost visit_id=%s session=%s user=%s", job.visit_id or "", job.session_id, job.user)
         await self.db.close()
 
     # ------------------------------------------------------------ connection lifecycle
@@ -957,6 +1160,7 @@ class Hub:
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
             self._check_room_version(room, msg)
+            self._check_session_cap(room, user, msg.type)
             async with self._room_lock(room):
                 if msg.type == "EXP_LAB":
                     await self._handle_lab(conn, room, msg)
@@ -992,6 +1196,16 @@ class Hub:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
         if lab_entry and self.storage_low:
             raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
+
+    def _check_session_cap(self, room: Room, user: str, msg_type: str) -> None:
+        """§4.3：每位玩家每場次的探險動作上限（連線上限之後檢查）。超過 → RATE_LIMITED，不經狀態機、不寫任何列。"""
+        if self.session_actions is None or room.mode != "expedition":
+            return
+        if msg_type not in SESSION_CAPPED and not msg_type.startswith("EXP_PEER_"):
+            return
+        session = room.session_id if room.session_id is not None else f"room:{room.code}"
+        if not self.session_actions.allow(f"{session}:{user}"):
+            raise ProtocolError(ErrorCode.RATE_LIMITED, "too many actions")
 
     async def _handle_lab(self, conn: Connection, room: Room, msg) -> None:
         """EXP_LAB（持有房鎖）：去重 → handle 回 LabPlan → 交易 → apply → RESULT → 通知。"""
@@ -1070,8 +1284,11 @@ class Hub:
             return
         if msg.type == "EXP_LAB":
             room.game.action_ledger.record(user, action_id, digest, plan.reply)
-        await conn.send(result(msg.req_id, plan.reply))
-        await self.dispatch(room, plan.outbound())
+        await conn.send(result(msg.req_id, plan.reply))          # 請求者的 RESULT 不合併（§4.3）
+        out = plan.outbound()
+        if msg.type == "EXP_LAB" and pl.action == "move" and self._hold_move(room, user, out):
+            out = []
+        await self.dispatch(room, out)
 
     async def _harbor_out(self, out) -> None:
         for users, message in out:
@@ -1206,13 +1423,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     app = FastAPI(title="Feynruta", lifespan=lifespan)
     app.state.hub = hub
 
-    @app.middleware("http")
-    async def _limit_body(request: Request, call_next):
-        """REST 請求的 body 太大就直接拒絕（帳密、token 都很短）。"""
-        length = request.headers.get("content-length")
-        if length is not None and (not length.isdigit() or int(length) > MAX_BODY_BYTES):
-            return JSONResponse(status_code=413, content={"code": ErrorCode.INVALID_MESSAGE.value, "message": "body too large"})
-        return await call_next(request)
+    app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
 
     def ip_of(request: Request) -> str:
         return client_ip(request.headers, request.client.host if request.client else None, settings.client_ip_header)
@@ -1291,6 +1502,21 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
         ]
 
     # ---------------------------------------------------------------- M3：歷史與學習歷程（interfaces §5.6）
+
+    @app.get("/debug/stats")
+    async def debug_stats(authorization: Optional[str] = Header(default=None)):
+        """SPEC-EXP-SYNC §11.4：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對 → 401。"""
+        token = settings.stats_token
+        if not token:
+            raise ApiError(404, ErrorCode.INVALID_MESSAGE, "not found")
+        scheme, _, given = (authorization or "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode()):
+            raise ApiError(401, ErrorCode.UNAUTHORIZED)
+        running, queued = hub.ai_queue_depth()
+        return {"room_lock_wait_ms": _pcts(hub.lock_wait_ms), "tx_ms": _pcts(hub.db.tx_ms),
+                "ai_queue": {"running": running, "queued": queued},
+                "reject_reason": dict(hub.stats.reject_reason), "storage_retry": hub.stats.storage_retry,
+                "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped}}
 
     @app.get("/me/history")
     async def me_history(authorization: Optional[str] = Header(default=None)):
