@@ -230,9 +230,8 @@ class CoopMixin:
         pub = self._battle_public(b)
         for i, u in enumerate(b["alive"]):
             cur = self.players[u].current
-            # 擴充房：關主戰不用 AI 迷霧段落（W1 決議）；一般房維持原行為
-            q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i,
-                                         ai_fogs=() if self.exp_ai else self.ai_fogs.get(cid, ()),
+            # SPEC-AI §1.1 第 3 條：區域與最終關主的回合題只用主題包段落（一般房也適用）
+            q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i, ai_fogs=(),
                                          exclude=exclude)
             cur.update(qtype=qtype, key=key, question=q, awaiting=None, hint_used=False)
             cur["public"].update(question=q, battle=pub)
