@@ -5,6 +5,7 @@ R4 登島前（房鎖外）載入 learning_ctx；R5 最後一人離開時跑一�
 R6 LabPlan 的 writes 撞 Conflict → 先 await game.reload_learning(user) 再重規劃一次。時間一律注入。"""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -132,6 +133,31 @@ async def test_r2_lab_cfg_comes_from_settings_and_non_default_takes_effect(real_
 
 # ---------------------------------------------------------------- R4
 
+class _OwnedLock(asyncio.Lock):
+    """記下目前持有者（asyncio.Lock 本身不記）：用來判斷「這條呼叫路徑」是否持有房鎖。"""
+
+    owner = None
+    before_acquire = None                               # 測試掛鉤：要排隊拿鎖之前呼叫
+
+    async def acquire(self):
+        if self.before_acquire is not None:
+            self.before_acquire()
+        await super().acquire()
+        self.owner = asyncio.current_task()
+        return True
+
+    def release(self):
+        self.owner = None
+        super().release()
+
+
+def _owned_room_lock(room):
+    lock = getattr(room, "_lock", None)
+    if lock is None:
+        lock = room._lock = _OwnedLock()
+    return lock
+
+
 async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock(real_lab, monkeypatch):
     h = await real_lab()
     pack = h.hub.packs["jh-science-seasons"]
@@ -147,17 +173,54 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
                               created + timedelta(days=1), created + timedelta(days=7))
     seen = {}
     real = learning_analysis.load_history
+    # 「房鎖外」= 這條呼叫路徑沒有持有房鎖。只看 lock.locked() 會把別的 task（例如房間截止時間 task 正在
+    # flush 甲的 visit_started）同時持有房鎖也算進來；機器忙時偶發失敗（W3 flake 追查）。所以記下持有者。
+    monkeypatch.setattr(main.Hub, "_room_lock", staticmethod(_owned_room_lock))
+    other_holds, release = asyncio.Event(), asyncio.Event()
 
     async def spy(db, user):
         room = h.hub.lobby.room_of(user)
         lock = getattr(room, "_lock", None) if room is not None else None
-        seen[user] = {"locked": bool(lock and lock.locked()),
+        seen[user] = {"holds_lock": lock is not None and lock.owner is asyncio.current_task(),
                       "in_game": room is not None and room.game is not None and user in room.game.players}
+        if user == "bob":
+            seen["other_held"] = other_holds.is_set() and lock is not None and lock.locked()
+            release.set()
         return await real(db, user)
     monkeypatch.setattr(learning_analysis, "load_history", spy)
+
+    join = h.hub._expedition_join
+
+    async def join_while_other_task_holds_lock(room, user, fresh=False):
+        """乙登島時讓另一個 task 先拿著房鎖（決定性地重現「機器忙、截止時間 task 正在跑」）。"""
+        if user != "bob":
+            return await join(room, user, fresh)
+
+        me = asyncio.current_task()
+        lock = h.hub._room_lock(room)
+
+        def joiner_wants_lock():
+            # 若實作在房鎖內讀資料，乙會先來拿鎖：放手，讓測試以斷言失敗而不是卡死
+            if asyncio.current_task() is me:
+                release.set()
+        lock.before_acquire = joiner_wants_lock
+
+        async def holder():
+            async with lock:
+                other_holds.set()
+                await release.wait()                    # 乙讀完資料（或要拿鎖）就放
+        t = asyncio.create_task(holder())
+        await other_holds.wait()
+        try:
+            await join(room, user, fresh)
+        finally:
+            lock.before_acquire = None
+            await t
+    monkeypatch.setattr(h.hub, "_expedition_join", join_while_other_task_holds_lock)
     room, g, enc_id = await island(h)
-    assert seen["alice"] == {"locked": False, "in_game": False}
-    assert seen["bob"] == {"locked": False, "in_game": False}
+    assert seen["alice"] == {"holds_lock": False, "in_game": False}
+    assert seen["bob"] == {"holds_lock": False, "in_game": False}
+    assert seen["other_held"]                           # 前提：乙讀資料時房鎖確實被別的 task 拿著
     ctx = g.learning_ctx["alice"]
     assert set(ctx) == {"history", "due_points", "lessons", "attempts_by_lesson"}
     assert isinstance(ctx["history"], list)
