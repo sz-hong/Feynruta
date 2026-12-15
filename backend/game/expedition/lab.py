@@ -104,6 +104,7 @@ class _Work:
         self.shared_gain = 0
         self.milestone: Optional[int] = None
         self.events: list[dict] = []
+        self.effect_items: list[str] = []
         self.saves: list[str] = []
         self.orphans_taken = False
         self.flush_done = False
@@ -386,13 +387,28 @@ class LabMixin:
         """把工作副本包成 LabPlan：writes 寫存檔與證據；apply 指派；outbound 在 apply 之後組裝。"""
         pack_id = self.pack.pack_id
 
+        lesson_ops: dict[str, list] = {}
+        effects = self._w_new_effects(w)
+
         def writes(tx) -> None:
             for u in w.saves:
                 c = w.players.get(u)
                 if c is not None:
                     tx.save_expedition(u, pack_id, c.save())
-            for e in w.events:
-                tx.add_evidence(self._to_row(e))
+            marked = self._effect_rows(w, effects)
+            for i, e in enumerate(w.events):
+                row = self._to_row(e)
+                if i in marked:                              # SYNC §1：套用效果時寫一筆證據的 effect_id 欄
+                    row["effect_id"] = marked[i]
+                tx.add_evidence(row)
+            # SYNC §2.6：合格結算事件的 lesson_attempts 寫在同一筆交易；每次 writes 都依「當下」的快取重算，
+            # 所以 Conflict → reload_learning 後不論重跑 writes 或重新規劃，都看得到重讀後的嘗試
+            lesson_ops.clear()
+            lesson_ops.update(self._lesson_ops(w.events))
+            if lesson_ops:
+                from ...learning.analysis import apply_lesson_ops
+                for u, ops in lesson_ops.items():
+                    apply_lesson_ops(tx, u, self.session_id, ops, self.wall_clock())
 
         def apply() -> None:
             for u, c in w.players.items():
@@ -410,6 +426,10 @@ class LabMixin:
                 self._orphan_events = []
             if w.flush_done:
                 self._flush_due = False
+            self._apply_lesson_cache(lesson_ops)
+            for eff in effects:
+                if eff not in self.effects:
+                    self.effects.append(eff)
             for fn in w.assign:
                 fn()
             for u in list(self._gone):
@@ -424,6 +444,8 @@ class LabMixin:
                 except Exception:                    # 通知組裝失敗不影響已提交的狀態
                     log.exception("lab: post-apply step failed")
             msgs += outbound()
+            if effects and not any(ob.message.get("type") == "EXP_SCENE" for ob in msgs):
+                msgs.append(self._scene_msg())               # SYNC §1：同一處理步驟推 EXP_SCENE.effects
             if w.shared_gain > 0:                    # §2.3：全島燈火一筆交易只推一則；島民的 boss_ready 一起更新
                 msgs += self._shared_msgs(w.milestone, w.shared_gain)
                 stated = {ob.audience.key for ob in msgs if ob.message.get("type") == "EXP_STATE"}
@@ -431,6 +453,75 @@ class LabMixin:
             return msgs
 
         return LabPlan(reply=reply, writes=writes, apply=apply, outbound=out)
+
+    # ------------------------------------------------------------------ SYNC §2.6：結算交易內的錯題嘗試
+
+    def _lesson_ops(self, events: list[dict]) -> dict[str, list]:
+        """依本人登島時載入的錯題快取（learning_ctx[user] 的 lessons、attempts_by_lesson）規劃 lesson_attempts。
+        沒有快取（Hub 尚未提供）就不寫。純計算。"""
+        from ...learning.analysis import settlement_lesson_ops
+        out: dict[str, list] = {}
+        by_user: dict[str, list] = {}
+        for e in events:
+            by_user.setdefault(e["username"], []).append(e)
+        for u, evs in by_user.items():
+            ctx = self.learning_ctx.get(u) or {}
+            if not ctx.get("lessons"):
+                continue
+            ops = settlement_lesson_ops(ctx["lessons"], ctx.get("attempts_by_lesson") or {}, evs)
+            if ops:
+                out[u] = ops
+        return out
+
+    def _apply_lesson_cache(self, lesson_ops: dict[str, list]) -> None:
+        """commit 之後把寫入的嘗試與 lesson_book 欄位併回記憶體快取（下一筆結算的 challenge() 看得到）。"""
+        for u, ops in lesson_ops.items():
+            ctx = self.learning_ctx.setdefault(u, {})
+            book = {e["id"]: e for e in ctx.setdefault("lessons", [])}
+            att = ctx.setdefault("attempts_by_lesson", {})
+            for op in ops:
+                att.setdefault(op["lesson_id"], []).append(
+                    {"lesson_id": op["lesson_id"], **op["attempt"], "occurred_at": op["occurred_at"],
+                     "source": op["source"], "source_key": op["source_key"]})
+                entry = book.get(op["lesson_id"])
+                if entry is not None:
+                    entry.update({k: (bool(v) if k == "d1_done" else v) for k, v in op["fields"].items()})
+
+    async def reload_learning(self, user: str) -> None:
+        """SYNC §2.6：Conflict 後 Hub 先呼叫這裡重讀本人的錯題快取，再重新規劃一次。沒有 loader 時不動。"""
+        loader = getattr(self, "learning_loader", None)
+        if loader is None:
+            return
+        self.learning_ctx[user] = await loader(user)
+
+    # ------------------------------------------------------------------ SYNC §1：effect_id
+
+    def _w_new_effects(self, w: _Work) -> list[str]:
+        """這筆交易第一次發布正的全島燈火貢獻的活動 → 要套用的 effect_id（同一座島只套用一次）。"""
+        out: list[str] = []
+        for item in w.effect_items:
+            try:
+                eff = self._solar(item).activity.effect_id
+            except Exception:                              # 不是活動（不會發生；保守略過）
+                continue
+            if eff and eff not in self.effects and eff not in out:
+                out.append(eff)
+        return out
+
+    def _effect_rows(self, w: _Work, effects: list[str]) -> dict[int, str]:
+        """每個新套用的 effect_id 標在觸發它的那筆證據：優先本活動的 predicted，其次 encounter_left。"""
+        marked: dict[int, str] = {}
+        for eff in effects:
+            item = next(i for i in w.effect_items if self._solar(i).activity.effect_id == eff)
+            for verbs in (("predicted",), ("encounter_left",), None):
+                idx = next((i for i, e in enumerate(w.events) if i not in marked
+                            and (e.get("item_id") == item or self.world.activities.get(e.get("encounter_id")) == item)
+                            and (verbs is None or e["verb"] in verbs)
+                            and (e["verb"] != "predicted" or e.get("verdict") != "wrong")), None)
+                if idx is not None:
+                    marked[idx] = eff
+                    break
+        return marked
 
     def _still_needed(self, user: str) -> bool:
         if user in self.players:
@@ -449,11 +540,14 @@ class LabMixin:
             payload = {**payload, "milestone": milestone, "reward": {"item": "hint"}}
         return [Outbound(ALL, server_message("EXP_SHARED", payload))]
 
-    def _w_shared_add(self, w: _Work, n: int) -> None:
-        """_shared_add 的純函式版本（SYNC §7.3 第 5 點）：在線者的燈塔提示與存檔進同一筆交易。"""
+    def _w_shared_add(self, w: _Work, n: int, item_id: Optional[str] = None) -> None:
+        """_shared_add 的純函式版本（SYNC §7.3 第 5 點）：在線者的燈塔提示與存檔進同一筆交易。
+        item_id：貢獻來自哪個活動（SYNC §1：該活動第一次發布正貢獻時套用 effect_id）。"""
         from .game import ITEM_MAX, SHARED_GOALS
         if n <= 0:
             return
+        if item_id is not None and item_id not in w.effect_items:
+            w.effect_items.append(item_id)
         w.shared_total += n
         w.shared_gain += n
         while w.shared_reached < len(SHARED_GOALS) and w.shared_total >= SHARED_GOALS[w.shared_reached]:
@@ -503,9 +597,15 @@ class LabMixin:
             raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
         rec = self._rec_ro(p, self._pkey(), item)
         stage = rec.get("stage", "idle")
+        dist = math.hypot(p.x - enc.x, p.z - enc.z)
+        probe_open = bool(rec.get("probe")) and not rec["probe"].get("outcome")
+        if pl.path == "solo_lab" and probe_open and (stage == "done" or (
+                stage == "retry_later" and rec.get("variant_left", 0) <= 0)):
+            if dist > REACH:                                              # 探針的文字版入口（技術主管補，W2）
+                raise ProtocolError(ErrorCode.TOO_FAR)
+            return self._probe_instance(p, enc, item)
         if stage == "done":
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "already completed")
-        dist = math.hypot(p.x - enc.x, p.z - enc.z)
         if stage in ("evidence", "variant", "retry_later", "locked"):
             if dist > REACH:
                 raise ProtocolError(ErrorCode.TOO_FAR)
@@ -596,6 +696,24 @@ class LabMixin:
             lab.holder, lab.idle_since, lab.operate_since = p.user, now, now
             lab.attempts[p.user] = r.get("attempt_id")
             r["result"] = {**(r.get("result") or {}), "notice": NOTICE_CONTINUE}
+        w.add_lab(lab)
+        c.current = {"encounter_id": enc.encounter_id, "kind": "villager", "lab": lab.lab_id}
+        c.talk = None
+        self._event(w, c, "encounter_entered", encounter_id=enc.encounter_id, path="solo_lab", resume=True,
+                    lab_id=lab.lab_id)
+        reply = {"lab": self._lab_public(lab), "private": self._w_private(c, item)}
+        return self._plan(w, reply, lambda: [self._scene_msg()])
+
+    def _probe_instance(self, p, enc, item: str) -> LabPlan:
+        """探針的文字版入口：開單人實例（revealed），本人 stage 維持 done／retry_later，不建新 attempt_id、
+        不進 predicting；以 predict 作答（_probe_answer），離開即 skipped（_w_probe_skip）。"""
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        r = self._rec(c, item)
+        lab = LabGroup(self._new_id("lab"), enc.encounter_id, item, "solo_lab", "revealed", now, members=[p.user],
+                       roster=[p.user], status={p.user: "joined"}, value_id=self._solar(item).model.noon)
+        r["probe"] = {**r["probe"], "lab_id": lab.lab_id, "encounter_id": enc.encounter_id}
         w.add_lab(lab)
         c.current = {"encounter_id": enc.encounter_id, "kind": "villager", "lab": lab.lab_id}
         c.talk = None
@@ -992,7 +1110,7 @@ class LabMixin:
         for hold in list(g.departed_shared):                                # §2.5 收尾點 ①：併入這一則
             positive += self._w_publish_hold(w, g, hold)
         g.departed = []                                                      # 延後結算完成（SYNC §7.3）
-        self._w_shared_add(w, positive)
+        self._w_shared_add(w, positive, g.item_id)
 
     def _w_revealed(self, w: _Work, g: LabGroup, c, as_: str) -> None:
         if c.user in g.revealed_to:
@@ -1053,7 +1171,7 @@ class LabMixin:
             r["knock_pending"] = True                                      # 位置跳回等收尾點 ② 或 ③
             result["notice_knock"] = NOTICE_KNOCK
         result["leave_notice"] = NOTICE_LEAVE
-        self._w_shared_add(w, published)
+        self._w_shared_add(w, published, g.item_id)
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
         return self._plan(w, reply, lambda: [self._state_msg(self.players[c.user])])
 
@@ -1085,7 +1203,7 @@ class LabMixin:
                     r["assist"] = sorted(set(r.get("assist", [])) | {"peer"})
                     r["peer_visit"] = w.p(u).visit_id
                     w.save(u)
-        self._w_shared_add(w, published)
+        self._w_shared_add(w, published, g.item_id)
         frozen = list(g.frozen_pos)
         g.frozen_pos = {}
         members = list(g.members)
@@ -1159,7 +1277,7 @@ class LabMixin:
                     if hold["user"] == user:
                         hold["wrapped"] = True
                         if not self._gate_active(orig):
-                            self._w_shared_add(w, self._w_publish_hold(w, orig, hold))
+                            self._w_shared_add(w, self._w_publish_hold(w, orig, hold), orig.item_id)
             g.phase = "closed"
             w.drop.add(g.lab_id)
             w.save(user)
@@ -1269,14 +1387,17 @@ class LabMixin:
 
     def _w_offer_probe(self, w: _Work, c, r: dict, g: LabGroup) -> None:
         """§2.4 探針（PM Q4）：本人在這座島第一次走到 done／retry_later 時提供一次；每人每探針終身一次。"""
-        f = self._item_fields(g.item_id)
+        self._offer_probe(c, r, g.item_id, g.lab_id, g.encounter_id)
+
+    def _offer_probe(self, c, r: dict, item_id: str, lab_id: Optional[str], encounter_id: str) -> None:
+        f = self._item_fields(item_id)
         probe = probe_for(self.pack, f["concept_id"], f["point_id"])
         seen = c.eai.setdefault("probes_seen", [])
         if probe is None or probe.variant_id in seen or r.get("probe"):
             return
         seen.append(probe.variant_id)
         r["probe"] = {"item_id": probe.variant_id, "public": public_probe(probe), "outcome": None,
-                      "lab_id": g.lab_id, "encounter_id": g.encounter_id}
+                      "lab_id": lab_id, "encounter_id": encounter_id}
 
     def _done_msgs(self, user: str, g: LabGroup, result: dict) -> list[Outbound]:
         msgs = [self._state_msg(self.players[user])]
@@ -1445,7 +1566,7 @@ class LabMixin:
                         if h["user"] == user:
                             h["wrapped"] = True
                             if not self._gate_active(g):
-                                self._w_shared_add(w, self._w_publish_hold(w, g, h))
+                                self._w_shared_add(w, self._w_publish_hold(w, g, h), g.item_id)
                     touched.append(g)
         if not touched and not w.events:
             return None
@@ -1496,7 +1617,7 @@ class LabMixin:
         h = next(x for x in g.departed_shared if x["user"] == hold["user"] and x["attempt_id"] == hold["attempt_id"])
         h["timed_out"] = True
         if not self._gate_active(g):
-            self._w_shared_add(w, self._w_publish_hold(w, g, h))
+            self._w_shared_add(w, self._w_publish_hold(w, g, h), g.item_id)
         return self._plan(w, {}, lambda: [])
 
     def _flush_plan(self) -> LabPlan:
@@ -1653,6 +1774,8 @@ class LabMixin:
             nxt = s.next_variant(r.get("seen_variants", []))
             r["stage"], r["variant_id"] = ("variant", nxt) if nxt else ("retry_later", None)
             r["seen_variants"] = r.get("seen_variants", []) + ([nxt] if nxt else [])
+        if r["stage"] in ("done", "retry_later"):          # §2.4 探針：文字版也在原回饋卡提供一次
+            self._offer_probe(p, r, item, None, cur["encounter_id"])
         f = self._item_fields(item)
         enc_id = cur["encounter_id"]
         judge = "ai" if detail.get("judge") == "ai" else "auto"
