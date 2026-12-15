@@ -645,7 +645,9 @@
           }
           later(1400, () => {
             if (p.cur !== cur) return;
-            out("EXP_RESULT", apply(cur, v, { judge: "ai" }));
+            const res = apply(cur, v, { judge: "ai" });
+            if (cur.id === LAB_VILLAGER) res.probe_available = v === "ok" && !probeSeen;     // SPEC-PROTO（W2 補）
+            out("EXP_RESULT", res);
           });
           return { pending: "ai" };
         }

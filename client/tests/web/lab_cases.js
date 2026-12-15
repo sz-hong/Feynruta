@@ -3,7 +3,6 @@
  * 每個案例在全新頁面執行，時間用 Playwright 的假時鐘（page.clock）注入，不真的等待。 */
 "use strict";
 const path = require("path");
-const { chromium } = require("playwright");
 
 const HARNESS = "file://" + path.resolve(__dirname, "lab_harness.html");
 
@@ -192,7 +191,6 @@ const CASES = {
 
   // ---------------------------------------------------------------- 操作：按鍵、250 ms 送一次、播報節流（SPEC-UI §7.1）
   async operate_debounced_move(page) {
-    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1000);   // 暫停假時鐘，倒數只隨 runFor 前進（負載高也不差一格）
     await setup(page, { lab: lab({ phase: "operate", members: [{ user: "alice", status: "locked", online: true }],
       controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
     const liveBefore = await live(page);
@@ -210,7 +208,6 @@ const CASES = {
       && p.value_id === "a60" && p.rev === 0 && ID_RE.test(p.action_id), { preview, mid, s, liveBefore, liveMid }];
   },
   async operate_non_holder_cannot_move(page) {
-    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1000);   // 暫停假時鐘，倒數只隨 runFor 前進（負載高也不差一格）
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", idle_ms: 0 }) } }),
       priv: priv({ stage: "locked" }), hp: 10, items: {} });
     await key(page, "ArrowRight");
@@ -219,7 +216,6 @@ const CASES = {
     return [(await sent(page)).length === 0 && t.includes("乙在操作太陽"), t];
   },
   async aria_live_only_confirmed_and_throttled(page) {
-    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1000);   // 暫停假時鐘，倒數只隨 runFor 前進（負載高也不差一格）
     const op = (v, rev) => ({ lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", value_id: v, rev, idle_ms: 0 }) },
       shadows: [{ pole_id: "std", length: v === "a45" ? 1.0 : 1.73 }] }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
     await setup(page, op("a30", 0));
@@ -234,7 +230,6 @@ const CASES = {
     return [a === "太陽高度 45 度。旗桿影長 1.00，在晨線內。" && b === a && c.startsWith("太陽高度 15 度"), { a, b, c }];
   },
   async take_button_local_countdown(page) {
-    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1000);   // 暫停假時鐘，倒數只隨 runFor 前進（負載高也不差一格）
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", idle_ms: 12000, rev: 1 }) } }),
       priv: priv({ stage: "locked" }), hp: 10, items: {} });
     const before = await page.evaluate(() => document.querySelector("#root [data-tab=take]").disabled);
@@ -245,6 +240,18 @@ const CASES = {
     const s = await sent(page);
     return [before === true && after === false && l === "現在可以接手" && s[0].payload.action === "take" && s[0].payload.rev === 1
       && s[0].payload.control_id === "sun", { before, after, l, s }];
+  },
+  async take_button_uses_server_idle_limit(page) {      // SPEC-EXP-LAB §3.1（W2 補）：idle_limit_ms 取代寫死的 15 秒
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", idle_ms: 2000, idle_limit_ms: 5000, rev: 1 }) } }),
+      priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    const dis = () => page.evaluate(() => document.querySelector("#root [data-tab=take]").disabled);
+    const a = await dis();
+    await page.clock.runFor(2600);
+    const b = await dis();
+    await page.clock.runFor(600);
+    const c = await dis();
+    const logic = await page.evaluate(() => [APP.expLab.logic.idleLeftMs({ idle_ms: 1000, idle_limit_ms: 4000 }, 0), APP.expLab.logic.idleLeftMs({ idle_ms: 1000 }, 0)]);
+    return [a === true && b === true && c === false && logic[0] === 3000 && logic[1] === 14000, { a, b, c, logic }];
   },
   async yield_for_holder(page) {
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
@@ -266,7 +273,6 @@ const CASES = {
       && second.payload.action_id === first.payload.action_id && second.payload.value_id === "a60", s];
   },
   async stale_on_normal_move_no_resend_no_text(page) {
-    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1000);   // 暫停假時鐘，倒數只隨 runFor 前進（負載高也不差一格）
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
     await key(page, "ArrowRight");
     await page.clock.runFor(300);
@@ -289,7 +295,6 @@ const CASES = {
 
   // ---------------------------------------------------------------- 組隊與倒數（L04、多人 predict）
   async forming_start_button(page) {
-    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1000);   // 暫停假時鐘，倒數只隨 runFor 前進（負載高也不差一格）
     await setup(page, { lab: lab({ phase: "forming", members: [{ user: "甲", status: "joined", online: true }, { user: "alice", status: "joined", online: true }],
       start: { initiator: "甲", open_in_ms: 12000 }, predict_left_s: undefined }), priv: priv({ stage: "idle", item: null }), hp: 10, items: {} });
     const a = await page.evaluate(() => {
@@ -311,7 +316,6 @@ const CASES = {
     return [dis === false, dis];
   },
   async predict_countdown_cues(page) {
-    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1000);   // 暫停假時鐘，倒數只隨 runFor 前進（負載高也不差一格）
     await setup(page, { lab: lab(), priv: priv(), hp: 10, items: {} });
     await page.clock.runFor(10050);
     const a = await live(page);
@@ -486,7 +490,6 @@ const CASES = {
       && s.length === 1 && s[0].payload.action === "leave", { a, b, s }];
   },
   async destroy_cleans_timers(page) {
-    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1000);   // 暫停假時鐘，倒數只隨 runFor 前進（負載高也不差一格）
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
     await key(page, "ArrowRight");
     await page.evaluate(() => window.ctl.destroy());
@@ -496,25 +499,4 @@ const CASES = {
   },
 };
 
-(async () => {
-  const only = process.argv[2];
-  const browser = await chromium.launch();
-  const out = {};
-  for (const [name, fn] of Object.entries(CASES)) {
-    if (only && name !== only) continue;
-    const page = await browser.newPage();
-    page.setDefaultTimeout(1500);
-    const errors = [];
-    page.on("pageerror", e => errors.push(String(e)));
-    try {
-      await page.goto(HARNESS);
-      const [ok, detail] = await fn(page);
-      out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
-    } catch (e) {
-      out[name] = { ok: false, detail: String(e).slice(0, 400), errors };
-    }
-    await page.close();
-  }
-  await browser.close();
-  process.stdout.write(JSON.stringify(out));
-})();
+require("./clocked").run(CASES, { prepare: page => page.goto(HARNESS) });   // 假時鐘在載入前裝好並暫停

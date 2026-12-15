@@ -71,7 +71,9 @@
   /** 多人 predict 倒數：每 10 秒播報一次，最後 5 秒每秒（SPEC-UI §7.1 P0 新增畫面表）。 */
   const predictCue = left => left > 0 && (left <= 5 || left % 10 === 0);
   /** SPEC-PROTO EAI：idle_ms 是快照當下已閒置的毫秒；Client 以 lab_control_idle_s × 1000 − idle_ms 倒數。 */
-  const idleLeftMs = (sun, elapsedMs) => (sun.idle_ms == null ? 0 : IDLE_S * 1000 - sun.idle_ms - elapsedMs);
+  // SPEC-EXP-LAB §3.1（W2 補）：門檻用 Server 給的 controls.sun.idle_limit_ms；舊 Server 沒給時退回 15 秒
+  const idleLimitMs = sun => (typeof sun.idle_limit_ms === "number" && sun.idle_limit_ms >= 0 ? sun.idle_limit_ms : IDLE_S * 1000);
+  const idleLeftMs = (sun, elapsedMs) => (sun.idle_ms == null ? 0 : idleLimitMs(sun) - sun.idle_ms - elapsedMs);
   /** action_id：每個邏輯動作一個，1–64 字元 [A-Za-z0-9_-]（SPEC-EXP-SYNC §1）。 */
   function newActionId() {
     const b = new Uint8Array(12);
@@ -265,6 +267,8 @@
         if (!mayStart) b.setAttribute("aria-describedby", "lab-start-why");
         nav.push(b, leaveBtn());
       } else if (pv.stage === "predicting" && lab.phase === "predict" && isDial(it)) {   // P04、P05
+        // Tab 順序（W2b 裁定由 Client 決定）：提示卷放在日晷與選項「之前」——卡住的人先遇到求助，
+        // 已有想法的人按一次 Tab 就跳過；提示文字緊接在按鈕後，螢幕報讀順序與畫面一致。
         if (snap.items && snap.items.hint > 0) parts.push(button("💡 提示卷", "hint", () => opts.send("EXP_USE_ITEM", { item: "hint" }), { ghost: true }));
         if (local.hint) parts.push(el("div.lab-hint", local.hint));
         parts.push(dial());

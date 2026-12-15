@@ -59,7 +59,6 @@
   let peer = null, peerDraft = {}, peerShown = null;     // 互問（expedition §7）：最近一次的 EXP_PEER 與本機草稿
   let labCtl = null, labSnap = { lab: null, priv: null }, sceneLabs = [], rallyChip = null;   // 日影盤（SPEC-UI §7.1）
   let labProbeIntent = false;                   // 文字入口的「換個情境試試」：下一個開啟的實例直接顯示探針
-  const probeTried = new Set();                 // 每位村民只提供一次（SPEC-EXP-LAB §2.4）
   let effects = new Set(), effectObjs = [];     // 場景成果（SPEC-EXP-SYNC §1 effect_id）
   const EFFECT_ID = /^[a-z0-9_-]{1,48}$/;
   let rallies = new Map();                               // 合作（expedition §4.1、§6.1）：遭遇 id → 正在集合的 EXP_RALLY
@@ -622,8 +621,8 @@
   // ================================================================== 日影盤（SPEC-UI §7.1；SPEC-EXP-LAB）
   /** 擴充房裡掛了活動的村民。EXP_WORLD.encounters[].lab 是待 Server 確認的欄位（見交付報告）；場景已有實驗時也算。 */
   function labCapable(e, id) {
-    return !!(world && world.exp_ai === 1 && e.data.kind === "villager" && !doneSet().has(id)
-      && (e.data.lab === true || sceneLabs.some(l => l.encounter_id === id)));
+    // SPEC-PROTO（W2 補）：只依 Server 的 EXP_WORLD.encounters[].lab === true；場景的 labs 只用來標「實驗中／可加入」
+    return !!(world && world.exp_ai === 1 && e.data.kind === "villager" && !doneSet().has(id) && e.data.lab === true);
   }
   /** SPEC-JOURNEY §1「接近村民」：操作版並列「自己試」「一起試」「用自己的話講」。 */
   function openLabChoice(id, e) {
@@ -1242,11 +1241,10 @@
     }
     else if (r.next_question) next = button("下一回合 ▸", () => { enc.q = r.next_question; enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.phase = "question"; renderPanel(); }, "small");
     else next = button("繼續探索", () => closeEncounter(false), "small");
-    // 探針文字版入口（SPEC-EXP-LAB §2.4，技術主管補 W2）：活動村民的文字首答講對後，回饋卡提供一次「換個情境試試」
-    if (villager && world && world.exp_ai === 1 && enc.e.data.lab === true && r.verdict === "ok" && !probeTried.has(enc.id)) {
+    // 探針文字版入口（SPEC-EXP-LAB §2.4；SPEC-PROTO W2 補）：只在 Server 給 probe_available === true 時提供，不自行推斷
+    if (r.probe_available === true) {
       const id = enc.id;
       const pb = button("換個情境試試", () => {
-        probeTried.add(id);
         labProbeIntent = true;
         closeEncounter(false);
         later(80, () => APP.api.send("EXP_INTERACT", { encounter_id: id, path: "solo_lab" }).then(err => { if (err) { labProbeIntent = false; ui.toast(err, "error"); } }));
