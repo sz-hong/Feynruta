@@ -1,0 +1,233 @@
+# EAI P0 security review: same-island shadow-dial lab
+
+Scope: the island-expedition AI expansion at P0 (extension rooms `exp_ai_v1`, `EXP_LAB` group and solo lab, deferred
+settlement, learning reports, REST profile and replay). Branch `qa-w3`, based on `0be8406`. Reviewer role: qa-security
+(W3). I fixed no product code. Each defect has a strict-xfail test that turns green when someone fixes it.
+
+Method: I read `backend/main.py`, `backend/store/db.py`, `backend/config.py`, `shared/protocol.py`,
+`backend/game/expedition/{game,lab,coop,world}.py`, `backend/learning/service.py`, `backend/packs/loader.py`,
+`backend/ai/fake.py`, the `client/web/js` renderers and the `Dockerfile`. I ran attacks through the real Hub over
+WebSockets (FastAPI TestClient, FakeAI, fake clock) and measured the results. Specs used: `specs/expedition-sync.md`
+(SYNC), `specs/expedition-lab.md` (LAB), `specs/deployment.md` (資安與防濫用), `specs/protocol.md`.
+
+Severity scale. **High**: one unauthenticated or low-privilege actor can read another learner's data, change
+another learner's state, or take the server down with little effort. **Medium**: resource exhaustion, or a
+privacy weakness that needs sustained effort, an authenticated account, or an operator-side failure.
+**Low**: defence in depth, a missing operational control, or an issue that only matters under future changes.
+
+## Summary
+
+| Severity | Count | Items |
+| --- | --- | --- |
+| High | 2 | S-9 room timer busy-loops on a real clock after anyone leaves an extension island (DEFECT-3); S-10 batched departures lose each other's removals, so the group gets stuck and a locked first answer is never settled (DEFECT-4) |
+| Medium | 3 | S-1 chunked REST body bypasses the 16 KB limit (DEFECT-1); S-2 lab action spam grows the ledger, evidence and events without a per-session cap; S-3 report retry queue is unbounded while storage keeps failing |
+| Low | 5 | S-4 `/debug/stats` missing (DEFECT-2); S-5 `events` keeps raw answer text forever; S-6 homoglyph and case-variant usernames; S-7 chat accepts bidi and control characters; S-8 `esc()` does not escape `'` |
+
+## Verified controls (no finding)
+
+Each row has a test that passes on this branch.
+
+| Control | Spec clause | Evidence |
+| --- | --- | --- |
+| Only group members can act on a lab. Non-members get `NOT_YOUR_TURN`/`BUSY`. Players in other rooms or the harbor get `WRONG_STEP`. A join after start gets `BUSY`. The state does not change. | LAB L01/L02/L04; SYNC §4.1 | `test_flow_security.py::test_lab_authz_non_member_other_room_and_harbor` |
+| The ledger is keyed by `(username, action_id)`. Replaying another user's `action_id` counts as a new action of the sender, so nobody can replay another user's result. | SYNC §4.2 (AC-SYNC-10) | `test_forged_action_id_of_another_user_is_a_new_action` |
+| A frame over 64 KB, bad JSON, injection-shaped `lab_id`, a non-int `level` (`"2"`, `True`, `2.0`) or a traversal-shaped `encounter_id` is rejected with `INVALID_MESSAGE` or an error and no state change. | protocol §1; deployment WebSocket | `test_oversized_and_malformed_ws_frames` |
+| Markup in usernames is rejected at registration (422). | deployment 登入與註冊 | `test_registration_rejects_markup_in_usernames` |
+| Chat markup is relayed verbatim as data, and the client renders it through text nodes. `CHAT_INTERVAL` applies. | deployment; SYNC §7.5 | `test_chat_markup_is_relayed_as_plain_data_and_rate_limited` |
+| The per-connection rate limit also covers `EXP_LAB`. Rejected actions write no ledger rows. | deployment WebSocket | `test_ws_rate_limit_covers_exp_lab` |
+| No other player's choice, confidence, verdict, talk text or AI text appears in any frame, REST response (`/me/*`, replay incl. `?user=`) or log line. Other rooms cannot read the replay (404). | LAB §3.1/§3.5, AC-EAI-13e, SYNC §7.5 | `test_flow_privacy.py::test_canary_sweep_every_frame_and_rest_response` |
+| Pre-reveal: no `EXP_SHARED` before reveal, the member list in `EXP_LAB` is limited to `{user,status,online}`, and the departed position stays frozen while the gate is active. | LAB §2.3/§2.5 (P24/P30), AC-LAB-37 | `test_flow_journey.py`, `test_flow_resilience.py::test_ac_lab_37_*` |
+| A REST login kicks the old socket (close 4000), and the old token gets 401. A second WebSocket with the same token replaces the first. | AC-SYNC-23/24 | `test_flow_resilience.py` |
+| SQL is parameterised. The only f-strings build `?` placeholder lists or `PRAGMA` with an int. The evidence insert uses a column whitelist. | deployment 注入 | review of `backend/store/db.py` |
+| Packs load only from the operator-configured `packs_dir`. `_read_json` refuses files that resolve outside the pack folder, and split packs refuse unknown files. Clients pick packs by `pack_id` dictionary lookup, never by path. | content-pack §2 | `backend/packs/loader.py:65-80` |
+| AI: the per-room (8) and global (32) pending caps reject extra jobs with `queue_full`. The FakeAI call log keeps each user's text separate. | SYNC §10 | `test_canary_sweep...` (FakeAI `calls` per user) |
+| Evidence size: `evidence_max_rows` (250,000) plus an hourly purge. `exp_lab_actions` is purged 24 h after the session ends. | SYNC §2.5 | `backend/store/db.py:610-660` |
+| Labs per room: each lab encounter has one group, up to `lab_group_max` (4) members; a fifth join gets `BUSY`. Variants are capped at `lab_variant_max_per_island` (2). | LAB L02, §12 | `lab.py:339,648` |
+
+## Findings
+
+### S-1 (Medium, DEFECT-1, owner backend-core): chunked REST bodies bypass the 16 KB limit
+
+- **Clause.** deployment.md REST: "請求 body 超過 16 KB 就回 413".
+- **Evidence.** The body-limit middleware only reads `Content-Length`. A `Transfer-Encoding: chunked` request has
+  no such header. I sent 2 MB chunked to `/auth/login`: the server read all of it and answered 422 (validation),
+  not 413. A 20 KB body sent with `Content-Length` gets 413.
+- **Impact.** Any client can make the server buffer arbitrarily large bodies on unauthenticated endpoints
+  (`/auth/login`, `/auth/register`): memory pressure on a 512 MB instance. Render's edge proxy may or may not
+  buffer or limit chunked uploads. I could not check that.
+- **Test.** `backend/tests/test_flow_security.py::test_rest_body_limit_applies_to_chunked_bodies`
+  (strict xfail).
+- **Suggested fix.** Count bytes while reading the ASGI `receive` stream and stop with 413 at 16 KB.
+
+### S-2 (Medium, owner lab-engine and backend-core, spec gap): per-session growth from `move` spam
+
+- **Clause.** None. SYNC §2.1 only estimates 10–20 actions per person per group, and no cap exists for the
+  `ActionLedger` or for `move` evidence. This is a spec ambiguity, so I wrote no xfail.
+- **Evidence (measured).** The holder sent 300 `move` actions in one operate phase. Result:
+  - 304 in-memory ledger entries and 304 `exp_lab_actions` rows (largest `result_json` 1,614 B; 484 KB in all).
+  - 300 `manipulated` evidence rows and 330 `events` rows.
+  - 378 frames pushed to the other member.
+
+  At the 30 msg/s connection limit, one account can add about 100 KB/s of ledger and DB writes for as long as it
+  holds control. `evidence_max_rows` eventually stops `manipulated` writes, but only for **all** users (the cap
+  is global). The in-memory ledger is only freed when the room ends.
+- **Impact.** Disk use (the 1 GB production disk) and memory per room; other members get noisy broadcasts.
+  Only an authenticated group member can do this.
+- **Ask.** A product decision on a per-attempt `move` cap, or coalescing identical `manipulated` rows.
+
+### S-3 (Medium, owner backend-core, spec gap): report retry queue is unbounded
+
+- **Clause.** The delivery plan asked to "confirm the report retry queue memory bound". No spec defines one.
+- **Evidence.** While `db.transaction` fails persistently, `hub._reports` keeps every job: 40 short visits gave
+  40 jobs (about 62 KB). The Hub retries every `storage_retry_s` and never drops a job, which is the intended
+  "never lose a report" design. On shutdown the jobs are lost with a CRITICAL log.
+- **Impact.** Memory grows linearly with finished visits during a long storage outage. Reports are lost if the
+  process restarts during the outage.
+- **Ask.** Set a cap or spill to disk, or document the accepted bound.
+
+### S-4 (Low, DEFECT-2, owner backend-core): `GET /debug/stats` is not implemented
+
+- **Clause.** SYNC §11.4: with `FEYNRUTA_STATS_TOKEN` set, the endpoint serves Bearer-protected stats (room-lock
+  wait, transaction time, AI queue depth, `reject_reason` counts, `STORAGE_RETRY`). Without the token it must
+  return 404.
+- **Evidence.** The endpoint returns 404 even with the token set.
+- **Impact.** Operators cannot see these metrics. Security impact is small (it is an observability gap), but
+  SYNC §11.3 thresholds such as the room-lock wait p95 cannot be measured against a real server.
+- **Test.** `test_flow_security.py::test_debug_stats_endpoint_requires_token_and_reports_metrics` (strict xfail).
+
+### S-5 (Low, spec-acknowledged): the `events` table keeps raw answer text forever
+
+SYNC §2.5 says so explicitly ("`events` 表的保留不在本文件範圍，現況是永久保存，列為待決事項"). The table holds
+free-text talk answers. This conflicts in spirit with the PM Q10 premise (real student data only after policy
+approval). Listed so it is not forgotten before real data is collected.
+
+### S-6 (Low, owner backend-core): homoglyph and case-variant usernames
+
+The username rule allows letters of any script, so `amy`, `Amy` and Cyrillic `аmy` are three different accounts.
+In a classroom, one student could impersonate another in chat and on the scoreboard. No spec clause forbids this.
+
+### S-7 (Low, owner client and backend-core): chat accepts bidi and control characters
+
+Chat text is length-limited and rendered as text nodes, so it cannot become an XSS vector. Bidi overrides
+(U+202E) and zero-width characters still pass through and can make a message look as if it came from someone
+else or reorder its words.
+
+### S-8 (Low, owner client): `esc()` does not escape `'`
+
+`client/web/js` `esc()` escapes `& < > "` but not `'`. No current call site puts escaped text inside a
+single-quoted attribute. Most rendering uses `el()` text nodes, and `lab.js` uses no `innerHTML`. This is defence
+in depth for future templates.
+
+### S-9 (High, DEFECT-3, owners lab-engine and backend-core): the room timer busy-loops on a real clock
+
+- **Clause.** SYNC §8: a due deadline is handled once under the room lock. SYNC §1 (write timing): `visit_ended`
+  is written after the player leaves the island. LAB L15/P09: when the last member leaves, the group closes and
+  locked first answers settle.
+- **Cause.** While `_lab_queue` or `_flush_due` is set, `lab_next_deadline()` (`lab.py:1513`) returns
+  `self.clock()`, which is "now" at call time. `_fire_room` (`main.py:716`) first takes `now = mono_clock()`,
+  then calls `next_deadline()`, and returns early when `nd > now`. With `time.monotonic()` the second reading is
+  always larger, so `on_timer` never runs for these items. The task re-arms at once (`_real_sleep_until` does not
+  wait for a past deadline). FakeClock hides this because its time does not move between calls.
+- **Measured.**
+  - With the real `time.monotonic`, one `LEAVE_ROOM` in a two-player extension room caused **106,164
+    `_fire_room` calls in one second**. The departing player's `visit_ended` was not flushed.
+  - In a lab, queued departures are only handled when an unrelated deadline comes due. In the load test,
+    encounter removal happened exactly at operate + `lab_noon_any_s` (45 s), or never.
+- **Impact.**
+  - Every extension room where someone has left the island burns a CPU core until the room ends. On a 0.5 vCPU
+    instance this starves every room, which matches the 1011 keepalive closes in the 50-room load test.
+  - Visit and encounter events are delayed until the room ends.
+  - L15 close and settlement is late.
+- **Tests (strict xfail).** In `backend/tests/test_flow_lab_timers.py`:
+  - `test_island_departure_flushes_events_without_spinning`
+  - `test_last_member_leaving_island_closes_and_settles_promptly`
+
+  Both use a deterministic clock that advances 1e-7 s per call, like `time.monotonic`.
+
+### S-10 (High, DEFECT-4, owner lab-engine): batched departures lose each other's removals
+
+- **Clause.** LAB P09/L15: a locked first answer is not revoked; the group settles it when it closes. SYNC §11.3:
+  missing settlements must be 0.
+- **Cause.** `lab_on_timer` (`lab.py:1527-1576`) builds one `LabPlan` per `_lab_queue` entry, all from the same
+  pre-state, and the Hub then commits them one after another. When three departures are handled in one firing,
+  each plan removes only "its" member. Applying them in sequence leaves `members = [amy, ben]` (both gone from
+  the island), `departed = [cal]`, phase `operate` and holder `None`. The group never closes, and `cal`'s locked
+  first answer gets no `predicted` and no `skipped`, even after the room ends.
+- **When it happens.** Any time the timer runs late, from load, lock contention, or DEFECT-3, which makes it
+  routine.
+- **Evidence.** Load test 50 × 4: 2 `predict` ledger rows in **finished** sessions without a `predicted` row
+  (rooms `4OJAQ` and `QXQ0W`, the same rooms that logged "next_deadline still due after on_timer; backing off").
+- **Test (strict xfail).**
+  `backend/tests/test_flow_lab_timers.py::test_departures_handled_in_one_timer_firing_still_settle`. It holds
+  back the timer during three `LEAVE_ROOM` calls, then lets it fire once.
+
+## Resource-exhaustion checklist
+
+| Vector | Bound | Status |
+| --- | --- | --- |
+| WS frame size | 64 KB (`MAX_FRAME_BYTES`, uvicorn `--ws-max-size 65536`) | OK (tested) |
+| WS message rate | 30/s average, 60 burst, disconnect after 200 drops | OK (rate tested; disconnect-at-200 not re-tested here) |
+| REST body | 16 KB with `Content-Length` only | **S-1** |
+| Login / register | per IP / per account / global | Existing tests, not re-tested in W3 |
+| AI queue | 8 per room, 32 global, `queue_full` fallback | OK by review |
+| Action ledger (memory and `exp_lab_actions`) | Freed at room end / purged 24 h after session | **S-2** (no per-session cap) |
+| Evidence rows | 250,000 global cap; 30/365-day purge | OK, but the cap stops participation verbs for everyone |
+| Report retry queue | none | **S-3** |
+| Labs per room | one group per lab encounter, `lab_group_max` 4 | OK |
+| Variant churn | `lab_variant_max_per_island` 2 | OK |
+| Pack loading | operator directory, path-escape check | OK |
+| Disk | `storage_min_free_mb` refuses new groups | By review only |
+
+## Load test (SYNC §11)
+
+`tools/loadtest.py --scenario lab --inproc` runs the server in the same process and event loop as the clients:
+temp DB, FakeAI, `ws_msgs_per_sec=30`, no Docker CPU cap.
+
+The lab villager sits behind two zone bosses, so the tool opens the z0/z1 gates directly on the game object. That
+is a documented shortcut. It also means `--scenario lab` cannot run against a remote server. See "Spec
+ambiguities" below.
+
+These numbers are an **upper-bound stress picture, not an AC-SYNC-40 verdict**:
+
+- The client load generator competes with the server for the same CPU and event loop.
+- The machine was shared with other jobs.
+- Runs were 60–120 s instead of 10 min.
+- No Docker `--cpus 0.5`.
+
+| Run | Groups (closed) | Stuck | EXP_LAB p50 / p95 / p99 ms | Other p95 ms | Tx p50 / p95 ms | RSS MB start → end | Errors | Dup / missing settlements |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 rooms × 4, 8 s | — | 0 | 7 / 40 / 67 | — | — | — | 0 | 0 / 0 |
+| 10 × 4, 60 s (a) | 97 (97) | 0 | 75 / 613 / 1858 | 277 | — | 72.3 → 87.2 | 0 | 0 / 0 |
+| 10 × 4, 60 s (b) | 100 (100) | 0 | 73 / 574 / 1609 | 250 | — | 72.4 → 88.0 | 0 | 0 / 0 |
+| 10 × 4, 60 s (c) | 119 (119) | 0 | 63 / 345 / 690 | 259 | 31 / 293 | 72.4 → 89.5 | 0 | 0 / 0 |
+| 50 × 4, 120 s (a) | 253 (244) | 3 | 229 / 6552 / 19702 | 4424 | 27 / 804 | 94.5 → 133.1 | 38 round timeouts, 11 keepalive closes | 0 / 14 |
+| 50 × 4, 120 s (b) | 118 (114) | 0 | 154 / 8659 / 15288 | 3734 | 26 / 504 | 94.3 → 126.7 | 55 round timeouts, 10 keepalive closes, 22 rooms stopped | 0 / 2 (13 sessions open at stop; **2 missing in finished sessions**, DEFECT-4) |
+
+Reading:
+
+- **10 × 4 (40 players).** Correctness holds: no duplicate or missing settlements, no stuck groups, no errors.
+  Memory grows by about 15 MB per minute of churn; the runs were too short to say whether it plateaus.
+- **SYNC §11.3 thresholds at 10 × 4.** The `EXP_LAB` p95 < 500 ms threshold failed in 2 of 3 runs. The
+  transaction p95 (about 290 ms) is far above the 50 ms threshold.
+- **Likely bottleneck.** A single SQLite connection serialises every transaction with a full fsync commit (no
+  WAL). Each `move` is its own transaction. This matches the per-action p95 (`move`/`predict`/`observe` are the
+  slowest).
+- **50 × 4 (the §11.1 scale).** The in-process setup saturates: the event loop starves, the server drops
+  WebSocket keepalives (1011), and latency explodes.
+- **Cause of the starvation.** Most of it is DEFECT-3, not the scale itself: every room where someone has left
+  the island busy-loops its timer. Because clients and server share the loop here, these numbers are not a
+  statement about a dedicated server process. AC-SYNC-40 should be re-run after the DEFECT-3 fix.
+- **Settlements at 50 × 4.** The duplicate-settlement invariant held (0).
+- **Missing settlements split.** Run (a) did not yet split missing settlements by session state. Run (b) does
+  (`inflight_sessions_at_stop`, `missing_in_finished_sessions`): locks in sessions still open at stop settle as
+  `restart_closed` on the next landing (SYNC §3.2), but the 2 in finished sessions are real losses (DEFECT-4).
+
+## Spec ambiguities (reported, not decided)
+
+1. The lab villager is behind two bosses. That makes the SYNC §11.2 "repeat the lab" loop unreachable for a
+   remote load test, and makes a same-island repeat impossible (the item is done per island).
+2. No cap is defined for the action ledger or `move` spam (S-2).
+3. No memory bound is defined for the report retry queue (S-3).
+4. `events` retention is still open (S-5; SYNC §2.5).
+5. SYNC §11.4 asks for `--faults none`, `--fake-ai saturate`, disconnect and REST-kick fault injection. The
+   `lab` scenario implements duplicate resend (5%) and stale `rev` (3%) only.
