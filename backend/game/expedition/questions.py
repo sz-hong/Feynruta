@@ -184,7 +184,8 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
                   "reason_choices": list(fog.reason_choices)}
         key = {"error_id": err.id, "correct_choice": fog.correct_choice, "has_reasons": bool(fog.reason_choices),
                "concept_id": c.concept_id, "point_id": _closest_point(c, correction), "correction": correction,
-               "wrong_text": err.text, "source": m.source if m else ""}
+               "wrong_text": err.text, "source": m.source if m else "",
+               "origin": fog.origin}                # SPEC-AI §1.1 第 1 條；key 只留在 Server
         return public, key
     if qtype == "chain":
         steps = chain_steps(c)
