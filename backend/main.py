@@ -293,6 +293,7 @@ class Hub:
         game = room.game
         if game is None:
             return
+        await self._log_ai_outcomes(room, game)
         if isinstance(game, ExpeditionGame):
             if game.finished and self.exp_ai_of(room) and not getattr(room, "_final_timer", False):
                 room._final_timer = True
@@ -341,6 +342,24 @@ class Hub:
                                            visit_id=report.get("visit_id"), xp=int(report.get("xp") or 0),
                                            expansion=expansion, evidence=evidence))
         await self._drain_reports()
+
+    async def _log_ai_outcomes(self, room: Room, game: BaseGame) -> None:
+        """遊戲收下的 AI 結果記 AI_RESULT；驗證不過的記一筆 AI_FALLBACK reject_reason=validation（AC-AI-05）。"""
+        take = getattr(game, "take_ai_log", None)
+        if take is None:
+            return
+        entries = take()
+        if room.session_id is None:
+            return
+        for e in entries:
+            if e.outcome == "accepted":
+                await self.db.log_event(room.session_id, None, "AI_RESULT",
+                                        {"request_id": e.request_id, "kind": e.kind, "result": e.result})
+            else:
+                self.stats.reject_reason["validation"] = self.stats.reject_reason.get("validation", 0) + 1
+                await self.db.log_event(room.session_id, None, "AI_FALLBACK",
+                                        {"request_id": e.request_id, "kind": e.kind, "result": None,
+                                         "reject_reason": "validation"})
 
     async def _final_timer(self, room: Room, game: ExpeditionGame) -> None:
         """最後一人離開（game.finished）：拆房前跑一次 on_timer(now)，提交它交出的 LabPlan，
@@ -562,7 +581,8 @@ class Hub:
             data = None
         if room.game is not game or game.finished:
             return
-        if room.session_id is not None:
+        if room.session_id is not None and (data is None or not hasattr(game, "take_ai_log")):
+            # AI 沒有回覆：記 AI_FALLBACK。有回覆時等遊戲驗證後才記（_log_ai_outcomes，SPEC-AI §1.1）
             await self.db.log_event(room.session_id, None, "AI_RESULT" if data is not None else "AI_FALLBACK",
                                     {"request_id": req.request_id, "kind": req.kind, "result": data})
         async with self._room_lock(room):
