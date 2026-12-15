@@ -125,8 +125,6 @@ def test_ws_rate_limit_covers_exp_lab(tmp_path):
         srv.close()
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT-1: REST 16 KB body limit only checks Content-Length; a chunked "
-                                       "body without the header is read whole (backend-core, deployment.md REST)")
 def test_rest_body_limit_applies_to_chunked_bodies(srv):
     """deployment.md「REST：請求 body 超過 16 KB 就回 413」。沒有 Content-Length 的分塊上傳繞過中介層，整個讀進記憶體。"""
     def gen():

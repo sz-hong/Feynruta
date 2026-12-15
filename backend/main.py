@@ -75,6 +75,53 @@ class LoginBody(BaseModel):
     password: str = Field(max_length=PASSWORD_MAX)
 
 
+class BodyLimit:
+    """REST 請求的 body 上限（deployment.md REST）：以實際收到的位元組計算，分塊上傳也算。
+
+    Content-Length 超過就不讀直接回 413；沒有 Content-Length 時邊讀邊數，超過就回 413、不再讀，
+    應用程式之後送出的回應與因此拋出的例外都丟掉。"""
+
+    def __init__(self, app, limit: int) -> None:
+        self.app, self.limit = app, limit
+
+    async def _reject(self, send) -> None:
+        body = json.dumps({"code": ErrorCode.INVALID_MESSAGE.value, "message": "body too large"}).encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        length = dict(scope.get("headers") or []).get(b"content-length")
+        if length is not None and (not length.isdigit() or int(length) > self.limit):
+            await self._reject(send)
+            return
+        state = {"total": 0, "over": False}
+
+        async def limited_receive():
+            if state["over"]:
+                return {"type": "http.disconnect"}
+            msg = await receive()
+            if msg["type"] == "http.request":
+                state["total"] += len(msg.get("body", b""))
+                if state["total"] > self.limit:
+                    state["over"] = True
+                    await self._reject(send)
+                    return {"type": "http.disconnect"}
+            return msg
+
+        async def guarded_send(msg):
+            if not state["over"]:
+                await send(msg)
+        try:
+            await self.app(scope, limited_receive, guarded_send)
+        except Exception:
+            if not state["over"]:
+                raise
+
+
 class ApiError(Exception):
     def __init__(self, status: int, code: ErrorCode, message: str = ""):
         self.status, self.code, self.message = status, code, message or code.value
@@ -1238,13 +1285,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     app = FastAPI(title="Feynruta", lifespan=lifespan)
     app.state.hub = hub
 
-    @app.middleware("http")
-    async def _limit_body(request: Request, call_next):
-        """REST 請求的 body 太大就直接拒絕（帳密、token 都很短）。"""
-        length = request.headers.get("content-length")
-        if length is not None and (not length.isdigit() or int(length) > MAX_BODY_BYTES):
-            return JSONResponse(status_code=413, content={"code": ErrorCode.INVALID_MESSAGE.value, "message": "body too large"})
-        return await call_next(request)
+    app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
 
     def ip_of(request: Request) -> str:
         return client_ip(request.headers, request.client.host if request.client else None, settings.client_ip_header)
