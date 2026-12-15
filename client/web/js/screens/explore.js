@@ -567,7 +567,7 @@
         const delta = [r.lights ? `${signed(r.lights)} 🏮` : null, r.hp_loss ? `−${r.hp_loss} ❤` : null].filter(Boolean).join("　");
         list.appendChild(el("div.item.static.exp-logrow." + v.cls, [
           el("div.row.between", [el("span", [`${KIND_ICON[r.kind] || "•"} `, el("span.tag." + v.cls, v.text), r.level ? ` 信心 ${r.level}・${qt}` : ` ${qt}`,
-            r.repaired ? el("b", { style: { color: "#2f8a4f" } }, "　✨ 已修正") : null]), el("small", delta)]),
+            r.repaired ? el("b", { style: { color: "#2f8a4f" } }, "　✨ 已修正") : null, r.origin === "ai" ? " " : null, aiTag(r.origin)]), el("small", delta)]),
           el("div.exp-logq", r.prompt || ""),
           r.original ? el("div.exp-logans", `你原本說的：${r.original}`) : null,
           r.answer ? el("div.exp-logans", `${r.original ? "你現在說的" : "你的回答"}：${r.answer}`) : null,
@@ -1012,6 +1012,7 @@
     // 講給村民聽：題卡寫出「〈概念〉・重點」，玩家知道這一題是哪個概念的哪一個重點（M6）
     const zt = kind === "talk" && world.zones[enc.e.data.zone] ? world.zones[enc.e.data.zone].title : "";
     card.append(head(zt && q.point_name ? `${QTYPE[kind].name}・〈${zt}〉・${q.point_name}` : QTYPE[kind].name, title));
+    if (q.origin === "ai") card.append(aiTag(q.origin));
     if (enc.pub.line && e_kind() !== "boss" && !enc.battle) card.append(el("div.exp-say", enc.pub.line));
     if (q.original) card.append(el("label", "你之前的說法"), el("div.cracked", q.original));
     const problem = el("div.problem");
@@ -1150,6 +1151,7 @@
     const villager = q && q.type === "talk" && e_kind() === "villager";
     card.append(head(`信心 ${enc.level}・${BETS[enc.level - 1].title}`, villager ? villagerLine(r.verdict, r.correction) : `${v.icon} ${v.text}`));
     if (villager) lastVillager = enc.id;
+    if (r.origin === "ai" || (r.origin === undefined && q && q.origin === "ai")) card.append(aiTag("ai"));
     const gains = [];
     if (r.lights) gains.push(el("span.exp-gain.pop" + (r.lights < 0 ? ".loss" : ""), `${signed(r.lights)} 🏮`));
     if (r.hp_loss) gains.push(el("span.exp-gain.loss.pop", `−${r.hp_loss} ❤`));
@@ -1197,6 +1199,8 @@
     card.append(nav(el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next));
   }
   const e_kind = () => (enc ? enc.e.data.kind : "");
+  /** SPEC-AI §1.1 第 1 條：origin 為 "ai" 的段落標「AI 練習段落」；其他值（含缺少、未知）一律當主題包，不顯示。 */
+  const aiTag = origin => (origin === "ai" ? ui.el("span.tag.ai-origin", "AI 練習段落") : null);
 
 
   // ================================================================== 合作（expedition §4.1、§6.1）：集合、合作關主戰、拼圖遺跡

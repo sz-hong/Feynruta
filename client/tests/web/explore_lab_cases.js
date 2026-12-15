@@ -119,6 +119,56 @@ const CASES = {
     const gone = await page.evaluate(() => !document.querySelector(".lab-rally"));
     return [s.length === 1 && s[0].payload.encounter_id === "z0-boss" && gone, { s, gone }];
   },
+  // ---------------------------------------------------------------- SPEC-AI §1.1 第 1 條：迷霧段落的 origin
+  async fog_origin_label_on_question(page) {
+    const r = {};
+    for (const origin of ["ai", "pack", undefined, "<b>x</b>"]) {
+      await island(page, "solo");
+      await page.evaluate(o => {
+        const scr = APP.screens.explore, orig = scr.onReply;
+        scr.onReply = function (ev) {
+          if (ev.action === "EXP_INTERACT" && ev.ok && ev.payload && ev.payload.encounter && ev.payload.encounter.question) {
+            if (o === undefined) delete ev.payload.encounter.question.origin; else ev.payload.encounter.question.origin = o;
+          }
+          if (ev.action === "EXP_ANSWER" && ev.ok && ev.payload && ev.payload.result) {
+            if (o === undefined) delete ev.payload.result.origin; else ev.payload.result.origin = o;
+          }
+          return orig.call(this, ev);
+        };
+      }, origin);
+      const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "monster" && e.zone === 0).encounter_id);
+      await approach(page, id);
+      await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question" && d.enc.type === "fog"; });
+      const q = await page.evaluate(() => ({ t: document.querySelector(".exp-panel").textContent, tags: document.querySelectorAll(".exp-panel .ai-origin").length }));
+      r[String(origin)] = { q };
+    }
+    const ai = r.ai.q, pack = r.pack.q, none = r.undefined.q, odd = r["<b>x</b>"].q;
+    return [ai.tags === 1 && ai.t.includes("AI 練習段落") && pack.tags === 0 && !pack.t.includes("AI 練習段落")
+      && none.tags === 0 && odd.tags === 0 && !odd.t.includes("<b>x</b>"), r];
+  },
+  async fog_origin_on_result_card(page) {
+    await island(page, "solo");
+    const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "monster" && e.zone === 0).encounter_id);
+    await approach(page, id);
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question"; });
+    await page.click(".exp-panel >> text=大概懂");
+    const res = origin => page.evaluate(([id, o]) => APP.screens.explore.onExp({ type: "EXP_RESULT", payload: { encounter_id: id, verdict: "ok", lights: 1, origin: o, detail: { error_id: null } } }), [id, origin]);
+    await res("ai");
+    const a = await page.evaluate(() => document.querySelectorAll(".exp-panel .ai-origin").length);
+    await res("pack");
+    const b = await page.evaluate(() => document.querySelectorAll(".exp-panel .ai-origin").length);
+    return [a === 1 && b === 0, { a, b }];
+  },
+  async fog_origin_marked_in_island_log(page) {
+    await island(page, "solo");
+    const row = (o, prompt) => ({ encounter_id: "x" + prompt, kind: "monster", qtype: "fog", verdict: "wrong", level: 1, prompt, lights: -1, ...(o ? { origin: o } : {}) });
+    await page.evaluate(rows => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: { log: rows, mistakes: [], exploration: { done: 0, total: 3 }, lights: 0, level: 1, stars: 0 } }),
+      [row("ai", "甲段"), row("pack", "乙段"), row(null, "丙段"), row("weird", "丁段")]);
+    await page.waitForSelector(".exp-loglist .exp-logrow");
+    const r = await page.evaluate(() => [...document.querySelectorAll(".exp-loglist .exp-logrow")].map(n => ({ q: n.querySelector(".exp-logq").textContent, ai: !!n.querySelector(".ai-origin") })));
+    const ai = r.filter(x => x.ai).map(x => x.q);
+    return [r.length === 4 && JSON.stringify(ai) === JSON.stringify(["甲段"]), r];
+  },
   async regression_plain_room_no_chooser(page) {
     await island(page, "solo");
     const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "villager" && e.zone === 0).encounter_id);
