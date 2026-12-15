@@ -21,6 +21,10 @@ SEEDS = list(range(60))
 EXPANSION_FINGERPRINT = "6c5d43155961279e1acb6c75577bcb6d457af1e0a717ebff78ee14a0580ca2de"
 BOSS_GENERAL_FINGERPRINT = "1cf4eeda2939caa5e7919703b163d9c36d16af51341a4142097340c305bb83b7"
 BOSS_EXPANSION_FINGERPRINT = "49f15e2177305c02ee731605b9c37e9626d3e8348fad07dadf0d4a4e4600567f"
+# SPEC-AI §1.1 第 1 條（P0，技術主管 W2b 裁定）：公開迷霧題加 origin 後的新指紋（W2c 記錄）；
+# 拿掉 origin 仍須等於上面兩個舊指紋
+BOSS_GENERAL_FINGERPRINT_ORIGIN = "081a73437fea7ea23b33752227847ca082c4ee5f0be8717577883c0e3ca7b3fb"
+BOSS_EXPANSION_FINGERPRINT_ORIGIN = "cd35a7f1abb22cd7edd50b5b9f780f66dd0efb22c72166d64c9ec1575ad51b12"
 
 
 def _dict() -> dict:
@@ -122,16 +126,22 @@ def test_real_pack_worlds_and_boss_unchanged():
                             sort_keys=True, ensure_ascii=False).encode())
     assert h.hexdigest() == EXPANSION_FINGERPRINT
 
-    def boss(ex):
+    def boss(ex, strip_origin=False):
         rng, out, last = random.Random(7), [], None
         for r in range(150):
             cid, t = boss_round_type(pack, [c.concept_id for c in pack.concepts], r, last, rng, exclude=ex)
             last = t
             q, _ = boss_round_question(pack, cid, t, r, rng, offset=r % 3, exclude=ex)
+            if strip_origin:
+                q = {k: v for k, v in q.items() if k != "origin"}
             out.append((cid, t, q))
         return hashlib.sha256(json.dumps(out, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    assert boss(None) == BOSS_GENERAL_FINGERPRINT
-    assert boss(build_world(pack, 0, activities=True).excluded) == BOSS_EXPANSION_FINGERPRINT
+    ex = build_world(pack, 0, activities=True).excluded
+    # 拿掉公開題目的 origin 後與改動前完全相同：唯一差異是 SPEC-AI §1.1 第 1 條要求的 origin 欄位
+    assert boss(None, strip_origin=True) == BOSS_GENERAL_FINGERPRINT
+    assert boss(ex, strip_origin=True) == BOSS_EXPANSION_FINGERPRINT
+    assert boss(None) == BOSS_GENERAL_FINGERPRINT_ORIGIN
+    assert boss(ex) == BOSS_EXPANSION_FINGERPRINT_ORIGIN
 
 
 # ---------------------------------------------------------------------- 真實主題包的活動清單（擴充房開房依據）
