@@ -452,7 +452,9 @@ class LabMixin:
                 msgs += [self._state_msg(self.players[u]) for u in self.online() if u not in stated]
             return msgs
 
-        return LabPlan(reply=reply, writes=writes, apply=apply, outbound=out)
+        # W2c：這筆 plan 的結算事件屬於誰（Conflict 時 Hub 只為他們重讀錯題快取；含已離島者）
+        users = tuple(sorted({e["username"] for e in w.events}))
+        return LabPlan(reply=reply, writes=writes, apply=apply, outbound=out, users=users)
 
     # ------------------------------------------------------------------ SYNC §2.6：結算交易內的錯題嘗試
 
@@ -1523,12 +1525,13 @@ class LabMixin:
 
     def lab_on_timer(self, now: float) -> list:
         items: list = []
-        while self._lab_queue:
-            kind, user = self._lab_queue[0]
-            plan = self._queued_plan(kind, user, now)
-            self._lab_queue.pop(0)
+        for entry in list(self._lab_queue):
+            kind, user = entry
+            plan = self._queued_plan(kind, user, now, entry)
             if plan is not None:
                 items.append(plan)
+            else:
+                self._lab_queue.remove(entry)                # 沒有要寫的：不必等交易
         for lab in sorted(self.labs.values(), key=lambda x: x.lab_id):
             if lab.frozen:
                 continue
@@ -1546,12 +1549,15 @@ class LabMixin:
             items.append(self._flush_plan())
         return items
 
-    def _queued_plan(self, kind: str, user: str, now: float) -> Optional[LabPlan]:
-        """離島（remove_player）造成的組轉移，走交易（L15 關組結算、收尾點 ③）。"""
+    def _queued_plan(self, kind: str, user: str, now: float, entry=None) -> Optional[LabPlan]:
+        """離島（remove_player）造成的組轉移，走交易（L15 關組結算、收尾點 ③）。佇列項目在 apply 才移除，
+        所以交易失敗或 Conflict 後再呼叫 on_timer(now) 會重新規劃同一件事（W2c）。"""
         c_live = self._gone.get(user) or self.players.get(user)
         if c_live is None:
             return None
         w = _Work(self)
+        if entry is not None:
+            w.assign.append(lambda: self._lab_queue.remove(entry) if entry in self._lab_queue else None)
         c = w.p(user)
         touched = []
         for lab in list(self.labs.values()):
@@ -1744,7 +1750,7 @@ class LabMixin:
         def out() -> list[Outbound]:
             return leave.outbound() + joined.get("out", [])
         reply = {**leave.reply, "rally": {"encounter_id": enc.encounter_id}}
-        return LabPlan(reply=reply, writes=leave.writes, apply=apply, outbound=out)
+        return LabPlan(reply=reply, writes=leave.writes, apply=apply, outbound=out, users=leave.users)
 
     # ------------------------------------------------------------------ 文字入口（P25、P26）
 
