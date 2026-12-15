@@ -10,14 +10,15 @@ const { chromium } = require("playwright");
 
 const STEP_MS = 50;                 // 每次推進的假時間（約 3 個畫面）
 const FAKE_CAP_MS = 30000;          // 一次等待最多推進的假時間
-const CASE_CAP_MS = 25000;          // 每個案例的真實時間上限
+const CASE_CAP_MS = process.env.SHOT_DIR ? 300000 : 25000;          // 每個案例的真實時間上限
+const SHOT_DIR = process.env.SHOT_DIR || "";   // 目視檢查用：每案結束時截圖（此時照常畫 3D，不套 noRender）
 
 /** 讓 page 的等待與點擊都由假時鐘驅動。回傳同一個 page（方法被換掉）。 */
 function clocked(page, opts = {}) {
   const goto = page.goto.bind(page);
   page.goto = async (url, o) => {
     const r = await goto(url, o);
-    if (opts.noRender)               // 不畫 3D（swiftshader 一格要數百 ms）；遊戲邏輯、DOM 與標籤照常每格更新
+    if (opts.noRender && !SHOT_DIR)               // 不畫 3D（swiftshader 一格要數百 ms）；遊戲邏輯、DOM 與標籤照常每格更新
       await page.evaluate(() => { if (window.APP && APP.gfx) APP.gfx.render = () => {}; });
     // 載入畫面靠 setTimeout 淡出（world.js hideLoading）：推進假時間直到它真的移除，否則會擋住點擊
     await until(() => page.evaluate(() => !document.getElementById("loading")), "#loading 移除", 5000);
@@ -65,6 +66,7 @@ async function run(CASES, opts = {}) {
       const capped = new Promise((_, rej) => { cap = setTimeout(() => rej(new Error(`超過每案上限 ${CASE_CAP_MS} ms`)), CASE_CAP_MS); });
       const [ok, detail] = await Promise.race([fn(page), capped]);
       out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
+      if (SHOT_DIR) { await page.clock.runFor(100); await page.screenshot({ path: require("path").join(SHOT_DIR, name + ".png") }); }
     } catch (e) {
       out[name] = { ok: false, detail: String(e).slice(0, 1500), errors };
     }
