@@ -36,11 +36,14 @@ class LabPlan:
         EXP_LAB 的 `events` 紀錄與 `exp_lab_actions` 已處理動作由 Hub 寫入，writes 不要重寫。
     apply()：交易成功後才呼叫；只做指派（換入工作副本、設定計數），不得拋例外。
     outbound()：apply 之後才呼叫，依新狀態組裝通知（組員一律逐一 to_user）。
+    users：這筆 plan 結算到誰的學習資料（選填）。伺服器端轉移撞 Conflict 時 Hub 只為這些人重讀；
+        空的就重讀房內所有玩家（ADR-0001 §10）。
     """
     reply: dict
     writes: Callable[[Any], None]
     apply: Callable[[], None]
     outbound: Callable[[], list[Outbound]]
+    users: tuple = ()
 
     @classmethod
     def noop(cls) -> "LabPlan":
