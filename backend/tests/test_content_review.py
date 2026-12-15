@@ -19,6 +19,8 @@ SA = "solar-altitude"
 SEEDS = list(range(60))
 # 改動前在整合分支 fece4d1 計算：擴充房的島（seed 0..199、None）與關主題序列
 EXPANSION_FINGERPRINT = "6c5d43155961279e1acb6c75577bcb6d457af1e0a717ebff78ee14a0580ca2de"
+# protocol.md EXP_WORLD（技術主管補，W2）：擴充房村民帶 lab: true 後的新指紋（W2d 記錄）；拿掉 lab 仍須等於上面的舊指紋
+EXPANSION_FINGERPRINT_LAB = "3b99cb74fad292e3e0ae79503c079ec5e8448c2aa98567370f80515217919d6b"
 BOSS_GENERAL_FINGERPRINT = "1cf4eeda2939caa5e7919703b163d9c36d16af51341a4142097340c305bb83b7"
 BOSS_EXPANSION_FINGERPRINT = "49f15e2177305c02ee731605b9c37e9626d3e8348fad07dadf0d4a4e4600567f"
 # SPEC-AI §1.1 第 1 條（P0，技術主管 W2b 裁定）：公開迷霧題加 origin 後的新指紋（W2c 記錄）；
@@ -119,12 +121,19 @@ def test_pending_ai_fog_not_drawn():
 def test_real_pack_worlds_and_boss_unchanged():
     """真實主題包全部 approved：擴充房的島、一般房與擴充房的關主題序列與改動前完全相同。"""
     pack = load_packs("content/packs")["jh-science-seasons"]
-    h = hashlib.sha256()
-    for s in list(range(200)) + [None]:
-        w = build_world(pack, s, activities=True)
-        h.update(json.dumps([w.public(), [(e.encounter_id, e.ref) for e in w.encounters.values()]],
-                            sort_keys=True, ensure_ascii=False).encode())
-    assert h.hexdigest() == EXPANSION_FINGERPRINT
+    def islands(strip_lab=False):
+        h = hashlib.sha256()
+        for s in list(range(200)) + [None]:
+            pub = build_world(pack, s, activities=True).public()
+            if strip_lab:
+                pub["encounters"] = [{k: v for k, v in e.items() if k != "lab"} for e in pub["encounters"]]
+            w = build_world(pack, s, activities=True)
+            h.update(json.dumps([pub, [(e.encounter_id, e.ref) for e in w.encounters.values()]],
+                                sort_keys=True, ensure_ascii=False).encode())
+        return h.hexdigest()
+    # 拿掉 EXP_WORLD.encounters[].lab 後與改動前完全相同：唯一差異是 protocol.md EXP_WORLD（技術主管補，W2）的 lab 旗標
+    assert islands(strip_lab=True) == EXPANSION_FINGERPRINT
+    assert islands() == EXPANSION_FINGERPRINT_LAB
 
     def boss(ex, strip_origin=False):
         rng, out, last = random.Random(7), [], None
