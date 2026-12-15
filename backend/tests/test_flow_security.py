@@ -136,3 +136,19 @@ def test_rest_body_limit_applies_to_chunked_bodies(srv):
         yield b'"}'
     r = srv.tc.post("/auth/login", content=gen(), headers={"content-type": "application/json"})
     assert r.status_code == 413
+
+
+@pytest.mark.xfail(strict=True, reason="DEFECT-2: GET /debug/stats (SPEC-EXP-SYNC §11.4) is not implemented; "
+                                       "load test cannot read room-lock wait / tx time / AI queue depth (backend-core)")
+def test_debug_stats_endpoint_requires_token_and_reports_metrics(tmp_path, monkeypatch):
+    """SPEC-EXP-SYNC §11.4：FEYNRUTA_STATS_TOKEN 有設定時提供 GET /debug/stats（Bearer）；沒設回 404；錯的 token 不給。"""
+    monkeypatch.setenv("FEYNRUTA_STATS_TOKEN", "stats-secret-123")
+    s = FlowServer(tmp_path / "stats.db")
+    try:
+        assert s.tc.get("/debug/stats", headers={"Authorization": "Bearer nope"}).status_code in (401, 403, 404)
+        r = s.tc.get("/debug/stats", headers={"Authorization": "Bearer stats-secret-123"})
+        assert r.status_code == 200
+        body = r.json()
+        assert {"storage_retry"} <= set(body) or "storage_retry" in json.dumps(body)
+    finally:
+        s.close()
