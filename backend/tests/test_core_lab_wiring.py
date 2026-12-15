@@ -140,6 +140,9 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
     created = DATE - timedelta(days=8)                  # 第 7 天已到期
     lid = await h.hub.db.add_lesson("alice", pack.pack_id, c.concept_id, pid, "q", "c", 3, created,
                                     created + timedelta(days=1), created + timedelta(days=7))
+    fresh = DATE - timedelta(hours=1)                   # 剛建立：還沒到期（在 lessons、不在 due_points）
+    lid2 = await h.hub.db.add_lesson("alice", pack.pack_id, c.concept_id, c.points[1].point_id, "q", "c", 3, fresh,
+                                     fresh + timedelta(days=1), fresh + timedelta(days=7))
     await h.hub.db.add_lesson("alice", "other-pack", "x", "y", "q", "c", 3, created,
                               created + timedelta(days=1), created + timedelta(days=7))
     seen = {}
@@ -159,8 +162,8 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
     assert set(ctx) == {"history", "due_points", "lessons", "attempts_by_lesson"}
     assert isinstance(ctx["history"], list)
     assert ctx["due_points"] == {(c.concept_id, pid)}
-    assert [e["id"] for e in ctx["lessons"]] == [lid]          # 只含這個主題包、未結案的錯題
-    assert ctx["attempts_by_lesson"] == {lid: []}
+    assert [e["id"] for e in ctx["lessons"]] == [lid, lid2]    # 只含這個主題包、未結案的錯題
+    assert ctx["attempts_by_lesson"] == {lid: [], lid2: []}
     assert g.learning_ctx["bob"]["lessons"] == []
 
 
