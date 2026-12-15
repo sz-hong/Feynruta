@@ -164,6 +164,10 @@ class FlowUser:
         """Client 端關閉（斷線）。等 Server 跑完 on_disconnected。"""
         if self.ws is None:
             return
+        self.drain()
+        if self.closed_code is not None:                     # Server 已關掉這條連線（被踢）
+            self._abandon()
+            return
         conn = self.srv.hub.connections.get(self.name)
         try:
             self.ws.send({"type": "websocket.disconnect", "code": 1001})
