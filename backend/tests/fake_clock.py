@@ -21,6 +21,7 @@ class FakeClock:
         self.settle_timeout = settle_timeout
         self._heap: list[tuple[float, int, asyncio.Future, asyncio.Task | None]] = []
         self._seq = itertools.count()
+        self.busy_checks: list = []          # 回 True 表示還有工作在跑（例如 Hub 的截止時間 task 正在寫資料庫）
 
     def __call__(self) -> float:
         return self.t
@@ -44,7 +45,8 @@ class FakeClock:
         give_up = time.monotonic() + self.settle_timeout
         for _ in range(5):
             await asyncio.sleep(0)
-        while any(t is not None and not t.done() and not self._blocked_on_clock(t) for t in woken):
+        while (any(t is not None and not t.done() and not self._blocked_on_clock(t) for t in woken)
+               or any(check() for check in self.busy_checks)):
             if time.monotonic() > give_up:
                 raise TimeoutError("FakeClock: woken task did not settle")
             await asyncio.sleep(0.001)

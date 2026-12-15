@@ -179,7 +179,9 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
         for e in evidence:
             if e.get("verb") in ("predicted", "answered", "revised", "provided_evidence"):
                 covered.add((e.get("concept_id"), e.get("point_id")))
-        for e in _retrieval_events(evidence):
+        # 擴充房：教具與文字入口結算事件的嘗試只在結算交易寫（settlement_lesson_ops／apply_lesson_ops），
+        # 這裡不再寫，免得 UNIQUE (source, source_key) 讓整份報告被當成重送；一般房照舊（§2.6，W2 補充）
+        for e in ([] if expansion else _retrieval_events(evidence)):
             entry = open_lesson(e["concept_id"], e["point_id"])
             if entry is not None:
                 try_challenge(entry, e["verdict"] == "ok", parse_time(e["occurred_at"]), "expedition", e["event_id"])
@@ -189,10 +191,14 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
     source = _SOURCE_OF_MODE.get(report["mode"])
     for c in report["concepts"]:
         cid, ch = c["concept_id"], c["chapter_id"]
-        assigned = len(c["points"])
-        first_ok = sum(1 for p in c["points"] if p["success"])
+        # SPEC-AI §1.1 第 2 條（AC-AI-02）：origin = ai 的重點不進掌握度、階段的分子分母，也不挑戰錯題
+        points = [p for p in c["points"] if p.get("origin") != "ai"]
+        if c["points"] and not points:
+            continue                                      # 只有 AI 段落：這個概念本趟沒有評量依據
+        assigned = len(points)
+        first_ok = sum(1 for p in points if p["success"])
         ok_by_point: dict[str, bool] = {}
-        for p in c["points"]:
+        for p in points:
             if versioned:
                 ok_by_point.setdefault(p["point_id"], p["success"])     # §5.2：新版取第一筆
             else:
