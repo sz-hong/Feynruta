@@ -177,7 +177,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | --- | --- | --- |
 | `lab_id, encounter_id, path, phase` | — | — |
 | `members[]` | `{user, status, online}`，`status ∈ joined / predicting / locked / observing / working`（前四個同 SPEC-EXP-SYNC §7） | **不得**帶 `choice_id`、`level`、`use_charm`、判定、`stage`、燈火、`assist`。揭曉後一律 `working`，避免由「在做變式」反推答錯。 |
-| `controls.sun` | `{holder, value_id, rev, idle_ms, noon_any}` | `idle_since` 只留 Server。快照帶 `idle_ms`，Client 自行倒數「可接手」（SPEC-EXP-SYNC §8，閒置不設計時器）。`noon_any` 由截止時間計時器在跨過門檻時推送 |
+| `controls.sun` | `{holder, value_id, rev, idle_ms, idle_limit_ms, noon_any}`（`idle_limit_ms` = `lab_control_idle_s` × 1000，技術主管補，W2：讓 Client 不必寫死門檻） | `idle_since` 只留 Server。快照帶 `idle_ms`，Client 自行倒數「可接手」（SPEC-EXP-SYNC §8，閒置不設計時器）。`noon_any` 由截止時間計時器在跨過門檻時推送 |
 | `predict_left_s` | 預測窗口剩餘秒數 | 只在多人（2–4 人）`predict` |
 | `start` | `{initiator, open_in_ms}`：目前發起人，與距離任一組員可開始的毫秒數（0 = 已開放；`null` = 只有 1 人） | 只在 `forming`。Client 依快照倒數並顯示「甲可以開始；12 秒後大家都能開始」，不另推送 |
 | `shadows[]` | 目前角度下各桿 `{pole_id, length}` | `predict` 只有 `std` 的早晨影子；高桿揭曉後才出現 |
