@@ -545,6 +545,12 @@
       el("div", [el("b", `Lv ${p.level}`), el("small", "等級")]),
       el("div", [el("b", String(log.length)), el("small", "已答題數")]),
     ]));
+    // 個人學習分析（SPEC-UI §7「回港與圖書塔」、SPEC-EXP-LEARN §6）：首屏三行、展開看分母；全島成果另列。舊報告沒有 analysis 不顯示
+    const an = APP.expAnalysis && APP.expAnalysis.render(p.analysis, {
+      conceptName: cid => ((world && world.zones) || []).map(z => z).find(z => z.concept_id === cid)?.title || cid,
+      island: shared,
+    });
+    if (an) head.push(an);
     if ((p.feedback || []).length) {      // 說明性回饋（§9）：每個概念的信心和結果對不對得上、下一步
       head.push(el("div.exp-feedback", [el("b", "🧭 這一趟的回顧"), el("ul", p.feedback.map(t => el("li", t)))]));
     }
