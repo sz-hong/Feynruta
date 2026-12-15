@@ -229,3 +229,21 @@ def test_ac_ai_01_monster_first_pack_retry_ai():
     assert (q0["origin"], k0["origin"]) == ("pack", "pack")
     assert (q1["origin"], k1["origin"]) == ("ai", "ai")
     assert [s["text"] for s in q1["sentences"]] == [s.text for s in ai[0].sentences]
+
+
+# ---------------------------------------------------------------------- EXP_WORLD.encounters[].lab（specs/protocol.md EXP_WORLD，技術主管補，W2）
+
+def test_world_public_lab_flag_only_on_hosting_villager():
+    """擴充房掛活動的村民 public() 帶 lab: true（只有布林，不含 activity_id、題目或答案）；
+    其他遭遇與一般房的遭遇都沒有 lab 鍵。"""
+    pack = load_packs("content/packs")["jh-science-seasons"]
+    for seed in SEEDS:
+        w = build_world(pack, seed, activities=True)
+        pub = {e["encounter_id"]: e for e in w.public()["encounters"]}
+        flagged = {eid for eid, e in pub.items() if "lab" in e}
+        assert flagged == set(w.activities) == {"z2-villager-1"}
+        assert pub["z2-villager-1"]["lab"] is True
+        text = json.dumps(w.public(), ensure_ascii=False)
+        assert "activity_id" not in text and "sa-p2-flagpole" not in text
+        general = build_world(pack, seed)
+        assert all("lab" not in e for e in general.public()["encounters"])
