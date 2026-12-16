@@ -287,6 +287,12 @@ PARTICIPATION_VERBS = frozenset({"manipulated", "observed"})   # 列數超限時
 RESULT_MAX_BYTES = 8 * 1024                                    # exp_lab_actions.result_json ≤ 8 KB（§2.1）
 
 
+def _evidence_rows(c: sqlite3.Connection, username: str) -> list[dict]:
+    rows = c.execute("SELECT * FROM expedition_evidence WHERE username=? ORDER BY occurred_at, event_id",
+                     (username,)).fetchall()
+    return [dict(r) for r in rows]
+
+
 def _pack_json(obj, **kw) -> tuple[bytes, int]:
     """R-2（SYNC §2.1、§2.3）：大的 JSON 欄位存 zlib 壓縮的位元組（SQLite BLOB）。回傳 (位元組, 壓縮前 UTF-8 長度)。"""
     text = json.dumps(obj, ensure_ascii=False, **kw).encode("utf-8")
@@ -624,31 +630,45 @@ class Database:
         （索引查詢多半不到 1 ms；換執行緒要在 0.5 CPU 下搶 GIL，學習報告一份要讀十幾次）。:memory: 資料庫只有一條連線，走 _run。"""
         if self.path == ":memory:":
             return await self._run(fn, *args)
-
-        def task():
-            if self._rconn is None:
-                self._connect_lock_free_check()
-                self._rconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
-                self._rconn.row_factory = sqlite3.Row
-                self._rconn.execute("PRAGMA query_only=1")
-                self._rconn.execute("PRAGMA busy_timeout=5000")
-            c = self._rconn
-            c.execute("BEGIN")
-            try:
-                return fn(c, *args)
-            finally:
-                c.execute("COMMIT")
-
         if self._rlock.acquire(blocking=False):
             try:
-                return task()
+                return self._read_on_rconn(fn, *args)
             finally:
                 self._rlock.release()
 
         def locked():
             with self._rlock:
-                return task()
+                return self._read_on_rconn(fn, *args)
         return await asyncio.to_thread(locked)
+
+    def _read_on_rconn(self, fn, *args):
+        """在 query_only 讀取連線上的一筆唯讀交易；呼叫端持有 _rlock。"""
+        if self._rconn is None:
+            self._connect_lock_free_check()
+            self._rconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+            self._rconn.row_factory = sqlite3.Row
+            self._rconn.execute("PRAGMA query_only=1")
+            self._rconn.execute("PRAGMA busy_timeout=5000")
+        c = self._rconn
+        c.execute("BEGIN")
+        try:
+            return fn(c, *args)
+        finally:
+            c.execute("COMMIT")
+
+    def _read_sync(self, fn, *args):
+        """同步呼叫端（UserHistory.analysis 的重建，R-1）用的唯讀查詢：與 _read 同一條連線、同一把鎖，只是鎖被拿著時
+        在原執行緒等（讀取很短）。:memory: 只有一條連線：在寫入鎖下讀。"""
+        if self.path == ":memory:":
+            with self._lock:
+                conn = self._connect()
+                conn.execute("BEGIN")
+                try:
+                    return fn(conn, *args)
+                finally:
+                    conn.execute("COMMIT")
+        with self._rlock:
+            return self._read_on_rconn(fn, *args)
 
     def _connect_lock_free_check(self) -> None:
         """讀取連線第一次開之前，主連線要先開過（建立檔案、設 WAL）。"""
@@ -846,9 +866,11 @@ class Database:
                 "result": _unpack_json(row["result_json"]), "created_at": row["created_at"]}
 
     async def evidence(self, username: str) -> list[dict]:
-        rows = await self._read(lambda c: c.execute(
-            "SELECT * FROM expedition_evidence WHERE username=? ORDER BY occurred_at, event_id", (username,)).fetchall())
-        return [dict(r) for r in rows]
+        return await self._read(_evidence_rows, username)
+
+    def evidence_sync(self, username: str) -> list[dict]:
+        """與 evidence() 相同，同步版（UserHistory.analysis 需要較舊原始列重建時用，R-1）。"""
+        return self._read_sync(_evidence_rows, username)
 
     async def lesson_attempts(self, lesson_id: int) -> list[dict]:
         rows = await self._read(lambda c: c.execute(

@@ -255,18 +255,8 @@ RESIDENT_VISITS = 3        # 常駐原始列的最近趟數（含最新一趟）
 
 
 def _read_evidence_sync(db, user: str) -> list[dict]:
-    """需要較舊原始列的重建（analysis 是同步函式）：以唯讀連線讀同一個資料庫檔，與 db.evidence 同一個查詢。"""
-    path = getattr(db, "path", None)
-    if not path or path == ":memory:":
-        raise RuntimeError("rebuild needs a file database")
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
-    try:
-        con.row_factory = sqlite3.Row
-        rows = con.execute("SELECT * FROM expedition_evidence WHERE username=? ORDER BY occurred_at, event_id",
-                           (user,)).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        con.close()
+    """需要較舊原始列的重建（analysis 是同步函式）：Database.evidence_sync（與 db.evidence 相同，走它的唯讀連線）。"""
+    return db.evidence_sync(user)
 
 
 class UserHistory:
