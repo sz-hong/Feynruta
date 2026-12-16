@@ -11,7 +11,7 @@ from itertools import combinations
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo,
-                      field_validator, model_validator)
+                      field_validator, model_serializer, model_validator)
 
 
 class _Model(BaseModel):
@@ -221,6 +221,19 @@ class Choice(_Model):
     text: Annotated[str, StringConstraints(min_length=1, max_length=60)]
 
 
+class PredictChoice(Choice):
+    """預測選項。`misconception_id`（選填，w4-rulings §1.3、companion G-2）：選了這個錯誤選項時命中的本概念迷思。
+    判準層資訊，不進公開投影；未填時不序列化（pack_revision 不變）。"""
+    misconception_id: Optional[Id] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty(self, handler):
+        out = handler(self)
+        if isinstance(out, dict) and out.get("misconception_id") is None:
+            out.pop("misconception_id", None)
+        return out
+
+
 class EvidenceCard(_Model):
     card_id: Id
     text: Annotated[str, StringConstraints(min_length=1, max_length=40)]
@@ -293,7 +306,7 @@ class Activity(_Model):
     strategy_ids: list[Literal[STRATEGIES]] = Field(min_length=1)
     prompt: Text
     parameters: Any                 # ModelSpec.params_schema
-    predict_choices: list[Choice] = Field(min_length=2, max_length=4)
+    predict_choices: list[PredictChoice] = Field(min_length=2, max_length=4)
     evidence: Any                   # ModelSpec.evidence_schema（須有 item_id、prompt）
     variant_ids: list[Id] = Field(min_length=1)
     rubric_id: Id
@@ -609,6 +622,12 @@ def _check_v2(pack: Pack, registry) -> None:
             if v.variant_id in {sc.scenario_id for sc in c.scenarios} | {q.quiz_id for q in c.quiz}:
                 raise ValueError(f"{where}.variant_id: probe id {v.variant_id!r} reuses a chest or flower id")
 
+    # X-3（w4-rulings §1.1）：v2 包每個重點都要有提示卷 hint
+    for ci, c in enumerate(pack.concepts):
+        for pi, p in enumerate(c.points):
+            if not p.hint.strip():
+                raise ValueError(f"concepts[{ci}].points[{pi}].hint: format_version 2 packs need a hint for every point")
+
     used_rubrics: set[str] = set()
     covered: dict[str, str] = {}                                  # variant_id → rubric_id
     for ci, c in enumerate(pack.concepts):
@@ -647,6 +666,15 @@ def _check_v2(pack: Pack, registry) -> None:
                 except ValidationError as exc:
                     raise _sub_error(f"rubrics[{ri}].evidence", exc) from None
             _check_rubric(pack, c, a, r, ri, variants, covered, spec)
+            mids = {m.id for m in c.misconceptions}
+            for i, ch in enumerate(a.predict_choices):
+                if ch.misconception_id is None:
+                    continue
+                where = f"{base}.predict_choices[{i}].misconception_id"
+                if ch.misconception_id not in mids:
+                    raise ValueError(f"{where}: unknown misconception {ch.misconception_id!r} in concept {c.concept_id!r}")
+                if ch.choice_id == r.predict.answer:
+                    raise ValueError(f"{where}: the correct answer {ch.choice_id!r} cannot map to a misconception")
             _check_lines(pack, a, r, base, variants)
     for ri, r in enumerate(pack.rubrics):
         if r.rubric_id not in used_rubrics:

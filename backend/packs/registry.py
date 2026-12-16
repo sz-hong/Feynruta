@@ -23,6 +23,38 @@ class RegistryError(Exception):
     """重複登錄或凍結後登錄。"""
 
 
+# ---------------------------------------------------------------------- 各模型共用的執行期型別（solar 由此再匯出）
+
+class InvalidChoice(ValueError):
+    """選項、觀察、卡片或控制值不屬於本題（lab-engine 轉成 INVALID_MESSAGE）。"""
+
+
+@dataclass(frozen=True)
+class EvidenceResult:
+    verdict: str                          # ok / partial / wrong
+    kind: str                             # 模型自訂的判定類別（solar：fair／sequence／confounded／same_angle）
+    template_id: Optional[str]            # 回饋台詞範本
+    line: Optional[dict]                  # {template_id, text}；活動沒有該台詞時為 None
+    kept_pair: Optional[tuple]            # partial 時保留的已選對部分（給示範模式）
+
+
+@dataclass(frozen=True)
+class Verdict:
+    verdict: str                          # ok / wrong
+    correction: str
+    source: str
+    line: Optional[dict] = None
+
+
+def grade_choices(v: Any, key: Any, choice_ids: Sequence[str], line_for) -> Verdict:
+    """變式與探針的選項判定：選取集合與判準 answer 相同才 ok。"""
+    ids = {c.choice_id for c in v.choices}
+    if isinstance(choice_ids, str) or not choice_ids or any(c not in ids for c in choice_ids):
+        raise InvalidChoice(f"choices do not belong to {v.variant_id!r}")
+    ok = set(choice_ids) == set(key.answer) and len(set(choice_ids)) == len(choice_ids)
+    return Verdict("ok" if ok else "wrong", key.correction, key.source, line_for(ok))
+
+
 @dataclass(frozen=True)
 class ControlInfo:
     """活動唯一可轉的控制項（single_control）：可用值依序、起點、揭曉值（None 表示沒有單一揭曉值）。"""
@@ -141,7 +173,7 @@ def default_registry() -> Registry:
     """內建模型的登錄表（第一次呼叫時建立並凍結）。"""
     global _DEFAULT
     if _DEFAULT is None:
-        from ..game.expedition import solar      # 延後匯入：模型模組匯入 schema，schema 驗證時才找登錄表
+        from ..game.expedition import solar      # 延後匯入：模型模組匯入 schema
         reg = Registry()
         reg.register(solar.SPEC)
         reg.freeze()
