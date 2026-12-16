@@ -490,18 +490,14 @@ class LabMixin:
         return out
 
     def _apply_lesson_cache(self, lesson_ops: dict[str, list]) -> None:
-        """commit 之後把寫入的嘗試與 lesson_book 欄位併回記憶體快取（下一筆結算的 challenge() 看得到）。"""
+        """commit 之後把寫入的嘗試與 lesson_book 欄位併回記憶體快取（下一筆結算的 challenge() 看得到）。
+        ADR-0001 §10：併回用 learning.analysis.fold_lesson_ops（等於重讀 lessons／lesson_attempts）。"""
+        if not lesson_ops:
+            return
+        from ...learning import analysis
         for u, ops in lesson_ops.items():
             ctx = self.learning_ctx.setdefault(u, {})
-            book = {e["id"]: e for e in ctx.setdefault("lessons", [])}
-            att = ctx.setdefault("attempts_by_lesson", {})
-            for op in ops:
-                att.setdefault(op["lesson_id"], []).append(
-                    {"lesson_id": op["lesson_id"], **op["attempt"], "occurred_at": op["occurred_at"],
-                     "source": op["source"], "source_key": op["source_key"]})
-                entry = book.get(op["lesson_id"])
-                if entry is not None:
-                    entry.update({k: (bool(v) if k == "d1_done" else v) for k, v in op["fields"].items()})
+            analysis.fold_lesson_ops(ctx.setdefault("lessons", []), ctx.setdefault("attempts_by_lesson", {}), ops)
 
     async def reload_learning(self, user: str) -> None:
         """SYNC §2.6：Conflict 後 Hub 先呼叫這裡重讀本人的錯題快取，再重新規劃一次。沒有 loader 時不動。"""
@@ -1838,12 +1834,17 @@ class LabMixin:
     # ------------------------------------------------------------------ 學習分析與試玩指標（SPEC-EXP-LEARN）
 
     def analysis_for(self, p) -> Optional[dict]:
-        """EXP_LOG／EXP_CLEAR 的 analysis：本人歷史（Hub 登島前讀好）＋本趟事件，指標只計本趟。"""
+        """EXP_LOG／EXP_CLEAR 的 analysis：本人歷史（Hub 登島前讀好）＋本趟事件，指標只計本趟。
+        有 history_view（ADR-0001 §10 增量彙總的 UserHistory）就用它；舊的 ctx 只帶 history 時走全量 build_analysis。"""
         if not self.exp_ai:
             return None
         from ...learning.analysis import build_analysis, pack_items, point_order
         ctx = self.learning_ctx.get(p.user) or {}
         try:
+            view = ctx.get("history_view")
+            if view is not None:                   # ADR-0001 §10（DEFECT-6）：增量彙總，不重讀證據
+                return view.analysis(self.pack, p.events_mem, visit_id=p.visit_id or None,
+                                     due_points=ctx.get("due_points", ()))
             return build_analysis(list(ctx.get("history", ())) + list(p.events_mem), items=pack_items(self.pack),
                                   point_order=point_order(self.pack), due_points=ctx.get("due_points", ()),
                                   pack_id=self.pack.pack_id, visit_id=p.visit_id or None)
