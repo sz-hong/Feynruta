@@ -111,3 +111,14 @@ W2 起各 Agent 依此實作，不再重開。
 - 客戶端 `esc()` 補跳脫 `'`（client）。
 - 延後交 PM：同形字/大小寫變體使用者名稱、`events` 表保留期限（SYNC §2.5 開放項）、實驗村民在兩隻 Boss 之後導致負載測試無法遠端重複實驗。
 - AC-SYNC-40/41 判定待 DEFECT-3 修復後，以 Docker `--cpus 0.5`、10 分鐘、客戶端分離程序重跑。
+
+### W3 負載驗收裁定（51bc9df）
+- AC-SYNC-40/41 在 §11.1 正式條件（Docker 0.5 CPU、512 MB、50 房 × 4 人、10 分鐘、客戶端分離程序）未通過：結算正確（0 重複、0 遺漏、0 卡住），但延遲、交易、房鎖、錯誤目標全部失敗；30 分鐘浸泡 RSS 未持平。報告：`docs/security/eai-p0-load.md`。
+- 主因為 0.5 vCPU 下的 Python CPU；SQLite 為次要因素。
+- DEFECT-5（High，backend-core）：房鎖內不再等待 DB 寫入（事件紀錄改批次背景寫入）、單一連線的 move 合併、廣播只編碼一次、減少 commit 次數。
+- 裁定：核准 SQLite WAL + `synchronous=NORMAL`（程序崩潰與重啟不遺失；斷電可能遺失最後數筆交易但不會損毀）。
+- DEFECT-6（Medium，learning + backend-core）：學習統計改為增量彙總，結果必須等於全量重算；learning 先提供 API，backend-core 接線。
+- DEFECT-7（Medium，backend-core）：重新加入同一房改為冪等；查明合法客戶端收到 1008／1011 的原因。
+- DEFECT-8（Medium，backend-core）：RSS 持續成長。裁定：SYNC §11.3 新增 30 分鐘浸泡門檻（RSS < 400 MB，最後 10 分鐘成長 < 1 MB/min）。
+- 門檻不得自行放寬；若 0.5 vCPU 下確實無法達成，附數據交 PM／使用者決定。
+- 壓測專用啟動器 `tools/loadserver.py` 不在正式映像內，需 `FEYNRUTA_LOADTEST_SEAM=1` 與 token 才能啟動，正式 app 對其路由回 404（測試已涵蓋）。

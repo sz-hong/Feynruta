@@ -41,8 +41,8 @@ async def store(db, events):
             tx.add_evidence(event_to_row(e))
 
 
-def _jia_visit(n=1, start=0):
-    v = Visit("jia", n, start=start)
+def _jia_visit(n=1, start=0, pack_id="pk"):
+    v = Visit("jia", n, start=start, pack_id=pack_id)
     v.predicted(start + 5, n * 10 + 1, "wrong", 3, settled=start + 40, item_id=f"sun{n}", context_id="ctx1")
     v.evidence(start + 50, n * 10 + 1, n * 10 + 1, "ok", "variant", item_id=f"sun{n}", context_id="ctx1")
     v.revised(start + 70, n * 10 + 5, n * 10 + 1, "ok", item_id="var1", context_id="ctx2")
@@ -201,7 +201,7 @@ async def test_load_history_round_trips_and_dedupes(db):
 # ---------------------------------------------------------------- record_report 把 analysis 存進報告（重播保留當時結果）
 
 async def test_record_report_attaches_analysis_for_versioned_visit(db, pack):
-    v = _jia_visit()
+    v = _jia_visit(pack_id=pack.pack_id)                 # analysis 只計這個主題包（pack_id 篩選，§6）
     await store(db, v.events)
     sid = await db.create_session("S", pack.pack_id, {"mode": "expedition"}, [("jia", "A")])
     rep = {"mode": "expedition", "stars": 0, "xp": 0, "concepts": [], "visit_id": v.visit_id,

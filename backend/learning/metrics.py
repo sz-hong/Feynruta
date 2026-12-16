@@ -122,7 +122,15 @@ def personal_metrics(events: Iterable[Mapping], items: Mapping | None = None, *,
     events：本人的全部事件（衍生旗標需要完整歷史）；篩選條件套在「進分母的那筆事件」上
     （repair 依原題的 occurred_at，§6「分母歸首答所在的趟次」）。所有指標先排除 ai_item。"""
     derived = _derived(events, items)
-    member = _memberships(derived)
+    return metrics_from_derived(derived, _memberships(derived), pack_id=pack_id, concept_id=concept_id,
+                                point_id=point_id, since=since, until=until, visit_id=visit_id)
+
+
+def metrics_from_derived(derived: list[dict], member: Mapping[str, set], *, pack_id: str | None = None,
+                         concept_id: str | None = None, point_id: str | None = None,
+                         since=None, until=None, visit_id: str | None = None) -> dict:
+    """personal_metrics 的後半：derived 已帶 flags（依全序）、member 為 _memberships(derived)。
+    learning.aggregate 以「本趟事件 + 增量旗標狀態」呼叫，結果與 personal_metrics(全部歷史) 相同。"""
     scope = [e for e in derived if e["event_id"] in member
              and _in_scope(e, pack_id, concept_id, point_id, since, until, visit_id)]
     by_root: dict[str, list[dict]] = {}
