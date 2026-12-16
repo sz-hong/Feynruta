@@ -352,10 +352,11 @@ async def test_lesson_attempts_constraints(db):
         with pytest.raises(StorageError):
             async with db.transaction() as tx:
                 tx.execute("INSERT INTO lesson_attempts VALUES (1, 1, ?, 1, 'x', ?, 'k', 0, 'x')", (window, source))
-    for source in ("daily", "expedition", "naval", "bluff"):
+    # lesson_id 用固定值：原本 hash(source) % 1000 會隨 PYTHONHASHSEED 偶爾撞號（例如 72），觸發 UNIQUE 而偶發失敗
+    for lesson_id, source in enumerate(("daily", "expedition", "naval", "bluff"), start=100):
         async with db.transaction() as tx:
             tx.execute("INSERT INTO lesson_attempts VALUES (?, 1, 'd1', 1, 'x', ?, 'k', 0, 'x')",
-                       (hash(source) % 1000, source))
+                       (lesson_id, source))
 
 
 async def test_backup_removed_after_seven_days_on_next_successful_start(tmp_path):
