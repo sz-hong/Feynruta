@@ -122,3 +122,17 @@ W2 起各 Agent 依此實作，不再重開。
 - DEFECT-8（Medium，backend-core）：RSS 持續成長。裁定：SYNC §11.3 新增 30 分鐘浸泡門檻（RSS < 400 MB，最後 10 分鐘成長 < 1 MB/min）。
 - 門檻不得自行放寬；若 0.5 vCPU 下確實無法達成，附數據交 PM／使用者決定。
 - 壓測專用啟動器 `tools/loadserver.py` 不在正式映像內，需 `FEYNRUTA_LOADTEST_SEAM=1` 與 token 才能啟動，正式 app 對其路由回 404（測試已涵蓋）。
+
+### W3 效能第二輪裁定（d9d295c）
+
+G01 第一輪後：AC-SYNC-40/41 的 10 分鐘指標達標（「錯誤」一列是負載工具把注入踢除的 4000 關閉算成非注入錯誤）；30 分鐘長跑的延遲、`tx` 與 RSS 成長不達標。門檻不放寬，裁定如下：
+
+| 編號 | 裁定 | 負責 |
+| --- | --- | --- |
+| R-1 | `UserHistory` 的記憶體要有上限：每位玩家的常駐量為 O(概念數＋最近幾趟)，較舊的原始列折成彙總；需要重建時回資料庫讀，結果仍須等於全量重算（既有隨機序列測試）。先改 SPEC-EXP-LEARN §6「增量彙總」再實作。另修「first」指標依 `attempt_id` 隨機順序而變的不確定性 | G03 |
+| R-2 | `exp_lab_actions.result`（及 `session_results` 的大欄位）改存壓縮後的位元組；`RESULT` 重送的內容與第一次完全相同（AC-SYNC-10 不變），清除規則不變。先改 SYNC §2.6 的資料表說明再實作，含既有資料的遷移 | G01 |
+| R-3 | 頻率規則的 1008 改為「同一連線 60 秒內被丟掉 200 則以上」（protocol §2「訊息頻率」） | G01 |
+| R-4 | 其餘 RSS 成長：G01 找出來源；可評估 `MALLOC_ARENA_MAX=2`（Dockerfile，需寫進 deployment.md） | G01 |
+| R-5 | `tools/loadtest.py` 的 `RoomRunner.loop()` 要看 `expect_close`，注入踢除的 4000 不算非注入錯誤；加測試 | QA |
+
+三項合併後，QA 重跑 AC-SYNC-40/41 與 30 分鐘長跑。
