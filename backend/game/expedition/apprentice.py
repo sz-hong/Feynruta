@@ -1,0 +1,542 @@
+"""G05 私人學徒與追問：純邏輯（SPEC-EXP-AI §3.1；docs/plans/w4-companion.md、w4-rulings.md）。
+
+這個模組只做三件事，不送訊息、不碰其他玩家、不呼叫模型（rulings G-1：W4 只交規則＋範本）：
+
+1. 學徒狀態機：每位真人一份，存在本人存檔的 `eai_v1.companion`，單位是 (concept_id, point_id)。
+   未學 `new` → 練習中 `practicing` → 可示範 `ready`，只前進。這是角色記憶，不是掌握。
+2. 追問候選：依判定選新條件／補因果／反例／原題（§2.2）。是否發問由 game.py 的 `ask_slot` 仲裁（X-1）。
+3. 示範與求助：作答後示範、作答前求助走提示卷（記 `apprentice`，X-5）、證據階段沿用 P18（PM-7 暫行）。
+
+掛鉤（H 編號見 w4-companion.md §5.2），每個都只吃**一位**玩家的 `eai` dict（實驗路徑傳 `_Work` 的副本）：
+
+| 掛鉤 | 函式 |
+| --- | --- |
+| H-1 本人結算事件 | `on_settled` |
+| H-2、H-4 追問候選（村民文字路徑、操作路徑 done） | `followup_candidate` |
+| H-3 探針優先 | `FollowupCtx.probe_offered` → 沒有候選 |
+| H-5 加成 | `bonus_for` |
+| H-6 跳過、離開、作答 | `close_followup`（更正用 `Followup.correction()`） |
+| H-7 求助 | `on_help` |
+| H-8 作答後示範 | `on_answer_result` |
+| H-9 命中迷思 | `FollowupCtx.misconception_id`（judge.py 提供） |
+| H-11 重連 | `guide_public` |
+| 模式 | `set_mode` |
+
+H-10（AI 結果）與 H-12（私人台詞快取）屬延後的 `exp_dialogue`，W4 沒有。
+
+新動詞與新欄位值（`taught`、`followup_offered`、`answer_kind = apprentice_demo`、`source = apprentice`）
+以 `EventIntent` 回傳，經 `GatedSink` 寫出：learning 交讀取支援前一律暫存（X-7）。
+"""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from typing import Callable, Iterable, Optional
+
+from .questions import FOLLOWUP_TEMPLATES, followup_question
+
+NEW, PRACTICING, READY = "new", "practicing", "ready"
+STATES = (NEW, PRACTICING, READY)
+_RANK = {s: i for i, s in enumerate(STATES)}
+MODES = ("follow", "hidden", "muted")
+SAVE_KEY = "companion"
+SAVE_VERSION = 1
+
+INTENTS = ("new_condition", "causal", "counterexample", "original")      # SPEC-EVENT followup_kind
+OUTCOMES = ("answered", "skipped", "left")                              # rulings learning 3：只有 skipped 算略過
+
+FACT_KINDS = ("talk_answered", "retell", "predicted", "evidence", "variant", "item_done", "observed_reveal",
+              "followup", "probe", "boss")
+_IGNORED_KINDS = ("followup", "probe", "boss")
+
+PRE_ANSWER_STAGES = ("idle", "predicting", "question", "variant")      # 內容提示：扣提示卷
+NO_HELP_STAGES = ("locked", "observing")                                 # 有待揭曉或觀摩：不示範
+DONE_STAGES = ("done", "retry_later")
+
+
+@dataclass(frozen=True)
+class Rules:
+    """PM-5、PM-6、PM-7 的暫行答案做成資料；PM 改判只改這裡的值。"""
+    ready_allows_assisted: bool = False        # PM-5：受提示卷或同伴協助的完成不算可示範
+    retell_ok_state: str = PRACTICING          # PM-5：重講講對只到練習中
+    observe_counts: bool = False               # PM-6：觀摩他人不算
+    muted_shows_demo: bool = False             # PM-6：靜音＝不主動出現示範
+    evidence_help_uses_demo: bool = True       # PM-7：證據階段求助 → P18 示範模式
+    text_skip_threshold: int = 2               # SPEC-JOURNEY §4：連續兩次略過文字追問
+    basis_max: int = 3
+
+
+DEFAULT_RULES = Rules()
+
+
+# ---------------------------------------------------------------------- 存檔
+
+@dataclass
+class Companion:
+    mode: str = "follow"
+    text_skips: int = 0
+    memory: dict = field(default_factory=dict)      # "concept/point" → {"state", "rev", "basis", ...}
+    extra: dict = field(default_factory=dict)       # 不認得的子鍵：原樣寫回
+    frozen: Optional[dict] = None                   # 未來版本：不解讀、不改寫
+
+    def is_default(self) -> bool:
+        return self.frozen is None and self.mode == "follow" and not self.text_skips and not self.memory \
+            and not self.extra
+
+
+def _mkey(concept_id: str, point_id: str) -> str:
+    return f"{concept_id}/{point_id}"
+
+
+def _has_point(pack, concept_id: str, point_id: str) -> bool:
+    if pack is None:
+        return True
+    try:
+        pack.concept(concept_id).point(point_id)
+        return True
+    except KeyError:
+        return False
+
+
+def load(eai: Optional[dict], pack=None) -> Companion:
+    """讀 `eai_v1.companion`。壞資料一律當預設；主題包已沒有的引用丟棄（SPEC-WORLD §1）。"""
+    raw = (eai or {}).get(SAVE_KEY) if isinstance(eai, dict) else None
+    if not isinstance(raw, dict):
+        return Companion()
+    v = raw.get("v", SAVE_VERSION)
+    if v != SAVE_VERSION:
+        return Companion(frozen=copy.deepcopy(raw))
+    c = Companion(extra={k: copy.deepcopy(x) for k, x in raw.items()
+                         if k not in ("v", "mode", "text_skips", "memory")})
+    if raw.get("mode") in MODES:
+        c.mode = raw["mode"]
+    skips = raw.get("text_skips")
+    if isinstance(skips, int) and not isinstance(skips, bool) and skips >= 0:
+        c.text_skips = skips
+    mem = raw.get("memory")
+    if isinstance(mem, dict):
+        for k, e in mem.items():
+            if not (isinstance(k, str) and isinstance(e, dict) and e.get("state") in (PRACTICING, READY)):
+                continue
+            concept_id, sep, point_id = k.partition("/")
+            if not sep or not _has_point(pack, concept_id, point_id):
+                continue
+            entry = copy.deepcopy(e)
+            basis = entry.get("basis")
+            entry["basis"] = [b for b in basis if isinstance(b, str)] if isinstance(basis, list) else []
+            c.memory[k] = entry
+    return c
+
+
+def store(eai: dict, c: Companion) -> None:
+    """寫回 `eai_v1.companion`；預設狀態就不留鍵，沒互動過的存檔與舊版相同。"""
+    if c.frozen is not None:
+        eai[SAVE_KEY] = copy.deepcopy(c.frozen)
+        return
+    if c.is_default():
+        eai.pop(SAVE_KEY, None)
+        return
+    out = {**copy.deepcopy(c.extra), "v": SAVE_VERSION, "mode": c.mode, "text_skips": c.text_skips,
+           "memory": copy.deepcopy(c.memory)}
+    eai[SAVE_KEY] = out
+
+
+def state_of(c: Companion, concept_id: str, point_id: str) -> str:
+    if c.frozen is not None:
+        return NEW
+    return (c.memory.get(_mkey(concept_id, point_id)) or {}).get("state", NEW)
+
+
+def set_mode(eai: dict, mode: str) -> None:
+    if mode not in MODES:
+        raise ValueError(f"unknown apprentice mode {mode!r}")
+    c = load(eai)
+    if c.frozen is not None:
+        return
+    c.mode = mode
+    store(eai, c)
+
+
+def _speaker(c: Companion) -> str:
+    return "villager" if c.mode == "hidden" else "apprentice"
+
+
+def _ready_points(c: Companion, pack, concept_id: str) -> list[str]:
+    try:
+        concept = pack.concept(concept_id)
+    except KeyError:
+        return []
+    return [p.point_id for p in concept.points if state_of(c, concept_id, p.point_id) == READY]
+
+
+def _basis_point(c: Companion, pack, concept_id: str, point_id: str) -> Optional[str]:
+    """示範依據：同重點優先，否則依主題包順序第一個已可示範的重點。"""
+    ready = _ready_points(c, pack, concept_id)
+    if point_id in ready:
+        return point_id
+    return ready[0] if ready else None
+
+
+# ---------------------------------------------------------------------- 事件介面（X-7）
+
+@dataclass(frozen=True)
+class EventIntent:
+    verb: str
+    fields: dict
+
+
+NEW_VERBS = frozenset({"taught", "followup_offered"})
+NEW_ANSWER_KINDS = frozenset({"apprentice_demo"})
+NEW_SOURCES = frozenset({"apprentice"})
+READER_FEATURES_X7 = frozenset({"verb:taught", "verb:followup_offered", "answer_kind:apprentice_demo",
+                                "source:apprentice"})
+
+
+def _features(e: EventIntent) -> set[str]:
+    need = set()
+    if e.verb in NEW_VERBS:
+        need.add(f"verb:{e.verb}")
+    detail = e.fields.get("detail") or {}
+    if detail.get("answer_kind") in NEW_ANSWER_KINDS:
+        need.add(f"answer_kind:{detail['answer_kind']}")
+    if detail.get("source") in NEW_SOURCES:
+        need.add(f"source:{detail['source']}")
+    return need
+
+
+class GatedSink:
+    """把 EventIntent 交給寫入端；需要讀取端尚未支援的動詞或值時先暫存（X-7）。"""
+
+    def __init__(self, write: Callable[[EventIntent], None], supported: Iterable[str] = ()) -> None:
+        self.write = write
+        self.supported = frozenset(supported)
+        self.held: list[EventIntent] = []
+
+    def emit(self, e: EventIntent) -> bool:
+        if _features(e) <= self.supported:
+            self.write(e)
+            return True
+        self.held.append(e)
+        return False
+
+
+# ---------------------------------------------------------------------- H-1 狀態機
+
+@dataclass(frozen=True)
+class Fact:
+    """本人一筆已結算的事實（由 game.py／lab.py 依自己的事件組成，只放本人的值）。
+
+    kind：`talk_answered`（文字正式首答）、`retell`、`predicted`、`evidence`、`variant`、
+    `item_done`（操作題到 done：`assisted`＝提示卷／同伴／觀摩後再做；`evidence_demo`＝示範模式完成；
+    `first_verdict`、`variant_passed`）、`observed_reveal`；`followup`、`probe`、`boss` 一律不改狀態。
+    """
+    kind: str
+    concept_id: str
+    point_id: str
+    event_id: str
+    verdict: Optional[str] = None
+    assisted: bool = False
+    origin: str = "pack"
+    evidence_demo: bool = False
+    first_verdict: Optional[str] = None
+    variant_passed: bool = False
+
+
+@dataclass(frozen=True)
+class Transition:
+    concept_id: str
+    point_id: str
+    from_state: str
+    to_state: str
+    basis: tuple
+
+
+@dataclass(frozen=True)
+class SettleResult:
+    transition: Optional[Transition]
+    events: tuple = ()
+
+
+def target_state(f: Fact, rules: Rules = DEFAULT_RULES) -> Optional[str]:
+    """§1.2 與 PM-5、PM-6 暫行：這筆事實最多能把學徒推到哪個狀態；None＝不影響。"""
+    if f.kind not in FACT_KINDS:
+        raise ValueError(f"unknown fact kind {f.kind!r}")
+    if f.kind in _IGNORED_KINDS or f.origin != "pack":
+        return None
+    good = f.verdict in ("ok", "partial")
+    if f.kind == "talk_answered":
+        if f.verdict == "ok" and not f.assisted:
+            return READY
+        return PRACTICING if good else None
+    if f.kind == "retell":
+        return rules.retell_ok_state if f.verdict == "ok" else None
+    if f.kind in ("predicted", "variant"):
+        return PRACTICING if f.verdict == "ok" else None
+    if f.kind == "evidence":
+        return PRACTICING if good else None
+    if f.kind == "item_done":
+        complete = f.first_verdict == "ok" or f.variant_passed
+        clean = (rules.ready_allows_assisted or not f.assisted) and not f.evidence_demo
+        return READY if complete and clean else PRACTICING
+    if f.kind == "observed_reveal":
+        return PRACTICING if rules.observe_counts else None
+    return None
+
+
+def on_settled(eai: dict, pack, f: Fact, rules: Rules = DEFAULT_RULES, pack_revision: str = "") -> SettleResult:
+    """H-1：本人結算事件寫入後呼叫，在同一份 eai（同一筆交易）更新學徒；轉移時回 `taught`。"""
+    to = target_state(f, rules)
+    if to is None or not _has_point(pack, f.concept_id, f.point_id):
+        return SettleResult(None)
+    c = load(eai, pack)
+    if c.frozen is not None:
+        return SettleResult(None)
+    key = _mkey(f.concept_id, f.point_id)
+    entry = c.memory.get(key) or {"state": NEW, "basis": []}
+    before = entry.get("state", NEW)
+    if _RANK[to] <= _RANK[before]:
+        return SettleResult(None)
+    basis = (list(entry.get("basis", [])) + [f.event_id])[-rules.basis_max:]
+    c.memory[key] = {**entry, "state": to, "rev": pack_revision or entry.get("rev", ""), "basis": basis}
+    store(eai, c)
+    tr = Transition(f.concept_id, f.point_id, before, to, tuple(basis))
+    ev = EventIntent("taught", {"concept_id": f.concept_id, "point_id": f.point_id,
+                                "detail": {"from": before, "to": to, "basis": list(basis)}})
+    return SettleResult(tr, (ev,))
+
+
+# ---------------------------------------------------------------------- H-2、H-4 追問
+
+@dataclass(frozen=True)
+class FollowupCtx:
+    concept_id: str
+    point_id: str
+    verdict: str                                   # 本事件最後一次判定：ok／partial／wrong
+    path: str = "talk"                             # talk（村民文字）或 lab（操作）
+    lab_stage: Optional[str] = None                # 操作路徑：本人的 private.stage
+    misconception_id: Optional[str] = None         # 已知命中的迷思（H-9）；未知時 None，不猜
+    missing_point_id: Optional[str] = None         # 已知缺的因果環節（同概念另一重點）
+    sequence_partial: bool = False                 # 操作路徑 ev_sequence：配對對、順序錯
+    probe_offered: bool = False                    # 本次回饋已提供探針（X-1：探針優先）
+
+
+@dataclass(frozen=True)
+class Followup:
+    intent: str
+    asker: str
+    card: str
+    prompt: str
+    key: dict
+    bonus_eligible: bool
+    modality: str = "text"
+    choices: tuple = ()
+    answer_choice: Optional[str] = None
+    concept_id: str = ""
+    point_id: str = ""
+
+    def public(self) -> dict:
+        """給本人畫面的部分：不含答案卡、正解或更正。"""
+        out = {"intent": self.intent, "asker": self.asker, "card": self.card, "prompt": self.prompt,
+               "modality": self.modality, "point_name": self.key.get("point_name", ""),
+               "bonus_eligible": self.bonus_eligible}
+        if self.choices:
+            out["choices"] = [dict(ch) for ch in self.choices]
+        return out
+
+    def correction(self) -> dict:
+        """跳過或離開時也要呈現的更正與出處（SPEC-EXP-AI §3.1）。"""
+        return {"correction": self.key["correction"], "source": self.key["source"]}
+
+
+def _base(concept, point) -> dict:
+    return {"concept_id": concept.concept_id, "point_id": point.point_id, "point_name": point.name}
+
+
+def _point_followup(concept, point, ask_point, card: str) -> tuple[str, dict]:
+    prompt = FOLLOWUP_TEMPLATES[card].format(name=ask_point.name)
+    key = {**_base(concept, point), "answer_card": {"name": ask_point.name, "content": ask_point.content},
+           "wrongs": [m.wrong for m in concept.misconceptions], "original": None,
+           "correction": ask_point.content, "source": ask_point.source}
+    return prompt, key
+
+
+def _choice_followup(pack, concept, point) -> Optional[tuple[str, dict, tuple, str]]:
+    """點選式補因果：活動的證據排序卡與 `ev_sequence` 台詞（都已核可），正解是因果順序的第一張。"""
+    act = next((a for a in concept.activities if a.point_id == point.point_id), None)
+    if act is None:
+        return None
+    rubric = next((r for r in pack.rubrics if r.rubric_id == act.rubric_id), None)
+    line = next((ln for ln in act.lines if ln.event == "ev_sequence"), None)
+    if rubric is None or line is None:
+        return None
+    ok_line = next((ln.text for ln in act.lines if ln.event == "ev_ok"), None)
+    content = ok_line or point.content
+    key = {**_base(concept, point), "answer_card": {"name": point.name, "content": content},
+           "wrongs": [m.wrong for m in concept.misconceptions], "original": None,
+           "correction": content, "source": act.source}
+    choices = tuple({"choice_id": c.card_id, "text": c.text} for c in act.evidence.cards)
+    return line.text, key, choices, rubric.evidence.sequence[0]
+
+
+def followup_candidate(eai: dict, pack, ctx: FollowupCtx, rules: Rules = DEFAULT_RULES) -> Optional[Followup]:
+    """H-2／H-4：本事件可以問的追問候選（是否真的問由 `ask_slot` 決定）。純讀取，不改存檔。"""
+    if ctx.probe_offered:
+        return None
+    if ctx.path == "lab" and ctx.lab_stage != "done":
+        return None
+    concept = pack.concept(ctx.concept_id)
+    point = concept.point(ctx.point_id)
+    c = load(eai, pack)
+    asker = _speaker(c)
+    common = dict(asker=asker, concept_id=concept.concept_id, point_id=point.point_id)
+
+    choice = _choice_followup(pack, concept, point)
+    prefer_choice = c.text_skips >= rules.text_skip_threshold
+    if choice is not None and (prefer_choice or (ctx.path == "lab" and ctx.sequence_partial)):
+        prompt, key, choices, answer = choice
+        return Followup("causal", card="choice", prompt=prompt, key=key, bonus_eligible=False,
+                        modality="choice", choices=choices, answer_choice=answer, **common)
+
+    mis = next((m for m in concept.misconceptions if m.id == ctx.misconception_id), None)
+    if mis is not None:
+        prompt = f"可是，{mis.wrong.rstrip('。！？')}……不是嗎？"
+        key = {**_base(concept, point), "answer_card": {"name": point.name, "content": mis.correct},
+               "wrongs": [mis.wrong], "original": mis.wrong,
+               "correction": f"{mis.correct}（{mis.why}）" if mis.why else mis.correct,
+               "source": mis.source or point.source}
+        return Followup("counterexample", card="misconception", prompt=prompt, key=key, bonus_eligible=False,
+                        **common)
+    if ctx.verdict == "partial" and ctx.missing_point_id and ctx.missing_point_id != point.point_id:
+        missing = next((p for p in concept.points if p.point_id == ctx.missing_point_id), None)
+        if missing is not None:
+            prompt, key = _point_followup(concept, point, missing, "why")
+            return Followup("causal", card="why", prompt=prompt, key=key, bonus_eligible=False, **common)
+    if ctx.verdict == "ok":
+        prompt, key = _point_followup(concept, point, point, "whatif")       # rulings G-3：只用 whatif 範本
+        return Followup("new_condition", card="whatif", prompt=prompt, key=key, bonus_eligible=False, **common)
+    pub, key = followup_question(concept, point.point_id)                    # 不猜錯因：原題（可領加成，G-7）
+    return Followup("original", card=pub["card"], prompt=pub["prompt"], key=key, bonus_eligible=True, **common)
+
+
+def grade_choice(f: Followup, choice_id: str) -> str:
+    if f.modality != "choice":
+        raise ValueError("not a choice follow-up")
+    if choice_id not in {ch["choice_id"] for ch in f.choices}:
+        raise ValueError(f"unknown choice {choice_id!r}")
+    return "ok" if choice_id == f.answer_choice else "wrong"
+
+
+def bonus_for(f: Followup, verdict: str, npc_key: str, claimed: set) -> int:
+    """H-5：§4.2 加成。只有原題、答對、這座島這位村民還沒拿過才 +1；呼叫端以 zone=None 加（不計區域燈火）。"""
+    return 1 if f.bonus_eligible and verdict == "ok" and npc_key not in claimed else 0
+
+
+def close_followup(eai: dict, f: Followup, outcome: str, rules: Rules = DEFAULT_RULES) -> EventIntent:
+    """H-6：追問卡關閉。明確略過文字追問才累計；作答文字追問歸零；離開不算（rulings learning 3）。"""
+    if outcome not in OUTCOMES:
+        raise ValueError(f"unknown follow-up outcome {outcome!r}")
+    c = load(eai)
+    if c.frozen is None and f.modality == "text":
+        if outcome == "skipped":
+            c.text_skips += 1
+        elif outcome == "answered":
+            c.text_skips = 0
+        store(eai, c)
+    return EventIntent("followup_offered", {"concept_id": f.concept_id, "point_id": f.point_id,
+                                            "detail": {"asker": f.asker, "followup_kind": f.intent,
+                                                       "followup_outcome": outcome}})
+
+
+# ---------------------------------------------------------------------- H-7 求助、H-8 示範
+
+@dataclass(frozen=True)
+class Demo:
+    basis: tuple                     # (concept_id, point_id)
+    text: str
+    source: str
+    speaker: str
+
+
+@dataclass(frozen=True)
+class Help:
+    kind: str                        # hint（扣提示卷）／evidence_demo（P18）／demo（已完成，免費）
+    text: str
+    speaker: Optional[str]           # None＝一般提示卷，沒有學徒
+    assistance: Optional[str]        # 寫入首答 assistance 的值
+    basis: Optional[tuple]
+    costs_scroll: bool
+    events: tuple = ()
+
+
+@dataclass(frozen=True)
+class AnswerResult:
+    demo: Optional[Demo]
+    events: tuple = ()
+
+
+def _demo(c: Companion, pack, concept_id: str, point_id: str) -> Optional[Demo]:
+    bp = _basis_point(c, pack, concept_id, point_id)
+    if bp is None:
+        return None
+    p = pack.concept(concept_id).point(bp)
+    return Demo((concept_id, bp), p.content, p.source, _speaker(c))
+
+
+def on_help(eai: dict, pack, *, concept_id: str, point_id: str, stage: str, hint_text: str, fallback_text: str,
+            rules: Rules = DEFAULT_RULES) -> Optional[Help]:
+    """H-7：本人主動求助。操作引導（按鍵、拖曳）在 Client，不會到這裡。
+
+    作答前：內容提示，扣卷與上限照提示卷（game.py 負責扣），學徒可示範時記 `apprentice`（X-5）。
+    文字一律是主題包的 `hint`（日影盤 predicting 傳 `hint_pre`），沒有就用呼叫端的通用句，不用更正前綴（X-3）。
+    證據階段：PM-7 暫行沿用 P18。locked／observing：不示範。done／retry_later：免費示範。
+    """
+    if stage not in PRE_ANSWER_STAGES + NO_HELP_STAGES + DONE_STAGES + ("evidence",):
+        raise ValueError(f"unknown stage {stage!r}")
+    c = load(eai, pack)
+    bp = _basis_point(c, pack, concept_id, point_id)
+    if stage in PRE_ANSWER_STAGES:
+        text = hint_text or fallback_text
+        if bp is None:
+            return Help("hint", text, None, "hint", None, True)
+        ev = EventIntent("hint_used", {"concept_id": concept_id, "point_id": point_id,
+                                       "detail": {"source": "apprentice"}})
+        return Help("hint", text, _speaker(c), "apprentice", (concept_id, bp), True, (ev,))
+    if stage in NO_HELP_STAGES or bp is None:
+        return None
+    if stage == "evidence":
+        if not rules.evidence_help_uses_demo:
+            return None
+        return Help("evidence_demo", "", _speaker(c), "answer", (concept_id, bp), False)
+    d = _demo(c, pack, concept_id, point_id)
+    return Help("demo", d.text, d.speaker, None, d.basis, False)
+
+
+def on_answer_result(eai: dict, pack, *, concept_id: str, point_id: str, pending_steps: bool, is_probe: bool,
+                     covers_item_ids: list, rules: Rules = DEFAULT_RULES) -> AnswerResult:
+    """H-8：本人在同概念遭遇作答並判定之後。只在沒有待做的評量步驟、不是探針、未靜音時主動示範。"""
+    if pending_steps or is_probe:
+        return AnswerResult(None)
+    c = load(eai, pack)
+    if c.mode == "muted" and not rules.muted_shows_demo:
+        return AnswerResult(None)
+    d = _demo(c, pack, concept_id, point_id)
+    if d is None:
+        return AnswerResult(None)
+    ev = EventIntent("answer_seen", {"concept_id": d.basis[0], "point_id": d.basis[1],
+                                     "covers_item_ids": list(covers_item_ids),
+                                     "detail": {"answer_kind": "apprentice_demo"}})
+    return AnswerResult(d, (ev,))
+
+
+# ---------------------------------------------------------------------- H-11 EXP_GUIDE
+
+def guide_public(c: Companion, pack, turn_id: int) -> dict:
+    """本人的學徒快照（`EXP_GUIDE`、`EXP_STATE.private.guide`）。不含 basis 事件 ID。"""
+    mem = []
+    if c.frozen is None:
+        for concept in pack.concepts:
+            for p in concept.points:
+                st = state_of(c, concept.concept_id, p.point_id)
+                if st != NEW:
+                    mem.append({"concept_id": concept.concept_id, "point_id": p.point_id, "state": st})
+    return {"turn_id": turn_id, "mode": c.mode if c.frozen is None else "follow", "memory": mem}
