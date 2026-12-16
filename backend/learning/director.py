@@ -17,7 +17,7 @@ from .events import NON_ASSESSED_VERBS, SETTLE_VERBS, TRANSFER_VERBS, derive_fla
 from .metrics import BASIS_MAX, _first_candidate, _memberships, next_step
 
 __all__ = ["DirectorView", "SureWrong", "Option", "Suggestion", "BossCandidate", "build_director_view", "direct",
-           "pick_boss_items", "suggested_fields", "TRIGGERS", "INTENT_ROWS", "REASON_TEMPLATES"]
+           "pick_boss_items", "suggested_fields", "boss_suggested_fields", "BOSS_REASON", "TRIGGERS", "INTENT_ROWS", "REASON_TEMPLATES"]
 
 TRIGGERS = ("zone_entered", "encounter_done", "peer_ended", "free_explore")     # §3.4：只在這四個時點更新
 
@@ -205,5 +205,44 @@ class BossCandidate:
 
 def pick_boss_items(views: Mapping[str, DirectorView], *, players: Sequence[str], concept_id: str,
                     candidates: Sequence[BossCandidate]) -> dict[str, tuple[int, Optional[str]]]:
-    """（stub，W4 第 3 步實作）"""
-    raise NotImplementedError
+    """AC-EAI-07（P1）：這一回合每位在場者各一題。全隊的 (概念, 題型) 由 lab-engine 照舊決定，這裡不改。
+
+    candidates：lab-engine 照舊用 boss_round_question 依 offset 產生的同型候選（保持遊戲亂數序列），
+    slot 即 offset。players：b["alive"] 的順序。views：本人在本回合概念的 DirectorView。
+    1. 「相容」：本人在本概念有未解決的信心 3 答錯，且有候選命中同一重點、帶 context_id、且該情境本人在此重點
+       沒有結算過（新情境；沒有 context_id 不判新，裁定 6）。依 players 順序先替相容者各取第一個未被取走的
+       候選，原因 BOSS_REASON（只回給本人，呼叫端不得放進共用狀態）。
+    2. 其餘人依 players 順序取最小的未被取走的 slot，原因 None。沒有相容者時結果等於原出題順序。
+    不用亂數。候選少於人數時 ValueError（每人一題、彼此不同）。"""
+    if len(candidates) < len(players):
+        raise ValueError("boss round needs one candidate per player")
+    by_slot = sorted(candidates, key=lambda c: c.slot)
+    taken: set[int] = set()
+    out: dict[str, tuple[int, Optional[str]]] = {}
+    for u in players:
+        v = views.get(u)
+        if v is None or v.concept_id != concept_id:
+            continue
+        for sw in v.sure_wrong:
+            c = next((c for c in by_slot if c.slot not in taken and c.point_id == sw.point_id
+                      and c.context_id is not None and c.context_id not in sw.contexts), None)
+            if c is not None:
+                out[u] = (c.slot, BOSS_REASON)
+                taken.add(c.slot)
+                break
+    for u in players:
+        if u not in out:
+            c = next(c for c in by_slot if c.slot not in taken)
+            out[u] = (c.slot, None)
+            taken.add(c.slot)
+    return {u: out[u] for u in players}
+
+
+def boss_suggested_fields(view: DirectorView, cand: BossCandidate) -> dict:
+    """本人的 ``suggested {source: boss}`` 事件欄位（SPEC-EVENT §3）：只寫進本人的證據，供本人日誌查原因。"""
+    sw = next((s for s in view.sure_wrong if s.point_id == cand.point_id), None)
+    out = {"concept_id": view.concept_id, "source": "boss", "trigger": "boss_round", "reason_key": BOSS_REASON,
+           "item_id": cand.item_id, "basis": list(sw.basis[-BASIS_MAX:]) if sw else []}
+    if cand.point_id is not None:
+        out["point_id"] = cand.point_id
+    return out
