@@ -291,7 +291,8 @@ class Hub:
     def __init__(self, settings: Settings, ai_backend: Optional[AIBackend] = None,
                  clock: Optional[Callable[[], datetime]] = None,
                  mono_clock: Optional[Callable[[], float]] = None,
-                 sleep_until: Optional[Callable[[float], Awaitable[None]]] = None):
+                 sleep_until: Optional[Callable[[float], Awaitable[None]]] = None,
+                 db: Optional[Database] = None):
         self.settings = settings
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.mono_clock = mono_clock or time.monotonic
@@ -314,7 +315,7 @@ class Hub:
         self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（每日一橋的題目）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
-        self.db = Database(settings.db_path)
+        self.db = db if db is not None else Database(settings.db_path)   # AC-EXT-07b：可替換儲存（測試替身）
         self.tokens = TokenStore(ttl=settings.token_ttl_sec or None)
         self.ai_budget = AIBudget(settings.ai_per_user_hour, settings.ai_global_hour)
         self.login_ip = RateLimiter.per(settings.login_per_min, 60)

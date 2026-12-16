@@ -530,7 +530,8 @@ def lesson_d1_end(lesson: dict) -> datetime:
 
 class Database:
     """clock：Unix 秒（測試注入），用於新表的時間欄位、清除期限與備份到期。
-    fault：接下來幾筆 transaction() 在 COMMIT 前失敗（ADR-0001 §5.1「測試注入」）；也可呼叫 inject_fault()。"""
+    fault：接下來幾筆 transaction() 在 COMMIT 前失敗（ADR-0001 §5.1「測試注入」）；也可呼叫 inject_fault()。
+    inject_lost_notice()：接下來幾筆 COMMIT 成功，但呼叫端收到 StorageError（提交後通知遺失，AC-EXT-07b）。"""
 
     def __init__(self, path: str, clock: Optional[Callable[[], float]] = None, fault: int = 0) -> None:
         self.path = path
@@ -544,6 +545,7 @@ class Database:
         self._writes_since_ckpt = 0
         self._rlock = threading.Lock()
         self._fault = fault
+        self._lost = 0
         self.tx_ms: collections.deque = collections.deque(maxlen=1000)   # 最近的交易耗時（毫秒）
         # 非權威的 events 紀錄（聊天、一般房訊息、AI_RESULT…）：排進佇列，由一個背景 task 成批寫入（SYNC §11.5）
         self.event_queue_max = EVENT_QUEUE_MAX
@@ -557,6 +559,9 @@ class Database:
 
     def inject_fault(self, count: int = 1) -> None:
         self._fault += count
+
+    def inject_lost_notice(self, count: int = 1) -> None:
+        self._lost += count
 
     def _connect(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -738,6 +743,9 @@ class Database:
             with _suppress():
                 c.execute("ROLLBACK")
             raise
+        if self._lost > 0:                       # 已 COMMIT；只是呼叫端以為失敗（測試注入）
+            self._lost -= 1
+            raise StorageError("injected: commit notice lost")
 
     # ------------------------------------------------------------------ 啟動與遷移（SPEC-EXP-SYNC §2.4）
 
