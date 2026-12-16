@@ -484,3 +484,56 @@ def test_events_held_until_reader_support():
     assert written == [plain] and sink.held == [taught, demo, hint]
     open_sink = ap.GatedSink(written.append, supported=ap.READER_FEATURES_X7)
     assert all(open_sink.emit(e) for e in (taught, demo, hint))
+
+
+# ====================================================================== 事件 schema（X-7，SPEC-EVENT §2、§3）
+
+def _all_intents(pack) -> list:
+    """走一遍會發出事件的每個掛鉤，收集所有 EventIntent。"""
+    out = []
+    eai: dict = {}
+    out += ap.on_settled(eai, pack, fact("predicted", "p3", verdict="ok", eid="e0")).events     # new → practicing
+    out += ap.on_settled(eai, pack, fact("item_done", "p3", verdict="ok", first_verdict="ok", eid="e1")).events
+    out += teach(eai, pack, point="p2").events                                                    # new → ready
+    kw = dict(concept_id=SA, point_id="p4", hint_text="h", fallback_text="f")
+    out += ap.on_help(eai, pack, stage="question", **kw).events
+    out += ap.on_answer_result(eai, pack, concept_id=SA, point_id="p4", pending_steps=False, is_probe=False,
+                               covers_item_ids=["sa-p2-flagpole"]).events
+    for ctx in (dict(verdict="ok"), dict(verdict="partial", missing_point_id="p1"),
+                dict(verdict="wrong", misconception_id="m2"), dict(verdict="partial")):
+        f = cand(eai, pack, **ctx)
+        for outcome in ap.OUTCOMES:
+            out.append(ap.close_followup(eai, f, outcome))
+    hidden: dict = {}
+    ap.set_mode(hidden, "hidden")
+    out.append(ap.close_followup(hidden, cand(hidden, pack, verdict="ok"), "answered"))
+    return out
+
+
+def test_x7_every_emitted_event_passes_validate_event(seasons):
+    """X-7：每個 EventIntent 加上呼叫端的共同欄位後，都能通過 `validate_event`（learning 的寫入端驗證）。
+
+    呼叫端（lab-engine）補：schema_version、username、event_id、session_id、visit_id、occurred_at、t_ms、
+    pack_id、pack_revision、encounter_id；`hint_used` 另補 covers_item_ids（本題）。"""
+    from backend.learning.events import COVER_TAG, make_event_id, validate_event
+    visit = "v_" + "0" * 32
+    intents = _all_intents(seasons)
+    verbs = {e.verb for e in intents}
+    assert verbs == {"taught", "hint_used", "answer_seen", "followup_offered"}
+    for seq, e in enumerate(intents, start=1):
+        row = {"schema_version": 1, "username": "alice", "session_id": 1, "visit_id": visit,
+               "event_id": make_event_id(e.verb, visit_id=visit, seq=seq), "occurred_at": "2026-12-16T00:00:00.000Z",
+               "t_ms": seq, "pack_id": seasons.pack_id, "pack_revision": "r1", "encounter_id": "z2-villager-0",
+               "verb": e.verb}
+        if e.verb in COVER_TAG and "covers_item_ids" not in e.fields:
+            row["covers_item_ids"] = ["sa-p2-flagpole"]
+        validate_event({**row, **e.fields})                              # 不合格會丟 EventError
+
+
+def test_x7_reader_support_is_on():
+    """X-7：learning 已交讀取支援（452fe42），新動詞與新值直接寫出，不再暫存。"""
+    written = []
+    sink = ap.GatedSink(written.append)
+    e = ap.EventIntent("taught", {"concept_id": SA, "point_id": "p2", "state_from": "unlearned",
+                                  "state_to": "can_demo"})
+    assert sink.emit(e) and written == [e] and sink.held == []
