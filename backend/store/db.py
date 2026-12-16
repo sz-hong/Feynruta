@@ -22,6 +22,10 @@ from typing import Any, Callable, Optional
 
 log = logging.getLogger("feynruta.db")
 
+EVENT_QUEUE_MAX = 10_000      # SYNC §11.5：非權威 events 佇列上限；滿了丟新的、計數、記 ERROR
+EVENT_RETRY_S = 1.0           # 批次寫入失敗後多久再試
+EVENT_CLOSE_FLUSH_S = 5.0     # 關閉時最多等多久寫完
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -480,6 +484,14 @@ class Database:
         self._lock = threading.Lock()
         self._fault = fault
         self.tx_ms: collections.deque = collections.deque(maxlen=1000)   # 最近的交易耗時（毫秒）
+        # 非權威的 events 紀錄（聊天、一般房訊息、AI_RESULT…）：排進佇列，由一個背景 task 成批寫入（SYNC §11.5）
+        self.event_queue_max = EVENT_QUEUE_MAX
+        self.events_dropped = 0
+        self.event_batches = 0
+        self._ev_queue: collections.deque = collections.deque()
+        self._ev_task: Optional[asyncio.Task] = None
+        self._ev_idle = asyncio.Event()
+        self._ev_idle.set()
         self.evidence_capped = False      # §2.5：列數超限，停止寫入參與類動詞
 
     def inject_fault(self, count: int = 1) -> None:
@@ -487,9 +499,17 @@ class Database:
 
     def _connect(self) -> sqlite3.Connection:
         if self._conn is None:
+            fresh = self.path != ":memory:" and (not os.path.exists(self.path) or os.path.getsize(self.path) == 0)
             # isolation_level=None：由我們明確下 BEGIN／COMMIT（ADR-0001 §5.1「連線模式」）
             self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
             self._conn.row_factory = sqlite3.Row
+            if fresh:
+                self._conn.execute("PRAGMA auto_vacuum = INCREMENTAL")      # 要在切換 WAL（寫入檔頭）之前（§2.5）
+            if self.path != ":memory:":
+                # deployment.md「資料庫」、ADR-0001 §10：WAL＋synchronous=NORMAL。程序當掉、重啟不丟已 COMMIT 的交易；
+                # 整台機器斷電可能丟最後幾筆 COMMIT，但不會損毀資料庫
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
         return self._conn
 
     async def _run(self, fn, *args):
@@ -694,7 +714,80 @@ class Database:
             "SELECT * FROM lesson_attempts WHERE lesson_id=? ORDER BY round_no, window", (lesson_id,)).fetchall())
         return [dict(r) for r in rows]
 
+    # ------------------------------------------------------------------ 非權威 events 的批次寫入（SYNC §11.5）
+
+    def submit_event(self, session_id: int, username: str | None, type: str, payload: dict) -> bool:
+        """排進批次寫入佇列，立即返回（不 await、不等資料庫）。佇列滿了就丟掉這一筆、計數並記 ERROR，回 False。
+        同一個場次的 seq 依送進佇列的順序遞增；和交易內寫的 events（tx.log_event）依實際寫入的先後編號。"""
+        if len(self._ev_queue) >= self.event_queue_max:
+            self.events_dropped += 1
+            if self.events_dropped == 1 or self.events_dropped % 1000 == 0:
+                log.error("event log queue full (%s): dropped %s events so far (session=%s type=%s)",
+                          self.event_queue_max, self.events_dropped, session_id, type)
+            return False
+        self._ev_queue.append((session_id, username, type, payload, self.clock()))
+        self._ev_idle.clear()
+        if self._ev_task is None or self._ev_task.done():
+            self._ev_task = asyncio.get_running_loop().create_task(self._event_writer())
+        return True
+
+    @property
+    def events_queued(self) -> int:
+        return len(self._ev_queue)
+
+    async def _event_writer(self) -> None:
+        """一次取走佇列裡所有的紀錄，寫成一筆交易；寫的期間進來的下一輪再寫。寫入失敗：放回佇列前端、稍後再試。"""
+        try:
+            while self._ev_queue:
+                batch = list(self._ev_queue)
+                self._ev_queue.clear()
+                try:
+                    await self._run(self._write_events, batch)
+                    self.event_batches += 1
+                except sqlite3.Error as exc:
+                    log.warning("event log batch of %s not written, retrying: %r", len(batch), exc)
+                    keep = max(0, self.event_queue_max - len(self._ev_queue))
+                    lost = len(batch) - keep
+                    if lost > 0:
+                        self.events_dropped += lost
+                        log.error("event log queue full (%s): dropped %s events", self.event_queue_max, lost)
+                    self._ev_queue.extendleft(reversed(batch[:keep]))
+                    await asyncio.sleep(EVENT_RETRY_S)
+        finally:
+            if not self._ev_queue:
+                self._ev_idle.set()
+
+    @staticmethod
+    def _write_events(c: sqlite3.Connection, batch: list) -> None:
+        seq: dict[int, int] = {}
+        rows = []
+        for session_id, username, type, payload, ts in batch:
+            if session_id not in seq:
+                seq[session_id] = c.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?",
+                                            (session_id,)).fetchone()[0]
+            seq[session_id] += 1
+            rows.append((session_id, seq[session_id], ts, username, type,
+                         json.dumps(payload, ensure_ascii=False, default=str)))
+        c.executemany("INSERT INTO events (session_id, seq, ts, username, type, payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+                      rows)
+
+    async def flush_events(self, timeout: Optional[float] = None) -> bool:
+        """等佇列寫完（測試、讀取 events、關閉時用）。逾時回 False。"""
+        if not self._ev_queue and (self._ev_task is None or self._ev_task.done()):
+            return True
+        try:
+            await asyncio.wait_for(self._ev_idle.wait(), timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
     async def close(self) -> None:
+        await self.flush_events(EVENT_CLOSE_FLUSH_S)
+        if self._ev_task is not None and not self._ev_task.done():
+            self._ev_task.cancel()
+        if self._ev_queue:
+            log.error("closing: %s event log rows not written", len(self._ev_queue))
+
         def task():
             with self._lock:
                 if self._conn is not None:
@@ -751,6 +844,7 @@ class Database:
         await self._run(fn)
 
     async def events(self, session_id: int) -> list[dict[str, Any]]:
+        await self.flush_events()                 # 先寫完排隊中的紀錄，讀到的才完整
         def fn(c):
             rows = c.execute(
                 "SELECT seq, username, type, payload_json FROM events WHERE session_id = ? ORDER BY seq", (session_id,)

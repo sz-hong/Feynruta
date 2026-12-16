@@ -108,6 +108,11 @@ class _TimedLock:
         return self.lock.locked()
 
 
+def _event_stats(hub: "Hub") -> dict:
+    """非權威 events 的批次寫入佇列（SYNC §11.5）。"""
+    return {"queued": hub.db.events_queued, "dropped": hub.db.events_dropped, "batches": hub.db.event_batches}
+
+
 def _pcts(values) -> dict:
     v = sorted(values)
     if not v:
@@ -166,6 +171,11 @@ class BodyLimit:
 class ApiError(Exception):
     def __init__(self, status: int, code: ErrorCode, message: str = ""):
         self.status, self.code, self.message = status, code, message or code.value
+
+
+def encode(message: dict) -> str:
+    """一則 Server 訊息的 JSON 文字（與 starlette send_json 相同格式）。"""
+    return json.dumps(message, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 class Connection:
@@ -272,6 +282,8 @@ class Hub:
         self._ai_timeouts: set[asyncio.Task] = set()
         self._reports: list[ReportJob] = []             # 待寫入（或等重試）的學習報告，依交出順序
         self._report_task: Optional[asyncio.Task] = None
+        self._drain_task: Optional[asyncio.Task] = None     # 背景寫報告（SYNC §11.5）
+        self._reports_dirty = False
         self._report_drain = asyncio.Lock()
         self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（每日一橋的題目）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
@@ -394,9 +406,12 @@ class Hub:
             if room.mode == "expedition" and ob.message.get("type") == "EXP_WORLD":
                 ob.message.setdefault("payload", {}).setdefault("exp_ai", self.exp_ai_of(room))   # §5
             users = room.game.recipients(ob) if room.game else self.lobby.recipients(room, ob)
-            for u in users:
-                if u != exclude:
-                    await self.send_to(u, ob.message)
+            conns = [c for c in (self.connections.get(u) for u in users if u != exclude) if c is not None]
+            if not conns:
+                continue
+            text = encode(ob.message)                   # 每則推送只序列化一次，所有收件人送同一份文字
+            for c in conns:
+                await c.send_text(text)
 
     # ------------------------------------------------------------ §4.3 轉動合併（持有房鎖）
 
@@ -503,7 +518,7 @@ class Hub:
             self._enqueue_report(ReportJob(user, room.pack_id, report, room.session_id, self.clock(),
                                            visit_id=report.get("visit_id"), xp=int(report.get("xp") or 0),
                                            expansion=expansion, evidence=evidence))
-        await self._drain_reports()
+        self._kick_reports()                       # 房鎖外由背景 task 寫（SYNC §11.5）
 
     async def _log_ai_outcomes(self, room: Room, game: BaseGame) -> None:
         """遊戲收下的 AI 結果記 AI_RESULT；驗證不過的記一筆 AI_FALLBACK reject_reason=validation（AC-AI-05）。"""
@@ -515,11 +530,11 @@ class Hub:
             return
         for e in entries:
             if e.outcome == "accepted":
-                await self.db.log_event(room.session_id, None, "AI_RESULT",
+                self.db.submit_event(room.session_id, None, "AI_RESULT",
                                         {"request_id": e.request_id, "kind": e.kind, "result": e.result})
             else:
                 self.stats.reject_reason["validation"] = self.stats.reject_reason.get("validation", 0) + 1
-                await self.db.log_event(room.session_id, None, "AI_FALLBACK",
+                self.db.submit_event(room.session_id, None, "AI_FALLBACK",
                                         {"request_id": e.request_id, "kind": e.kind, "result": None,
                                          "reject_reason": "validation"})
 
@@ -580,7 +595,7 @@ class Hub:
         now = self.clock()
         for user, report in reports.items():
             self._enqueue_report(ReportJob(user, room.pack_id, report, room.session_id, now))
-        await self._drain_reports()
+        self._kick_reports()
 
     async def _write_report(self, job: ReportJob) -> Optional[dict]:
         xp, sid, user = job.xp, job.session_id, job.user
@@ -615,6 +630,23 @@ class Hub:
                     await self.send_to(job.user, server_message("LEARNING_UPDATE", update))
             if self._reports:
                 self._schedule_report_retry()
+
+    def _kick_reports(self) -> None:
+        """有新報告：叫背景 task 寫（不在房鎖內等 record_report）。正在寫的話，寫完這一輪再寫一輪。"""
+        self._reports_dirty = True
+        if self._drain_task is None or self._drain_task.done():
+            self._drain_task = asyncio.create_task(self._drain_reports_bg())
+
+    async def _drain_reports_bg(self) -> None:
+        _actor.set(None)
+        while self._reports_dirty:
+            self._reports_dirty = False
+            await self._drain_reports()
+
+    async def flush_reports(self) -> None:
+        """等背景的報告寫入跑完（測試與關閉用）。"""
+        while self._drain_task is not None and not self._drain_task.done():
+            await asyncio.shield(self._drain_task)
 
     def _enqueue_report(self, job: ReportJob) -> None:
         """報告重試佇列最多 report_queue_max 筆（SYNC §2.3）：滿了丟最舊的一筆，只記識別資訊、不記作答文字。"""
@@ -706,7 +738,7 @@ class Hub:
         """備案並記 reject_reason（ai.md §8.4）。呼叫端持有 locked_room 的房鎖；其他房另取房鎖。"""
         self.stats.reject_reason[reason] = self.stats.reject_reason.get(reason, 0) + 1
         if room.session_id is not None:
-            await self.db.log_event(room.session_id, None, "AI_FALLBACK", {
+            self.db.submit_event(room.session_id, None, "AI_FALLBACK", {
                 "request_id": job.req.request_id, "kind": job.req.kind, "result": None, "reject_reason": reason})
         if room.game is not job.game or job.game.finished:
             return
@@ -755,7 +787,7 @@ class Hub:
             return
         if room.session_id is not None and (data is None or not hasattr(game, "take_ai_log")):
             # AI 沒有回覆：記 AI_FALLBACK。有回覆時等遊戲驗證後才記（_log_ai_outcomes，SPEC-AI §1.1）
-            await self.db.log_event(room.session_id, None, "AI_RESULT" if data is not None else "AI_FALLBACK",
+            self.db.submit_event(room.session_id, None, "AI_RESULT" if data is not None else "AI_FALLBACK",
                                     {"request_id": req.request_id, "kind": req.kind, "result": data})
         async with self._room_lock(room):
             if data is None:
@@ -1044,6 +1076,10 @@ class Hub:
                 tasks.append(t)
         if self._report_task is not None:
             tasks.append(self._report_task)
+        if self._drain_task is not None and not self._drain_task.done():
+            with contextlib.suppress(Exception):           # 正在寫的那一輪先寫完，最多等 SHUTDOWN_FLUSH_S
+                await asyncio.wait_for(asyncio.shield(self._drain_task), SHUTDOWN_FLUSH_S)
+            self._drain_task.cancel()
         for task in tasks:
             task.cancel()
         if self._reports:
@@ -1180,7 +1216,7 @@ class Hub:
                     return
                 await conn.send(result(msg.req_id, data))
                 if room.session_id is not None:
-                    await self.db.log_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
+                    self.db.submit_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
                 await self.dispatch(room, out)
         except ProtocolError as exc:
             await conn.send(error(req_id if isinstance(req_id, int) else None, exc.code, exc.message, exc.detail))
@@ -1386,6 +1422,101 @@ class Hub:
             self._start_ticker(room)
 
 
+COALESCED_INBOUND = frozenset({"EXP_MOVE"})     # protocol §3：只看最新位置的訊息，排隊中連續多則只處理最後一則
+INBOX_MAX = 512             # 一條連線排隊中的訊息上限（合併後）；超過的視同被限流丟掉
+
+
+def _coalescable(raw) -> bool:
+    return isinstance(raw, dict) and raw.get("type") in COALESCED_INBOUND
+
+
+class Inbox:
+    """每條連線的收件佇列（protocol §3「訊息頻率」）：讀取與處理分開，Server 忙的時候訊息先在這裡排隊。
+
+    佇列尾端是移動、新進來的也是移動 → 取代尾端那一則（只留最新的位置，被取代的不回覆、不計入限流）。
+    其他訊息照收到的順序處理：移動與其他訊息的先後不變，所以其他訊息最多只等前面的一則移動。"""
+
+    def __init__(self, maxlen: int = INBOX_MAX) -> None:
+        self.items: collections.deque = collections.deque()
+        self.maxlen = maxlen
+        self.skipped = 0
+        self.closed = False
+        self._ready = asyncio.Event()
+
+    def put(self, raw) -> bool:
+        """放進佇列；佇列滿了回 False（呼叫端當作被限流丟掉）。"""
+        if self.items and _coalescable(raw) and _coalescable(self.items[-1]) \
+                and self.items[-1].get("type") == raw.get("type"):
+            self.items[-1] = raw
+            self.skipped += 1
+            return True
+        if len(self.items) >= self.maxlen:
+            return False
+        self.items.append(raw)
+        self._ready.set()
+        return True
+
+    def close(self) -> None:
+        self.closed = True
+        self._ready.set()
+
+    async def get(self):
+        """下一則；佇列空了且已關閉回 None。"""
+        while not self.items:
+            if self.closed:
+                return None
+            self._ready.clear()
+            await self._ready.wait()
+        return self.items.popleft()
+
+
+async def pump(hub: "Hub", conn: Connection, receive: Callable[[], Awaitable[str]], close: Callable[[int], Awaitable]) -> None:
+    """一條已認證連線的收發迴圈：一個 task 讀、一個 task 依序處理（protocol §3）。
+    讀到斷線後，已收到的訊息照樣處理完才結束。"""
+    inbox = Inbox()
+
+    async def flood_close() -> None:
+        if not inbox.closed:
+            inbox.close()
+            inbox.items.clear()
+            with contextlib.suppress(Exception):
+                await close(1008)
+
+    async def process() -> None:
+        while (raw := await inbox.get()) is not None:
+            await hub.handle(conn, raw)
+            if conn.dropped >= WS_DROP_LIMIT:            # 持續洗訊息：斷線
+                await flood_close()
+                return
+
+    worker = asyncio.create_task(process())
+    try:
+        while not inbox.closed:
+            text = await receive()
+            try:
+                raw = _decode(text)
+            except ValueError as exc:
+                await conn.send(error(None, ErrorCode.INVALID_MESSAGE, str(exc)))
+                continue
+            if not inbox.put(raw):                           # 處理不完還一直送：視同限流丟掉
+                conn.dropped += 1
+                req_id = raw.get("req_id") if isinstance(raw, dict) else None
+                if isinstance(req_id, int):
+                    await conn.send(error(req_id, ErrorCode.RATE_LIMITED, "too many messages"))
+                if conn.dropped >= WS_DROP_LIMIT:
+                    await flood_close()
+                    break
+    except (WebSocketDisconnect, RuntimeError, KeyError):   # 斷線、連線已關閉，或收到二進位訊框
+        pass
+    finally:
+        inbox.close()
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            worker.cancel()
+            raise
+
+
 def _decode(text: str):
     """一則 WebSocket 訊息：超過 MAX_FRAME_BYTES 或不是 JSON 就拒絕（protocol §1）。"""
     if len(text) > MAX_FRAME_BYTES or len(text.encode("utf-8")) > MAX_FRAME_BYTES:
@@ -1516,7 +1647,8 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
         return {"room_lock_wait_ms": _pcts(hub.lock_wait_ms), "tx_ms": _pcts(hub.db.tx_ms),
                 "ai_queue": {"running": running, "queued": queued},
                 "reject_reason": dict(hub.stats.reject_reason), "storage_retry": hub.stats.storage_retry,
-                "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped}}
+                "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped},
+                "events": _event_stats(hub)}
 
     @app.get("/me/history")
     async def me_history(authorization: Optional[str] = Header(default=None)):
@@ -1564,22 +1696,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
         await conn.send(result(req_id, hub.auth_payload(user)))
         await hub.on_authenticated(conn)
         try:
-            while True:
-                text = await ws.receive_text()
-                try:
-                    raw = _decode(text)
-                except ValueError as exc:
-                    await conn.send(error(None, ErrorCode.INVALID_MESSAGE, str(exc)))
-                    continue
-                await hub.handle(conn, raw)
-                if conn.dropped >= WS_DROP_LIMIT:            # 持續洗訊息：斷線
-                    with contextlib.suppress(Exception):
-                        await ws.close(code=1008)
-                    break
-        except WebSocketDisconnect:
-            pass
-        except (RuntimeError, KeyError):   # 連線已關閉，或收到二進位訊框
-            pass
+            await pump(hub, conn, ws.receive_text, lambda code: ws.close(code=code))
         finally:
             await hub.on_disconnected(conn)
 
