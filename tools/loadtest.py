@@ -542,7 +542,7 @@ class Room:
         for _ in range(random.randint(3, 6)):                     # §11.2：move 3–6 次（每秒 1 次）
             await asyncio.sleep(1.0)
             if random.random() < 0.03:                            # 舊 rev
-                e = await holder.lab(lab_id, "move", dup=False, control_id="sun", value_id=SWEEP[0], rev=max(0, rev - 1))
+                e = await holder.lab(lab_id, "move", dup=False, control_id="sun", value_id=SWEEP[0], rev=rev + 7)
                 st.err(f"stale_rev->{e['type']}:{e['payload'].get('code')}", injected=True)
             value = random.choice([v for v in SWEEP if v != cur])
             if random.random() < 0.01:                            # 同 action_id 換內容
@@ -664,11 +664,21 @@ async def run_lab(args) -> dict:
            "stuck_groups_at_end": final.get("active_labs"),
            "exp_lab": pcts([d for _, d in st.lab_rtt]), "other": pcts([d for _, d in st.other_rtt]),
            "exp_lab_by_action": {k: pcts(v) for k, v in sorted(st.by_action.items())},
+           "exp_lab_p95_by_minute": by_minute(st.lab_rtt, st.t0 + st.warmup),
+           "other_p95_by_minute": by_minute(st.other_rtt, st.t0 + st.warmup),
            "errors": st.errors, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
            "server_samples": st.server, "inflight_sessions_at_end": final.get("inflight_sessions", [])}
     if args.check_db:
         out["check_db"] = check_db(args.check_db, final.get("inflight_sessions", []))
     return out
+
+
+def by_minute(samples: list[tuple[float, float]], start: float) -> list:
+    """量測期間每分鐘的 p95（毫秒）：看延遲會不會隨時間變差。"""
+    buckets: dict[int, list[float]] = {}
+    for t, d in samples:
+        buckets.setdefault(int((t - start) // 60), []).append(d)
+    return [pcts(buckets[k]).get("p95_ms") for k in sorted(buckets)]
 
 
 def check_db(path: str, inflight: list[int]) -> dict:

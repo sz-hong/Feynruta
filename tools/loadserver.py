@@ -28,6 +28,8 @@ from fastapi import FastAPI, Header, HTTPException
 ENV_FLAG = "FEYNRUTA_LOADTEST_SEAM"
 ENV_TOKEN = "FEYNRUTA_LOADTEST_TOKEN"
 ENV_AI = "FEYNRUTA_FAKE_AI"
+ENV_TRACE = "FEYNRUTA_LOADTEST_TRACEMALLOC"         # 1：開 /_loadtest/memtop（只用於找記憶體成長）
+ENV_SQLITE = "FEYNRUTA_LOADTEST_SQLITE"           # default｜wal（只用於剖析）
 AI_MODES = ("off", "fast", "timeout", "saturate")
 GATES = {"z0-boss", "z1-boss"}
 
@@ -100,6 +102,21 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
         settings.ai = "off"
     app = create_app(settings, ai_backend=backend)
     hub = app.state.hub
+    if env.get(ENV_SQLITE, "default") == "wal":
+        # 只為了剖析（W3 qa-load）：比較 SQLite rollback journal＋synchronous=FULL（產品預設）與 WAL＋NORMAL。
+        # 不是產品設定；產品要不要改由 backend-core 決定。
+        connect = hub.db._connect
+
+        def connect_wal():
+            first = hub.db._conn is None
+            conn = connect()
+            if first:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            return conn
+        hub.db._connect = connect_wal
+    elif env.get(ENV_SQLITE, "default") != "default":
+        raise SystemExit(f"{ENV_SQLITE} must be default or wal")
     app.state.loadtest_ai = backend
 
     def check(authorization: Optional[str]) -> None:
@@ -117,6 +134,24 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
         async with hub._room_lock(room):
             room.game.opened |= GATES
         return {"opened": sorted(room.game.opened)}
+
+    if env.get(ENV_TRACE) == "1":
+        # 只為了找記憶體成長（W3 qa-load）：tracemalloc 很慢，量延遲的跑次不要開
+        import tracemalloc
+        tracemalloc.start(8)
+        marks: dict = {}
+
+        @app.get("/_loadtest/memtop")
+        async def memtop(n: int = 25, mark: str = "", authorization: Optional[str] = Header(default=None)):
+            """mark=base 記下基準；之後的呼叫回傳與基準相比成長最多的配置位置（依檔案:行，含 8 層呼叫堆疊的最上層）。"""
+            check(authorization)
+            snap = tracemalloc.take_snapshot().filter_traces([tracemalloc.Filter(False, tracemalloc.__file__)])
+            if mark == "base" or "base" not in marks:
+                marks["base"] = snap
+                return {"marked": True}
+            diff = snap.compare_to(marks["base"], "traceback")
+            return {"top": [{"size_kb": round(d.size_diff / 1024, 1), "count": d.count_diff,
+                             "where": [str(f) for f in d.traceback.format()[-8:]]} for d in diff[:n]]}
 
     @app.get("/_loadtest/state")
     async def state(authorization: Optional[str] = Header(default=None)):

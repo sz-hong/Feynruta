@@ -33,6 +33,9 @@ def test_launcher_refuses_without_flag_or_with_short_token(tmp_path, monkeypatch
     with pytest.raises(SystemExit):
         loadserver.build_app(_env(tmp_path, FEYNRUTA_LOADTEST_SEAM="1", FEYNRUTA_LOADTEST_TOKEN=TOKEN,
                                   FEYNRUTA_FAKE_AI="nope"))
+    with pytest.raises(SystemExit):
+        loadserver.build_app(_env(tmp_path, FEYNRUTA_LOADTEST_SEAM="1", FEYNRUTA_LOADTEST_TOKEN=TOKEN,
+                                  FEYNRUTA_LOADTEST_SQLITE="memory"))
 
 
 def test_production_app_has_no_seam_even_with_the_env_flag(tmp_path, monkeypatch):
