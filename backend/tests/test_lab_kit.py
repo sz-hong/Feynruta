@@ -57,9 +57,9 @@ class FakeTx:
 class Box:
     """一場測試：遊戲、時鐘、所有交易與送出的訊息。"""
 
-    def __init__(self, users=("alice",), seed: int = 0, session_id=7, judge: str = "manual") -> None:
+    def __init__(self, users=("alice",), seed: int = 0, session_id=7, judge: str = "manual", pack=None) -> None:
         self.clock = Clock()
-        self.g = ExpeditionGame(PACK, users[0], judge=judge, rng=random.Random(seed), clock=self.clock)
+        self.g = ExpeditionGame(pack or PACK, users[0], judge=judge, rng=random.Random(seed), clock=self.clock)
         self.g.exp_ai = 1
         self.g.session_id = session_id
         base = datetime(2026, 12, 1, 8, 0, 0, tzinfo=timezone.utc)

@@ -25,6 +25,7 @@ from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .lab import LabMixin
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
+from . import villagers
 from .questions import LINES, followup_question, grade, make_question
 from .world import World, build_world, new_seed
 from ...learning.stats import SUMMARY_VERSION, build_stats
@@ -572,8 +573,9 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             public["question"] = q
         cur["public"] = public
         p.current = cur
-        item = self.activity_of(enc.encounter_id) if self.exp_ai else None
+        item = self.activity_for(p, enc.encounter_id) if self.exp_ai else None
         if item is not None:                            # P25：活動村民的文字入口，不寫 busy（§3.6），首答 attempt_id 在出題時核發
+            self._freeze_ctx(p, enc.encounter_id, item)  # G-2：舊路徑直接改正式玩家（與 lab_text_settled 相同）
             cur.update(lab_text=item, attempt_id=self._new_id("att"), asked_at=self._iso(), asked_t_ms=self._t_ms(p))
             return {"encounter": public}, []
         self.busy[enc.encounter_id] = user
@@ -900,8 +902,9 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         out: list[Outbound] = []
         gained, leveled = 0, False
         # 反問加成：每位村民每次登島最多一次；不算進區域燈火，所以不影響關主的開門條件（§4.2、§5）
-        if stage == "followup" and verdict == "ok" and t["encounter_id"] not in p.talk_bonus:
-            p.talk_bonus.add(t["encounter_id"])
+        bkey = villagers.bonus_key(self, t["encounter_id"])     # w4-rulings G-6：有 npc_id 的村民以 npc_id 計
+        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus:
+            p.talk_bonus.add(bkey)
             gained, leveled, out = self._award(p, TALK_BONUS, None)
             out = list(out)
         repaired = stage == "retell" and verdict == "ok"
