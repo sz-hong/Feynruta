@@ -14,6 +14,7 @@ import pytest
 
 from backend.learning.aggregate import LearningHistory
 from backend.learning.analysis import build_analysis, load_history, pack_items, point_order
+from backend.learning.director import build_director_view
 from backend.learning.events import event_to_row
 from backend.store.db import Conflict, Database
 from backend.tests.learning_builders import T0, Visit
@@ -125,6 +126,12 @@ async def check(db, cache, user, visit_id, visit_events, due, reuse=False):
     want = build_analysis(await load_history(db, user) + list(visit_events), items=pack_items(PACK),
                           point_order=point_order(PACK), due_points=due, pack_id="pk", visit_id=visit_id)
     assert got == want
+    full = await load_history(db, user) + list(visit_events)
+    for cid in ("c1", "c2", "c9"):                                   # W4：導演摘要也等於全量重算
+        pts = {p for c, p in due if c == cid}
+        dv = h.director_view(PACK, visit_events, visit_id=visit_id, concept_id=cid, due_points=pts)
+        assert dv == build_director_view(full, pack_id="pk", concept_id=cid, due_points=pts, items=pack_items(PACK),
+                                         point_order=point_order(PACK).get(cid, [])), cid
     return h
 
 

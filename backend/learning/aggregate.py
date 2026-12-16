@@ -27,6 +27,7 @@ from typing import Iterable, Mapping, Optional
 from .analysis import ANALYSIS_MAX_BYTES, assemble_analysis, build_analysis, pack_items, point_order
 from .events import (FIRST_VERBS, NON_ASSESSED_VERBS, SCHEMA_VERSION, SETTLE_UNIQUE, SETTLE_VERBS, TRANSFER_VERBS, VERBS, order_key,
                      parse_time, readable, row_to_event)
+from .director import DirectorView, SureWrong, build_director_view
 from .metrics import BASIS_MAX, NON_FIRST_QTYPES, _RULES, _memberships, metrics_from_derived
 
 __all__ = ["LearningHistory", "UserHistory", "EvidenceRecorder"]
@@ -162,12 +163,23 @@ _EMPTY_POINT = ((), (), False, (), (), False)      # sure_wrong 命中、support
 class _Partition:
     """一個 (pack_id, concept_id) 的事件子序列：next_step 依這個子序列自己推導旗標。"""
 
-    __slots__ = ("flags", "points", "parent")
+    __slots__ = ("flags", "points", "parent", "firsts", "fups")
 
     def __init__(self, parent: Optional["_Partition"] = None) -> None:
         self.parent = parent
         self.flags = _Flags(parent.flags if parent else None, track_visits=False)
         self.points: dict = {}
+        self.firsts: Optional[tuple] = None          # 導演：最近兩次正式首答（None＝沿用上一層）
+        self.fups: Optional[tuple] = None            # 導演：最近兩次 followup_offered
+
+    def _attr(self, name: str) -> tuple:
+        s = self
+        while s is not None:
+            v = getattr(s, name)
+            if v is not None:
+                return v
+            s = s.parent
+        return ()
 
     def point(self, pid) -> tuple:
         s = self
@@ -178,9 +190,15 @@ class _Partition:
         return _EMPTY_POINT
 
     def fold(self, e: Mapping, items: Mapping) -> None:
+        if e["verb"] == "followup_offered":          # 導演第 3 列（裁定 1、3）
+            self.fups = (self._attr("fups") + ((e["event_id"], e["followup_outcome"], e["point_id"]),))[-2:]
         if e["verb"] in NON_ASSESSED_VERBS:          # 不評量（SPEC-EVENT §3，X-7）：不影響旗標，也不是參與
             return
         f = self.flags.fold(e, items)
+        if (e["verb"] in FIRST_VERBS and f["is_first"] and not f["ai_item"]
+                and e.get("qtype") not in NON_FIRST_QTYPES):          # 導演第 1、2、4 列的「正式首答」
+            self.firsts = (self._attr("firsts") + ((e["event_id"], e["verdict"], f["independent"],
+                                                    e["point_id"]),))[-2:]
         pid = e.get("point_id")
         if not pid or f["ai_item"]:
             return
@@ -200,6 +218,16 @@ class _Partition:
             part = part + (e["event_id"],)
         n = BASIS_MAX                                  # 依據只列最近幾筆（§3.5），常駐狀態不隨歷史成長
         self.points[pid] = (sw[-n:], sup[-n:], has_first or first, part[-n:], oks[-n:], has_tr or f["is_transfer"])
+
+    def director_view(self, pack_id: str, concept_id: str, pts: list[str], due_points: set[str]) -> DirectorView:
+        sw = []
+        for pid in pts:
+            hits = self.point(pid)[0]
+            if hits:
+                ctx = frozenset(self.flags._get("point_ctx", pid) or ()) - {None}
+                sw.append(SureWrong(pid, tuple(hits), ctx))
+        return DirectorView(pack_id, concept_id, tuple(sw), self._attr("firsts"), self._attr("fups"),
+                            self.next_step(pts, due_points))
 
     def next_step(self, pts: list[str], due_points: set[str]) -> Optional[dict]:
         for rule in _RULES:
@@ -406,7 +434,47 @@ class UserHistory:
                                   point_order=point_order(pack), due_points=due_points, pack_id=pack.pack_id,
                                   visit_id=visit_id, max_bytes=max_bytes)
 
+    def director_view(self, pack, visit_events: Iterable[Mapping] = (), *, visit_id: Optional[str],
+                      concept_id: str, due_points: Iterable[str] = ()) -> DirectorView:
+        """等於 ``director.build_director_view(load_history(db, user) + visit_events, pack_id=pack.pack_id,
+        concept_id=concept_id, point_order=point_order(pack)[concept_id], due_points=due_points,
+        items=pack_items(pack))``（W4；SPEC-EXP-AI §3.4）。due_points：本概念有到期錯題的重點。"""
+        visit_events = list(visit_events)
+        pts = point_order(pack).get(concept_id, [])
+        if self._needs_db or self.reload_needed:
+            self._reload_sync()
+            self.reload_needed = False
+        try:
+            ov, _, _ = self._fold_all(pack, visit_events, visit_id)
+            part = ov.part_or_none((pack.pack_id, concept_id)) or _Partition()
+            return part.director_view(pack.pack_id, concept_id, pts, set(due_points))
+        except _Violation:
+            self.stats["full_recomputes"] += 1
+            rows = _read_evidence_sync(self._db, self.user) if self._db is not None else []
+            self.stats["db_reads"] += 1
+            history, _ = readable(row_to_event(r) for r in rows)
+            return build_director_view(history + visit_events, pack_id=pack.pack_id, concept_id=concept_id,
+                                       point_order=pts, due_points=due_points, items=pack_items(pack))
+
     def _incremental(self, pack, visit_events, visit_id, due, max_bytes) -> dict:
+        ov, derived, E = self._fold_all(pack, visit_events, visit_id)
+        pid_pack = pack.pack_id
+        member = _memberships(derived)
+        scoped = [e for e in E if e.get("pack_id") == pid_pack]
+        kw = {"pack_id": pid_pack, "visit_id": visit_id}
+
+        def next_for(cid, pts, due_pts):
+            part = ov.part_or_none((pid_pack, cid))
+            return (part or _Partition()).next_step(pts, due_pts)
+
+        return assemble_analysis(
+            scoped, point_order(pack), due,
+            metrics_for=lambda cid=None, pid=None: metrics_from_derived(derived, member, concept_id=cid,
+                                                                         point_id=pid, **kw),
+            next_for=next_for, max_bytes=max_bytes)
+
+    def _fold_all(self, pack, visit_events, visit_id) -> tuple:
+        """全部已提交的事件＋本趟事件摺成一個 _Fold；回傳 (fold, 本趟事件的 derived, 本趟事件)。"""
         if self._raw_only or not visit_id:
             raise _Violation("raw")
         pid_pack = pack.pack_id
@@ -442,20 +510,8 @@ class UserHistory:
             derived.append({**e, "flags": ov.fold(e, items_of)})
         self.stats["folded"] += len(derived)
         for e in sorted((x for v in after for x in self._win[v]), key=order_key):
-            ov.fold(e, items_of)                           # 之後的趟只影響「下一步」的逐重點狀態
-        member = _memberships(derived)
-        scoped = [e for e in E if e.get("pack_id") == pid_pack]
-        kw = {"pack_id": pid_pack, "visit_id": visit_id}
-
-        def next_for(cid, pts, due_pts):
-            part = ov.part_or_none((pid_pack, cid))
-            return (part or _Partition()).next_step(pts, due_pts)
-
-        return assemble_analysis(
-            scoped, point_order(pack), due,
-            metrics_for=lambda cid=None, pid=None: metrics_from_derived(derived, member, concept_id=cid,
-                                                                         point_id=pid, **kw),
-            next_for=next_for, max_bytes=max_bytes)
+            ov.fold(e, items_of)                           # 之後的趟只影響「下一步」與導演的逐概念狀態
+        return ov, derived, E
 
 
 # ---------------------------------------------------------------- Hub 端：快取與交易錄製
