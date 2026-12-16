@@ -350,6 +350,8 @@ flowchart LR
 | 持久硬碟 | 1 GB，Mount Path `/data`（2026-12-13 掛上）；重新部署、重啟都不會清空 |
 | AI | Claude API；金鑰只放在 Render 的環境變數，不在 repo、不在 Client |
 
+**WebSocket 壓縮**（W3 效能，SPEC-EXP-SYNC §11.5）：Docker 映像檔的 uvicorn 設 `--ws-per-message-deflate false`，不做 permessage-deflate。訊息多半是幾百位元組的 JSON，壓縮省下的頻寬很少；在 0.5 CPU 上，每則推送都要為每位收件人各壓一次（壓縮狀態每條連線一份，無法共用），每條連線還常駐一組 zlib 狀態。§11.1 的負載下關掉壓縮後，`EXP_LAB` p50 從 67 ms 降到 13 ms、p95 從 185 ms 降到 129 ms（150 秒的比較）。Client 不需要改：壓縮本來就是雙方協商的選項。
+
 **資料庫的耐久性**（W3 技術主管裁定，ADR-0001 §10）：Server 開資料庫時設 `PRAGMA journal_mode=WAL` 與 `PRAGMA synchronous=NORMAL`（新建的資料庫先設 `auto_vacuum = INCREMENTAL` 再切 WAL）。
 
 - 程序當掉、被 Render 重啟或重新部署（Render 的失敗方式）：已 `COMMIT` 的交易都在，不會遺失。

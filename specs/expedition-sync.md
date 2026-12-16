@@ -599,7 +599,8 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | 學習報告 | 交出後由背景 task 依序寫入（§2.3 的佇列、重試與上限不變），不在房鎖內等 `record_report`。`LEARNING_UPDATE` 仍在寫入成功後才送 |
 | 收件佇列 | 每條連線讀取與處理分開，連續的 `EXP_MOVE` 只處理最新一則（protocol §3「收件佇列」） |
 | 推送 | 每則推送只序列化一次，所有收件人送同一份文字 |
-| 資料庫 | WAL＋`synchronous=NORMAL`（deployment.md「資料庫的耐久性」） |
+| 資料庫 | WAL＋`synchronous=NORMAL`（deployment.md「資料庫的耐久性」）；只讀的方法用另一條連線，不排在寫入後面 |
+| WebSocket 壓縮 | 關閉（`--ws-per-message-deflate false`，deployment.md「WebSocket 壓縮」） |
 
 ## 12. 設定鍵
 
