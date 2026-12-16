@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 import time
 import uuid
 from pathlib import Path
@@ -40,6 +41,7 @@ VARIANT_WRONG = {"sa-p2-bamboo": ["b_24"], "sa-p2-two-poles": ["t_yes"]}
 PROBE_OK = ["m_a"]
 PATH = ["a30", "a45", "a60"]            # 早晨 → 正午（parameters.path 的後段）
 PASSWORD = "pw-flow-123456"
+MAP_SEED = int(os.environ.get("FLOW_MAP_SEED", "1"))   # 地圖序列起點（找地圖相關問題時可換）
 WAIT_S = 5.0                            # 真實時間的等待上限（只防實作錯誤時卡住，不是遊戲時間）
 
 
@@ -50,9 +52,16 @@ class FlowError(AssertionError):
 class FlowServer:
     """一台 in-process Server：真的 create_app、真的 Database（同一路徑可重建＝重啟）、注入時鐘。"""
 
-    def __init__(self, db_path, clock: Optional[FakeClock] = None, **kw) -> None:
+    def __init__(self, db_path, clock: Optional[FakeClock] = None, map_seed: int = MAP_SEED, **kw) -> None:
         from backend import main
+        from backend.game.expedition import game as game_mod
         self.main = main
+        # 地圖固定：正式環境每座新島用 SystemRandom 抽地圖（world.new_seed），測試改成可重複的序列
+        # （第 n 座島用 map_seed + n），否則與位置有關的斷言會隨機地圖偶發失敗。close() 還原。
+        self._game_mod, self._prev_new_seed = game_mod, game_mod.new_seed
+        seeds = itertools.count(map_seed)
+        self._new_seed = lambda rng=None: next(seeds)
+        game_mod.new_seed = self._new_seed
         self.clock = clock or FakeClock()
         self.db_path = str(db_path)
         self.settings = Settings(db_path=self.db_path, packs_dir=str(PACKS), exp_ai_enabled=True, ai="fake", **kw)
@@ -132,9 +141,13 @@ class FlowServer:
         return self.call(run)
 
     def close(self) -> None:
-        for u in self.users.values():
-            u.close()
-        self.tc.__exit__(None, None, None)
+        try:
+            for u in self.users.values():
+                u.close()
+            self.tc.__exit__(None, None, None)
+        finally:
+            if self._game_mod.new_seed is self._new_seed:
+                self._game_mod.new_seed = self._prev_new_seed
 
 
 class FlowUser:

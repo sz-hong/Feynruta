@@ -5,6 +5,7 @@ SPEC-DELIVERY AC-FLOW-01（多人另測離線接手）。"""
 from __future__ import annotations
 
 import contextlib
+import math
 
 import pytest
 
@@ -306,6 +307,7 @@ def test_ac_lab_37_release_gate_freezes_departed_position_and_holds_shared(srv):
     cal.lab_ok("join", lab_id)
     amy.lab_ok("start", lab_id)
     amy.lab_ok("predict", lab_id, choice_id=PREDICT_OK, level=2)
+    frozen = (o.player("amy01").x, o.player("amy01").z)                 # 離組當下的位置（§2.5 凍結值）
     amy.lab_ok("leave", lab_id)                                         # P09：掛 departed
     marks = {u.name: u.mark() for u in users}
     l0 = o.player("amy01").lights
@@ -315,8 +317,12 @@ def test_ac_lab_37_release_gate_freezes_departed_position_and_holds_shared(srv):
     lab_noon(amy, sid)                                                  # P30：個人提前揭曉
     assert o.player("amy01").lights == l0 + 2                           # 本人立即結算
     amy.lab_ok("leave", sid)                                            # 收尾點 ②
-    e = amy.encounter("z2-monster-0")
-    amy.move(e["x"], e["z"] + 1)                                        # 本人不延後：可立即走開
+    # 走到第 2 區離凍結位置最遠的遭遇旁：新位置與凍結位置一定分得開（不依賴地圖剛好怎麼排）
+    e = max((x for x in amy.world["encounters"] if x["encounter_id"].startswith("z2-")),
+            key=lambda x: math.dist((x["x"], x["z"] + 1), frozen))
+    new_pos = (e["x"], e["z"] + 1)
+    assert math.dist(new_pos, frozen) > 2, (new_pos, frozen)            # 前提
+    amy.move(*new_pos)                                                  # 本人不延後：可立即走開
     for u in (ben, cal):                                                # 原組仍可預測：全部暫緩
         u.barrier()
         assert u.of_type("EXP_SHARED", marks[u.name]) == []
@@ -330,7 +336,8 @@ def test_ac_lab_37_release_gate_freezes_departed_position_and_holds_shared(srv):
     ben.barrier()
     world = next(f for f in ben.frames[bm:] if f["type"] == "EXP_WORLD")["payload"]
     seen = next(p for p in world["players"] if p["user"] == "amy01")
-    assert abs(seen["z"] - e["z"] - 1) > 0.5                            # 不是甲的新位置
+    assert math.dist((seen["x"], seen["z"]), frozen) < 0.01            # 是凍結值
+    assert math.dist((seen["x"], seen["z"]), new_pos) > 2               # 不是甲的新位置
     ben.lab_ok("predict", lab_id, choice_id=PREDICT_OK, level=1)
     cm = cal.mark()
     cal.lab_ok("observe", lab_id)                                       # 全員表態 → 預測關閉 → 發布
