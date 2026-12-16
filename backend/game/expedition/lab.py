@@ -1912,6 +1912,7 @@ class LabMixin:
                         enc = r.get("encounter_id")
                         f = self._ids(item_id) if item_id in {a.item_id for _, a in self.pack.activities()} else {}
                         self._buffer_event(p, "skipped", occurred_at=r["locked_at"], t_ms=0,
+                                           visit_id=r.get("locked_visit"),       # SYNC §7.3：鎖定當趟（舊存檔沿用本趟）
                                            lab_id=r.get("lab_id"), encounter_id=enc, skip_reason="restart_closed",
                                            item_id=item_id, **f)
                     except Exception:
