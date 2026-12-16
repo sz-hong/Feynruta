@@ -263,3 +263,52 @@ def test_probe_uses_the_same_rule():
         assert st.errors == {"LIST_ROOMS ConnectionClosedError": 1}, st.errors
     finally:
         loop.close()
+
+
+def test_probe_skips_a_socket_already_announced_for_an_injected_close():
+    """R-5 後續（G01 30 分鐘長跑的 `LIST_ROOMS SocketClosed`）：踢除先宣告（expect_injected_close），
+    REST 重新登入還在路上時，移動迴圈又對同一條舊連線送出探測；探測的 mark 已含這次踢除，Server 的
+    4000 到達時就被當成非注入錯誤。被注入關閉、尚未重連的連線不該再探測：不送、不記錯。"""
+    loop, st, cs, room = _fresh()
+    try:
+        c = cs[2]
+        sent: list[str] = []
+
+        async def req(t, *a, **k):
+            sent.append(t)
+            raise loadtest.SocketClosed(c, 4000)                    # 4000 在探測等待中到達
+        c.req = req
+        c.expect_injected_close(loadtest.KICK_CODE)                 # 踢除已宣告，舊連線還沒關
+        loop.run_until_complete(room._probe(c, "LIST_ROOMS", {}))
+        assert st.errors == {}, st.errors
+        assert sent == []                                           # 根本不送
+
+        loop.run_until_complete(c.open())                           # 重連之後照常探測
+        loop.run_until_complete(room._probe(c, "LIST_ROOMS", {}))
+        assert sent == ["LIST_ROOMS"]
+        assert st.errors == {"LIST_ROOMS SocketClosed": 1}, st.errors   # 重連後、沒有新注入的 4000 照算
+    finally:
+        loop.close()
+
+
+def test_probe_skips_a_dead_socket_and_still_counts_genuine_closes():
+    """不探測已斷的連線（非注入斷線已由讀取迴圈記錯）；活著的連線上真的 1011／1008／1009 照算。"""
+    loop, st, cs, room = _fresh()
+    try:
+        c = cs[3]
+        sent: list[str] = []
+        excs = iter([_closed(None, 1011), _closed(1008, 1008), _closed(1009, 1009)])
+
+        async def req(t, *a, **k):
+            sent.append(t)
+            raise next(excs)
+        c.req = req
+        c.task.set_result(None)                                     # 已斷
+        loop.run_until_complete(room._probe(c, "LIST_ROOMS", {}))
+        assert sent == [] and st.errors == {}
+        c._reopen()
+        for _ in range(3):
+            loop.run_until_complete(room._probe(c, "EXP_CHAT", {}))
+        assert st.errors == {"EXP_CHAT ConnectionClosedError": 3}, st.errors
+    finally:
+        loop.close()

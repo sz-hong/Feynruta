@@ -498,6 +498,11 @@ class Room:
 
     async def _probe(self, c: LabClient, t: str, payload: dict) -> None:
         mark = c.injected_closes
+        if c.expect_close or not c.alive:
+            # 已宣告注入關閉（被踢：REST 重新登入還在路上）而尚未重連，或連線已斷：不送。否則 Server 的 4000
+            # 會在等待中到達，而 mark 已含這次注入，被誤記為非注入錯誤（G01 長跑的 LIST_ROOMS SocketClosed）。
+            # 非注入的斷線由讀取迴圈記錯，這裡不重複記。
+            return
         try:
             m = await c.req(t, payload, "other")
             if m["type"] == "ERROR":
