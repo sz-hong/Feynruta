@@ -25,6 +25,7 @@ from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .lab import LabMixin
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
+from . import villagers
 from .questions import LINES, followup_question, grade, make_question
 from .world import World, build_world, new_seed
 from ...learning.stats import SUMMARY_VERSION, build_stats
@@ -56,6 +57,7 @@ AI_FOG_TEXT_MAX = 80        # AI 迷霧講法每句的字數上限（提示詞�
 LOG_MAX = 200               # 航海日誌最多保留的題數
 TALK_BONUS = 1              # 村民反問答對的燈火加成（§4.2）；答錯不扣分
 TALK_QTYPES = ("retell", "followup")   # 再講一次、反問：只進日誌，不算探索度、校準、星等與回饋句
+HINT_FALLBACK = "先想想題目問的是哪個條件在改變，再比較改變前後的差別。"   # w4-rulings X-3：題目沒有 hint 時的通用提示（不含正解）
 
 
 def level_for(lights: int) -> int:
@@ -571,8 +573,9 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             public["question"] = q
         cur["public"] = public
         p.current = cur
-        item = self.activity_of(enc.encounter_id) if self.exp_ai else None
+        item = self.activity_for(p, enc.encounter_id) if self.exp_ai else None
         if item is not None:                            # P25：活動村民的文字入口，不寫 busy（§3.6），首答 attempt_id 在出題時核發
+            self._freeze_ctx(p, enc.encounter_id, item)  # G-2：舊路徑直接改正式玩家（與 lab_text_settled 相同）
             cur.update(lab_text=item, attempt_id=self._new_id("att"), asked_at=self._iso(), asked_t_ms=self._t_ms(p))
             return {"encounter": public}, []
         self.busy[enc.encounter_id] = user
@@ -684,7 +687,7 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint inside an encounter, once")
             cur["hint_used"] = True
             key = cur["key"]
-            data["hint"] = key.get("hint") or (key.get("correction", "")[:12] + "……")
+            data["hint"] = key.get("hint") or HINT_FALLBACK    # w4-rulings X-3：不截取正解
         p.items[item] -= 1
         return data, [self._state_msg(p)]
 
@@ -899,8 +902,9 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         out: list[Outbound] = []
         gained, leveled = 0, False
         # 反問加成：每位村民每次登島最多一次；不算進區域燈火，所以不影響關主的開門條件（§4.2、§5）
-        if stage == "followup" and verdict == "ok" and t["encounter_id"] not in p.talk_bonus:
-            p.talk_bonus.add(t["encounter_id"])
+        bkey = villagers.bonus_key(self, t["encounter_id"])     # w4-rulings G-6：有 npc_id 的村民以 npc_id 計
+        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus:
+            p.talk_bonus.add(bkey)
             gained, leveled, out = self._award(p, TALK_BONUS, None)
             out = list(out)
         repaired = stage == "retell" and verdict == "ok"
@@ -986,12 +990,16 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             out += self._battle_round(p, cur, verdict, level, result)
         else:
             out += self._encounter_outcome(p, cur, enc, verdict, first_try, result)
-            if enc.kind == "villager" and p.hp > 0:      # 講完之後：再講一次（◐／✖）或村民反問（§4.2）
-                self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
-                result["talk"] = self._talk_public(p)
+        probe = False
         if cur.get("lab_text") and qtype == "talk":
             # P25：文字首答 → done／variant、answered 事件；結果只給作答者，帶這次是否提供探針（SPEC-PROTO）
-            result["probe_available"] = bool(self.lab_text_settled(p, cur, verdict, detail))
+            probe = bool(self.lab_text_settled(p, cur, verdict, detail))
+            result["probe_available"] = probe
+        if "battle" not in cur and enc.kind == "villager" and p.hp > 0 and not probe:
+            # 講完之後：再講一次（◐／✖）或村民反問（§4.2）。SPEC-JOURNEY §1、w4-rulings X-1／X-2：
+            # 探針優先，提供探針時這次不再插入反問
+            self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
+            result["talk"] = self._talk_public(p)
         if p.hp <= 0:
             out += self._knock_out(p, result)
         out.append(self._state_msg(p))

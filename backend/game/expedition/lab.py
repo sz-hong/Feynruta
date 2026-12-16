@@ -24,6 +24,7 @@ from shared.protocol import ErrorCode, ProtocolError, server_message
 
 from ..base import ALL, Outbound, to_user
 from ..plan import LabPlan
+from . import villagers
 from .coop import RALLY_REACH
 from .solar import InvalidChoice, Lab as SolarLab, probe_for, public_probe, grade_probe
 
@@ -158,6 +159,8 @@ class LabMixin:
         self._flush_due = False
         self._lab_queue: list[tuple] = []                  # 舊路徑（離島）觸發、要走交易的轉移
         self._pending_at: Optional[float] = None           # SYNC §8：flush／離島佇列第一次排入時的單調時間（W3 DEFECT-3）
+        # W4 功能旗標（w4-rulings PM-1、PM-2）：預設關，PM 決定後由 Hub 設定
+        self.flags: dict[str, bool] = {"cross_pack_recall": False, "lab_roles": False, "lab_continue_solo": False}
         self._solar_cache: dict[str, SolarLab] = {}
         self._pack_rev: Optional[str] = None
         self.effects: list[str] = []
@@ -198,6 +201,87 @@ class LabMixin:
 
     def activity_of(self, encounter_id: str) -> Optional[str]:
         return self.world.activities.get(encounter_id) if self.exp_ai else None
+
+    # ------------------------------------------------------------------ G06：村民的第二情境（SPEC-EXP-AI §3.2）
+
+    def _has_item(self, item_id: str) -> bool:
+        try:
+            self.pack.activity(item_id)
+            return True
+        except KeyError:
+            return False
+
+    def _frozen_ctx(self, p, encounter_id: str) -> Optional[str]:
+        got = ((p.eai.get("ctx") or {}).get(self._pkey()) or {}).get(encounter_id)
+        return got if got and self._has_item(got) else None          # SPEC-WORLD §1：引用失效就丟棄重選
+
+    def activity_for(self, p, encounter_id: str) -> Optional[str]:
+        """本人在這位村民要做的活動（純讀）：已凍結的情境 → 已開始的候選 → choose_context（G-2：第一次互動時選）。
+        沒有 villagers 表時就是世界掛的原題（P0）。"""
+        base = self.activity_of(encounter_id)
+        if base is None:
+            return None
+        frozen = self._frozen_ctx(p, encounter_id)
+        if frozen:
+            return frozen
+        vil = villagers.villager_of_item(self.pack, base)
+        if vil is None:
+            return base
+        cands = villagers.candidates(self.pack, vil)
+        key = self._pkey()
+        for a in cands:                                               # 已開始的題（舊存檔沒有 ctx）：沿用
+            if self._rec_ro(p, key, a.item_id).get("stage", "idle") != "idle":
+                return a.item_id
+        ctxs = villagers.memory(p.eai, self.pack.pack_id, vil.npc_id).get("contexts", [])
+        act = villagers.choose_context(cands, base=self.pack.activity(base), unlocked_zone=self.frontier(p),
+                                       seed=self.world.seed, user=p.user,
+                                       last_context=ctxs[-1] if ctxs else None, history_len=len(ctxs),
+                                       concept_of=lambda a: villagers.concept_of(self.pack, a))
+        return act.item_id
+
+    def _hosts(self, encounter_id: Optional[str], item: str) -> bool:
+        """這位村民（遭遇）可出這個活動：世界掛的原題，或同一村民的第二情境。"""
+        base = self.world.activities.get(encounter_id) if encounter_id else None
+        if base is None:
+            return False
+        if base == item:
+            return True
+        vil = villagers.villager_of_item(self.pack, base)
+        return vil is not None and item in {a.item_id for a in villagers.candidates(self.pack, vil)}
+
+    def _freeze_ctx(self, c, encounter_id: str, item: str) -> bool:
+        """在 c（工作副本或舊路徑的正式玩家）上凍結這次的情境，並記進本人歷程（之後排除上次用）。已凍結就不動。"""
+        if self.activity_of(encounter_id) is None or self._frozen_ctx(c, encounter_id) == item:
+            return False
+        vil = villagers.villager_of_item(self.pack, item)
+        if vil is None:
+            return False
+        c.eai.setdefault("v", 1)
+        c.eai.setdefault("ctx", {}).setdefault(self._pkey(), {})[encounter_id] = item
+        villagers.remember(c.eai, self.pack.pack_id, vil.npc_id, context=self.pack.activity(item).context_id)
+        return True
+
+    def _npc_line(self, p, item: str) -> Optional[dict]:
+        """EAI §3.2：私人回憶（只給本人）。本人完成過 → recall_self；（旗標）跨包來源有效 → recall_travel；
+        本島已有示範 → recall_village；否則沒有。"""
+        vil = villagers.villager_of_item(self.pack, item)
+        if vil is None:
+            return None
+        cands = villagers.candidates(self.pack, vil)
+        items = {a.item_id for a in cands}
+        facts = set(villagers.memory(p.eai, self.pack.pack_id, vil.npc_id).get("facts", []))
+        key = self._pkey()
+        done_here = any(self._rec_ro(p, key, i).get("stage") == "done" for i in items)
+        line = villagers.memory_line(vil, self_done=bool(facts & items) or done_here, village_demo=False)
+        if line is None and self.flags.get("cross_pack_recall"):
+            ctx = self.learning_ctx.get(p.user) or {}
+            line = villagers.travel_line(self.pack, vil.npc_id, ctx.get("travel_sources") or {})
+        if line is None:
+            demo = any(a.effect_id in self.effects for a in cands)
+            line = villagers.memory_line(vil, self_done=False, village_demo=demo)
+        if line is None:
+            return None
+        return {"npc_id": vil.npc_id, "template_id": line.template_id, "text": line.text}
 
     @staticmethod
     def _rec_ro(p, key: str, item_id: str) -> dict:
@@ -528,7 +612,7 @@ class LabMixin:
             item = next(i for i in w.effect_items if self._solar(i).activity.effect_id == eff)
             for verbs in (("predicted",), ("encounter_left",), None):
                 idx = next((i for i, e in enumerate(w.events) if i not in marked
-                            and (e.get("item_id") == item or self.world.activities.get(e.get("encounter_id")) == item)
+                            and (e.get("item_id") == item or self._hosts(e.get("encounter_id"), item))
                             and (verbs is None or e["verb"] in verbs)
                             and (e["verb"] != "predicted" or e.get("verdict") != "wrong")), None)
                 if idx is not None:
@@ -594,7 +678,7 @@ class LabMixin:
         enc = self.world.encounters.get(pl.encounter_id)
         if enc is None:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown encounter")
-        item = self.activity_of(enc.encounter_id)
+        item = self.activity_for(p, enc.encounter_id)
         if item is None:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no lab at this encounter")
         if self.in_peer(user):
@@ -631,7 +715,11 @@ class LabMixin:
             return self._join(p, group)
         if dist > REACH:
             raise ProtocolError(ErrorCode.TOO_FAR)
-        return self._create(p, enc, item, pl.path)
+        plan = self._create(p, enc, item, pl.path)
+        line = self._npc_line(p, item)
+        if line is not None:
+            plan.reply["npc"] = line                                    # 私人回憶：只在本人的回覆
+        return plan
 
     def _create(self, p, enc, item: str, path: str) -> LabPlan:
         """L01（多人組 forming）或單人實例（建立即 predict，無窗口、無 observe，§3.2 末段）。"""
@@ -643,6 +731,8 @@ class LabMixin:
         w.add_lab(lab)
         c.current = {"encounter_id": enc.encounter_id, "kind": "villager", "lab": lab.lab_id}
         c.talk = None
+        if self._freeze_ctx(c, enc.encounter_id, item):                  # G-2：第一次互動時凍結情境
+            w.save(p.user)
         self._event(w, c, "encounter_entered", encounter_id=enc.encounter_id, path=path, resume=False,
                     lab_id=lab.lab_id)
         if path == "solo_lab":
@@ -670,6 +760,8 @@ class LabMixin:
             g.start_open_at = now + self._cfg("lab_start_open_s")        # L04：第二位組員加入時起算
         c.current = {"encounter_id": g.encounter_id, "kind": "villager", "lab": g.lab_id}
         c.talk = None
+        if self._freeze_ctx(c, g.encounter_id, g.item_id):              # G-1：組員用開組者選的公共情境
+            w.save(p.user)
         self._event(w, c, "encounter_entered", encounter_id=g.encounter_id, path="group_lab", resume=False,
                     lab_id=g.lab_id)
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id)}
@@ -1003,7 +1095,7 @@ class LabMixin:
         from .game import HINT_CAP, HP_LOSS, add_mistake, lights_delta
         from ..scoring import calibration_points
         s = self._solar(g_item)
-        enc_id = r.get("encounter_id") or next(e for e, i in self.world.activities.items() if i == g_item)
+        enc_id = r.get("encounter_id") or next(e for e in self.world.activities if self._hosts(e, g_item))
         verdict = s.grade_predict(r["choice_id"])
         level = r["level"]
         assisted = bool(set(r.get("assist", [])) & {"hint", "seen_solution", "peer"})
@@ -1203,7 +1295,22 @@ class LabMixin:
         orig.departed_shared = [h for h in orig.departed_shared if h is not hold and h != hold]
         if c is None:
             return 0
-        return self._w_apply_hold(w, c, hold)
+        n = self._w_apply_hold(w, c, hold)
+        if n > 0:
+            self._w_peer_seen(w, orig, hold["user"])
+        return n
+
+    def _w_peer_seen(self, w: _Work, g: LabGroup, source: str) -> None:
+        """w4-rulings X-4、SPEC-EVENT §4：本組成員造成的共享變化送到組員面前時（P0 唯一把隊友結果給組員看到的時刻），
+        對在線、仍在組內的其他成員各寫一筆 peer_result_seen（covers 本題；不記對方帳號）。不改 assistance。"""
+        for u in g.members:
+            if u == source or not self._online(u):
+                continue
+            c = w.p(u)
+            if c is None:
+                continue
+            self._event(w, c, "peer_result_seen", encounter_id=g.encounter_id, covers_item_ids=[g.item_id],
+                        lab_id=g.lab_id, item_id=g.item_id, **self._ids(g.item_id))
 
     def _w_gate_release(self, w: _Work, g: LabGroup) -> None:
         """原組離開 predict 的同一處理步驟：發布已到收尾點的暫存貢獻、補送凍結位置、觀摩者加 peer（§2.5）。"""
@@ -1794,7 +1901,7 @@ class LabMixin:
     # ------------------------------------------------------------------ 文字入口（P25、P26）
 
     def lab_check_text_answer(self, p, encounter_id: str) -> None:
-        item = self.activity_of(encounter_id)
+        item = self.activity_for(p, encounter_id)
         if item is None:
             return
         stage = self._rec_ro(p, self._pkey(), item).get("stage", "idle")
@@ -1866,7 +1973,7 @@ class LabMixin:
     def _lab_route(self, p, pl) -> bool:
         """EXP_INTERACT 是否走實驗：帶 path（solo_lab／group_lab）、已在這個實例、或本人已有首答（P21–P24、P26）。
         不帶 path 且本人還是 idle → 文字入口（P25，沿用村民題）。"""
-        item = self.activity_of(pl.encounter_id)
+        item = self.activity_for(p, pl.encounter_id)
         if item is None:
             return False
         if getattr(pl, "path", None) in ("solo_lab", "group_lab"):
@@ -1903,6 +2010,10 @@ class LabMixin:
         key = self._pkey()
         for k in [k for k in pend if k != key]:
             for item_id, r in list(pend[k].items()):
+                if r.get("stage") == "done":                 # SPEC-WORLD §1「本人同包」：完成的事實留給之後的回憶
+                    vil = villagers.villager_of_item(self.pack, item_id)
+                    if vil is not None:
+                        villagers.remember(p.eai, self.pack.pack_id, vil.npc_id, fact=item_id)
                 hold = r.pop("shared_hold", None)
                 if hold:                     # AC-LAB-34 (iii)：重啟後 P30 暫存的區域貢獻只套用一次（存檔即清除）
                     z = int(hold.get("zone", 0))
@@ -1918,3 +2029,11 @@ class LabMixin:
                     except Exception:
                         log.exception("lab: could not record restart_closed")
             del pend[k]
+        ctx = p.eai.get("ctx")
+        if ctx:                                             # 凍結的情境只在本島有效（G-2）；歷程在 eai_v1.npc
+            for k in [k for k in ctx if k != key]:
+                del ctx[k]
+            if not ctx:
+                p.eai.pop("ctx", None)
+        if p.talk_bonus:                                    # w4-rulings G-6：舊存檔的遭遇鍵換成 npc_id
+            p.talk_bonus = villagers.migrate_bonus(self, p.talk_bonus)
