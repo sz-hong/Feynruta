@@ -73,3 +73,67 @@ async def test_memory_database_still_works():
     assert await d.create_user("amy", "h")
     assert await d.get_password_hash("amy") == "h"
     await d.close()
+
+
+async def test_writes_run_inline_on_the_loop_thread_when_the_write_lock_is_free(db):
+    seen = []
+    await db._run(lambda c: seen.append(threading.current_thread() is threading.main_thread()))
+    async with db.transaction() as tx:
+        tx.execute("INSERT INTO xp_ledger (username, amount, reason_code, ts) VALUES ('a', 1, 'r', 0)")
+    assert seen == [True]                              # 不換執行緒：不在 0.5 CPU 下和事件迴圈搶 GIL
+    assert len(db.tx_ms) == 1 and db.tx_ms[0] < 1000
+
+
+async def test_a_held_write_lock_moves_the_write_to_a_thread_and_the_loop_keeps_running(db):
+    hold, release = threading.Event(), threading.Event()
+
+    def writer():
+        with db._lock:
+            hold.set()
+            release.wait(5)
+    t = threading.Thread(target=writer)
+    t.start()
+    hold.wait(2)
+    ticks = 0
+    try:
+        job = asyncio.create_task(db.add_xp("amy", None, 1, "r"))
+        for _ in range(20):                            # 寫入在等鎖，事件迴圈照樣在跑
+            await asyncio.sleep(0.005)
+            ticks += 1
+        assert not job.done()
+    finally:
+        release.set()
+        t.join()
+    await job
+    assert ticks == 20 and await db.total_xp("amy") == 1
+
+
+async def test_wal_is_checkpointed_in_the_background(db, monkeypatch):
+    monkeypatch.setattr("backend.store.db.CHECKPOINT_EVERY", 5)
+    calls = []
+    real = db._checkpoint
+
+    def spy():
+        calls.append(threading.current_thread() is threading.main_thread())
+        real()
+    monkeypatch.setattr(db, "_checkpoint", spy)
+    for i in range(12):
+        await db.add_xp("amy", None, 1, "r")
+        await asyncio.sleep(0)
+    if db._ckpt_task is not None:
+        await db._ckpt_task
+    assert calls and not any(calls)                   # 至少一次，且不在事件迴圈的執行緒
+    auto = await db._run(lambda c: c.execute("PRAGMA wal_autocheckpoint").fetchone()[0])
+    assert auto == 0
+
+
+async def test_purge_runs_in_a_thread(db, monkeypatch):
+    seen = []
+    real = db._run
+
+    async def spy(fn, *a, threaded=False):
+        seen.append(threaded)
+        return await real(fn, *a, threaded=threaded)
+    monkeypatch.setattr(db, "_run", spy)
+    await db.purge()
+    assert seen and seen[0] is True

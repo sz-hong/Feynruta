@@ -1,4 +1,5 @@
-"""SQLite 存取（specs/interfaces.md §2.4、§5.5）。所有方法為 async，內部以 asyncio.to_thread 執行。
+"""SQLite 存取（specs/interfaces.md §2.4、§5.5）。所有方法為 async：寫入在寫入鎖空著時直接在事件迴圈上執行（_write），
+只讀的方法在執行緒用另一條連線（_read），清除與 checkpoint 在執行緒。
 
 EAI 基礎（G01）：
 - 交易 `Database.transaction()`（ADR-0001 §5.1）：語句先緩衝，離開區塊時一次 `BEGIN IMMEDIATE … COMMIT`。
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import contextvars
 import json
 import logging
@@ -22,6 +24,7 @@ from typing import Any, Callable, Optional
 
 log = logging.getLogger("feynruta.db")
 
+CHECKPOINT_EVERY = 200       # 每這麼多筆寫入在背景執行緒做一次 WAL checkpoint
 EVENT_QUEUE_MAX = 10_000      # SYNC §11.5：非權威 events 佇列上限；滿了丟新的、計數、記 ERROR
 EVENT_RETRY_S = 1.0           # 批次寫入失敗後多久再試
 EVENT_CLOSE_FLUSH_S = 5.0     # 關閉時最多等多久寫完
@@ -436,7 +439,7 @@ class _Transaction:
     async def __aexit__(self, exc_type, exc, tb) -> bool:
         _in_tx.reset(self._token)
         if exc_type is None:
-            await asyncio.to_thread(self._db._commit, self._tx.ops)
+            await self._db._commit_async(self._tx.ops)
         return False
 
 
@@ -483,6 +486,10 @@ class Database:
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
         self._rconn: sqlite3.Connection | None = None      # 只讀的第二條連線（WAL），見 _read
+        self._cconn: sqlite3.Connection | None = None      # 背景 checkpoint 用的連線
+        self._ckpt_lock = threading.Lock()
+        self._ckpt_task: Optional[asyncio.Future] = None
+        self._writes_since_ckpt = 0
         self._rlock = threading.Lock()
         self._fault = fault
         self.tx_ms: collections.deque = collections.deque(maxlen=1000)   # 最近的交易耗時（毫秒）
@@ -512,23 +519,62 @@ class Database:
                 # 整台機器斷電可能丟最後幾筆 COMMIT，但不會損毀資料庫
                 self._conn.execute("PRAGMA journal_mode=WAL")
                 self._conn.execute("PRAGMA synchronous=NORMAL")
+                self._conn.execute("PRAGMA wal_autocheckpoint=0")          # checkpoint 由 _after_write 在背景做
+                self._conn.execute(f"PRAGMA journal_size_limit={64 * 1024 * 1024}")
         return self._conn
 
-    async def _run(self, fn, *args):
-        """既有公開方法：每次呼叫是一筆只含這些語句的交易。"""
+    async def _run(self, fn, *args, threaded: bool = False):
+        """既有公開方法的寫入：每次呼叫是一筆只含這些語句的交易（見 _write：通常直接在事件迴圈上執行）。
+        threaded=True：一定在背景執行緒（清除這類可能很久的工作）。"""
         def task():
-            with self._lock:
-                conn = self._connect()
-                conn.execute("BEGIN")
-                try:
-                    out = fn(conn, *args)
-                except BaseException:
-                    conn.execute("ROLLBACK")
-                    raise
-                conn.execute("COMMIT")
-                return out
+            conn = self._connect()
+            conn.execute("BEGIN")
+            try:
+                out = fn(conn, *args)
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+            return out
 
-        return await asyncio.to_thread(task)
+        return await self._write(task, threaded=threaded)
+
+    async def _write(self, task, threaded: bool = False):
+        """寫入（SYNC §11.5）：寫入鎖空著就直接在事件迴圈的執行緒上做，不換執行緒。WAL＋NORMAL 的 COMMIT 不 fsync，
+        小交易只要約 1 ms；丟到執行緒反而要在 0.5 CPU 下和事件迴圈搶 GIL，每條語句都可能多等一個切換間隔。
+        鎖被別人拿著（例如背景的清除）才改到執行緒等，事件迴圈不會卡在鎖上。WAL 的 checkpoint 另在背景執行緒做。"""
+        if not threaded and self._lock.acquire(blocking=False):
+            try:
+                out = task()
+            finally:
+                self._lock.release()
+        else:
+            def locked():
+                with self._lock:
+                    return task()
+            out = await asyncio.to_thread(locked)
+        self._after_write()
+        return out
+
+    def _after_write(self) -> None:
+        self._writes_since_ckpt += 1
+        if self._writes_since_ckpt < CHECKPOINT_EVERY or self.path == ":memory:":
+            return
+        if self._ckpt_task is not None and not self._ckpt_task.done():
+            return
+        self._writes_since_ckpt = 0
+        self._ckpt_task = asyncio.get_running_loop().create_task(asyncio.to_thread(self._checkpoint))
+
+    def _checkpoint(self) -> None:
+        """PASSIVE checkpoint：不擋寫入；fsync 在這個執行緒（不在事件迴圈上）。"""
+        try:
+            with self._ckpt_lock:
+                if self._cconn is None:
+                    self._cconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+                    self._cconn.execute("PRAGMA busy_timeout=5000")
+                self._cconn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+        except sqlite3.Error as exc:
+            log.warning("WAL checkpoint failed: %r", exc)
 
     async def _read(self, fn, *args):
         """只讀的公開方法：WAL 下用另一條連線讀，不排在寫入（交易、批次 events）後面等同一把鎖。
@@ -568,42 +614,55 @@ class Database:
         區塊內拋例外：一條語句都不執行，原例外照拋。同一個 task 內巢狀 → RuntimeError。"""
         return _Transaction(self)
 
+    async def _commit_async(self, ops: list[tuple[str, str, tuple]]) -> None:
+        t0 = time.perf_counter()                  # 含等寫入鎖的時間（GET /debug/stats，SYNC §11.4）
+        try:
+            await self._write(lambda: self._commit_ops(ops))
+        finally:
+            self.tx_ms.append((time.perf_counter() - t0) * 1000)
+
     def _commit(self, ops: list[tuple[str, str, tuple]]) -> None:
+        """同步版（執行緒內呼叫）：拿寫入鎖再提交。"""
         t0 = time.perf_counter()
         try:
-            self._commit_locked(ops)
+            with self._lock:
+                self._commit_ops(ops)
         finally:
-            self.tx_ms.append((time.perf_counter() - t0) * 1000)      # GET /debug/stats（SYNC §11.4）
+            self.tx_ms.append((time.perf_counter() - t0) * 1000)
 
     def _commit_locked(self, ops: list[tuple[str, str, tuple]]) -> None:
         with self._lock:
-            c = self._connect()
-            try:
-                c.execute("BEGIN IMMEDIATE")
-            except sqlite3.Error as exc:
-                raise StorageError(str(exc)) from exc
-            try:
-                for kind, sql, params in ops:
-                    cur = c.execute(sql, params)
-                    if kind == "guard" and not _affected(cur):
-                        raise Duplicate(sql.split("(")[0].strip())
-                    if kind == "require" and not _affected(cur):
-                        raise Conflict(sql.split("(")[0].strip())
-                if self._fault > 0:
-                    self._fault -= 1
-                    raise sqlite3.OperationalError("injected storage fault")
-                c.execute("COMMIT")
-            except (Duplicate, Conflict):
+            self._commit_ops(ops)
+
+    def _commit_ops(self, ops: list[tuple[str, str, tuple]]) -> None:
+        """呼叫端持有寫入鎖。"""
+        c = self._connect()
+        try:
+            c.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error as exc:
+            raise StorageError(str(exc)) from exc
+        try:
+            for kind, sql, params in ops:
+                cur = c.execute(sql, params)
+                if kind == "guard" and not _affected(cur):
+                    raise Duplicate(sql.split("(")[0].strip())
+                if kind == "require" and not _affected(cur):
+                    raise Conflict(sql.split("(")[0].strip())
+            if self._fault > 0:
+                self._fault -= 1
+                raise sqlite3.OperationalError("injected storage fault")
+            c.execute("COMMIT")
+        except (Duplicate, Conflict):
+            c.execute("ROLLBACK")
+            raise
+        except sqlite3.Error as exc:
+            with _suppress():
                 c.execute("ROLLBACK")
-                raise
-            except sqlite3.Error as exc:
-                with _suppress():
-                    c.execute("ROLLBACK")
-                raise StorageError(str(exc)) from exc
-            except BaseException:
-                with _suppress():
-                    c.execute("ROLLBACK")
-                raise
+            raise StorageError(str(exc)) from exc
+        except BaseException:
+            with _suppress():
+                c.execute("ROLLBACK")
+            raise
 
     # ------------------------------------------------------------------ 啟動與遷移（SPEC-EXP-SYNC §2.4）
 
@@ -706,7 +765,7 @@ class Database:
             stats["evidence_rows"] = rows
             return stats
 
-        stats = await self._run(fn)
+        stats = await self._run(fn, threaded=True)              # 可能很久：在執行緒，不卡事件迴圈
         self.evidence_capped = stats["evidence_rows"] > evidence_max_rows
         if self.evidence_capped:
             log.warning("expedition evidence has %s rows (limit %s); participation verbs are no longer written",
@@ -819,7 +878,15 @@ class Database:
         if self._ev_queue:
             log.error("closing: %s event log rows not written", len(self._ev_queue))
 
+        if self._ckpt_task is not None:
+            with contextlib.suppress(BaseException):
+                await self._ckpt_task
+
         def task():
+            with self._ckpt_lock:
+                if self._cconn is not None:
+                    self._cconn.close()
+                    self._cconn = None
             with self._rlock:
                 if self._rconn is not None:
                     self._rconn.close()

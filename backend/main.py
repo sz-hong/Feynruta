@@ -113,6 +113,12 @@ def _event_stats(hub: "Hub") -> dict:
     return {"queued": hub.db.events_queued, "dropped": hub.db.events_dropped, "batches": hub.db.event_batches}
 
 
+def _history_stats(hub: "Hub") -> dict:
+    """DEFECT-8 觀測：增量彙總快取裡的玩家數與原始列數（記憶體大約與列數成正比）。"""
+    live = list(hub.learning_history._live.values())
+    return {"users": len(live), "lru": len(hub.learning_history._lru), "rows": sum(len(h.rows) for h in live)}
+
+
 def _pcts(values) -> dict:
     v = sorted(values)
     if not v:
@@ -1669,7 +1675,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
                 "ai_queue": {"running": running, "queued": queued},
                 "reject_reason": dict(hub.stats.reject_reason), "storage_retry": hub.stats.storage_retry,
                 "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped},
-                "events": _event_stats(hub)}
+                "events": _event_stats(hub), "learning_history": _history_stats(hub)}
 
     @app.get("/me/history")
     async def me_history(authorization: Optional[str] = Header(default=None)):
