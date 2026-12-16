@@ -300,3 +300,47 @@ async def test_record_report_with_history_matches_full_path(tmp_path):
     full, n_full = await run("f", False)
     assert cached == full
     assert n_cached == 1 and n_full == 4                              # 增量：只在第一次讀證據
+
+
+@pytest.mark.parametrize("seed", range(15))
+async def test_lesson_cache_fold_equals_reread(db, seed):
+    """錯題快取（D1／D7）：結算交易成功後以 fold_lesson_ops 併回，等於重讀資料庫；Conflict 回滾時不併。"""
+    from datetime import timedelta as td
+
+    from backend.learning.analysis import apply_lesson_ops, fold_lesson_ops, settlement_lesson_ops
+    from backend.tests.learning_builders import T0 as t0
+
+    rng = random.Random(seed)
+    for p in ("p1", "p2"):
+        await db.add_lesson("jia", "pk", "c1", p, "q", "c", 3, t0, t0 + td(days=1), t0 + td(days=7))
+
+    async def reread():
+        ls = [e for e in await db.lessons("jia") if e["resolved_at"] is None]
+        return ls, {e["id"]: await db.lesson_attempts(e["id"]) for e in ls}
+    lessons, attempts = await reread()
+    day = 86400
+    n = 0
+    for step in range(rng.randint(3, 8)):
+        t = rng.choice((1, 2, 8, 9, 15, 16, 30)) * day + step * 60
+        v = Visit("jia", 100 + step, start=t)
+        evs = []
+        for _ in range(rng.randint(1, 3)):
+            n += 1
+            evs.append(v.predicted(t + n, n, rng.choice(("ok", "wrong")), 2, item_id=f"i{n}",
+                                   point_id=rng.choice(("p1", "p2"))))
+        ops = settlement_lesson_ops(lessons, attempts, evs)
+        if rng.random() < 0.25:
+            with pytest.raises(Conflict):
+                async with db.transaction() as tx:
+                    apply_lesson_ops(tx, "jia", 1, ops, recorded_at=t0)
+                    tx.require("SELECT 1 WHERE 0")
+        else:
+            async with db.transaction() as tx:
+                apply_lesson_ops(tx, "jia", 1, ops, recorded_at=t0)
+            fold_lesson_ops(lessons, attempts, ops)
+        fresh_l, fresh_a = await reread()
+        probe = Visit("jia", 900 + step, start=t + 500)
+        nxt = [probe.predicted(t + 501, 10_000 + step, "ok", 2, item_id="z", point_id=p) for p in ("p1", "p2")]
+        strip = lambda ops: [(o["lesson_id"], o["attempt"], o["fields"]) for o in ops]   # noqa: E731
+        assert strip(settlement_lesson_ops(lessons, attempts, nxt)) == strip(
+            settlement_lesson_ops(fresh_l, fresh_a, nxt))

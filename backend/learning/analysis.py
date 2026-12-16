@@ -194,3 +194,16 @@ def apply_lesson_ops(tx, user: str, session_id: int, ops: list[dict], recorded_a
                    (*vals, op["lesson_id"]))
         if a["xp"]:
             tx.add_xp(user, session_id, a["xp"], "review")
+
+
+def fold_lesson_ops(lessons: list[dict], attempts_by_lesson: dict, ops: list[dict]) -> None:
+    """commit 成功之後，把 apply_lesson_ops 寫入的內容併回登島時載入的錯題快取（就地更新）。
+    結果與重讀 db.lessons／db.lesson_attempts 相同（SPEC-EXP-LEARN §6「增量彙總」）；失敗、回滾時不要呼叫。"""
+    book = {e["id"]: e for e in lessons}
+    for op in ops:
+        attempts_by_lesson.setdefault(op["lesson_id"], []).append(
+            {"lesson_id": op["lesson_id"], **op["attempt"], "occurred_at": op["occurred_at"],
+             "source": op["source"], "source_key": op["source_key"]})
+        entry = book.get(op["lesson_id"])
+        if entry is not None:
+            entry.update({k: (bool(v) if k == "d1_done" else v) for k, v in op["fields"].items()})
