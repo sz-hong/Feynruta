@@ -395,3 +395,54 @@ def test_lab_sun_idle_limit_ms_kept(win):
     win._on_message(server_message("EXP_LAB", {"lab": lab(controls={"sun": {"holder": "bob", "value_id": "a30", "rev": 2,
                                                                           "idle_ms": 1000, "idle_limit_ms": 9000, "noon_any": False}})}))
     assert win.exp["EXP_LAB"]["lab"]["controls"]["sun"]["idle_limit_ms"] == 9000
+
+
+# ---------------------------------------------------------------------- SPEC-EXP-SYNC §4.3／AC-SYNC-44：每人每秒 20 則
+
+SLOW = "動作有點太快了，等一下再試一次。"
+
+
+def _toast_events(w):
+    return [e for e in w.bridge.sent if e["kind"] == "toast"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"lab_id": "L1", "action_id": "mv-1", "action": "move", "control_id": "sun", "value_id": "a60", "rev": 9},
+    dict(PREDICT),
+])
+def test_sync43_rate_limited_lab_is_silent_and_forwarded(win, payload):
+    """EXP_LAB 的 RATE_LIMITED 不跳提示，原請求交給畫面：移動回到快照，送出類由畫面約 1 秒後同一 action_id 重送一次。"""
+    on_island(win)
+    win.send("EXP_LAB", payload)
+    win.ws.sent[-1][2](error(5, ErrorCode.RATE_LIMITED))
+    assert not toasts(win)
+    r = replies(win)[-1]
+    assert r["ok"] is False and r["payload"]["code"] == "RATE_LIMITED" and r["request"] == payload
+    assert len(win.ws.sent) == 1                    # Python 這層不自己重送
+
+
+def test_sync43_rate_limited_hint_inside_lab_is_left_to_the_dial(win):
+    on_island(win)
+    win._on_message(server_message("EXP_STATE", {"hp": 10, "private": {"stage": "predicting", "lab_id": "L1"}}))
+    win.send("EXP_USE_ITEM", {"item": "hint"})
+    win.ws.sent[-1][2](error(5, ErrorCode.RATE_LIMITED))
+    assert not toasts(win)
+    assert replies(win, "EXP_USE_ITEM")[-1]["payload"]["code"] == "RATE_LIMITED"
+
+
+@pytest.mark.parametrize("action,payload", [
+    ("EXP_ANSWER", {"encounter_id": "z1-monster-1", "level": 2, "answer": 1, "use_charm": False}),
+    ("EXP_INTERACT", {"encounter_id": "z2-villager-1"}),
+    ("EXP_RALLY_START", {"encounter_id": "boss-1"}),
+    ("EXP_RALLY_SKIP", {"encounter_id": "boss-1"}),
+    ("EXP_PEER_CANCEL", {"peer_id": "p1"}),
+    ("EXP_USE_ITEM", {"item": "hint"}),
+])
+def test_sync43_rate_limited_other_actions_say_slow_down_gently(win, action, payload):
+    """其他動作：一句溫和的「慢一點」（info，不是錯誤紅框），回覆照樣交給畫面讓按鈕恢復。"""
+    on_island(win)
+    assert win.send(action, payload) is None
+    win.ws.sent[-1][2](error(5, ErrorCode.RATE_LIMITED))
+    assert [(e["text"], e["level"]) for e in _toast_events(win)] == [(SLOW, "info")]
+    r = replies(win, action)[-1]
+    assert r["ok"] is False and r["payload"]["code"] == "RATE_LIMITED"

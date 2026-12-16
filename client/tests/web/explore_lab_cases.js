@@ -119,6 +119,49 @@ const CASES = {
     const gone = await page.evaluate(() => !document.querySelector(".lab-rally"));
     return [s.length === 1 && s[0].payload.encounter_id === "z0-boss" && gone, { s, gone }];
   },
+  // ---------------------------------------------------------------- SPEC-EXP-SYNC §4.3：RATE_LIMITED 後控制項要恢復，不卡住
+  async rally_skip_rate_limited_chip_comes_back(page) {
+    await island(page);
+    await page.evaluate(() => { APP.api.send = () => Promise.resolve(""); });       // Server 沒處理：不讓 mock 回覆
+    await page.evaluate(() => APP.screens.explore.onExp({ type: "EXP_RALLY", payload: { encounter_id: "z0-boss", kind: "boss", by: "小華",
+      need: ["alice", "小華"], ready: ["小華"], excused: [], min: 2, max: 4 } }));
+    await page.click(".lab-rally button");
+    const gone = await page.evaluate(() => !document.querySelector(".lab-rally"));
+    await page.evaluate(() => APP.screens.explore.onReply({ action: "EXP_RALLY_SKIP", ok: false, payload: { code: "RATE_LIMITED" } }));
+    await page.waitForSelector(".lab-rally button", { timeout: 3000 }).catch(() => {});
+    const back = await page.evaluate(() => { const b = document.querySelector(".lab-rally button"); return !!b && !b.disabled; });
+    return [gone && back, { gone, back }];
+  },
+  async answer_rate_limited_reenables_question(page) {
+    await island(page, "solo");
+    const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "monster" && e.zone === 0).encounter_id);
+    await approach(page, id);
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question"; });
+    await page.evaluate(() => { APP.api.send = () => Promise.resolve(""); });
+    await page.evaluate(() => APP.screens.explore.debug().enc.phase = "wait");
+    await page.evaluate(() => APP.screens.explore.onReply({ action: "EXP_ANSWER", ok: false, payload: { code: "RATE_LIMITED" } }));
+    const phase = await page.evaluate(() => APP.screens.explore.debug().enc.phase);
+    return [phase === "question", { phase }];
+  },
+  async probe_intent_cleared_when_interact_rate_limited(page) {
+    await island(page);
+    const id = await labVillager(page);
+    await page.evaluate(() => { const o = APP.api.send; window.__drop = true;
+      APP.api.send = (a, p) => (window.__drop && a === "EXP_INTERACT" && p.path === "solo_lab" ? Promise.resolve("") : o(a, p)); });
+    await approach(page, id);
+    await page.click(".exp-panel [data-labpath=talk]");
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question"; });
+    await page.fill(".exp-panel textarea", "太陽越高影子越短，正午太陽最高所以影子最短");
+    await page.click(".exp-panel >> text=大概懂");
+    await page.click(".exp-panel >> text=\"送出 ▸\"");
+    await page.waitForSelector(".exp-panel [data-probe-entry]");
+    await page.click(".exp-panel [data-probe-entry]");
+    await page.waitForTimeout(200);
+    const before = await page.evaluate(() => APP.screens.explore.debug().probeIntent);
+    await page.evaluate(() => APP.screens.explore.onReply({ action: "EXP_INTERACT", ok: false, payload: { code: "RATE_LIMITED" } }));
+    const after = await page.evaluate(() => APP.screens.explore.debug().probeIntent);
+    return [before === true && after === false, { before, after }];
+  },
   // ---------------------------------------------------------------- 探針文字版入口（SPEC-EXP-LAB §2.4，技術主管補 W2）
   async text_route_probe_entry(page) {
     await island(page);

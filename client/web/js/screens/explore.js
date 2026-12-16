@@ -58,7 +58,8 @@
   let shared = null;          // 全島共同燈火（expedition §7.1）：{total, goals, reached, next}
   let peer = null, peerDraft = {}, peerShown = null;     // 互問（expedition §7）：最近一次的 EXP_PEER 與本機草稿
   let labCtl = null, labSnap = { lab: null, priv: null }, sceneLabs = [], rallyChip = null;   // 日影盤（SPEC-UI §7.1）
-  let labProbeIntent = false;                   // 文字入口的「換個情境試試」：下一個開啟的實例直接顯示探針
+  let labProbeIntent = false;
+  let rallySkipping = null;                     // 剛送出「先不參戰」的集合；Server 拒絕（例如 RATE_LIMITED）時把小條放回來                   // 文字入口的「換個情境試試」：下一個開啟的實例直接顯示探針
   let effects = new Set(), effectObjs = [];     // 場景成果（SPEC-EXP-SYNC §1 effect_id）
   const EFFECT_ID = /^[a-z0-9_-]{1,48}$/;
   let rallies = new Map();                               // 合作（expedition §4.1、§6.1）：遭遇 id → 正在集合的 EXP_RALLY
@@ -725,9 +726,9 @@
     const e = isle && isle.encounters.get(r.encounter_id);
     rallyChip = ui.mount(ui.el("div.chip.lab-rally", [
       `🚩 ${r.by || ""} 在集合挑戰${e ? e.name : "關主"}：走過去加入${labCtl ? "（加入會離開實驗，已放的旗照常結算）" : ""}　`,
-      ui.button("先不參戰", () => APP.api.send("EXP_RALLY_SKIP", { encounter_id: r.encounter_id }).then(err => {
+      ui.button("先不參戰", () => { rallySkipping = r; return APP.api.send("EXP_RALLY_SKIP", { encounter_id: r.encounter_id }).then(err => {
         if (err) ui.toast(err, "error"); else if (rallyChip) { rallyChip.remove(); rallyChip = null; }
-      }), "small ghost")]));
+      }); }, "small ghost")]));
     rallyChip.dataset.id = r.encounter_id;
   }
 
@@ -1985,7 +1986,13 @@
     const p = ev.payload || {};
     if (labCtl) labCtl.onReply(ev);
     if (ev.action === "EXP_INTERACT" && ev.ok && p.lab) { if ("private" in p) labSnap.priv = p.private; openLab(p.lab, p.private); return; }
+    if (ev.action === "EXP_INTERACT" && !ev.ok) labProbeIntent = false;          // 沒開成（例如 RATE_LIMITED）：下一個實驗不能誤開成探針
     if (ev.action === "EXP_INTERACT" && !ev.ok && enc && enc.phase === "labchoice") { closeEncounter(false); return; }
+    if (ev.action === "EXP_RALLY_SKIP") {                                     // SPEC-EXP-SYNC §4.3：被拒時「先不參戰」要回來
+      const r = rallySkipping; rallySkipping = null;
+      if (!ev.ok && r) paintRallyChip(rallies.get(r.encounter_id) || r);
+      return;
+    }
     if (ev.action === "EXP_LAB") {
       if (!ev.ok) return;
       if ("private" in p) labSnap.priv = p.private;
@@ -2079,7 +2086,7 @@
       return {
         me: me && { x: me.x, z: me.z, h: me.h, speed: Math.hypot(vel.x, vel.z) }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
         others: [...others.keys()], state: st, cutscene, lab: labSnap, labOpen: !!labCtl, sceneLabs, rallies: [...rallies.values()],
-        effects: [...effects], effectLights: effectObjs.length,
+        effects: [...effects], effectLights: effectObjs.length, probeIntent: labProbeIntent,
         coop: enc && { rally: enc.rally || null, jigsaw: enc.jig || null, battle: enc.battle || null, result: enc.result || null }, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
           answered: peer.answered, graded: peer.graded, question: !!peer.question, to_grade: !!peer.to_grade, result: peer.result },
         world, isle, mapCanvas: isle && isle.mapImage.canvas, height: isle && isle.height,
