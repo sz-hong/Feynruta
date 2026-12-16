@@ -1370,6 +1370,19 @@ class Hub:
             if self.harbor.move(user, p.x, p.z, p.heading):
                 self._harbor_flusher_start()
 
+    async def _rejoin(self, conn: Connection, room: Room, req_id) -> None:
+        """已經在這一房又送 JOIN_ROOM（例如重連後重送）：不回 ALREADY_IN_ROOM、不清存檔、不改名單；
+        回同樣的 RESULT，再推目前的快照（同重連：探險 EXP_WORLD → EXP_LAB → EXP_STATE；其他模式 SESSION_SYNC
+        或大廳的 LOBBY_STATUS）。"""
+        user = conn.user
+        await conn.send(result(req_id, {"room": {"code": room.code, "teams": room.teams,
+                                                 "capacity": room.capacity, "mode": room.mode}}))
+        if room.game is not None:
+            async with self._room_lock(room):
+                await self.dispatch(room, room.game.on_reconnect(user))
+        else:
+            await conn.send(self.lobby._status(room).message)
+
     async def _lobby(self, conn: Connection, msg) -> None:
         user = conn.user
         if msg.type == "LIST_ROOMS":
@@ -1401,6 +1414,9 @@ class Hub:
             target = self.lobby.rooms.get(msg.payload.code.strip().upper()) or self.lobby.rooms.get(msg.payload.code)
             if self.exp_ai_of(target) and not msg.payload.exp_ai_v1:
                 raise ProtocolError(ErrorCode.CLIENT_OUTDATED, f"this island requires {EXP_AI_FEATURE}")
+            if target is not None and self.lobby.room_of(user) is target:
+                await self._rejoin(conn, target, msg.req_id)           # protocol §2：同一房再加入一次 → 目前的快照
+                return
             room, out = self.lobby.join_room(user, msg.payload)
             await self._harbor_out(self.harbor.leave(user))
             await conn.send(result(msg.req_id, {"room": {"code": room.code, "teams": room.teams,
