@@ -28,6 +28,7 @@ EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", 
                "EXP_LAB", "EXP_RALLY_SKIP"}           # SPEC-UI §7.1：擴充房實驗走探險的驗證路徑
 EXP_AI_FEATURE = "exp_ai_v1"                         # SPEC-EXP-SYNC §5
 LAB_STORAGE_TRIES = 3                                # SPEC-UI §7.1：STORAGE_RETRY 3 次仍失敗才顯示
+RATE_SLOW_TEXT = "動作有點太快了，等一下再試一次。"            # RATE_LIMITED 的溫和提示（與 lab.js SLOW_TEXT 相同）
 LAB_TEXT = {
     "STORAGE_RETRY": "存檔忙碌，請再試一次",
     "BUSY_GROUP": "這組已經開始或已滿，可以選「自己試」。",
@@ -340,7 +341,7 @@ class MainWindow(QMainWindow):
                     return
                 text = self._exp_error_text(action, payload, code)
                 if text:
-                    self.toast(text, "error")
+                    self.toast(text, "info" if code == "RATE_LIMITED" else "error")
             else:
                 self._cache_lab_reply(p)
             event = {"action": action, "ok": ok, "payload": p}
@@ -355,6 +356,11 @@ class MainWindow(QMainWindow):
         """SPEC-UI §7.1「錯誤訊息」：STALE_REVISION 不顯示；STORAGE_RETRY 重送後仍失敗才顯示；BUSY 依情境。"""
         if code == "STALE_REVISION":
             return ""
+        if code == "RATE_LIMITED":                                    # SPEC-EXP-SYNC §4.3：每人每秒 20 則，Server 什麼都沒寫
+            in_lab = bool(((self.exp.get("EXP_STATE") or {}).get("private") or {}).get("lab_id"))
+            if action == "EXP_LAB" or (action == "EXP_USE_ITEM" and in_lab):
+                return ""                                             # 日影盤自己處理：移動回到快照，送出類 1 秒後重送一次
+            return RATE_SLOW_TEXT
         if code == "STORAGE_RETRY":
             return LAB_TEXT["STORAGE_RETRY"]
         if code == "BUSY":
