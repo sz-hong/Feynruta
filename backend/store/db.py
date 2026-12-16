@@ -138,6 +138,10 @@ CREATE TABLE IF NOT EXISTS user_badges (
     earned_at TEXT NOT NULL,
     PRIMARY KEY (username, badge_code)
 );
+-- SYNC §11.5「索引」：每筆動作與每份報告都查；只新增索引，舊資料庫在下次啟動時補上
+CREATE INDEX IF NOT EXISTS ix_events_session_seq ON events (session_id, seq);
+CREATE INDEX IF NOT EXISTS ix_session_members_session ON session_members (session_id);
+CREATE INDEX IF NOT EXISTS ix_xp_ledger_user ON xp_ledger (username);
 """
 
 # ---------------------------------------------------------------------- 遷移（SPEC-EXP-SYNC §2.4）

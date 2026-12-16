@@ -606,6 +606,7 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | 推送 | 每則推送只序列化一次，所有收件人送同一份文字 |
 | 資料庫 | WAL＋`synchronous=NORMAL`（deployment.md「資料庫的耐久性」）；只讀的方法用另一條連線，不排在寫入後面 |
 | WebSocket 壓縮 | 關閉（`--ws-per-message-deflate false`，deployment.md「WebSocket 壓縮」） |
+| 索引（W3 效能第二輪） | 每筆動作交易與 `events` 批次都要取「本場次目前最大的 `seq`」；`events` 原本沒有索引，這個查詢隨總列數線性變慢（30 分鐘長跑 9.4 萬列時每次約 7 ms，0.5 CPU 下加倍），是延遲隨時間上升的主因。新增 `ix_events_session_seq ON events (session_id, seq)`，另加 `ix_session_members_session ON session_members (session_id)`、`ix_xp_ledger_user ON xp_ledger (username)`（每場結束、每份報告都查）。都是 `CREATE INDEX IF NOT EXISTS`，每次啟動的 `_SCHEMA` 建立：只新增索引，符合 §2.4 第 6 點，舊版可直接執行 |
 
 ## 12. 設定鍵
 
