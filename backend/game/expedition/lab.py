@@ -1203,7 +1203,22 @@ class LabMixin:
         orig.departed_shared = [h for h in orig.departed_shared if h is not hold and h != hold]
         if c is None:
             return 0
-        return self._w_apply_hold(w, c, hold)
+        n = self._w_apply_hold(w, c, hold)
+        if n > 0:
+            self._w_peer_seen(w, orig, hold["user"])
+        return n
+
+    def _w_peer_seen(self, w: _Work, g: LabGroup, source: str) -> None:
+        """w4-rulings X-4、SPEC-EVENT §4：本組成員造成的共享變化送到組員面前時（P0 唯一把隊友結果給組員看到的時刻），
+        對在線、仍在組內的其他成員各寫一筆 peer_result_seen（covers 本題；不記對方帳號）。不改 assistance。"""
+        for u in g.members:
+            if u == source or not self._online(u):
+                continue
+            c = w.p(u)
+            if c is None:
+                continue
+            self._event(w, c, "peer_result_seen", encounter_id=g.encounter_id, covers_item_ids=[g.item_id],
+                        lab_id=g.lab_id, item_id=g.item_id, **self._ids(g.item_id))
 
     def _w_gate_release(self, w: _Work, g: LabGroup) -> None:
         """原組離開 predict 的同一處理步驟：發布已到收尾點的暫存貢獻、補送凍結位置、觀摩者加 peer（§2.5）。"""
