@@ -25,19 +25,29 @@ ZONE_VERBS = ("gate_reached", "first_zone_submit")
 LAB_ONCE_VERBS = ("revealed", "skipped")
 MULTI_VERBS = ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
                "manipulated", "observed", "probe_offered")      # probe_offered：SYNC §1 {visit_id}:{verb}:{seq}
+NON_ASSESSED_VERBS = ("suggested", "followup_offered", "taught")   # W4（X-7）：讀取端認得，但不評量
 SETTLE_UNIQUE = ("predicted", "answered", "revised")
 SETTLE_VERBS = SETTLE_UNIQUE + ("provided_evidence",)
-VERBS = frozenset(VISIT_VERBS + ZONE_VERBS + LAB_ONCE_VERBS + MULTI_VERBS + SETTLE_VERBS)
+VERBS = frozenset(VISIT_VERBS + ZONE_VERBS + LAB_ONCE_VERBS + MULTI_VERBS + SETTLE_VERBS + NON_ASSESSED_VERBS)
 ACTION_KINDS = ("villager", "monster", "cliff", "flower", "chest", "boss", "lab_control", "lab_submit")
-P1_VERBS = frozenset({"identified_error", "taught", "assisted_peer"})
+P1_VERBS = frozenset({"identified_error", "assisted_peer"})      # taught 自 W4 起可寫（X-6）
 FIRST_VERBS = ("predicted", "answered")          # 可成為首答的動詞
 TRANSFER_VERBS = ("predicted", "answered", "revised")
 
 # 曝光動詞 → 對應的 assistance 標籤（SPEC-EVENT §2 列舉說明）
 COVER_TAG = {"hint_used": "hint", "answer_seen": "answer", "peer_result_seen": "peer", "revealed": "reveal"}
 
+
+
+def _cover_tag(e: Mapping) -> str:
+    """曝光事件 → assistance 標籤；向學徒求提示（hint_source = apprentice）記 apprentice（X-5）。"""
+    if e["verb"] == "hint_used" and e.get("hint_source") == "apprentice":
+        return "apprentice"
+    return COVER_TAG[e["verb"]]
+
+
 # ---------------------------------------------------------------- 列舉（SPEC-EVENT §2）
-ASSISTANCE = ("answer", "hint", "peer", "reveal")          # apprentice 保留給 P1，P0 拒收
+ASSISTANCE = ("answer", "apprentice", "hint", "peer", "reveal")   # apprentice：W4 裁定 X-5
 PATHS = ("solo_lab", "group_lab", "talk")
 QTYPES = ("predict", "evidence", "variant", "talk", "retell", "followup")   # 其他題型 P0 不寫事件
 AID_QTYPES = ("predict", "evidence", "variant")
@@ -46,6 +56,10 @@ VERDICTS = ("ok", "partial", "wrong")
 JUDGES = ("rule", "auto", "ai")
 ORIGINS = ("pack", "ai")
 MODALITIES = ("operate", "text")                            # voice 保留給 P2
+TRIGGERS = ("zone_entered", "encounter_done", "peer_ended", "free_explore", "boss_round")   # suggested（W4）
+INTENTS = ("counterexample", "scaffold", "no_typing", "vary_context")                       # SPEC-EXP-AI §3.4
+APPRENTICE_STATES = ("unlearned", "practicing", "can_demo")                                  # SPEC-EXP-AI §3.1
+BASIS_EVENTS_MAX = 10                                                                        # 依據最多 10 筆
 
 Verb = Literal[tuple(sorted(VERBS))]  # type: ignore[valid-type]
 
@@ -58,6 +72,7 @@ VERB_FIELDS: dict[str, dict[str, bool]] = {
     "gate_reached": {"zone": True},
     "encounter_entered": {"resume": True},
     "encounter_left": {"left_reason": True},
+    "hint_used": {"hint_source": False},
     "answer_seen": {"answer_kind": True},
     "revealed": {"revealed_as": True, "ready_at": False},
     "skipped": {"skip_reason": True},
@@ -65,6 +80,11 @@ VERB_FIELDS: dict[str, dict[str, bool]] = {
     "answered": {"repair_offered": True},
     "manipulated": {"control_id": True, "value_id": True},
     "observed": {"value_id": True},
+    # W4（SPEC-EVENT §3）：不評量的動詞
+    "suggested": {"source": True, "reason_key": True, "trigger": False, "intent": False, "template_id": False,
+                  "basis": False},
+    "followup_offered": {"asker": True, "followup_kind": True, "followup_outcome": True},
+    "taught": {"state_from": True, "state_to": True, "basis": False},
 }
 _VERB_ONLY = {f for spec in VERB_FIELDS.values() for f in spec}
 
@@ -116,7 +136,7 @@ class _Event(BaseModel):
     model: Optional[str] = _Short
     model_version: Optional[str] = _Short
     rubric_id: Optional[str] = _Short
-    strategy_id: None = None                                     # P1；P0 一律為空
+    strategy_id: Optional[str] = _Short                          # P1：W4 只在 suggested；其他動詞一律為空
     # 動詞專屬欄位
     entry_source: Optional[Literal["self", "assigned", "unknown"]] = None
     arm: Optional[Literal["lab", "text"]] = None
@@ -128,7 +148,8 @@ class _Event(BaseModel):
     zone: Optional[int] = Field(default=None, ge=0, le=99)
     resume: Optional[bool] = None
     left_reason: Optional[Literal["close", "leave", "disconnect", "knocked_out", "visit_ended"]] = None
-    answer_kind: Optional[Literal["correction", "answer_card"]] = None
+    answer_kind: Optional[Literal["correction", "answer_card", "apprentice_demo"]] = None
+    hint_source: Optional[Literal["card", "apprentice"]] = None
     revealed_as: Optional[Literal["locked", "observing"]] = None
     ready_at: Optional[str] = Field(default=None, pattern=_ISO_MS)
     skip_reason: Optional[Literal["chose_observe", "predict_timeout", "restart_closed"]] = None
@@ -136,6 +157,17 @@ class _Event(BaseModel):
     repair_offered: Optional[bool] = None
     control_id: Optional[str] = _Short
     value_id: Optional[str] = _Short
+    source: Optional[Literal["director", "boss"]] = None
+    reason_key: Optional[str] = _Short
+    trigger: Optional[Literal[TRIGGERS]] = None  # type: ignore[valid-type]
+    intent: Optional[Literal[INTENTS]] = None  # type: ignore[valid-type]
+    template_id: Optional[str] = _Short
+    basis: Optional[list[str]] = Field(default=None, max_length=BASIS_EVENTS_MAX)
+    asker: Optional[Literal["apprentice", "villager"]] = None
+    followup_kind: Optional[Literal["original", "counterexample", "causal_link", "new_condition"]] = None
+    followup_outcome: Optional[Literal["answered", "skipped", "left"]] = None
+    state_from: Optional[Literal[APPRENTICE_STATES]] = None  # type: ignore[valid-type]
+    state_to: Optional[Literal[APPRENTICE_STATES]] = None  # type: ignore[valid-type]
 
 
 # ---------------------------------------------------------------- 時間
@@ -189,7 +221,7 @@ def make_event_id(verb: str, *, attempt_id: str | None = None, visit_id: str | N
         out = f"{need(visit_id, 'visit_id')}:{verb}:{need(zone, 'zone')}"
     elif verb in LAB_ONCE_VERBS:
         out = f"{need(lab_id, 'lab_id')}:{verb}"
-    elif verb in MULTI_VERBS:
+    elif verb in MULTI_VERBS or verb in NON_ASSESSED_VERBS:
         out = f"{need(visit_id, 'visit_id')}:{verb}:{need_seq()}"
     else:
         raise EventError(f"no event_id rule for verb {verb!r}")
@@ -200,7 +232,7 @@ def make_event_id(verb: str, *, attempt_id: str | None = None, visit_id: str | N
 
 def _expected_event_id(e: dict) -> str | None:
     verb = e["verb"]
-    if verb in ("provided_evidence",) or verb in MULTI_VERBS:
+    if verb in ("provided_evidence",) or verb in MULTI_VERBS or verb in NON_ASSESSED_VERBS:
         tail = e["event_id"].rsplit(":", 1)[-1]
         if not tail.isdigit():
             raise EventError("event_id seq must be digits")
@@ -214,7 +246,7 @@ def _expected_event_id(e: dict) -> str | None:
 # ---------------------------------------------------------------- 欄位驗證
 
 def normalize_assistance(tags: Iterable[str]) -> list[str]:
-    """去重後排序（SPEC-EVENT §2 assistance）。P1 的 apprentice 與未知標籤一律拒收。"""
+    """去重後排序（SPEC-EVENT §2 assistance）。未知標籤一律拒收（apprentice 自 W4 起接受，X-5）。"""
     out = sorted(set(tags))
     bad = [t for t in out if t not in ASSISTANCE]
     if bad:
@@ -276,8 +308,12 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
         raise EventError(f"{verb}: covers_item_ids not allowed")
     if verb in ("encounter_entered",):
         _require(e, ("encounter_id", "path"))
-    if verb in ("encounter_left", "probe_offered"):
+    if verb in ("encounter_left", "probe_offered", "followup_offered"):
         _require(e, ("encounter_id",))
+    if verb in NON_ASSESSED_VERBS:
+        _require(e, ("concept_id",) if verb == "suggested" else ("concept_id", "point_id"))
+    if e.get("strategy_id") is not None and verb != "suggested":
+        raise EventError(f"{verb}: strategy_id only on suggested until strategy_registry_enabled")
     if verb == "probe_offered":
         _require(e, ("item_id",))
     if verb in LAB_ONCE_VERBS + ("manipulated", "observed"):
@@ -321,7 +357,7 @@ def assistance_at(visit_events: Iterable[Mapping], item_id: str, locked_at: str)
     寫入端（W2）在鎖定時依記憶體與 pending 的協助狀態計算；本函式是同一規則的純函式版本，
     給 pending 狀態與測試共用。鎖定之後的曝光不回頭改寫。"""
     t = parse_time(locked_at)
-    tags = {COVER_TAG[e["verb"]] for e in visit_events
+    tags = {_cover_tag(e) for e in visit_events
             if e.get("verb") in COVER_TAG and item_id in (e.get("covers_item_ids") or ())
             and parse_time(e["occurred_at"]) <= t}
     return normalize_assistance(tags)

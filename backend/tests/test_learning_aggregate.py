@@ -56,8 +56,8 @@ async def conflict(db, cache, events):
 
 
 class Gen:
-    def __init__(self, rng: random.Random, user="jia"):
-        self.rng, self.user, self.att, self.n = rng, user, 0, 0
+    def __init__(self, rng: random.Random, user="jia", w4=False):
+        self.rng, self.user, self.att, self.n, self.w4 = rng, user, 0, 0, w4
 
     def visit(self, start: float) -> Visit:
         r = self.rng
@@ -84,6 +84,24 @@ class Gen:
             elif k < 0.72 and roots:
                 v.evidence(t, self.att, r.choice(roots), r.choice(("ok", "wrong")),
                                r.choice(("variant", "done")), **item)
+            elif self.w4 and k < 0.8:                       # W4 不評量的動詞（X-7）與學徒曝光（X-5）
+                c, p = item["concept_id"], item["point_id"]
+                kind = r.choice(("suggested", "followup_offered", "taught", "demo", "apprentice_hint"))
+                if kind == "suggested":
+                    v.add("suggested", t, concept_id=r.choice((c, "c9")), point_id=p, source="director",
+                          reason_key="director.fallback", trigger="free_explore", basis=[])
+                elif kind == "followup_offered":
+                    v.add(kind, t, encounter_id="e2", concept_id=c, point_id=p, asker="villager",
+                          followup_kind="original", followup_outcome=r.choice(("answered", "skipped", "left")))
+                elif kind == "taught":
+                    v.add(kind, t, concept_id=c, point_id=p, state_from="unlearned", state_to="practicing")
+                elif kind == "demo":
+                    v.add("answer_seen", t, encounter_id="e1", covers_item_ids=[r.choice(ITEMS)],
+                          answer_kind="apprentice_demo", concept_id=c, point_id=p)
+                else:
+                    v.add("hint_used", t, encounter_id="e1", covers_item_ids=[r.choice(ITEMS)],
+                          hint_source="apprentice", concept_id=c, point_id=p)
+                continue
             elif k < 0.85:
                 kw = {"answer_kind": "correction"} if r.random() < 0.5 else {}
                 v.add("answer_seen" if kw else "hint_used", t, encounter_id="e1", covers_item_ids=[r.choice(ITEMS)],
@@ -110,12 +128,14 @@ async def check(db, cache, user, visit_id, visit_events, due, reuse=False):
     return h
 
 
+@pytest.mark.parametrize("w4", [False, True])
 @pytest.mark.parametrize("resident", [1, 2, 3])
 @pytest.mark.parametrize("seed", range(40))
-async def test_incremental_equals_full_recompute(db, seed, resident):
-    """resident：常駐的最近趟數（R-1）。1、2 會讓上一趟遲到的結算落在視窗外，必須回資料庫重建。"""
+async def test_incremental_equals_full_recompute(db, seed, resident, w4):
+    """resident：常駐的最近趟數（R-1）。1、2 會讓上一趟遲到的結算落在視窗外，必須回資料庫重建。
+    w4：混入 W4 的不評量動詞與學徒曝光（SPEC-EVENT §3，X-5、X-7）。"""
     rng = random.Random(seed)
-    gen, other = Gen(rng), Gen(rng, "yi")
+    gen, other = Gen(rng, w4=w4), Gen(rng, "yi")
 
     def new_cache():
         return LearningHistory({"pk": PACK}, resident_visits=resident)
