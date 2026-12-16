@@ -191,13 +191,16 @@ def test_independent_and_is_first():
     assert not f[c["event_id"]]["is_first"]
 
 
-def test_is_first_ties_broken_by_event_id():
+def test_is_first_ties_broken_by_settlement_then_verb_not_event_id():
+    """R-1：同一時刻不再依 event_id（隨機 uuid）；先比 settled_at、t_ms、動詞順序。"""
     v = Visit("amy", 1)
-    a = v.predicted(10, 5, "ok", 2)
+    a = v.predicted(10, 5, "ok", 2)          # att_…05 的 event_id 排在 att_…04 之後
     b = v.answered(10, 4, "wrong", 2)
     f = _flags(v.events)
-    first = min(a["event_id"], b["event_id"])
-    assert f[first]["is_first"] and sum(f[x["event_id"]]["is_first"] for x in (a, b)) == 1
+    assert f[a["event_id"]]["is_first"] and not f[b["event_id"]]["is_first"]
+    a["settled_at"] = "2026-01-01T00:00:12.000Z"            # a 比 b 晚結算 → b 是首答
+    f = _flags(v.events)
+    assert f[b["event_id"]]["is_first"] and not f[a["event_id"]]["is_first"]
 
 
 def test_seen_before_from_earlier_visit_settlement_or_exposure():
