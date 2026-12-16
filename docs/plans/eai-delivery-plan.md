@@ -141,3 +141,11 @@ R-1 審查（G03 `g03-w3-bound`，合併於本次）：
 - 核准：每位玩家常駐 3 趟原始列，較舊的折成彙總；「first」依 `occurred_at`→`settled_at`→`t_ms`→動詞排序（SPEC-EVENT）。
 - 核准（技術主管裁定，PM 知悉）：§3.5 下一步建議的 `basis` 只列最近 10 筆依據；規則是否成立仍以完整歷史判斷。
 - 後續（G01）：`analysis()` 同步重建目前以 `file:…?mode=ro` 自開連線讀資料庫，改由 `Database` 提供同步的只讀方法（走既有只讀連線，支援 `:memory:` 測試庫），G03 改呼叫該方法。
+
+W3 效能第二輪審查（G01 `g01-w3perf2`，合併於本次）：
+- 港口斷線清理迴歸（取消落在 `pump` finally）修好：`serve()` 以 shield 跑 `on_disconnected`；原測試 100 次 0 失敗。
+- R-3、R-1 後續（`Database.evidence_sync`）、`events`／`session_members`／`xp_ledger` 索引（延遲漂移的根因）核准。
+- R-2 核准，含 SYNC §2.3「退版」列：§2.4 第 6 點的例外，退版前停機執行 `python -m backend.store.db --decompress <db>`。
+- `exp_lab_actions` 的磁碟大小未降（WITHOUT ROWID 溢位頁）：§11.3 不設門檻，本輪不處理。列入待辦，候選為 (b) 精簡 `RESULT`（目前重複後續 `EXP_LAB`／`EXP_STATE`，需協定變更、PM 同意）或 (a) 固定字典壓縮。
+- R-4：R-1 後 RSS 持平，不採用 `MALLOC_ARENA_MAX`。
+- G01 30 分鐘長跑：§11.3 全部達標，唯 1 筆 `LIST_ROOMS SocketClosed` 疑似負載工具誤判，交 QA 查證後正式重跑。
