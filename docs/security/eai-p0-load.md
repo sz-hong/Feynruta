@@ -1,14 +1,199 @@
 # EAI P0 load acceptance: AC-SYNC-40 / AC-SYNC-41 (SYNC §11)
 
-Branch `qa-load`, based on integration `de5908e`, which includes DEFECT-3/4 and the Hub guard. Reviewer role:
-qa-security (W3). I changed no product code. Spec: `specs/expedition-sync.md` §11 (SYNC). Tools:
+Reviewer role: qa-security (W3). I changed no product code. Spec: `specs/expedition-sync.md` §11 (SYNC). Tools:
 `tools/loadtest.py --scenario lab` (client), `tools/loadserver.py` (test-only launcher seam). Seam guard test:
-`backend/tests/test_flow_loadseam.py`.
+`backend/tests/test_flow_loadseam.py`. Error-classification tests: `backend/tests/test_flow_loadtest_classify.py`.
 
-**Verdict: AC-SYNC-40 FAIL, AC-SYNC-41 FAIL.** All correctness targets pass: no duplicate settlement, no missing
-settlement, no stuck group, no dropped report, and `queue_full > 0` under saturation. All latency targets fail, and
-so do the transaction and room-lock targets. RSS stays under 400 MB but does not plateau within 30 minutes. The cause
-is server CPU at 0.5 vCPU, not SQLite durability (see Profiling). The defects are DEFECT-5 to DEFECT-8 below.
+There are two rounds in this document:
+
+- **Round 2 (formal, current): integration `292f22b`** plus the probe fix `7f8ce83`, branch `qa-w3-probe`.
+  **AC-SYNC-40 PASS, AC-SYNC-41 PASS, 30-minute soak PASS**, with every §11.3 row met. See §0.
+- Round 1 (history): integration `de5908e`, branch `qa-load`. Both checks failed. §1–§6 keep that record, together
+  with the profiling that led to DEFECT-5 to DEFECT-8.
+
+## 0. Round 2: formal rerun at 292f22b
+
+### 0.1 What changed since round 1
+
+This is product code from other owners, merged at `292f22b`:
+
+- DEFECT-5:
+  - no DB waits under the room lock;
+  - a per-connection inbound queue with `EXP_MOVE` coalescing;
+  - each broadcast encoded once;
+  - WAL, with writes inline on the event loop when the write lock is free;
+  - a read-only connection;
+  - permessage-deflate turned off in the image.
+- DEFECT-6: an incremental per-user learning aggregate (R-1: resident memory is bounded).
+- DEFECT-7: re-joining the room you are already in is idempotent.
+- R-2: the large result columns are compressed.
+- R-3: the anti-flood close now needs 200 drops within 60 s.
+- Indexes on `events`, `session_members` and `xp_ledger`.
+- §11.3 gained the 30-minute soak RSS row.
+
+Tool changes (QA):
+
+- R-5 (`2d348c5`, `f643bba`): a close is excused as injected only when an injection happened in that round **and**
+  the close code matches it. 1008, 1009 and 1011 are always errors.
+- `7f8ce83`: `_probe` no longer probes a socket that has an injected close announced but has not reconnected yet,
+  or a socket that is dead. See §0.5.
+
+### 0.2 Setup
+
+The same §11.1 setup as round 1 (§1), with these specifics:
+
+- **Image:** rebuilt from the `292f22b` Dockerfile, tagged `feynruta-server:qa-292f22b`. The only build difference
+  is the CA bundle used for pip, which is deleted afterwards.
+- **Server command:** the product flags `--ws-max-size 65536 --ws-per-message-deflate false`, run through the
+  launcher seam.
+- **Container:** Docker `--cpus 0.5 --memory 512m`, confirmed with `docker inspect`: `NanoCpus=500000000`,
+  `Memory=536870912`.
+- **Client:** a separate host process.
+- **Load:** 50 rooms × 4, a 60 s warm-up, then 600 s (AC-40, AC-41) or 1800 s (soak).
+- **AI:** off for AC-40 and the soak; `FEYNRUTA_FAKE_AI=saturate` for AC-41. In this tool, `--fake-ai saturate` is a
+  server env var.
+- **Faults (§11.2):** all on, and `--check-db` on all three runs.
+- **Run order:** the three runs went one after another on the same host, from 12:10 to 13:17 UTC.
+
+### 0.3 Verdict per §11.3 row
+
+| §11.3 row | Threshold | AC-40 (AI off, 600 s) | AC-41 (saturate, 600 s) | Soak (AI off, 1800 s) |
+| --- | --- | --- | --- | --- |
+| Other messages RTT p95 | < 300 ms | **PASS** 55.0 ms (p50 3.6, p99 84.0; n 57 329) | **PASS** 49.8 ms (p50 3.1, p99 80.9; n 57 811) | **PASS** 89.3 ms (p50 4.8, p99 178.3; n 169 304) |
+| `EXP_LAB` RESULT p95 / p99 | < 500 ms / < 1 s | **PASS** 52.8 / 83.1 ms (p50 2.9; n 28 691) | **PASS** 42.3 / 77.3 ms (p50 2.6; n 28 952) | **PASS** 85.3 / 169.8 ms (p50 3.7; n 83 905) |
+| Transaction p95 (`tx_ms`, median / max of 10 s windows) | < 50 ms | **PASS** 0.5 / 0.7 ms | **PASS** 0.5 / 1.4 ms | **PASS** 0.5 / 2.3 ms |
+| Room-lock wait p95 (median / max of windows) | < 100 ms | **PASS** < 0.01 / < 0.01 ms | **PASS** < 0.01 / < 0.01 ms | **PASS** < 0.01 / < 0.01 ms |
+| Non-injected errors and disconnects | 0 | **PASS** 0 | **PASS** 0 | **PASS** 0 |
+| Duplicate settlements (`--check-db`) | 0 | **PASS** 0 | **PASS** 0 | **PASS** 0 |
+| Missing settlements (`--check-db`) | 0 | **PASS** 0 (3668 locked = 3668 `predicted`; 0 unsettled in flight) | **PASS** 0 (3698 = 3698) | **PASS** 0 (10 135 = 10 135) |
+| RSS | < 400 MB | **PASS** 70 → 89 MB (max 92) | **PASS** 70 → 98 MB (max 101) | **PASS** 70 → 92 MB (max 92) |
+| 30-min RSS: whole run < 400 MB, last 10 min growth < 1 MB/min | | n/a | n/a | **PASS**: max 92 MB; last 10 min +2.1 MB end to end, fitted slope 0.22 MB/min |
+| FakeAI saturated: other rooms' `EXP_LAB` p95 | < 500 ms | n/a | **PASS** 42.3 ms | n/a |
+| `queue_full > 0` (AC-SYNC-41) | > 0 | n/a | **PASS** 2616 | n/a |
+| Reported without threshold | | DB 199.0 MB for 1932 groups, about 10.3 MB per 100 groups; `reject_reason` none; AI queue 0 | DB 202.1 MB for 1949 groups, about 10.4 MB per 100; `reject_reason` `queue_full` 2616 (74 %), `stale` 922 (26 %); AI queue max 8 running, 24 queued; 611 AI calls | DB 548.6 MB for 5324 groups, about 10.3 MB per 100; `reject_reason` none |
+
+Other numbers from the same runs:
+
+| Item | AC-40 | AC-41 | Soak |
+| --- | --- | --- | --- |
+| Groups run / finished by clients / stuck at end | 1932 / 1932 / 0 | 1949 / 1949 / 0 | 5324 / 5324 / 0 |
+| `reports.dropped` / queued at end / `storage_retry` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Injected: same-payload dup / changed payload / stale rev / disconnect / kick (close 4000) | 1163 / 82 / 234 / 254 / 2 (2) | 1138 / 102 / 276 / 256 / 2 (2) | 3242 / 248 / 755 / 720 / 6 (6) |
+| Rounds aborted by an injected close (R-5 rule) | 0 | 0 | 2 |
+| `EXP_LAB` p95 by action (ms) | take 59.6, leave 58.9, predict 52.5, move 52.2, evidence 50.9, join 43.0, start 39.9, transfer 39.9, observe 39.8 | observe 61.0, leave 47.0, take 46.1, evidence 40.4, predict 39.4, move 37.6, start 32.7, transfer 32.2, join 27.9 | move 91.7, join 87.3, predict 85.8, start 83.1, observe 78.7, transfer 78.6, take 78.0, leave 75.8, evidence 77.9 |
+| Client CPU | 136.8 s | 132.4 s | 375.5 s |
+
+Every injected close in all three runs was a kick or a disconnect fault with a matching code. No 1008, 1009 or 1011
+appeared anywhere.
+
+The volume is more than twice round 1's in the same 10 minutes: 1932 groups against 868. Rounds no longer stall
+behind the server, so each room completes more of them.
+
+### 0.4 Soak: per-minute series (minute after warm-up)
+
+`EXP_LAB` and other p95 come from the client's RTT samples in each minute. The last bucket in the raw output is a
+partial minute and is left out. tx p95, lock-wait p95 and RSS come from the `/debug/stats` and `/_loadtest/state`
+poll nearest to the end of each minute.
+
+| Min | `EXP_LAB` p95 (ms) | Other p95 (ms) | tx p95 (ms) | Lock p95 (ms) | RSS (MB) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 17.5 | 24.8 | 0.46 | < 0.01 | 89.4 |
+| 2 | 23.6 | 31.3 | 0.45 | < 0.01 | 89.7 |
+| 3 | 22.0 | 31.1 | 0.45 | < 0.01 | 90.2 |
+| 4 | 24.7 | 27.9 | 0.42 | < 0.01 | 90.4 |
+| 5 | 44.6 | 46.1 | 0.41 | < 0.01 | 90.9 |
+| 6 | 61.6 | 61.8 | 0.47 | < 0.01 | 91.0 |
+| 7 | 37.4 | 50.9 | 0.47 | < 0.01 | 91.0 |
+| 8 | 69.0 | 68.0 | 0.53 | < 0.01 | 91.2 |
+| 9 | 56.7 | 60.9 | 0.49 | < 0.01 | 91.3 |
+| 10 | 69.6 | 65.0 | 0.50 | < 0.01 | 91.5 |
+| 11 | 61.9 | 62.0 | 0.67 | < 0.01 | 92.0 |
+| 12 | 62.7 | 66.1 | 0.50 | < 0.01 | 88.3 |
+| 13 | 54.8 | 58.6 | 0.46 | < 0.01 | 88.4 |
+| 14 | 61.2 | 62.5 | 0.71 | < 0.01 | 88.5 |
+| 15 | 81.3 | 91.6 | 0.56 | < 0.01 | 89.0 |
+| 16 | 74.8 | 78.6 | 0.76 | < 0.01 | 89.3 |
+| 17 | 71.1 | 71.8 | 0.65 | < 0.01 | 89.5 |
+| 18 | 93.0 | 98.4 | 0.56 | < 0.01 | 89.6 |
+| 19 | 101.1 | 114.8 | 0.57 | < 0.01 | 89.8 |
+| 20 | 84.7 | 91.3 | 0.56 | < 0.01 | 90.1 |
+| 21 | 161.9 | 166.7 | 0.54 | < 0.01 | 90.3 |
+| 22 | 116.8 | 110.5 | 0.52 | < 0.01 | 90.5 |
+| 23 | 101.4 | 110.3 | 0.84 | < 0.01 | 90.9 |
+| 24 | 99.3 | 134.0 | 0.66 | < 0.01 | 91.1 |
+| 25 | 102.9 | 115.2 | 0.86 | < 0.01 | 91.1 |
+| 26 | 87.1 | 93.7 | 0.76 | < 0.01 | 91.5 |
+| 27 | 97.6 | 104.3 | 0.69 | < 0.01 | 91.5 |
+| 28 | 121.2 | 156.6 | 1.37 | < 0.01 | 92.0 |
+| 29 | 133.7 | 154.8 | 0.72 | < 0.01 | 92.1 |
+| 30 | 107.7 | 134.4 | 0.82 | < 0.01 | 92.2 |
+
+RSS is flat at 88–92 MB for the whole run, so R-1 fixed DEFECT-8. Container memory in `docker stats` includes the
+SQLite page cache and the 549 MB database file, so it reads 190–290 MB. That is page cache, not process RSS.
+
+**Observation, no threshold broken: latency still drifts upward over 30 minutes.** `EXP_LAB` p95 roughly doubles
+every 10 minutes: about 20 ms in minutes 1–4, 55–70 ms in minutes 6–14, 85–160 ms in minutes 15–30. Other p95
+follows the same curve, peaking at 167 ms in minute 21. tx p95 rises from 0.45 ms to 0.7–1.4 ms. All of these stay
+well under §11.3. Server CPU in `docker stats` averages 40 % against the 50 % quota and is at the quota in 18 % of samples, so the
+server is not saturated throughout. In round 1 it was pinned at the quota.
+
+The DB grows by about 18 MB per minute, to 549 MB. A likely cause is per-visit work or queries that still scale
+with table size. I am not proposing a defect for it, because no threshold is broken. A longer soak (60 min or
+more) would show whether p95 levels off or keeps rising toward 300 ms.
+
+### 0.5 Tool fix found during this round (`7f8ce83`)
+
+- **Symptom.** G01's 30-minute soak (`perf/run_soak3`) recorded one non-injected `LIST_ROOMS SocketClosed`, and the
+  server logged nothing for it.
+- **Diagnosis, checked against the raw data.** The client logs carry no timestamps, so the evidence is by
+  elimination:
+  - Probes run only on the movers (C, D), and the only closes injected on movers are kicks.
+  - `SocketClosed` is raised only when a socket's reader ends while a request is waiting on it.
+  - The run has no "unexpected disconnect" entry. So `expect_close` was set when that reader ended, which means the
+    close was the injected kick.
+  - `kick_relogin` announces the close first, then the REST re-login takes a while under load. A probe that starts
+    in that gap takes its mark after the announcement. The 4000 that then arrives during the wait is not excused.
+- **Fix.** `_probe` does not probe a socket that is between an injected close and its reconnect, or that is not
+  alive. Genuine disconnects are already counted by the reader loop.
+- **Scope.** What counts as injected did not change. 1008, 1009 and 1011 on a live socket are still errors, and a
+  test covers this.
+- **Tests.** Written first; both failed before the fix. The fast suite exit code was 0 (2510 passed, 6 skipped,
+  72 deselected).
+
+### 0.6 Defect status after round 2
+
+| Defect | Round 1 | Round 2 |
+| --- | --- | --- |
+| DEFECT-5: latency, transaction and room-lock targets | FAIL | Closed: every §11.3 row passes. |
+| DEFECT-6: full-history reads per visit | Open | Closed. EXP_LAB `join` p95 is 43 ms, against 1401 ms in round 1. Latency still drifts over 30 minutes (§0.4) but stays under the thresholds. |
+| DEFECT-7: non-injected errors under overload | 76 / 21 / 656+ | Closed: 0 in all three runs. |
+| DEFECT-8: RSS does not plateau | 77 → 212 MB in 30 min, still rising | Closed: flat at 88–92 MB, last-10-minute slope 0.22 MB/min. |
+
+### 0.7 Caveats for round 2
+
+- **Single run each.** Each run was done once, on a shared host, with the client in one Python process. The client
+  used about 21 % of a core in AC-40 and 20 % in the soak, on average. Server CPU averaged 38–40 % of its 50 %
+  quota across the three runs.
+- **Spec flags not in the tool.** §11.4 names `--fake-ai` and `--faults` flags on `tools/loadtest.py`. This tool sets
+  the AI mode with the server env var `FEYNRUTA_FAKE_AI`, and the faults are always on. There is no `--faults none`
+  yet.
+- **Room-lock wait.** The value is p95 of `_TimedLock` waits, which is below 0.01 ms because nothing awaits the DB
+  under the lock any more.
+- **tx_ms.** Since `279dfb7`, writes run inline on the event loop. `tx_ms` (`transaction()` commits, including the
+  wait for the write lock) therefore stays small, and any cost it adds to the loop shows up in the RTT rows instead.
+  Those RTT rows pass.
+- **Percentile windows.** `/debug/stats` percentiles cover the last 1000 samples, which is why I report the median
+  and max of the 10-second windows.
+
+---
+
+The sections below are **round 1**, at `de5908e`, kept as history.
+
+**Round 1 verdict: AC-SYNC-40 FAIL, AC-SYNC-41 FAIL.** All correctness targets passed: no duplicate settlement, no
+missing settlement, no stuck group, no dropped report, and `queue_full > 0` under saturation. All latency targets
+failed, and so did the transaction and room-lock targets. RSS stayed under 400 MB but did not plateau within 30
+minutes. The cause was server CPU at 0.5 vCPU, not SQLite durability (see Profiling). The defects are DEFECT-5 to
+DEFECT-8 below.
 
 ## 1. Setup
 
