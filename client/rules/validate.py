@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from shared.protocol import ErrorCode
+from shared.protocol import LAB_CONTROL_IDS, ErrorCode
 
 # 各步驟可以送出的動作（築橋對戰與速橋的 BET、SUBMIT_STONES、CHALLENGE 等已在 v9 移除）
 STEP_ACTIONS: dict[str, set[str]] = {
@@ -42,6 +42,10 @@ def validate(action: str, payload: dict, ctx: ValidationContext) -> Optional[str
 EXP_ITEMS = {"hint", "map", "honey"}
 # SPEC-UI §7.1：EXP_LAB 的 P0 動作清單（同 shared/protocol.LAB_ACTIONS）
 LAB_ACTIONS_P0 = ("join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer")
+# W4 P1-A（protocol「EAI P1-A（W4）」）：一人續做、讓出角色；只在 Server 的實驗畫面提供時才會送
+LAB_ACTIONS_P1A = ("continue_solo", "role_yield")
+LAB_ACTIONS_ALL = LAB_ACTIONS_P0 + LAB_ACTIONS_P1A
+GUIDE_ACTIONS = ("follow", "hidden", "muted", "help")      # EXP_GUIDE（學徒）
 
 
 def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional[str]:
@@ -57,6 +61,12 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
         return None
     if action == "EXP_LAB":
         return _lab(payload)
+    if action == "EXP_GUIDE":                        # W4：學徒的跟隨／隱藏／靜音／求助
+        if set(payload) != {"action"} or payload["action"] not in GUIDE_ACTIONS:
+            return "沒有這個學徒動作。"
+        return None
+    if action == "EXP_IDLE":                         # W4：閒置指路，payload 一律空
+        return None if payload == {} else "內容格式不正確。"
     if action in ("EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"):
         if not isinstance(payload.get("encounter_id"), str) or not payload["encounter_id"]:
             return "沒有指定遭遇。"
@@ -105,6 +115,7 @@ _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {
     "take": (frozenset({"control_id", "rev"}), frozenset()),
     "evidence": (frozenset({"item_id", "choice_ids"}), frozenset()),
     "transfer": (frozenset({"item_id", "choice_ids"}), frozenset()),
+    "continue_solo": (frozenset(), frozenset()), "role_yield": (frozenset(), frozenset()),
 }
 
 
@@ -119,7 +130,7 @@ def _lab(p: dict) -> Optional[str]:
     if not isinstance(p.get("action_id"), str) or not _LAB_ID.match(p["action_id"]):
         return "動作編號不正確。"
     action = p.get("action")
-    if action not in LAB_ACTIONS_P0:
+    if action not in LAB_ACTIONS_ALL:
         return "沒有這個實驗動作。"
     required, optional = _LAB_FIELDS[action]
     present = set(p) - {"lab_id", "action_id", "action"}       # 寫成 null 也算帶了（SPEC-EXP-SYNC §4.2）
@@ -133,7 +144,7 @@ def _lab(p: dict) -> Optional[str]:
         if p.get("use_charm") is not None and not isinstance(p["use_charm"], bool):   # null 視為 false
             return "護符要選用或不用。"
     if action in ("move", "take"):
-        if p["control_id"] != "sun":
+        if not isinstance(p["control_id"], str) or p["control_id"] not in LAB_CONTROL_IDS:   # 登錄表的控制項（W4）
             return "沒有這個控制項。"
         rev = p["rev"]
         if not isinstance(rev, int) or isinstance(rev, bool) or not 0 <= rev <= 2 ** 31 - 1:

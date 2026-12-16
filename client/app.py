@@ -14,7 +14,8 @@ from PySide6.QtWidgets import QLabel, QMainWindow
 from client.bridge import GameBridge
 from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
-from client.rules.lab import sanitize_effects, sanitize_lab, sanitize_private, sanitize_scene, sanitize_world_encounters
+from client.rules.lab import (sanitize_director, sanitize_effects, sanitize_guide, sanitize_lab, sanitize_pick_reason,
+                              sanitize_private, sanitize_scene, sanitize_world_encounters)
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
 from client.ui.common import error_text
@@ -25,7 +26,8 @@ SCREENS = ("login", "lobby", "room", "game", "learning", "explore", "naval")
 EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT",
                "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE",
-               "EXP_LAB", "EXP_RALLY_SKIP"}           # SPEC-UI §7.1：擴充房實驗走探險的驗證路徑
+               "EXP_LAB", "EXP_RALLY_SKIP",
+               "EXP_GUIDE", "EXP_IDLE"}                # W4 P1-A：學徒、閒置指路           # SPEC-UI §7.1：擴充房實驗走探險的驗證路徑
 EXP_AI_FEATURE = "exp_ai_v1"                         # SPEC-EXP-SYNC §5
 LAB_STORAGE_TRIES = 3                                # SPEC-UI §7.1：STORAGE_RETRY 3 次仍失敗才顯示
 RATE_SLOW_TEXT = "動作有點太快了，等一下再試一次。"            # RATE_LIMITED 的溫和提示（與 lab.js SLOW_TEXT 相同）
@@ -97,7 +99,7 @@ class MainWindow(QMainWindow):
         if self.packs:
             self.bridge.emit_event("packs", packs=self.packs)
         if self.screen == "explore":
-            for t in ("EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE"):     # SPEC-EXP-SYNC §6.1 順序
+            for t in ("EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE", "EXP_GUIDE"):   # SPEC-EXP-SYNC §6.1 順序（W4 加 GUIDE）
                 if t in self.exp:
                     self.bridge.emit_event("exp", type=t, payload=self.exp[t])
         if self.screen == "naval":
@@ -344,6 +346,10 @@ class MainWindow(QMainWindow):
                     self.toast(text, "info" if code == "RATE_LIMITED" else "error")
             else:
                 self._cache_lab_reply(p)
+                if action == "EXP_GUIDE":                  # W4：RESULT {guide}；只有這個回覆的 guide 是學徒快照
+                    p["guide"] = sanitize_guide(p.get("guide"))
+                    if p["guide"] is not None:
+                        self.exp["EXP_GUIDE"] = p["guide"]
             event = {"action": action, "ok": ok, "payload": p}
             if lab_action:
                 event["request"] = payload
@@ -412,9 +418,21 @@ class MainWindow(QMainWindow):
         elif t == "EXP_SCENE":
             payload = sanitize_scene(payload)
             self.exp[t] = payload
+        elif t == "EXP_DIRECTOR":                          # W4：只給本人的導演建議（白名單＋嚴格驗證）
+            payload = sanitize_director(payload)
+            if payload is None:
+                return
+        elif t == "EXP_GUIDE":                             # W4：學徒；重新載入畫面時在 EXP_STATE 之後重送
+            payload = sanitize_guide(payload)
+            if payload is None:
+                return
+            self.exp[t] = payload
+        elif t == "EXP_BATTLE" and "pick_reason" in payload:   # W4：個人化原因只在本人的副本，只留白名單
+            payload = {**payload, "pick_reason": sanitize_pick_reason(payload["pick_reason"])}
         elif t == "EXP_WORLD":
             self.exp.pop("EXP_LAB", None)                  # SPEC-EXP-SYNC §6.1：之後若仍在組內會再收到 EXP_LAB
             self.exp.pop("EXP_SCENE", None)
+            self.exp.pop("EXP_GUIDE", None)
             if "labs" in payload:
                 payload = {**payload, "labs": sanitize_scene({"labs": payload["labs"]})["labs"]}
             if "effects" in payload:
