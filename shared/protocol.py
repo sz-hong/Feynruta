@@ -5,6 +5,7 @@ Client 送出的訊息以 parse_client_message() 驗證；Server 推送的訊息
 """
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any, Literal, Optional
 
@@ -142,8 +143,25 @@ class ExpInteractPayload(_Exact):
 
 # ---------- EAI：同島實驗（specs/protocol.md「EAI 草案」、specs/expedition-sync.md §4） ----------
 
-LAB_ACTIONS = ("join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer")
+LAB_ACTIONS = ("join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer")  # P0
+LAB_ACTIONS_P1A = ("continue_solo", "role_yield")                   # W4 P1-A：一人續做、讓出角色
+LAB_ACTIONS_ALL = LAB_ACTIONS + LAB_ACTIONS_P1A                     # 伺服器接受的全部 action
 _ID = r"^[A-Za-z0-9_-]{1,64}$"
+_ID_RE = re.compile(_ID)
+
+# move/take 的 control_id 只接受登錄過的控制項（protocol「EAI P1-A」）。
+# 預設是 P0 日影的 sun 加上 W4 證據卡實驗的四個；內容包登錄器在啟動時用 register_lab_control_ids 擴充。
+LAB_CONTROL_IDS: set[str] = {"sun", "page", "mark", "compare", "reason_draft"}
+
+
+def register_lab_control_ids(ids) -> None:
+    """登錄實驗控制項（啟動時由內容包登錄器呼叫）；id 不合 _ID 格式就拋 ValueError，整批不登錄。"""
+    ids = list(ids)
+    bad = [i for i in ids if not isinstance(i, str) or not _ID_RE.match(i)]
+    if bad:
+        raise ValueError(f"invalid control ids: {bad!r}")
+    LAB_CONTROL_IDS.update(ids)
+
 _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {      # action -> (必填, 選填)
     "join": (frozenset(), frozenset()),
     "start": (frozenset(), frozenset()),
@@ -155,6 +173,8 @@ _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {      # action -> (必填
     "take": (frozenset({"control_id", "rev"}), frozenset()),
     "evidence": (frozenset({"item_id", "choice_ids"}), frozenset()),
     "transfer": (frozenset({"item_id", "choice_ids"}), frozenset()),
+    "continue_solo": (frozenset(), frozenset()),
+    "role_yield": (frozenset(), frozenset()),
 }
 _LAB_COMMON = frozenset({"lab_id", "action_id", "action"})
 
@@ -166,11 +186,12 @@ class ExpLabPayload(_Exact):
     讓「補齊預設值後的 payload」在去重雜湊中一致（SPEC-EXP-SYNC §4.1、AC-SYNC-15）。"""
     lab_id: str = Field(pattern=_ID)
     action_id: str = Field(pattern=_ID)
-    action: Literal["join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer"]
+    action: Literal["join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer",
+                    "continue_solo", "role_yield"]
     choice_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
     level: Optional[int] = Field(default=None, ge=1, le=3)
     use_charm: Optional[bool] = None
-    control_id: Optional[Literal["sun"]] = None           # P0 只有 sun
+    control_id: Optional[str] = Field(default=None, pattern=_ID)   # 必須在 LAB_CONTROL_IDS 裡（見 _check）
     value_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
     rev: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
     item_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
@@ -186,6 +207,8 @@ class ExpLabPayload(_Exact):
         missing = {k for k in required if getattr(self, k) is None}
         if missing:
             raise ValueError(f"missing fields for {self.action}: {sorted(missing)}")
+        if self.control_id is not None and self.control_id not in LAB_CONTROL_IDS:
+            raise ValueError(f"unknown control_id: {self.control_id}")
         if self.choice_ids is not None:
             if len(set(self.choice_ids)) != len(self.choice_ids) or any(not (1 <= len(c) <= 40) for c in self.choice_ids):
                 raise ValueError("choice_ids must be 1-8 distinct ids")
@@ -323,6 +346,105 @@ class SeaAnswerPayload(_Strict):
         return self
 
 
+# ---------- EAI P1-A（W4）：導演、學徒、閒置指路、證據卡視圖（protocol「EAI P1-A（W4）」） ----------
+
+class ExpGuidePayload(_Exact):
+    """C→S EXP_GUIDE：學徒的跟隨／隱藏／靜音／求助。"""
+    action: Literal["follow", "hidden", "muted", "help"]
+
+
+class ExpDirectorMsg(_Exact):
+    """S→C EXP_DIRECTOR：只送本人；不帶任何人的身分、分數或判定。"""
+    suggestion_id: str = Field(pattern=_ID)
+    intent: str = Field(pattern=_ID)
+    reason_key: str = Field(min_length=1, max_length=80)
+    text: str = Field(max_length=200)
+    option_id: Optional[str] = Field(pattern=_ID)
+    point_id: Optional[str] = Field(pattern=_ID)
+
+
+class GuideMemory(_Exact):
+    concept_id: str = Field(min_length=1, max_length=64)
+    point_id: str = Field(min_length=1, max_length=64)
+    state: str = Field(min_length=1, max_length=32)
+
+
+class GuideLine(_Exact):
+    intent_id: str = Field(pattern=_ID)
+    template_id: str = Field(pattern=_ID)
+    text: str = Field(max_length=200)
+    source: Literal["template", "ai"]
+
+
+class ExpGuideMsg(_Exact):
+    """S→C EXP_GUIDE（也是 C→S EXP_GUIDE 的 RESULT.guide）。"""
+    turn_id: int = Field(ge=0)
+    mode: Literal["follow", "hidden", "muted"]
+    memory: list[GuideMemory] = Field(max_length=16)
+    line: Optional[GuideLine]
+
+
+class ExpGuideResult(_Exact):
+    guide: ExpGuideMsg
+
+
+class IdleLandmark(_Exact):
+    landmark_id: str = Field(pattern=_ID)
+    zone: int = Field(ge=0)
+
+
+class ExpIdleResult(_Exact):
+    """C→S EXP_IDLE 的 RESULT：每次造訪每區最多一個地標，之後是 null。"""
+    landmark: Optional[IdleLandmark]
+
+
+class PickReason(_Exact):
+    reason_key: str = Field(min_length=1, max_length=80)
+    point_id: Optional[str] = Field(pattern=_ID)
+
+
+class LabCard(_Exact):
+    card_id: str = Field(pattern=_ID)
+    title: str = Field(max_length=80)
+    seen: bool
+    text: Optional[str] = Field(default=None, max_length=600)
+    date: Optional[str] = Field(default=None, max_length=40)
+    source: Optional[str] = Field(default=None, max_length=80)
+
+
+class LabView(_Exact):
+    """EXP_LAB.lab.view 白名單：不可帶正解、排序答案、排除判定等欄位。"""
+    model: str = Field(pattern=_ID)
+    cards: Optional[list[LabCard]] = Field(default=None, max_length=32)
+    seen: Optional[list[str]] = Field(default=None, max_length=32)
+
+
+PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE"})
+
+
+def is_private_only(message: dict) -> bool:
+    """這則 S→C 訊息只能送給單一玩家（to_user）嗎？EXP_BATTLE 帶 pick_reason 的副本也算。"""
+    t = message.get("type")
+    if t in PRIVATE_ONLY_TYPES:
+        return True
+    return t == "EXP_BATTLE" and "pick_reason" in (message.get("payload") or {})
+
+
+def _check_server_payload(msg_type: str, payload: dict) -> None:
+    """新增的 S→C 訊息在送出前驗證（錯了拋 ValueError，是伺服器程式錯誤）。"""
+    if msg_type == "EXP_DIRECTOR":
+        ExpDirectorMsg.model_validate(payload)
+    elif msg_type == "EXP_GUIDE":
+        ExpGuideMsg.model_validate(payload)
+    elif msg_type == "EXP_BATTLE":
+        if payload.get("pick_reason") is not None:
+            PickReason.model_validate(payload["pick_reason"])
+    elif msg_type == "EXP_LAB":
+        lab = payload.get("lab")
+        if isinstance(lab, dict) and "view" in lab:
+            LabView.model_validate(lab["view"])
+
+
 CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "AUTH": AuthPayload,
     "LIST_ROOMS": EmptyPayload,
@@ -351,6 +473,8 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_RALLY_START": ExpEncounterPayload,
     "EXP_RALLY_SKIP": ExpEncounterPayload,        # EAI：先不參戰（SPEC-EXP-SYNC §9.3）
     "EXP_LAB": ExpLabPayload,                     # EAI：同島實驗
+    "EXP_GUIDE": ExpGuidePayload,                 # W4：學徒
+    "EXP_IDLE": EmptyPayload,                     # W4：閒置指路
     "EXP_JIGSAW_PLACE": ExpJigsawPlacePayload,
     "EXP_JIGSAW_AGREE": ExpJigsawAgreePayload,
     "SEA_STEER": SeaSteerPayload,
@@ -372,6 +496,7 @@ SERVER_TYPES = {
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW", "EXP_LAB", "EXP_SCENE",
+    "EXP_DIRECTOR", "EXP_GUIDE",
     "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
@@ -414,6 +539,11 @@ def client_message(msg_type: str, payload: Optional[dict] = None, req_id: Option
 def server_message(msg_type: str, payload: Optional[dict] = None, req_id: Optional[int] = None) -> dict:
     if msg_type not in SERVER_TYPES:
         raise ValueError(f"unknown server message type: {msg_type}")
+    if payload:
+        try:
+            _check_server_payload(msg_type, payload)
+        except ValidationError as exc:
+            raise ValueError(f"invalid {msg_type} payload: {exc.errors()[0].get('msg', 'invalid')}") from exc
     return {"type": msg_type, "req_id": req_id, "payload": payload or {}}
 
 
