@@ -92,9 +92,12 @@ def test_oversized_and_malformed_ws_frames(srv):
 
 def test_registration_rejects_markup_in_usernames(srv):
     """deployment.md：帳號只能用字母、數字、底線與連字號（XSS 第二道防線）。"""
-    for name in ("<img src=x>", "a\"b'c", "ab c", "abc‮", "x" * 21, "a;--"):
+    for name in ("<img src=x>", "a\"b'c", "ab c", "x" * 21, "a;--"):
         r = srv.tc.post("/auth/register", json={"username": name, "password": "pw-123456789"})
         assert r.status_code == 422, name
+    # W3 裁定：雙向控制字元與控制字元在收到時刪除（不是拒絕），abc\u202e 註冊成 abc
+    r = srv.tc.post("/auth/register", json={"username": "abc‮", "password": "pw-123456789"})
+    assert r.status_code == 201 and r.json()["username"] == "abc"
 
 
 def test_chat_markup_is_relayed_as_plain_data_and_rate_limited(srv):
@@ -104,7 +107,8 @@ def test_chat_markup_is_relayed_as_plain_data_and_rate_limited(srv):
     payload = "<script>alert(1)</script>‮"
     amy.ok("EXP_CHAT", {"text": payload})
     got = [f["payload"]["text"] for f in ben.of_type("EXP_CHAT")]
-    assert payload in got
+    assert "<script>alert(1)</script>" in got                          # 標記原樣轉送；W3 裁定：U+202E 在收到時刪除
+    assert not any("‮" in t for t in got)
     r = amy.req("EXP_CHAT", {"text": "again"})                          # 0.8 秒內第二則
     assert r["type"] == "ERROR" or not [f for f in ben.of_type("EXP_CHAT") if f["payload"]["text"] == "again"]
 
@@ -125,8 +129,6 @@ def test_ws_rate_limit_covers_exp_lab(tmp_path):
         srv.close()
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT-1: REST 16 KB body limit only checks Content-Length; a chunked "
-                                       "body without the header is read whole (backend-core, deployment.md REST)")
 def test_rest_body_limit_applies_to_chunked_bodies(srv):
     """deployment.md「REST：請求 body 超過 16 KB 就回 413」。沒有 Content-Length 的分塊上傳繞過中介層，整個讀進記憶體。"""
     def gen():
@@ -138,8 +140,6 @@ def test_rest_body_limit_applies_to_chunked_bodies(srv):
     assert r.status_code == 413
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT-2: GET /debug/stats (SPEC-EXP-SYNC §11.4) is not implemented; "
-                                       "load test cannot read room-lock wait / tx time / AI queue depth (backend-core)")
 def test_debug_stats_endpoint_requires_token_and_reports_metrics(tmp_path, monkeypatch):
     """SPEC-EXP-SYNC §11.4：FEYNRUTA_STATS_TOKEN 有設定時提供 GET /debug/stats（Bearer）；沒設回 404；錯的 token 不給。"""
     monkeypatch.setenv("FEYNRUTA_STATS_TOKEN", "stats-secret-123")
