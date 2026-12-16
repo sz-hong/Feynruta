@@ -102,3 +102,42 @@ def test_sync_7_3_old_pending_without_locked_visit_falls_back_to_the_current_vis
     b.tick(1)
     assert lab_id not in b.g.labs
     assert [r["visit_id"] for r in _predicted(b, "ben")] == [v2] and v2 != v1
+
+
+def _restart_island(st):
+    """另一座島（不同 island_seed → pending 鍵不同，SYNC §3.2），自己的 id 序列（避開舊趟的 visit_id）。"""
+    c = Box(("bob",), seed=3)
+    ids = iter(range(10_000, 10**6))
+    c.g.id_factory = lambda prefix: f"{prefix}_{next(ids):032x}"
+    c.add("amy", st)
+    c.tick()
+    return c
+
+
+def test_sync_7_3_restart_closed_skipped_carries_the_lock_visit_id():
+    """SYNC §7.3 第 4 步（技術負責人裁定 W3）：結算屬於這次作答，不屬於關閉它的場次——
+    換島登入時寫的 skipped{restart_closed} 帶 pending.locked_visit；不進新一趟的 events_mem；恰好 1 筆。"""
+    b = Box(("amy",))
+    b.interact("amy", "solo_lab")
+    b.lab("amy", "predict", choice_id="inside", level=1)
+    v1 = b.p("amy").visit_id
+    c = _restart_island(b.p("amy").save())
+    v2 = c.p("amy").visit_id
+    assert v2 != v1
+    sk = [e for e in c.events("skipped") if e["username"] == "amy"]
+    assert [(e["skip_reason"], e["visit_id"]) for e in sk] == [("restart_closed", v1)]
+    assert all(e["visit_id"] == v2 for e in c.p("amy").events_mem)
+
+
+def test_sync_7_3_restart_closed_without_locked_visit_falls_back_to_the_current_visit():
+    """相容：舊存檔的 pending 沒有 locked_visit → restart_closed 沿用登島當下的 visit_id（原行為）。"""
+    b = Box(("amy",))
+    b.interact("amy", "solo_lab")
+    b.lab("amy", "predict", choice_id="inside", level=1)
+    st = b.p("amy").save()
+    for items in st["eai_v1"]["pending"].values():
+        for r in items.values():
+            r.pop("locked_visit", None)
+    c = _restart_island(st)
+    sk = [e for e in c.events("skipped") if e["username"] == "amy"]
+    assert [(e["skip_reason"], e["visit_id"]) for e in sk] == [("restart_closed", c.p("amy").visit_id)]

@@ -241,6 +241,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | `stage` | 只存 `locked | observing | evidence | variant | done | retry_later` |
 | `shared_hold` | 個人提前揭曉（SPEC-EXP-LAB P30）後尚未推送的全島貢獻 `{effect_id, zone, lights}`；收尾時於同一筆交易清除。登島時若仍存在（重啟遺留），以 `effect_id` 去重套用一次後清除 |
 | `locked_at`、`locked_t_ms` | 鎖定時刻與當時的 `t_ms`；結算事件的 `occurred_at`、`t_ms` 取這兩個值（SPEC-EVENT：結算事件取鎖定時刻） |
+| `locked_visit` | 鎖定當下本人的 `visit_id`；已鎖首答的結算列（`predicted`、`skipped {restart_closed}`）取這個值（§7.3 第 4 步）。選填：舊存檔沒有這個欄位時，結算列沿用寫入當下的 `visit_id` |
 | `settled`、`awarded` | 結算交易設 `settled = true`；`awarded` 記已給過的獎勵標籤（`lights`、`hp`、`done`、`item:hint`），重試時不重給 |
 | 大小 | 每個鍵最多 32 題；超過時拒絕建立新組（`BUSY`） |
 
@@ -411,7 +412,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 1. 依 SPEC-EXP-LAB 的判準算 `verdict`。
 2. 用現有規則算燈火：`lights_delta(level, verdict)`（`game.py:68-74`）、護符（`game.py:789-791`）、`HP_LOSS`（`game.py:33`）、`peak` 與升級（`game.py:826-840`）。觀摩者沒有燈火與體力變化。
 3. 區域燈火、`attempts`、`log`、`visit`、錯題依 SPEC-EXP-LAB 與 SPEC-EXP-LEARN。
-4. 寫正式 `predicted` 證據；`pending.settled = true`，`awarded` 加上 `lights`、`hp`。證據的 `visit_id` 為鎖定首答當趟的 `visit_id`，與結算當下本人是否已回島或在哪一趟無關。
+4. 寫正式 `predicted` 證據；`pending.settled = true`，`awarded` 加上 `lights`、`hp`。證據的 `visit_id` 為鎖定首答當趟的 `visit_id`（`pending.locked_visit`），與結算當下本人是否已回島或在哪一趟、由哪個場次關閉無關；已鎖首答的**每一筆**結算列都適用，含 §3.2 的 `skipped {skip_reason: restart_closed}`。舊存檔的 `pending` 沒有 `locked_visit` 時，沿用寫入當下本人的 `visit_id`。
 5. 全島燈火：把所有人的正燈火加總，**只呼叫一次** `_shared_add` 的純函式版本；跨過里程碑時，在線者的燈塔提示與他們的存檔也進同一筆交易。
 6. `done` 與開門：P0 的個人完成要等證據與變式（SPEC-EXP-LAB），所以揭曉時通常沒有新的 `done`；但不變式是**任何 `done` 或開門門檻的變化都不得早於該組的結算交易**。
 
