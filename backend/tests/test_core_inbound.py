@@ -126,3 +126,50 @@ async def test_a_flood_beyond_the_queue_is_rate_limited_and_closed_with_1008():
     assert conn.dropped >= main.WS_DROP_LIMIT
     limited = [m for m in conn.ws.sent if m["type"] == "ERROR" and m["payload"]["code"] == "RATE_LIMITED"]
     assert len(limited) == conn.dropped
+
+
+# ---- R-3（protocol §2「訊息頻率」）：60 秒內被丟掉 200 則以上才 1008
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_drops_spread_over_more_than_60_seconds_do_not_close_the_connection():
+    clock = Clock()
+    conn = main.Connection(FakeWS(), "carol", clock=clock)
+    for i in range(1000):                                  # 每 0.5 秒丟一則：任何 60 秒內最多 120 則
+        assert conn.drop() is False
+        clock.t += 0.5
+    assert conn.dropped == 1000
+
+
+def test_200_drops_within_60_seconds_close_the_connection():
+    clock = Clock()
+    conn = main.Connection(FakeWS(), "mallory", clock=clock)
+    for i in range(main.WS_DROP_LIMIT - 1):
+        assert conn.drop() is False
+        clock.t += 59.0 / main.WS_DROP_LIMIT
+    assert conn.drop() is True                             # 第 200 則，仍在 60 秒內
+
+
+def test_old_drops_age_out_of_the_window():
+    clock = Clock()
+    conn = main.Connection(FakeWS(), "carol", clock=clock)
+    for i in range(main.WS_DROP_LIMIT - 1):
+        conn.drop()
+    clock.t += 60.5                                        # 前 199 則都過了 60 秒
+    assert conn.drop() is False
+    for i in range(main.WS_DROP_LIMIT - 2):
+        assert conn.drop() is False
+    assert conn.drop() is True
+
+
+async def test_the_handler_rate_limit_uses_the_window_and_the_injected_clock():
+    """限流（token bucket）與丟棄視窗都用連線的注入時鐘。"""
+    clock = Clock()
+    conn = main.Connection(FakeWS(), "carol", msgs_per_sec=1, clock=clock)
+    assert conn.bucket.clock is clock
