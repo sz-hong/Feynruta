@@ -116,7 +116,10 @@ def _event_stats(hub: "Hub") -> dict:
 def _history_stats(hub: "Hub") -> dict:
     """DEFECT-8 觀測：增量彙總快取裡的玩家數與原始列數（記憶體大約與列數成正比）。"""
     live = list(hub.learning_history._live.values())
-    return {"users": len(live), "lru": len(hub.learning_history._lru), "rows": sum(len(h.rows) for h in live)}
+    out = {"users": len(live), "lru": len(hub.learning_history._lru), "rows": sum(len(h.rows) for h in live)}
+    for k in ("folded", "rebuilds", "full_recomputes"):
+        out[k] = sum(h.stats.get(k, 0) for h in live)
+    return out
 
 
 def _pcts(values) -> dict:
