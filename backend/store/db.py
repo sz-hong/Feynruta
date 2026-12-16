@@ -13,6 +13,7 @@ import collections
 import contextlib
 import contextvars
 import json
+import zlib
 import logging
 import os
 import shutil
@@ -137,6 +138,10 @@ CREATE TABLE IF NOT EXISTS user_badges (
     earned_at TEXT NOT NULL,
     PRIMARY KEY (username, badge_code)
 );
+-- SYNC §11.5「索引」：每筆動作與每份報告都查；只新增索引，舊資料庫在下次啟動時補上
+CREATE INDEX IF NOT EXISTS ix_events_session_seq ON events (session_id, seq);
+CREATE INDEX IF NOT EXISTS ix_session_members_session ON session_members (session_id);
+CREATE INDEX IF NOT EXISTS ix_xp_ledger_user ON xp_ledger (username);
 """
 
 # ---------------------------------------------------------------------- 遷移（SPEC-EXP-SYNC §2.4）
@@ -286,6 +291,53 @@ PARTICIPATION_VERBS = frozenset({"manipulated", "observed"})   # 列數超限時
 RESULT_MAX_BYTES = 8 * 1024                                    # exp_lab_actions.result_json ≤ 8 KB（§2.1）
 
 
+def _evidence_rows(c: sqlite3.Connection, username: str) -> list[dict]:
+    rows = c.execute("SELECT * FROM expedition_evidence WHERE username=? ORDER BY occurred_at, event_id",
+                     (username,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _pack_json(obj, **kw) -> tuple[bytes, int]:
+    """R-2（SYNC §2.1、§2.3）：大的 JSON 欄位存 zlib 壓縮的位元組（SQLite BLOB）。回傳 (位元組, 壓縮前 UTF-8 長度)。"""
+    text = json.dumps(obj, ensure_ascii=False, **kw).encode("utf-8")
+    return zlib.compress(text, 6), len(text)
+
+
+def _unpack_json(value):
+    """BLOB → 解壓再解析；TEXT（R-2 之前寫入的舊列）→ 直接解析。"""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return json.loads(zlib.decompress(bytes(value)).decode("utf-8"))
+    return json.loads(value)
+
+
+_PACKED_COLUMNS = (("exp_lab_actions", "result_json"), ("session_results", "report_json"))
+
+
+def decompress_rows(path: str) -> dict[str, int]:
+    """退版用（SYNC §2.3「退版（R-2）」）：停機時把兩表的 BLOB 列改寫成同內容的 JSON 文字。可重跑；回傳每表改寫的列數。"""
+    c = sqlite3.connect(path, isolation_level=None)
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        out = {}
+        for table, col in _PACKED_COLUMNS:
+            rows = c.execute(f"SELECT rowid, {col} FROM {table} WHERE typeof({col}) = 'blob'").fetchall() \
+                if table != "exp_lab_actions" else \
+                c.execute(f"SELECT session_id, username, action_id, {col} FROM {table} "
+                          f"WHERE typeof({col}) = 'blob'").fetchall()
+            for *key, blob in rows:
+                text = zlib.decompress(blob).decode("utf-8")
+                if table == "exp_lab_actions":
+                    c.execute(f"UPDATE {table} SET {col}=? WHERE session_id=? AND username=? AND action_id=?",
+                              (text, *key))
+                else:
+                    c.execute(f"UPDATE {table} SET {col}=? WHERE rowid=?", (text, *key))
+            out[table] = len(rows)
+        c.execute("COMMIT")
+        return out
+    finally:
+        c.close()
+
+
 _ADD_LESSON = ("INSERT INTO lesson_book (username, pack_id, concept_id, point_id, quote, correction, bet_level, "
                "created_at, due_d1, due_d7, d1_end) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
 _LESSON_UPDATABLE = ("d1_done", "due_d7", "resolved_at", "due_d1")
@@ -343,7 +395,7 @@ class UnitOfWork:
         """§2.3：visit_id 非空時是 guard（同一趟第二次 → Duplicate，整筆不寫）；空字串時照舊直接寫。"""
         sql = ("INSERT INTO session_results (session_id, username, mode, report_json, stars, xp, ended_at, visit_id) "
                "VALUES (?,?,?,?,?,?,?,?)")
-        params = (session_id, username, mode, json.dumps(report, ensure_ascii=False), stars, xp, _iso(ended_at), visit_id)
+        params = (session_id, username, mode, _pack_json(report)[0], stars, xp, _iso(ended_at), visit_id)
         if visit_id:
             self.guard(sql + " ON CONFLICT (session_id, username, visit_id) WHERE visit_id <> '' DO NOTHING", params)
         else:
@@ -352,12 +404,12 @@ class UnitOfWork:
     def record_lab_action(self, session_id: int, username: str, action_id: str, lab_id: str, action: str,
                           payload_hash: str, result: dict) -> None:
         """§2.1 已處理動作：guard（同鍵第二次 → Duplicate）。只記成功的動作；result 是原 RESULT payload，≤ 8 KB。"""
-        text = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
-        if len(text.encode("utf-8")) > RESULT_MAX_BYTES:
+        blob, size = _pack_json(result, separators=(",", ":"), default=str)
+        if size > RESULT_MAX_BYTES:                              # 上限量壓縮前的長度（§2.1）
             raise ValueError("result_json exceeds 8 KB")
         self.guard("INSERT INTO exp_lab_actions (session_id, username, action_id, lab_id, action, payload_hash, "
                    "result_json, created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-                   (session_id, username, action_id, lab_id, action, payload_hash, text, self._db.clock()))
+                   (session_id, username, action_id, lab_id, action, payload_hash, blob, self._db.clock()))
 
     def add_evidence(self, row: dict) -> None:
         """§2.2 一列證據（不可更新：同 (username, event_id) 第二次 → Duplicate）。
@@ -582,31 +634,45 @@ class Database:
         （索引查詢多半不到 1 ms；換執行緒要在 0.5 CPU 下搶 GIL，學習報告一份要讀十幾次）。:memory: 資料庫只有一條連線，走 _run。"""
         if self.path == ":memory:":
             return await self._run(fn, *args)
-
-        def task():
-            if self._rconn is None:
-                self._connect_lock_free_check()
-                self._rconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
-                self._rconn.row_factory = sqlite3.Row
-                self._rconn.execute("PRAGMA query_only=1")
-                self._rconn.execute("PRAGMA busy_timeout=5000")
-            c = self._rconn
-            c.execute("BEGIN")
-            try:
-                return fn(c, *args)
-            finally:
-                c.execute("COMMIT")
-
         if self._rlock.acquire(blocking=False):
             try:
-                return task()
+                return self._read_on_rconn(fn, *args)
             finally:
                 self._rlock.release()
 
         def locked():
             with self._rlock:
-                return task()
+                return self._read_on_rconn(fn, *args)
         return await asyncio.to_thread(locked)
+
+    def _read_on_rconn(self, fn, *args):
+        """在 query_only 讀取連線上的一筆唯讀交易；呼叫端持有 _rlock。"""
+        if self._rconn is None:
+            self._connect_lock_free_check()
+            self._rconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+            self._rconn.row_factory = sqlite3.Row
+            self._rconn.execute("PRAGMA query_only=1")
+            self._rconn.execute("PRAGMA busy_timeout=5000")
+        c = self._rconn
+        c.execute("BEGIN")
+        try:
+            return fn(c, *args)
+        finally:
+            c.execute("COMMIT")
+
+    def _read_sync(self, fn, *args):
+        """同步呼叫端（UserHistory.analysis 的重建，R-1）用的唯讀查詢：與 _read 同一條連線、同一把鎖，只是鎖被拿著時
+        在原執行緒等（讀取很短）。:memory: 只有一條連線：在寫入鎖下讀。"""
+        if self.path == ":memory:":
+            with self._lock:
+                conn = self._connect()
+                conn.execute("BEGIN")
+                try:
+                    return fn(conn, *args)
+                finally:
+                    conn.execute("COMMIT")
+        with self._rlock:
+            return self._read_on_rconn(fn, *args)
 
     def _connect_lock_free_check(self) -> None:
         """讀取連線第一次開之前，主連線要先開過（建立檔案、設 WAL）。"""
@@ -801,12 +867,14 @@ class Database:
         if row is None:
             return None
         return {"lab_id": row["lab_id"], "action": row["action"], "payload_hash": row["payload_hash"],
-                "result": json.loads(row["result_json"]), "created_at": row["created_at"]}
+                "result": _unpack_json(row["result_json"]), "created_at": row["created_at"]}
 
     async def evidence(self, username: str) -> list[dict]:
-        rows = await self._read(lambda c: c.execute(
-            "SELECT * FROM expedition_evidence WHERE username=? ORDER BY occurred_at, event_id", (username,)).fetchall())
-        return [dict(r) for r in rows]
+        return await self._read(_evidence_rows, username)
+
+    def evidence_sync(self, username: str) -> list[dict]:
+        """與 evidence() 相同，同步版（UserHistory.analysis 需要較舊原始列重建時用，R-1）。"""
+        return self._read_sync(_evidence_rows, username)
 
     async def lesson_attempts(self, lesson_id: int) -> list[dict]:
         rows = await self._read(lambda c: c.execute(
@@ -1001,7 +1069,7 @@ class Database:
         await self._run(lambda c: c.execute(
             "INSERT INTO session_results (session_id, username, mode, report_json, stars, xp, ended_at) "
             "VALUES (?,?,?,?,?,?,?)",
-            (session_id, username, mode, json.dumps(report, ensure_ascii=False), stars, xp, _iso(ended_at))))
+            (session_id, username, mode, _pack_json(report)[0], stars, xp, _iso(ended_at))))
 
     async def history(self, username: str) -> list[dict]:
         rows = await self._read(lambda c: c.execute(
@@ -1014,7 +1082,7 @@ class Database:
         rows = await self._read(lambda c: c.execute(
             "SELECT session_id, report_json, ended_at FROM session_results WHERE username=? "
             "ORDER BY ended_at, session_id", (username,)).fetchall())
-        return [{**json.loads(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
+        return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
                 for r in rows]
 
     async def save_replay(self, session_id: int, replay: dict) -> None:
@@ -1158,3 +1226,11 @@ class _suppress:
 
     def __exit__(self, *exc):
         return exc[0] is not None and issubclass(exc[0], Exception)
+
+
+if __name__ == "__main__":                                       # python -m backend.store.db --decompress <db>
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--decompress":
+        print(decompress_rows(sys.argv[2]))
+    else:
+        sys.exit("usage: python -m backend.store.db --decompress <db>")

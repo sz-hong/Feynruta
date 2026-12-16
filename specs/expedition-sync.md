@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS exp_lab_actions (
     lab_id       TEXT    NOT NULL,
     action       TEXT    NOT NULL,          -- join/start/predict/…
     payload_hash TEXT    NOT NULL,          -- §4.1 的 SHA-256 十六進位
-    result_json  TEXT    NOT NULL,          -- 原 RESULT payload，≤ 8 KB
+    result_json  TEXT    NOT NULL,          -- 原 RESULT payload（未壓縮 ≤ 8 KB）；新列存 zlib 壓縮的 BLOB，見下
     created_at   REAL    NOT NULL,          -- Unix 秒
     PRIMARY KEY (session_id, username, action_id)
 ) WITHOUT ROWID;
@@ -66,6 +66,7 @@ CREATE INDEX IF NOT EXISTS ix_exp_lab_actions_session ON exp_lab_actions (sessio
 ```
 
 - 只記**成功**的動作；驗證錯誤與 `STORAGE_RETRY` 不寫。
+- **儲存格式（W3 效能第二輪 R-2）**：`result_json` 存 RESULT payload 的 JSON 文字（`ensure_ascii=False`、`separators=(",",":")`，UTF-8）經 zlib 壓縮後的位元組（SQLite `BLOB`；欄位宣告仍是 `TEXT`，SQLite 依值保留型別）。8 KB 上限量的是**壓縮前**的 UTF-8 長度。讀取時依值的型別解：`BLOB` 先解壓再解析，`TEXT`（本規則之前寫入的舊列）直接解析，不做資料遷移；舊列 24 小時內隨 §2.5 清除。重送的 `RESULT` 由解回來的 payload 送出，內容與第一次相同（AC-SYNC-10、AC-SYNC-15 不變）。
 - 去重的快速路徑是記憶體 `game.action_ledger`（本場次全部，P0 每人每組約 10–20 筆）。資料表是同一筆交易內的 guard（`INSERT … ON CONFLICT DO NOTHING`，0 列即 `Duplicate`）與稽核紀錄。房間不跨重啟存活，所以重啟後不需要從表重建快取。
 
 ### 2.2 `expedition_evidence`
@@ -137,6 +138,8 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | 寫入 | `record_report`（`service.py:66-111`）的所有寫入（`session_results`、`concept_results`、`concept_mastery`、`lesson_book`、`user_badges`、XP）與 `_expedition_persist`（`main.py:190-200`）的存檔、XP 合成**單一交易**。第一條語句是 guard：`INSERT INTO session_results … ON CONFLICT (session_id, username, visit_id) WHERE visit_id <> '' DO NOTHING`；0 列 → `Duplicate` → 整筆不寫，也不送第二則 `LEARNING_UPDATE` |
 | 讀取 | `record_report` 需要的 mastery、錯題、獎章在交易前讀好。同一位玩家的「讀 → 寫」以 `Hub._user_lock(user)` 包住，避免探險離島與另一房的每日一橋同時更新同一列 |
 | 舊資料 | 既有列的 `visit_id` 為 `''`，不受唯一索引約束，查詢不變 |
+| 儲存格式（W3 效能第二輪 R-2） | `report_json` 與 §2.1 的 `result_json` 相同：新列存 zlib 壓縮的 JSON（`BLOB`），讀取時 `BLOB` 先解壓、`TEXT`（舊列）直接解析，不改寫舊列。報告內容與壓縮前逐鍵相同 |
+| 退版（R-2） | 舊版 Server 的 `reports()` 無法解析 `BLOB` 列（`/me/profile`、`/me/review` 會失敗）。退回本規則之前的版本前，先在停機狀態執行 `python -m backend.store.db --decompress <db>`：把兩表的 `BLOB` 列改寫成同內容的 `TEXT`，可重跑。這是 §2.4 第 6 點「退版可直接執行」的例外，由技術主管裁定（W3 效能第二輪） |
 | 退版 | 舊版 Server 寫入時 `visit_id` 取預設 `''`，同場次兩趟仍能寫入（部分索引不擋） |
 | 重試佇列上限（W3 裁定） | 寫入失敗的報告留在 Hub 的重試佇列（ADR-0001 §10），**最多 1000 筆**（`report_queue_max`）。滿了再加一筆時丟掉**最舊**的一筆：記一筆 ERROR，只含 `visit_id`、`session_id` 與帳號，不含任何作答文字；`reports_dropped` 計數加一，`GET /debug/stats`（§11.4）會列出。正常關閉 Server 時最後再寫一次，最多等 5 秒；仍沒寫入的記 CRITICAL（同樣不含作答文字） |
 
@@ -603,6 +606,7 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | 推送 | 每則推送只序列化一次，所有收件人送同一份文字 |
 | 資料庫 | WAL＋`synchronous=NORMAL`（deployment.md「資料庫的耐久性」）；只讀的方法用另一條連線，不排在寫入後面 |
 | WebSocket 壓縮 | 關閉（`--ws-per-message-deflate false`，deployment.md「WebSocket 壓縮」） |
+| 索引（W3 效能第二輪） | 每筆動作交易與 `events` 批次都要取「本場次目前最大的 `seq`」；`events` 原本沒有索引，這個查詢隨總列數線性變慢（30 分鐘長跑 9.4 萬列時每次約 7 ms，0.5 CPU 下加倍），是延遲隨時間上升的主因。新增 `ix_events_session_seq ON events (session_id, seq)`，另加 `ix_session_members_session ON session_members (session_id)`、`ix_xp_ledger_user ON xp_ledger (username)`（每場結束、每份報告都查）。都是 `CREATE INDEX IF NOT EXISTS`，每次啟動的 `_SCHEMA` 建立：只新增索引，符合 §2.4 第 6 點，舊版可直接執行 |
 
 ## 12. 設定鍵
 
