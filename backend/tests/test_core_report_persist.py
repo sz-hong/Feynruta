@@ -66,6 +66,7 @@ async def hand_in(h, room, *reports, user="alice"):
         room.game._reports.append((user, r))
     async with h.hub._room_lock(room):
         await h.hub.dispatch(room, [])
+    await h.hub.flush_reports()                # 報告在房鎖外由背景 task 寫（SYNC §11.5）
 
 
 def rows(h, sql, params=()):
@@ -228,7 +229,9 @@ async def test_end_of_game_resend_sends_no_null_update(isl):
     room = SimpleNamespace(pack_id="test-pack", session_id=sid, exp_ai=0, code="R")
     rep = {"alice": visit(visit_id=None, mode="naval", xp=0)}
     await isl.hub._record_learning(room, EndGame(rep))
+    await isl.hub.flush_reports()
     await isl.hub._record_learning(room, EndGame(rep))
+    await isl.hub.flush_reports()
     assert len(updates(isl)) == 1 and updates(isl)[0]["payload"] is not None
 
 
@@ -247,6 +250,7 @@ async def test_end_of_game_storage_error_is_retried(isl, monkeypatch):
     isl.hub.db.inject_fault(2)                              # 兩人的報告第一次都寫不進去
     await isl.hub._record_learning(room, EndGame({"alice": visit(visit_id=None, mode="naval", xp=0),
                                                   "bob": visit(visit_id=None, mode="naval", xp=0)}))
+    await isl.hub.flush_reports()
     assert updates(isl) == [] and updates(isl, "bob") == []
     await isl.clock.advance(2)
     assert len(updates(isl)) == 1 and len(updates(isl, "bob")) == 1

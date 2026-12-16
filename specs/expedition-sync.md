@@ -578,6 +578,7 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | 重複結算 | 0（每個 `(username, attempt_id)` 的 `predicted` ≤ 1 筆） |
 | 遺漏結算 | 0（每個已鎖首答都有 `predicted`） |
 | 記憶體（RSS） | < 400 MB |
+| 長時間記憶體（30 分鐘，AI 關閉，其他同 §11.1，W3 裁定） | RSS 全程 < 400 MB，且最後 10 分鐘的成長 < 1 MB／分鐘 |
 | FakeAI 滿載時其他房的 `EXP_LAB` p95 | 仍 < 500 ms（AC-EXT-07a） |
 | 報告但不設門檻 | 每 100 組的資料庫成長、各 `reject_reason` 的備案比例、佇列深度 |
 
@@ -591,6 +592,17 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | --- | --- | --- | --- |
 | AC-SYNC-40 | §11.1 的環境，AI 關閉 | `python tools/loadtest.py --scenario lab --rooms 50 --duration 600 --json out.json --check-db feynruta.db` | `out.json` 的每項指標都符合 §11.3；`--check-db` 回報重複與遺漏結算皆為 0 |
 | AC-SYNC-41 | 同上，FakeAI 滿載 | 同上並加 `--fake-ai saturate` | 同上；另有 `queue_full` 的備案次數 > 0 |
+
+### 11.5 Server 端的負載規則（W3 效能裁定）
+
+| 項目 | 規則 |
+| --- | --- |
+| 非權威的 `events` 紀錄 | 聊天、一般探險房訊息、`AI_RESULT`／`AI_FALLBACK` 的 `events` 列不在房鎖內等資料庫：排進一個批次寫入佇列（最多 10 000 筆），一個背景 task 一次取走佇列裡的全部、寫成一筆交易，寫的期間進來的下一輪再寫。佇列滿了丟掉新的一筆、計數、記 ERROR，絕不阻塞房間。寫入失敗放回佇列、1 秒後再試。同一場次的 `seq` 依寫入先後遞增。關閉時最多等 5 秒寫完。`GET /debug/stats` 加 `events: {queued, dropped, batches}`。`EXP_LAB`、帶 `path` 的 `EXP_INTERACT` 的 `events` 列、結算、已處理動作與證據不變：仍在動作的交易內（§4、ADR-0001） |
+| 學習報告 | 交出後由背景 task 依序寫入（§2.3 的佇列、重試與上限不變），不在房鎖內等 `record_report`。`LEARNING_UPDATE` 仍在寫入成功後才送 |
+| 收件佇列 | 每條連線讀取與處理分開，連續的 `EXP_MOVE` 只處理最新一則（protocol §3「收件佇列」） |
+| 推送 | 每則推送只序列化一次，所有收件人送同一份文字 |
+| 資料庫 | WAL＋`synchronous=NORMAL`（deployment.md「資料庫的耐久性」）；只讀的方法用另一條連線，不排在寫入後面 |
+| WebSocket 壓縮 | 關閉（`--ws-per-message-deflate false`，deployment.md「WebSocket 壓縮」） |
 
 ## 12. 設定鍵
 
