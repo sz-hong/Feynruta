@@ -21,6 +21,23 @@ def make_db(kind, tmp_path):
     return Database(str(tmp_path / "s.db")) if kind == "sqlite" else MemoryDatabase()
 
 
+class ReloadStub(LabStub):
+    """LabStub 加上 reload_player（提議給 lab-engine 的方法名）：以存檔為準重載本人。"""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.reloaded = []
+
+    def reload_player(self, user, save):
+        self.reloaded.append((user, save))
+        stage = (((save or {}).get("eai_v1") or {}).get("pending") or {}).get("k", {}).get("stage")
+        if stage == "locked":
+            self.locked[user] = "from-save"
+        else:
+            self.locked.pop(user, None)
+        return self.lab_resync(user)
+
+
 @pytest.fixture(params=["sqlite", "memory"])
 async def lab(request, tmp_path, packs_dir, monkeypatch):
     clock = FakeClock()
@@ -28,7 +45,7 @@ async def lab(request, tmp_path, packs_dir, monkeypatch):
 
     def machine(pack, room, judge="manual", items=None, **mkw):
         if room.mode == "expedition":
-            return LabStub(pack, room.creator, judge=judge, grace_sec=mkw.get("grace_sec", 60))
+            return ReloadStub(pack, room.creator, judge=judge, grace_sec=mkw.get("grace_sec", 60))
         return real(pack, room, judge=judge, items=items, **mkw)
 
     monkeypatch.setattr(main, "default_machine", machine)
@@ -72,20 +89,98 @@ async def test_ac_sync_16_pre_commit_failure(lab):
     assert await db.get_expedition_save("alice", "test-pack") == SAVE
 
 
-async def test_ac_sync_17_commit_notice_lost(lab):
+async def test_ac_sync_17b_lost_notice_is_reconciled_from_the_ledger(lab):
+    """AC-SYNC-17b：提交後通知遺失 → Hub 查帳本確認已提交，第一次就回一般 RESULT 並套用；
+    重送同 id 得 duplicate；新的 action_id 不能再鎖一次。"""
     room, db = lab.room("alice"), lab.hub.db
+    n_bob = len(lab.sent("bob"))
     db.inject_lost_notice()
     r = await lab.send("alice", "EXP_LAB", predict("a5"))
-    assert r["type"] == "ERROR" and r["payload"]["code"] == "STORAGE_RETRY"
-    row = await db.get_lab_action(room.session_id, "alice", "a5")
-    assert row is not None                                         # 其實已提交
+    assert r["type"] == "RESULT" and "duplicate" not in r["payload"], r
+    assert room.game.locked == {"alice": "inside"}
+    assert [m["type"] for m in lab.sent("bob")[n_bob:]] == ["EXP_LAB"]
     r = await lab.send("alice", "EXP_LAB", predict("a5"))
     assert r["type"] == "RESULT" and r["payload"]["duplicate"] is True
-    assert {k: v for k, v in r["payload"].items() if k != "duplicate"} == row["result"]
-    assert len(await lab_events(lab)) == 1                         # 只有一筆事件
+    r = await lab.send("alice", "EXP_LAB", predict("a6", choice="outside"))
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "ALREADY_SUBMITTED"
+    assert room.game.locked == {"alice": "inside"}
+    assert len(await lab_events(lab)) == 1
+    assert await db.get_lab_action(room.session_id, "alice", "a6") is None
     assert await db.get_expedition_save("alice", "test-pack") == SAVE
-    r = await lab.send("alice", "EXP_LAB", predict("a5"))          # 再送一次仍是 duplicate，不重演
-    assert r["payload"]["duplicate"] is True and len(await lab_events(lab)) == 1
+    assert lab.hub.stats.storage_retry == 0
+
+
+def break_ledger_reads(db, times):
+    """接下來 times 次 get_lab_action 拋 StorageError（查帳本失敗）。"""
+    real = db.get_lab_action
+    left = {"n": times}
+
+    async def flaky(*a):
+        if left["n"] > 0:
+            left["n"] -= 1
+            raise StorageError("injected: ledger read failed")
+        return await real(*a)
+    db.get_lab_action = flaky
+
+
+async def lost_and_unchecked(lab, action_id="a5", check_failures=1):
+    lab.hub.db.inject_lost_notice()
+    break_ledger_reads(lab.hub.db, check_failures)
+    r = await lab.send("alice", "EXP_LAB", predict(action_id))
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "STORAGE_RETRY" and r["payload"]["action_id"] == action_id
+    assert lab.room("alice").game.locked == {}
+
+
+async def test_ac_sync_17c_unreconciled_then_applied_before_next_action(lab):
+    """AC-SYNC-17c：查帳本也失敗 → STORAGE_RETRY、標為未核對；下一則先補完 a5（房間沒變 → 套用 plan），a6 不能再鎖。"""
+    room = lab.room("alice")
+    n_bob = len(lab.sent("bob"))
+    await lost_and_unchecked(lab)
+    assert lab.sent("bob")[n_bob:] == []
+    r = await lab.send("alice", "EXP_LAB", predict("a6", choice="outside"))
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "ALREADY_SUBMITTED", r
+    assert room.game.locked == {"alice": "inside"}
+    assert [m["type"] for m in lab.sent("bob")[n_bob:]] == ["EXP_LAB"]          # a5 的 outbound 補送
+    r = await lab.send("alice", "EXP_LAB", predict("a5"))
+    assert r["payload"]["duplicate"] is True
+    assert len(await lab_events(lab)) == 1
+
+
+async def test_ac_sync_17c_still_unchecked_blocks_further_actions(lab):
+    room = lab.room("alice")
+    await lost_and_unchecked(lab, check_failures=2)
+    r = await lab.send("alice", "EXP_LAB", predict("a6", choice="outside"))
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "STORAGE_RETRY" and r["payload"]["action_id"] == "a6"
+    assert room.game.locked == {}
+    r = await lab.send("alice", "EXP_LAB", predict("a7", choice="outside"))      # 查帳本恢復
+    assert r["payload"]["code"] == "ALREADY_SUBMITTED"
+    assert room.game.locked == {"alice": "inside"}
+    assert await lab.hub.db.get_lab_action(room.session_id, "alice", "a6") is None
+
+
+async def test_ac_sync_17c_room_changed_reloads_the_save(lab):
+    """房間在這期間有變動 → 不套用舊 plan（會蓋掉別人的變動），改用存檔重載本人（reload_player）。"""
+    room = lab.room("alice")
+    await lost_and_unchecked(lab)
+    r = await lab.send("bob", "EXP_LAB", predict("b1"))                          # 房間變了
+    assert r["type"] == "RESULT"
+    r = await lab.send("alice", "EXP_LAB", predict("a6", choice="outside"))
+    assert r["payload"]["code"] == "ALREADY_SUBMITTED", r
+    assert room.game.reloaded == [("alice", SAVE)]
+    assert room.game.locked == {"alice": "from-save", "bob": "inside"}
+
+
+async def test_pre_commit_failure_with_failed_check_is_cleared_when_row_absent(lab):
+    """提交前失敗、查帳本又失敗 → 標為未核對；下一則查到沒有列 → 解除，照常處理（不重載、不套用）。"""
+    room, db = lab.room("alice"), lab.hub.db
+    db.inject_fault()
+    break_ledger_reads(db, 1)
+    r = await lab.send("alice", "EXP_LAB", predict("a5"))
+    assert r["payload"]["code"] == "STORAGE_RETRY"
+    r = await lab.send("alice", "EXP_LAB", predict("a6", choice="outside"))
+    assert r["type"] == "RESULT" and room.game.locked == {"alice": "outside"}
+    assert room.game.reloaded == []
+    assert len(await lab_events(lab)) == 1
 
 
 # ---------------------------------------------------------------- 兩種後端的交易語意一致
@@ -132,11 +227,11 @@ def test_memory_store_refuses_raw_sql():
             fn("SELECT 1")
 
 
-@pytest.mark.xfail(strict=True, reason="待裁決：通知遺失後 DB 已提交、記憶體未套用（apply 沒跑），重送只回 duplicate，"
-                                       "狀態機仍以為甲沒預測；換新的 action_id 會再鎖一次")
-async def test_ac_sync_17_memory_catches_up_after_lost_notice(lab):
+
+async def test_unreconciled_mark_is_dropped_when_the_player_leaves(lab):
+    """離開島時丟掉未核對標記（存檔已是權威，下次登島從存檔載入）。"""
     room = lab.room("alice")
-    lab.hub.db.inject_lost_notice()
-    await lab.send("alice", "EXP_LAB", predict("a5"))
-    await lab.send("alice", "EXP_LAB", predict("a5"))
-    assert room.game.locked == {"alice": "inside"}
+    await lost_and_unchecked(lab)
+    assert "alice" in room._unreconciled
+    await lab.hub.leave("alice")
+    assert "alice" not in room._unreconciled

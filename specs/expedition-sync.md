@@ -318,6 +318,19 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-16 | 注入下一筆交易在 COMMIT 前失敗 | 甲送 `predict` `a3`；移除注入後重送 `a3` | 第一次 `ERROR STORAGE_RETRY {action_id: a3}`，甲的 `private.stage` 仍是 `predicting`，乙沒有收到訊息；第二次一般 `RESULT`（沒有 `duplicate`），乙收到 `EXP_LAB` |
 | AC-SYNC-17 | 交易成功，但讓甲的連線在送出 `RESULT` 時失敗 | 乙觀察；甲重連後重送同一動作 | 乙照常收到 `EXP_LAB`；甲重送得到 `duplicate: true` |
 | AC-SYNC-18 | 甲的 `move` `a4` 得到 `STALE_REVISION` | 甲以 `a4`、新的 `rev` 重送 | 視為新動作並成功（前次錯誤沒有記入） |
+| AC-SYNC-17b | 甲的 `predict` `a5` 交易已 COMMIT，但 Hub 收到失敗（提交後通知遺失） | 甲再送 `a5`，再以新的 `a6` 送 `predict` | 第一次就是一般 `RESULT`（Hub 查帳本確認已提交），乙收到 `EXP_LAB`；重送 `a5` 得 `duplicate: true`；`a6` 得 `ALREADY_SUBMITTED`。全程一筆已處理動作、一筆事件、一份存檔 |
+| AC-SYNC-17c | 同 17b，且 Hub 查帳本也失敗 | 甲以新的 `a6` 送 `predict`（查帳本恢復） | 第一次 `STORAGE_RETRY {action_id: a5}`；`a6` 前先補完 `a5`（套用或重讀存檔），`a6` 得 `ALREADY_SUBMITTED`；查帳本仍失敗時 `a6` 得 `STORAGE_RETRY {action_id: a6}` |
+
+**提交後通知遺失（W4b 裁定）。** 帶已處理動作的交易（`EXP_LAB`）拋 `StorageError` 時，Hub 不直接回
+`STORAGE_RETRY`，先以新的讀取查 `exp_lab_actions(session_id, 本人, action_id)`：
+
+1. 有這一列 → 交易其實已提交：照成功處理（併入學習彙總、`apply()`、一般 `RESULT`、`outbound()`）。
+2. 沒有 → `STORAGE_RETRY {action_id}`（同 AC-SYNC-16）。
+3. 查帳本也失敗 → `STORAGE_RETRY {action_id}`，並把（房間, 本人）標為**未核對**，記下這筆 plan。未核對期間本人在這間房的
+   每個 `EXP_LAB` 先重查那一列：查不到結果（又失敗）→ 這則也回 `STORAGE_RETRY {action_id: 這則的}`；查到有列 →
+   房間從那時起沒有其他變動就套用記下的 plan（`apply()`、`outbound()`），有變動就讀本人存檔重載進狀態機
+   （`game.reload_player(user, save)`，同重連時以存檔為準）；查到沒有列 → 解除標記。之後才處理這則訊息。
+   房間結束或本人離開時標記一併丟棄（存檔已是權威）。
 
 ### 4.3 每個場次的動作上限（W3 裁定；docs/security/eai-p0-review.md S-2）
 

@@ -16,7 +16,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -223,6 +223,39 @@ class Connection:
         async with self.lock:
             with contextlib.suppress(Exception):
                 await self.ws.send_text(text)
+
+
+@dataclass(frozen=True)
+class LedgerKey:
+    """一筆 EXP_LAB 已處理動作的鍵與雜湊（SYNC §4.2「提交後通知遺失」）。"""
+    session_id: int
+    user: str
+    action_id: str
+    digest: Optional[str]
+
+
+@dataclass(eq=False)
+class Unreconciled:
+    """查帳本失敗、還不知道有沒有提交的動作：plan、證據紀錄，以及當時的房間變動計數。"""
+    ledger: LedgerKey
+    plan: Any
+    rec: Any
+    epoch: int
+
+
+def _epoch(room) -> int:
+    return getattr(room, "_epoch", 0)
+
+
+def _bump_epoch(room) -> None:
+    room._epoch = _epoch(room) + 1
+
+
+def _unreconciled(room) -> dict:
+    d = getattr(room, "_unreconciled", None)
+    if d is None:
+        d = room._unreconciled = {}
+    return d
 
 
 @dataclass
@@ -437,6 +470,7 @@ class Hub:
     async def dispatch(self, room: Optional[Room], outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         if room is None:
             return
+        _bump_epoch(room)                         # SYNC §4.2「提交後通知遺失」：房間有變動
         if outbound:
             await self._flush_moves(room)        # §4.3：房間有其他推送，先送出暫存的轉動，順序不變
         await self._deliver(room, outbound, exclude)
@@ -896,6 +930,7 @@ class Hub:
         """寬限期滿（呼叫端持有房鎖）：現行 on_grace_expired 與離島流程。"""
         self.grace_deadline.pop(user, None)
         self._grace_room.pop(user, None)
+        _unreconciled(room).pop(user, None)          # SYNC §4.2：離島就丟掉未核對標記
         if room.game and user in room.game.disconnected:
             await self.dispatch(room, room.game.on_grace_expired(user))
             if isinstance(room.game, ExpeditionGame):
@@ -1050,8 +1085,12 @@ class Hub:
             rt.retry_n = 0
             await self.dispatch(room, game.on_timer_giveup(now))
 
-    async def _commit_plan(self, room: Room, plan: LabPlan, extra: Optional[Callable] = None) -> bool:
-        """ADR-0001 §5.3：writes → 單一交易 → apply。交易失敗回 False（記憶體不變）；guard／require 命中照拋。"""
+    async def _commit_plan(self, room: Room, plan: LabPlan, extra: Optional[Callable] = None,
+                           ledger: Optional["LedgerKey"] = None) -> bool:
+        """ADR-0001 §5.3：writes → 單一交易 → apply。交易失敗回 False（記憶體不變）；guard／require 命中照拋。
+
+        ledger：這筆交易寫的已處理動作（EXP_LAB）。StorageError 時先查帳本（SYNC §4.2「提交後通知遺失」）：
+        有列 → 其實已提交，照成功處理；沒有 → False；查帳本也失敗 → False，並把（房間, 本人）標為未核對。"""
         if plan.is_noop and extra is None:
             return True
         try:
@@ -1061,14 +1100,69 @@ class Hub:
                     extra(rec)
                 plan.writes(rec)
         except StorageError as exc:
-            self.stats.storage_retry += 1
             log.warning("room %s: transaction failed: %s", room.code, exc)
+            if ledger is not None:
+                try:
+                    row = await self.db.get_lab_action(ledger.session_id, ledger.user, ledger.action_id)
+                except Exception as exc2:                              # noqa: BLE001  查帳本也失敗
+                    log.error("room %s: ledger check for %s/%s failed: %r", room.code, ledger.user,
+                              ledger.action_id, exc2)
+                    _unreconciled(room)[ledger.user] = Unreconciled(ledger, plan, rec, _epoch(room))
+                    self.stats.storage_retry += 1
+                    return False
+                if row is not None and row["payload_hash"] == ledger.digest:
+                    log.warning("room %s: commit notice lost but %s/%s is in the ledger; applying",
+                                room.code, ledger.user, ledger.action_id)
+                    self._apply_committed(room, plan, rec)
+                    return True
+            self.stats.storage_retry += 1
             return False
+        self._apply_committed(room, plan, rec)
+        return True
+
+    def _apply_committed(self, room: Room, plan: LabPlan, rec) -> None:
         self.learning_history.committed(rec)                   # 只在 commit 成功後；在 apply 之前
+        _bump_epoch(room)
         try:
             plan.apply()
         except Exception:                      # apply 只做指派，不該拋例外；萬一發生記 CRITICAL（ADR-0001 §8）
             log.critical("room %s: LabPlan.apply raised after commit", room.code, exc_info=True)
+
+    async def _reconcile(self, conn: Connection, room: Room, msg) -> bool:
+        """SYNC §4.2：本人有未核對的動作 → 先重查帳本。回 False 表示這則已回 STORAGE_RETRY，不要再處理。"""
+        user = conn.user
+        pend = _unreconciled(room).get(user)
+        if pend is None:
+            return True
+        k = pend.ledger
+        try:
+            row = await self.db.get_lab_action(k.session_id, k.user, k.action_id)
+        except Exception as exc:                                       # noqa: BLE001
+            log.error("room %s: ledger check for %s/%s still failing: %r", room.code, user, k.action_id, exc)
+            self.stats.storage_retry += 1
+            action_id = getattr(msg.payload, "action_id", None)
+            await conn.send(error(msg.req_id, ErrorCode.STORAGE_RETRY, "storage unavailable; resend",
+                                  {"action_id": action_id} if action_id else None))
+            return False
+        _unreconciled(room).pop(user, None)
+        if row is None or row["payload_hash"] != k.digest:
+            return True                                                # 沒有提交：當作 STORAGE_RETRY 已回過
+        game = room.game
+        if _epoch(room) == pend.epoch:                                 # 房間沒變：記下的 plan 仍可套用
+            self._apply_committed(room, pend.plan, pend.rec)
+            game.action_ledger.record(user, k.action_id, k.digest, pend.plan.reply)
+            await self.dispatch(room, pend.plan.outbound())
+            return True
+        # 房間已變：舊 plan 會蓋掉別人的變動。以存檔為準重載本人（同重連）
+        self.learning_history.invalidate(user)                         # 證據已寫入，彙總快取沒收到
+        game.action_ledger.record(user, k.action_id, k.digest, row["result"])
+        save = await self.db.get_expedition_save(user, room.pack_id)
+        reload = getattr(game, "reload_player", None)
+        if reload is None:
+            log.error("room %s: %s/%s committed while unreconciled; game has no reload_player",
+                      room.code, user, k.action_id)
+            return True
+        await self.dispatch(room, reload(user, save))
         return True
 
     def _check_room_gone(self, room: Room) -> None:
@@ -1209,6 +1303,7 @@ class Hub:
             return
         game = room.game
         self._cancel_grace(user)
+        _unreconciled(room).pop(user, None)          # SYNC §4.2：離開就丟掉未核對標記（存檔是權威）
         if not game.finished:
             # 主動離開不是斷線：不暫停場次，也不把這一場的訊息再送給離開的人（否則回到港口後畫面會停在「暫停／連線中斷」）
             async with self._room_lock(room):
@@ -1297,6 +1392,8 @@ class Hub:
 
     async def _handle_lab(self, conn: Connection, room: Room, msg) -> None:
         """EXP_LAB（持有房鎖）：去重 → handle 回 LabPlan → 交易 → apply → RESULT → 通知。"""
+        if not await self._reconcile(conn, room, msg):
+            return
         game, user, pl = room.game, conn.user, msg.payload
         ledger = game.action_ledger
         if ledger.session_id is None:
@@ -1347,8 +1444,9 @@ class Hub:
                 tx.record_lab_action(sid, user, pl.action_id, pl.lab_id, pl.action, digest, plan.reply)
             tx.log_event(sid, user, msg.type, pl.model_dump(mode="json"))
 
+        key = LedgerKey(sid, user, action_id, digest) if msg.type == "EXP_LAB" and sid is not None else None
         try:
-            ok = await self._commit_plan(room, plan, extra)
+            ok = await self._commit_plan(room, plan, extra, key)
         except Duplicate:
             row = await self.db.get_lab_action(sid, user, action_id) if msg.type == "EXP_LAB" and sid is not None else None
             if row is None or row["payload_hash"] != digest:

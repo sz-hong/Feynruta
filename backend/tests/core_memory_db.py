@@ -34,6 +34,7 @@ class _State:
         self.xp: list[dict] = []
         self.evidence: dict[tuple[str, str], dict] = {}
         self.replays: dict[int, dict] = {}
+        self.results: list[dict] = []
         self.next_sid = 1
 
 
@@ -79,6 +80,19 @@ class MemoryUnitOfWork:
             if key in s.lab_actions:
                 raise Duplicate("INSERT INTO exp_lab_actions")
             s.lab_actions[key] = row
+        self.steps.append(step)
+
+    def save_session_result(self, session_id: int, username: str, mode: str, report: dict, stars: int, xp: int,
+                            ended_at: datetime, visit_id: str = "") -> None:
+        """visit_id 非空時同一趟第二次 → Duplicate（與 SQLite 的 guard 相同）。"""
+        row = {"session_id": session_id, "username": username, "mode": mode, "report": _json(report),
+               "stars": stars, "xp": xp, "ended_at": ended_at.isoformat(), "visit_id": visit_id}
+
+        def step(s: _State) -> None:
+            if visit_id and any(r["session_id"] == session_id and r["username"] == username
+                                and r["visit_id"] == visit_id for r in s.results):
+                raise Duplicate("INSERT INTO session_results")
+            s.results.append(row)
         self.steps.append(step)
 
     def add_evidence(self, row: dict) -> None:
@@ -289,4 +303,6 @@ class MemoryDatabase:
         return []
 
     async def reports(self, username: str) -> list[dict]:
-        return []
+        rows = sorted((r for r in self._s.results if r["username"] == username),
+                      key=lambda r: (r["ended_at"], r["session_id"]))
+        return [{**copy.deepcopy(r["report"]), "session_id": r["session_id"], "ended_at": r["ended_at"]} for r in rows]
