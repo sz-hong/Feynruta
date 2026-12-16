@@ -99,7 +99,7 @@ P1 私人台詞的試玩事件見 [SPEC-AI §8.7](ai.md)，沿用曝光事件授
 | --- | --- |
 | `seen_before` | 本人在**更早的趟次**對同一 `item_id` 已有結算事件，或曾有 `covers_item_ids` 含該題的曝光事件 |
 | `independent` | `assistance` 為空，且不是 `seen_before` |
-| `is_first` | 本人對該 `item_id` 的第一筆 `predicted` 或 `answered`（跨場次，依 `occurred_at` 排序，同一時刻再依 `event_id` 字典序） |
+| `is_first` | 本人對該 `item_id` 的第一筆 `predicted` 或 `answered`（跨場次，依 `occurred_at` 排序；同一時刻依序比 `settled_at`（先結算者在前，沒有則視同 `occurred_at`）、`t_ms`、動詞（`predicted` → `answered` → `revised` → `provided_evidence` → 其他），以上都相同才依 `event_id` 字典序。`attempt_id` 是隨機 uuid，不得作為一般情況下的先後依據（技術主管裁定 R-1）） |
 | `is_transfer` | 結算事件（`predicted`、`answered`、`revised`）同時符合：本人第一次在這組 `(point_id, context_id)` 結算；`independent`；本人更早已在同一 `point_id` 的**其他** `context_id` 有結算紀錄；**且該題的 `variant_kind` 含 `reverse`（反推，例如由影長推太陽高度）或 `control`（改變控制變因）**（PM Q3）。活動本身的預測題不帶 `variant_kind`，因此不成立；只換數字、桿子或場景（只有 `numeric` 或外觀不同）不算遷移，只換外觀時 `context_id` 相同，也不會成立 |
 | `ai_item` | `origin = ai`。所有指標先排除這些事件 |
 
