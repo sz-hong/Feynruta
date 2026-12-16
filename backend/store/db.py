@@ -482,6 +482,8 @@ class Database:
         self.clock = clock or time.time
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
+        self._rconn: sqlite3.Connection | None = None      # 只讀的第二條連線（WAL），見 _read
+        self._rlock = threading.Lock()
         self._fault = fault
         self.tx_ms: collections.deque = collections.deque(maxlen=1000)   # 最近的交易耗時（毫秒）
         # 非權威的 events 紀錄（聊天、一般房訊息、AI_RESULT…）：排進佇列，由一個背景 task 成批寫入（SYNC §11.5）
@@ -527,6 +529,35 @@ class Database:
                 return out
 
         return await asyncio.to_thread(task)
+
+    async def _read(self, fn, *args):
+        """只讀的公開方法：WAL 下用另一條連線讀，不排在寫入（交易、批次 events）後面等同一把鎖。
+        讀到的是呼叫當下已 COMMIT 的資料（BEGIN … COMMIT 內一致）。:memory: 資料庫只有一條連線，照舊走 _run。"""
+        if self.path == ":memory:":
+            return await self._run(fn, *args)
+
+        def task():
+            with self._rlock:
+                if self._rconn is None:
+                    self._connect_lock_free_check()
+                    self._rconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+                    self._rconn.row_factory = sqlite3.Row
+                    self._rconn.execute("PRAGMA query_only=1")
+                    self._rconn.execute("PRAGMA busy_timeout=5000")
+                c = self._rconn
+                c.execute("BEGIN")
+                try:
+                    return fn(c, *args)
+                finally:
+                    c.execute("COMMIT")
+
+        return await asyncio.to_thread(task)
+
+    def _connect_lock_free_check(self) -> None:
+        """讀取連線第一次開之前，主連線要先開過（建立檔案、設 WAL）。"""
+        if self._conn is None:
+            with self._lock:
+                self._connect()
 
     # ------------------------------------------------------------------ 交易（ADR-0001 §5.1）
 
@@ -696,7 +727,7 @@ class Database:
 
     async def get_lab_action(self, session_id: int, username: str, action_id: str) -> Optional[dict]:
         """已處理動作（§2.1）；Hub 在 guard 命中但記憶體帳本沒有時讀回原結果。"""
-        row = await self._run(lambda c: c.execute(
+        row = await self._read(lambda c: c.execute(
             "SELECT lab_id, action, payload_hash, result_json, created_at FROM exp_lab_actions "
             "WHERE session_id=? AND username=? AND action_id=?", (session_id, username, action_id)).fetchone())
         if row is None:
@@ -705,12 +736,12 @@ class Database:
                 "result": json.loads(row["result_json"]), "created_at": row["created_at"]}
 
     async def evidence(self, username: str) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT * FROM expedition_evidence WHERE username=? ORDER BY occurred_at, event_id", (username,)).fetchall())
         return [dict(r) for r in rows]
 
     async def lesson_attempts(self, lesson_id: int) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT * FROM lesson_attempts WHERE lesson_id=? ORDER BY round_no, window", (lesson_id,)).fetchall())
         return [dict(r) for r in rows]
 
@@ -789,6 +820,10 @@ class Database:
             log.error("closing: %s event log rows not written", len(self._ev_queue))
 
         def task():
+            with self._rlock:
+                if self._rconn is not None:
+                    self._rconn.close()
+                    self._rconn = None
             with self._lock:
                 if self._conn is not None:
                     self._conn.close()
@@ -814,7 +849,7 @@ class Database:
             row = c.execute("SELECT password_hash FROM users WHERE username = ?", (username,)).fetchone()
             return row["password_hash"] if row else None
 
-        return await self._run(fn)
+        return await self._read(fn)
 
     async def create_session(
         self, room_code: str, pack_id: str, settings: dict, members: list[tuple[str, str]]
@@ -854,7 +889,7 @@ class Database:
                 for r in rows
             ]
 
-        return await self._run(fn)
+        return await self._read(fn)
 
     async def end_session(self, session_id: int, reason: str) -> None:
         await self._run(
@@ -876,12 +911,12 @@ class Database:
             row = c.execute("SELECT COALESCE(SUM(amount), 0) AS s FROM xp_ledger WHERE username = ?", (username,)).fetchone()
             return int(row["s"])
 
-        return await self._run(fn)
+        return await self._read(fn)
 
     # ------------------------------------------------------------------ M3（interfaces §5.5）
 
     async def session_members(self, session_id: int) -> dict[str, str]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT username, team FROM session_members WHERE session_id=?", (session_id,)).fetchall())
         return {r["username"]: r["team"] for r in rows}
 
@@ -893,14 +928,14 @@ class Database:
             (session_id, username, mode, json.dumps(report, ensure_ascii=False), stars, xp, _iso(ended_at))))
 
     async def history(self, username: str) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT r.session_id, s.pack_id, r.mode, r.stars, r.xp, r.ended_at FROM session_results r "
             "JOIN sessions s ON s.id = r.session_id WHERE r.username=? ORDER BY r.ended_at DESC, r.session_id DESC",
             (username,)).fetchall())
         return [dict(r) for r in rows]
 
     async def reports(self, username: str) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT session_id, report_json, ended_at FROM session_results WHERE username=? "
             "ORDER BY ended_at, session_id", (username,)).fetchall())
         return [{**json.loads(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
@@ -912,7 +947,7 @@ class Database:
             (session_id, json.dumps(replay, ensure_ascii=False))))
 
     async def replay(self, session_id: int) -> dict | None:
-        row = await self._run(lambda c: c.execute(
+        row = await self._read(lambda c: c.execute(
             "SELECT replay_json FROM session_replays WHERE session_id=?", (session_id,)).fetchone())
         return json.loads(row["replay_json"]) if row else None
 
@@ -924,13 +959,13 @@ class Database:
 
     async def recent_concept_results(self, username: str, pack_id: str, chapter_id: str,
                                      n: int = 3) -> list[tuple[int, int]]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT assigned, first_ok FROM concept_results WHERE username=? AND pack_id=? AND chapter_id=? "
             "ORDER BY played_at DESC, rowid DESC LIMIT ?", (username, pack_id, chapter_id, n)).fetchall())
         return [(r["assigned"], r["first_ok"]) for r in rows]
 
     async def get_mastery(self, username: str, pack_id: str, concept_id: str) -> tuple[int, datetime] | None:
-        row = await self._run(lambda c: c.execute(
+        row = await self._read(lambda c: c.execute(
             "SELECT interval_level, next_due FROM concept_mastery WHERE username=? AND pack_id=? AND concept_id=?",
             (username, pack_id, concept_id)).fetchone())
         return (row["interval_level"], _dt(row["next_due"])) if row else None
@@ -941,13 +976,13 @@ class Database:
             (username, pack_id, concept_id, level, _iso(next_due))))
 
     async def mastery_list(self, username: str) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT pack_id, concept_id, interval_level, next_due FROM concept_mastery WHERE username=? "
             "ORDER BY next_due", (username,)).fetchall())
         return [{**dict(r), "next_due": _dt(r["next_due"])} for r in rows]
 
     async def get_stage(self, username: str, pack_id: str, chapter_id: str) -> tuple[str, bool]:
-        row = await self._run(lambda c: c.execute(
+        row = await self._read(lambda c: c.execute(
             "SELECT stage, probe_passed FROM chapter_stage WHERE username=? AND pack_id=? AND chapter_id=?",
             (username, pack_id, chapter_id)).fetchone())
         return (row["stage"], bool(row["probe_passed"])) if row else ("novice", False)
@@ -958,7 +993,7 @@ class Database:
             (username, pack_id, chapter_id, stage, int(probe_passed))))
 
     async def stages(self, username: str) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT pack_id, chapter_id, stage, probe_passed FROM chapter_stage WHERE username=?",
             (username,)).fetchall())
         return [{**dict(r), "probe_passed": bool(r["probe_passed"])} for r in rows]
@@ -975,7 +1010,7 @@ class Database:
         return await self._run(task)
 
     async def open_lessons(self, username: str, pack_id: str, concept_id: str) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT * FROM lesson_book WHERE username=? AND pack_id=? AND concept_id=? AND resolved_at IS NULL "
             "ORDER BY id", (username, pack_id, concept_id)).fetchall())
         return [_lesson(r) for r in rows]
@@ -986,12 +1021,12 @@ class Database:
             await self._run(lambda c: c.execute(sql, values))
 
     async def lessons(self, username: str) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT * FROM lesson_book WHERE username=? ORDER BY id", (username,)).fetchall())
         return [_lesson(r) for r in rows]
 
     async def badges(self, username: str) -> dict[str, str]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT badge_code, tier FROM user_badges WHERE username=?", (username,)).fetchall())
         return {r["badge_code"]: r["tier"] for r in rows}
 
@@ -1000,7 +1035,7 @@ class Database:
             "INSERT OR REPLACE INTO user_badges VALUES (?,?,?,?)", (username, code, tier, _iso(earned_at))))
 
     async def xp_by_reason(self, username: str) -> dict[str, int]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT reason_code, SUM(amount) AS total FROM xp_ledger WHERE username=? GROUP BY reason_code",
             (username,)).fetchall())
         return {r["reason_code"]: r["total"] for r in rows}
@@ -1008,7 +1043,7 @@ class Database:
     # ------------------------------------------------------------------ 島嶼探險存檔（specs/expedition.md §10）
 
     async def get_expedition_save(self, username: str, pack_id: str) -> dict | None:
-        row = await self._run(lambda c: c.execute(
+        row = await self._read(lambda c: c.execute(
             "SELECT state FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id)).fetchone())
         return json.loads(row["state"]) if row else None
 
@@ -1018,7 +1053,7 @@ class Database:
         await self._run(lambda c: c.execute(_SAVE_EXPEDITION, (username, pack_id, text, now)))
 
     async def list_expedition_saves(self, username: str) -> list[dict]:
-        rows = await self._run(lambda c: c.execute(
+        rows = await self._read(lambda c: c.execute(
             "SELECT pack_id, state, updated_at FROM expedition_saves WHERE username=? ORDER BY updated_at DESC",
             (username,)).fetchall())
         return [{"pack_id": r["pack_id"], "state": json.loads(r["state"]), "updated_at": r["updated_at"]} for r in rows]
