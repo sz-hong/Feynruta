@@ -39,6 +39,21 @@
 
 每批結束：技術主管審查 diff、跑全套測試、合併到 `claude/eloquent-knuth-p5rjii`（PR 目標為 #72 的分支），並在 PR 回報 AC 勾選情形。只有測試真的通過的 AC 才勾選。
 
+### 3.1 W4 P1-A 分工（技術主管，W3 結束後）
+
+W4 先做「設計備忘」再寫程式：各擁有者交一份 `docs/plans/w4-<模組>.md`（每個 AC → 檔案與函式、新增協定訊息與欄位、要碰到別人檔案的接點、資料保留與隱私、測試清單），技術主管核准並補規格後才開工。
+
+| 模組 | 擁有者 | AC | 主要檔案 |
+| --- | --- | --- | --- |
+| G05 學徒與追問 | companion（新）| AC-EAI-01、02、AC-EAI-10 的學徒部分 | 新增 `backend/game/expedition/apprentice.py`、`backend/ai/prompts/` 的學徒與追問範本、`backend/ai/schemas.py` 的對應模型 |
+| G06 村民與世界 | lab-engine（G04） | AC-EAI-04、05、AC-EXT-06a、06b | `game.py`、新增 `backend/game/expedition/villagers.py`；情境資料由 content-model 提供 |
+| G07 導演與策略 | learning（G03）負責規則；content-model（G02）負責策略登錄；lab-engine 負責關主選題接線 | AC-EAI-08、AC-EXT-03a、03b、AC-EAI-07 的個人化選題 | 新增 `backend/learning/director.py`（純函式）、`backend/packs/strategies.py`；`coop.py` 接線 |
+| G09 教材與合作擴充 | content-model：登錄表、第二種模型、港史教材、分檔；lab-engine：動態四角色與私人副本；backend-core：可替換儲存 | AC-EXT-01a、01b、02a–d 剩餘、05a、05b、07b、08a、08b | `backend/packs/*`、`content/packs/*`、新模型模組、`lab.py`、`backend/store/` |
+| 協定與接線 | backend-core（G01） | 各模組新增訊息 | `shared/protocol.py`、`backend/main.py` |
+| 畫面 | client | 各模組的畫面、無障礙與錯誤復原 | `client/**` |
+
+跨擁有者的接點一律在設計備忘中列出，由技術主管排定順序；不得直接改他人檔案。
+
 ## 4. 風險與待補規格
 
 - **G08**：SPEC-JOURNEY §2 要求開工前先補兩端題型、回覆格式與重連契約。W5 前由技術主管起草並請 PM 確認。
