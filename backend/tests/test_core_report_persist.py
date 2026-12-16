@@ -6,6 +6,8 @@ LEARNING_UPDATE、不重複加 XP。交易失敗（StorageError／二次 Conflic
 from __future__ import annotations
 
 import json
+
+from backend.store.db import _unpack_json  # R-2：BLOB 或舊的 TEXT
 import sqlite3
 from types import SimpleNamespace
 
@@ -135,7 +137,7 @@ async def test_hub_passes_visit_id_lock_expansion_and_evidence(isl, monkeypatch)
     assert kw["expansion"] is True
     assert kw["evidence"] == ev
     assert "events" not in report                            # 事件不寫進 report_json
-    stored = json.loads(rows(isl, "SELECT report_json FROM session_results")[0][0])
+    stored = _unpack_json(rows(isl, "SELECT report_json FROM session_results")[0][0])
     assert "events" not in stored
 
 

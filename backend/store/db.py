@@ -13,6 +13,7 @@ import collections
 import contextlib
 import contextvars
 import json
+import zlib
 import logging
 import os
 import shutil
@@ -286,6 +287,47 @@ PARTICIPATION_VERBS = frozenset({"manipulated", "observed"})   # 列數超限時
 RESULT_MAX_BYTES = 8 * 1024                                    # exp_lab_actions.result_json ≤ 8 KB（§2.1）
 
 
+def _pack_json(obj, **kw) -> tuple[bytes, int]:
+    """R-2（SYNC §2.1、§2.3）：大的 JSON 欄位存 zlib 壓縮的位元組（SQLite BLOB）。回傳 (位元組, 壓縮前 UTF-8 長度)。"""
+    text = json.dumps(obj, ensure_ascii=False, **kw).encode("utf-8")
+    return zlib.compress(text, 6), len(text)
+
+
+def _unpack_json(value):
+    """BLOB → 解壓再解析；TEXT（R-2 之前寫入的舊列）→ 直接解析。"""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return json.loads(zlib.decompress(bytes(value)).decode("utf-8"))
+    return json.loads(value)
+
+
+_PACKED_COLUMNS = (("exp_lab_actions", "result_json"), ("session_results", "report_json"))
+
+
+def decompress_rows(path: str) -> dict[str, int]:
+    """退版用（SYNC §2.3「退版（R-2）」）：停機時把兩表的 BLOB 列改寫成同內容的 JSON 文字。可重跑；回傳每表改寫的列數。"""
+    c = sqlite3.connect(path, isolation_level=None)
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        out = {}
+        for table, col in _PACKED_COLUMNS:
+            rows = c.execute(f"SELECT rowid, {col} FROM {table} WHERE typeof({col}) = 'blob'").fetchall() \
+                if table != "exp_lab_actions" else \
+                c.execute(f"SELECT session_id, username, action_id, {col} FROM {table} "
+                          f"WHERE typeof({col}) = 'blob'").fetchall()
+            for *key, blob in rows:
+                text = zlib.decompress(blob).decode("utf-8")
+                if table == "exp_lab_actions":
+                    c.execute(f"UPDATE {table} SET {col}=? WHERE session_id=? AND username=? AND action_id=?",
+                              (text, *key))
+                else:
+                    c.execute(f"UPDATE {table} SET {col}=? WHERE rowid=?", (text, *key))
+            out[table] = len(rows)
+        c.execute("COMMIT")
+        return out
+    finally:
+        c.close()
+
+
 _ADD_LESSON = ("INSERT INTO lesson_book (username, pack_id, concept_id, point_id, quote, correction, bet_level, "
                "created_at, due_d1, due_d7, d1_end) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
 _LESSON_UPDATABLE = ("d1_done", "due_d7", "resolved_at", "due_d1")
@@ -343,7 +385,7 @@ class UnitOfWork:
         """§2.3：visit_id 非空時是 guard（同一趟第二次 → Duplicate，整筆不寫）；空字串時照舊直接寫。"""
         sql = ("INSERT INTO session_results (session_id, username, mode, report_json, stars, xp, ended_at, visit_id) "
                "VALUES (?,?,?,?,?,?,?,?)")
-        params = (session_id, username, mode, json.dumps(report, ensure_ascii=False), stars, xp, _iso(ended_at), visit_id)
+        params = (session_id, username, mode, _pack_json(report)[0], stars, xp, _iso(ended_at), visit_id)
         if visit_id:
             self.guard(sql + " ON CONFLICT (session_id, username, visit_id) WHERE visit_id <> '' DO NOTHING", params)
         else:
@@ -352,12 +394,12 @@ class UnitOfWork:
     def record_lab_action(self, session_id: int, username: str, action_id: str, lab_id: str, action: str,
                           payload_hash: str, result: dict) -> None:
         """§2.1 已處理動作：guard（同鍵第二次 → Duplicate）。只記成功的動作；result 是原 RESULT payload，≤ 8 KB。"""
-        text = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
-        if len(text.encode("utf-8")) > RESULT_MAX_BYTES:
+        blob, size = _pack_json(result, separators=(",", ":"), default=str)
+        if size > RESULT_MAX_BYTES:                              # 上限量壓縮前的長度（§2.1）
             raise ValueError("result_json exceeds 8 KB")
         self.guard("INSERT INTO exp_lab_actions (session_id, username, action_id, lab_id, action, payload_hash, "
                    "result_json, created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-                   (session_id, username, action_id, lab_id, action, payload_hash, text, self._db.clock()))
+                   (session_id, username, action_id, lab_id, action, payload_hash, blob, self._db.clock()))
 
     def add_evidence(self, row: dict) -> None:
         """§2.2 一列證據（不可更新：同 (username, event_id) 第二次 → Duplicate）。
@@ -801,7 +843,7 @@ class Database:
         if row is None:
             return None
         return {"lab_id": row["lab_id"], "action": row["action"], "payload_hash": row["payload_hash"],
-                "result": json.loads(row["result_json"]), "created_at": row["created_at"]}
+                "result": _unpack_json(row["result_json"]), "created_at": row["created_at"]}
 
     async def evidence(self, username: str) -> list[dict]:
         rows = await self._read(lambda c: c.execute(
@@ -1001,7 +1043,7 @@ class Database:
         await self._run(lambda c: c.execute(
             "INSERT INTO session_results (session_id, username, mode, report_json, stars, xp, ended_at) "
             "VALUES (?,?,?,?,?,?,?)",
-            (session_id, username, mode, json.dumps(report, ensure_ascii=False), stars, xp, _iso(ended_at))))
+            (session_id, username, mode, _pack_json(report)[0], stars, xp, _iso(ended_at))))
 
     async def history(self, username: str) -> list[dict]:
         rows = await self._read(lambda c: c.execute(
@@ -1014,7 +1056,7 @@ class Database:
         rows = await self._read(lambda c: c.execute(
             "SELECT session_id, report_json, ended_at FROM session_results WHERE username=? "
             "ORDER BY ended_at, session_id", (username,)).fetchall())
-        return [{**json.loads(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
+        return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
                 for r in rows]
 
     async def save_replay(self, session_id: int, replay: dict) -> None:
@@ -1158,3 +1200,11 @@ class _suppress:
 
     def __exit__(self, *exc):
         return exc[0] is not None and issubclass(exc[0], Exception)
+
+
+if __name__ == "__main__":                                       # python -m backend.store.db --decompress <db>
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--decompress":
+        print(decompress_rows(sys.argv[2]))
+    else:
+        sys.exit("usage: python -m backend.store.db --decompress <db>")

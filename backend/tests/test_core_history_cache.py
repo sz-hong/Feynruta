@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import itertools
 import json
+
+from backend.store.db import _unpack_json  # R-2：BLOB 或舊的 TEXT
 import random
 import re
 import uuid
@@ -32,7 +34,7 @@ async def two_visits(h, monkeypatch):
         updates += [m["payload"] for m in h.sent("alice") if m["type"] == "LEARNING_UPDATE"]
     got = await h.hub.db._run(lambda c: c.execute(
         "SELECT report_json FROM session_results WHERE username='alice' ORDER BY rowid").fetchall())
-    analyses = [json.loads(r[0])["expedition"]["analysis"] for r in got]
+    analyses = [_unpack_json(r[0])["expedition"]["analysis"] for r in got]
     assert len(analyses) >= 2
     return {"updates": updates, "analysis": analyses}
 
