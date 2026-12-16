@@ -74,29 +74,40 @@ def build_analysis(events: Iterable[Mapping], *, items: Optional[Mapping] = None
     users = {e["username"] for e in evs}
     if len(users) > 1:
         raise ValueError("build_analysis expects events of one user")
-    order = {k: list(v) for k, v in (point_order or {}).items()}
-    due = set(due_points)
     in_pack = [e for e in evs if pack_id is None or e.get("pack_id") == pack_id]
     scoped = [e for e in in_pack if visit_id is None or e.get("visit_id") == visit_id]
+    kw = {"pack_id": pack_id, "visit_id": visit_id}
+    return assemble_analysis(
+        scoped, point_order, due_points,
+        metrics_for=lambda cid=None, pid=None: personal_metrics(evs, items, concept_id=cid, point_id=pid, **kw),
+        next_for=lambda cid, pts, due_pts: next_step(pts, [e for e in in_pack if e.get("concept_id") == cid],
+                                                     due_points=due_pts, items=items),
+        max_bytes=max_bytes)
+
+
+def assemble_analysis(scoped: list[dict], point_order: Optional[Mapping[str, list[str]]],
+                      due_points: Iterable[tuple[str, str]], *, metrics_for, next_for,
+                      max_bytes: Optional[int]) -> dict:
+    """build_analysis 的組裝與截斷（§6）。scoped：進入顯示範圍的事件（依輸入順序）；
+    metrics_for(cid=None, pid=None) → 五項指標；next_for(cid, pts, due_pts) → 下一步。
+    learning.aggregate 以增量狀態提供這兩個函式，組裝規則共用，輸出與 build_analysis 相同。"""
+    order = {k: list(v) for k, v in (point_order or {}).items()}
+    due = set(due_points)
     concept_ids = list(dict.fromkeys(
         [c for c in order if any(e.get("concept_id") == c for e in scoped) or any(d[0] == c for d in due)]
         + sorted({e["concept_id"] for e in scoped if e.get("concept_id") and e.get("origin") != "ai"}
                  | {d[0] for d in due})))
-    kw = {"pack_id": pack_id, "visit_id": visit_id}
     concepts = []
     for cid in concept_ids:
         seen_pts = [e["point_id"] for e in scoped if e.get("concept_id") == cid and e.get("point_id")]
         pts = list(dict.fromkeys(order.get(cid, []) + sorted(set(seen_pts) | {d[1] for d in due if d[0] == cid})))
-        concept_events = [e for e in in_pack if e.get("concept_id") == cid]
         concepts.append({
             "concept_id": cid,
-            "metrics": personal_metrics(evs, items, concept_id=cid, **kw),
-            "next": next_step(pts, concept_events, due_points={d[1] for d in due if d[0] == cid}, items=items),
-            "points": [{"point_id": p, "metrics": personal_metrics(evs, items, concept_id=cid, point_id=p, **kw)}
-                       for p in dict.fromkeys(seen_pts)],
+            "metrics": metrics_for(cid),
+            "next": next_for(cid, pts, {d[1] for d in due if d[0] == cid}),
+            "points": [{"point_id": p, "metrics": metrics_for(cid, p)} for p in dict.fromkeys(seen_pts)],
         })
-    out = {"version": ANALYSIS_VERSION, "overall": personal_metrics(evs, items, **kw), "concepts": concepts,
-           "truncated": False}
+    out = {"version": ANALYSIS_VERSION, "overall": metrics_for(), "concepts": concepts, "truncated": False}
     if max_bytes is None or _size(out) <= max_bytes:
         return out
     out = copy.deepcopy(out)

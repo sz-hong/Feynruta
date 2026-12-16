@@ -1,0 +1,302 @@
+"""增量學習彙總（SPEC-EXP-LEARN §6「增量彙總」，QA DEFECT-6；ADR-0001 §10）。
+
+- 性質測試：隨機的多趟事件、分批提交、遲到的舊趟結算、注入 Conflict（回滾）與重新啟動之後，
+  ``UserHistory.analysis`` 每一步都等於全量重算 ``build_analysis(load_history(db) + 本趟事件)``。
+- 成本測試：快取熱了之後，登島不讀證據；analysis 處理的事件數只看本趟與上一趟，不隨歷史長度成長
+  （以呼叫次數與處理筆數斷言，不量時間）。"""
+from __future__ import annotations
+
+import random
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from backend.learning.aggregate import LearningHistory
+from backend.learning.analysis import build_analysis, load_history, pack_items, point_order
+from backend.learning.events import event_to_row
+from backend.store.db import Conflict, Database
+from backend.tests.learning_builders import T0, Visit
+
+PACK = SimpleNamespace(
+    pack_id="pk",
+    variants=[SimpleNamespace(variant_id="var1", variant_kind=["reverse"], probe=False),
+              SimpleNamespace(variant_id="var2", variant_kind=["control"], probe=True)],
+    concepts=[SimpleNamespace(concept_id="c1", points=[SimpleNamespace(point_id="p1"), SimpleNamespace(point_id="p2")]),
+              SimpleNamespace(concept_id="c2", points=[SimpleNamespace(point_id="p1")])])
+ITEMS = ("i1", "i2", "var1", "var2")
+
+
+@pytest.fixture
+async def db(tmp_path):
+    d = Database(str(tmp_path / "agg.db"), clock=lambda: 1_700_000_000.0)
+    await d.init()
+    for u in ("jia", "yi"):
+        await d.create_user(u, "h")
+    return d
+
+
+async def commit(db, cache, events):
+    async with db.transaction() as tx:
+        rec = cache.recorder(tx)
+        for e in events:
+            rec.add_evidence(event_to_row(e))
+    cache.committed(rec)
+
+
+async def conflict(db, cache, events):
+    """同一筆交易裡有 require 不成立 → Conflict，整筆回滾，快取不動。"""
+    with pytest.raises(Conflict):
+        async with db.transaction() as tx:
+            rec = cache.recorder(tx)
+            for e in events:
+                rec.add_evidence(event_to_row(e))
+            tx.require("SELECT 1 WHERE 0")
+    # 呼叫端不呼叫 committed()
+
+
+class Gen:
+    def __init__(self, rng: random.Random, user="jia"):
+        self.rng, self.user, self.att, self.n = rng, user, 0, 0
+
+    def visit(self, start: float) -> Visit:
+        r = self.rng
+        self.n += 1
+        v = Visit(self.user, self.n + (0 if self.user == "jia" else 1000), start=start, pack_id="pk")
+        t, roots = start, []
+        for _ in range(r.randint(1, 9)):
+            t += r.choice((1, 2, 3))
+            item = dict(item_id=r.choice(ITEMS), concept_id=r.choice(("c1", "c2")), point_id=r.choice(("p1", "p2")),
+                        context_id=r.choice(("ctx1", "ctx2", "ctx3")), origin="ai" if r.random() < 0.1 else "pack")
+            k = r.random()
+            assist = ["hint"] if r.random() < 0.25 else []
+            self.att += 1
+            if k < 0.3:
+                v.predicted(t, self.att, r.choice(("ok", "wrong", "partial")), r.choice((1, 2, 3)),
+                                assistance=assist, stage_after=r.choice(("evidence", "variant", "done")), **item)
+                roots.append(self.att)
+            elif k < 0.5:
+                v.answered(t, self.att, r.choice(("ok", "wrong", "partial")), r.choice((1, 2, 3)),
+                               assistance=assist, repair_offered=r.random() < 0.3, **item)
+                roots.append(self.att)
+            elif k < 0.62 and roots:
+                v.revised(t, self.att, r.choice(roots), r.choice(("ok", "wrong")), assistance=assist, **item)
+            elif k < 0.72 and roots:
+                v.evidence(t, self.att, r.choice(roots), r.choice(("ok", "wrong")),
+                               r.choice(("variant", "done")), **item)
+            elif k < 0.85:
+                kw = {"answer_kind": "correction"} if r.random() < 0.5 else {}
+                v.add("answer_seen" if kw else "hint_used", t, encounter_id="e1", covers_item_ids=[r.choice(ITEMS)],
+                      concept_id=item["concept_id"], point_id=item["point_id"], **kw)
+                continue
+            else:
+                v.add("encounter_entered", t, encounter_id="e1", path="solo_lab", resume=False,
+                          concept_id=item["concept_id"], point_id=item["point_id"])
+        v.end = t
+        return v
+
+
+async def check(db, cache, user, visit_id, visit_events, due):
+    h = await cache.handle(db, user)
+    got = h.analysis(PACK, visit_events, visit_id=visit_id, due_points=due)
+    want = build_analysis(await load_history(db, user) + list(visit_events), items=pack_items(PACK),
+                          point_order=point_order(PACK), due_points=due, pack_id="pk", visit_id=visit_id)
+    assert got == want
+    return h
+
+
+@pytest.mark.parametrize("seed", range(40))
+async def test_incremental_equals_full_recompute(db, seed):
+    rng = random.Random(seed)
+    gen, other = Gen(rng), Gen(rng, "yi")
+    cache = LearningHistory({"pk": PACK})
+    t, held = 0.0, []
+    for _ in range(rng.randint(3, 6)):
+        v = gen.visit(t)
+        await commit(db, cache, other.visit(t).events)                # 別人的證據不影響本人
+        evs = list(v.events)
+        late = [e for e in evs[1:] if e["verb"] == "predicted" and rng.random() < 0.3][:1]
+        sent: list = []
+        rest = [e for e in evs if e not in late]
+        while rest:
+            k = rng.randint(1, 3)
+            chunk, rest = rest[:k], rest[k:]
+            r = rng.random()
+            if r < 0.15:
+                await conflict(db, cache, chunk)                      # 回滾：快取不能變
+            elif r < 0.25:
+                cache = LearningHistory({"pk": PACK})                  # 重新啟動：空快取
+            await commit(db, cache, chunk)
+            sent += chunk
+            due = {(c, p) for c in ("c1", "c2") for p in ("p1", "p2") if rng.random() < 0.2}
+            await check(db, cache, "jia", v.visit_id, evs, due)
+        if held:                                                     # 上一趟離組者遲到的結算
+            await commit(db, cache, held)
+            held = []
+        held = late
+        await check(db, cache, "jia", v.visit_id, evs, set())
+        t = v.end + rng.choice((5, 100, 3600))
+    nxt = Visit("jia", 999, start=t + 10)
+    await check(db, cache, "jia", nxt.visit_id, nxt.events, {("c1", "p2")})
+    await commit(db, cache, held)
+    await check(db, cache, "jia", nxt.visit_id, nxt.events, set())
+    cache = LearningHistory({"pk": PACK})
+    await check(db, cache, "jia", nxt.visit_id, nxt.events, set())
+
+
+async def test_reload_after_conflict_needs_no_evidence_read(db):
+    cache = LearningHistory({"pk": PACK})
+    gen = Gen(random.Random(7))
+    v1 = gen.visit(0)
+    await commit(db, cache, v1.events)
+    h = await cache.handle(db, "jia")
+    v2 = gen.visit(v1.end + 50)
+    await conflict(db, cache, v2.events[:2])
+    calls = []
+    real = db.evidence
+
+    async def counting(user):
+        calls.append(user)
+        return await real(user)
+    db.evidence = counting
+    assert await cache.handle(db, "jia") is h                         # Conflict 後重讀：同一個物件、不讀證據
+    assert calls == []
+    db.evidence = real
+    await check(db, cache, "jia", v2.visit_id, v2.events, set())
+
+
+async def test_invalidate_reloads_in_place(db):
+    cache = LearningHistory({"pk": PACK})
+    gen = Gen(random.Random(3))
+    v1 = gen.visit(0)
+    await commit(db, cache, v1.events)
+    h = await cache.handle(db, "jia")
+    async with db.transaction() as tx:                                # 例如 purge 刪掉舊證據
+        tx.execute("DELETE FROM expedition_evidence WHERE username=? AND verb<>'visit_started'", ("jia",))
+    cache.invalidate()
+    assert await cache.handle(db, "jia") is h
+    v2 = gen.visit(v1.end + 50)
+    await check(db, cache, "jia", v2.visit_id, v2.events, set())
+
+
+# ---------------------------------------------------------------- 成本：不隨歷史成長
+
+async def _cost(tmp_path, n_visits: int):
+    db = Database(str(tmp_path / f"cost{n_visits}.db"), clock=lambda: 1_700_000_000.0)
+    await db.init()
+    await db.create_user("jia", "h")
+    cache = LearningHistory({"pk": PACK})
+    t = 0.0
+    for i in range(n_visits):                                         # 每趟形狀相同
+        v = Visit("jia", i + 1, start=t)
+        v.predicted(t + 1, 2 * i + 1, "wrong", 3, item_id=f"i{i}", point_id="p1")
+        v.answered(t + 2, 2 * i + 2, "ok", 2, item_id=f"j{i}", point_id="p2")
+        await commit(db, cache, v.events)
+        await cache.handle(db, "jia")
+        t += 100
+    calls = []
+    real = db.evidence
+
+    async def counting(user):
+        calls.append(user)
+        return await real(user)
+    db.evidence = counting
+    h = await cache.handle(db, "jia")                                 # 登島
+    before = h.stats["folded"]
+    h = await cache.handle(db, "jia")                                 # 再登島一次（例如重連）
+    join = h.stats["folded"] - before
+    new = Visit("jia", 10_000, start=t)
+    new.predicted(t + 1, 99_999, "ok", 2, item_id="i0", point_id="p1")
+    await commit(db, cache, new.events)
+    before = h.stats["folded"]
+    h.analysis(PACK, new.events, visit_id=new.visit_id)               # EXP_CLEAR／離島
+    folded = h.stats["folded"] - before
+    await db.close()
+    return calls, (join, folded), h.stats
+
+
+async def test_join_and_leave_cost_is_flat_in_history(tmp_path):
+    calls_s, folded_s, st_s = await _cost(tmp_path, 3)
+    calls_l, folded_l, st_l = await _cost(tmp_path, 60)
+    assert calls_s == calls_l == []                                   # 熱快取：登島不讀證據
+    assert folded_s == folded_l                                       # 只處理上一趟與本趟
+    assert folded_l[0] == 0 and folded_l[1] <= 3 + 2                   # 再登島 0 筆；離島：上一趟 3 筆 + 本趟 2 筆
+    assert st_l["full_recomputes"] == st_s["full_recomputes"] == 0
+    assert st_l["loaded_rows"] == 3                                   # 只有第一次登島讀了一趟的列
+
+
+async def test_first_load_reads_evidence_once(db):
+    cache = LearningHistory({"pk": PACK})
+    v = Visit("jia", 1)
+    v.predicted(1, 1, "ok", 2)
+    await commit(db, cache, v.events)                                 # 還沒有快取：不需要
+    calls = []
+    real = db.evidence
+
+    async def counting(user):
+        calls.append(user)
+        return await real(user)
+    db.evidence = counting
+    h1 = await cache.handle(db, "jia")
+    h2 = await cache.handle(db, "jia")
+    assert h1 is h2 and calls == ["jia"]
+
+
+@pytest.mark.parametrize("shape", ["tie", "interleaved", "late_old"])
+async def test_non_contiguous_visits_stay_exact(db, shape):
+    """趟次起點相同、兩趟交錯、舊趟遲到：不能增量時重建或全量計算，結果仍與全量重算相同。"""
+    cache = LearningHistory({"pk": PACK})
+    t0 = 5 if shape == "tie" else 0                                  # tie：兩趟起點同一時刻
+    a = Visit("jia", 1, start=t0)
+    a.add("answer_seen", 5, encounter_id="e1", covers_item_ids=["i1"], answer_kind="correction")
+    b = Visit("jia", 2, start=5 if shape == "tie" else (3 if shape == "interleaved" else 50))
+    b.predicted(b.start + (0 if shape == "tie" else 1), 2, "wrong", 3, item_id="i1")
+    late = a.predicted(5 if shape == "tie" else 6, 1, "ok", 2, item_id="i1")
+    first = a.events if shape != "late_old" else [e for e in a.events if e is not late]
+    await commit(db, cache, first)
+    await cache.handle(db, "jia")
+    await commit(db, cache, b.events)
+    if shape == "late_old":
+        await check(db, cache, "jia", b.visit_id, b.events, set())
+        await commit(db, cache, [late])
+    c = Visit("jia", 3, start=200)
+    c.predicted(201, 3, "ok", 3, item_id="i1")
+    for vis in (a, b, c):
+        await check(db, cache, "jia", vis.visit_id, vis.events, set())
+
+
+async def test_record_report_with_history_matches_full_path(tmp_path):
+    from backend.learning import service
+    from backend.learning.stats import SUMMARY_VERSION, build_stats
+
+    async def run(name, use_cache):
+        db = Database(str(tmp_path / f"{name}.db"), clock=lambda: 1_700_000_000.0)
+        await db.init()
+        await db.create_user("jia", "h")
+        cache = LearningHistory({"pk": PACK})
+        gen = Gen(random.Random(11))
+        t, out, calls = 0.0, [], []
+        real = db.evidence
+
+        async def counting(user):
+            calls.append(user)
+            return await real(user)
+        db.evidence = counting
+        for i in range(4):
+            v = gen.visit(t)
+            await commit(db, cache, v.events)
+            sid = await db.create_session(f"S{i}", "pk", {"mode": "expedition"}, [("jia", "A")])
+            rep = {"mode": "expedition", "stars": 0, "xp": 0, "concepts": [], "visit_id": v.visit_id,
+                   "summary_version": SUMMARY_VERSION, "stats": build_stats([]), "log": []}
+            now = T0 + timedelta(seconds=v.end + 1)
+            await service.record_report(db, PACK, "jia", rep, sid, now, evidence=v.events, expansion=True,
+                                        history=cache if use_cache else None)
+            out.append((await service.replay(db, sid, "jia"))["visits"][0]["expedition"]["analysis"])
+            t = v.end + 100
+        await db.close()
+        return out, len(calls)
+
+    cached, n_cached = await run("c", True)
+    full, n_full = await run("f", False)
+    assert cached == full
+    assert n_cached == 1 and n_full == 4                              # 增量：只在第一次讀證據
