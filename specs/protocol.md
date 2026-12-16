@@ -67,6 +67,7 @@
 - **連線偵測**：Server 採 uvicorn 的 WebSocket ping（20 秒間隔、20 秒逾時）；Client 每 15 秒送 ping，30 秒未收到 pong 視為斷線。
 - **重連**：Client 以同一 token 重新連線並 `AUTH`；token 失效（例如 Server 重啟）則先 `POST /auth/login`。若仍在場次中，Server 認證成功後推送 `SESSION_SYNC`。
 - **私有資訊**：押注、燈塔提示、迷霧講法的標示、指派的重點、個人報告只送給本人。
+- **只送本人的訊息**（W4 X-8）：`EXP_DIRECTOR`、`EXP_GUIDE`（S→C）以及帶 `pick_reason` 的 `EXP_BATTLE` 一律逐一 `to_user`；Hub 在分送前檢查，對象不是單一玩家的就不送、記 ERROR（傳輸層的最後一道防線，見「EAI P1-A」一節）。`EXP_IDLE`、`EXP_GUIDE`（C→S）的結果只在請求者的 `RESULT`。
 
 ## 4. 步驟與可動作者
 
@@ -401,3 +402,41 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 ### 大小
 
 沿用 64 KB 訊框。`EXP_LOG`、`EXP_CLEAR`、`GET /me/profile`、`GET /sessions/{id}/replay` 的新增欄位與大小預算見 SPEC-EXP-LEARN。注意：重播讀的是已截斷的報告（`learning/service.py:297-309`），不能當作完整個人日誌的來源。
+
+## EAI P1-A（W4）　導演、學徒、閒置指路、角色與私人副本
+
+> 依 [W4 裁定](../docs/plans/w4-rulings.md) X-8、lab G-8、content §5；設計見 `docs/plans/w4-*.md`。全部在擴充房（`exp_ai = 1`）且對應的設定鍵開啟時才出現（SPEC-EXP-SYNC §12：`lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`、`cross_pack_recall`，預設全關）；一般房與舊 Client 收不到。`shared/protocol.py` 對每一則新訊息都有嚴格模型（`extra="forbid"`、確切 JSON 型別）：C→S 解析失敗回 `INVALID_MESSAGE`；S→C 由 `server_message` 建立時驗證，不合格是 Server 的錯誤（拋例外，不送出）。
+
+### 新增 Client → Server 訊息
+
+| 類型 | payload | 成功時 `RESULT` | 規則 |
+| --- | --- | --- | --- |
+| `EXP_GUIDE` | `{action: "follow" \| "hidden" \| "muted" \| "help"}` | `{guide}`（同下方 S→C `EXP_GUIDE` 的 payload） | 學徒：跟隨、隱藏、靜音（PM-6：不主動出現示範台詞，求助與追問照常）、求助。求助的成本與上限照提示卷，記 `assistance: apprentice`（X-5） |
+| `EXP_IDLE` | `{}` | `{landmark: {landmark_id, zone} \| null}` | Client 本機計時（作答、集合、聊天、選單、背景頁暫停），到 45 秒送一次。Server 只驗證並限次：作答中、集合中、實驗中（任一組的成員）、不在島上回 `WRONG_STEP`；同一趟同一區只回一次地標，之後回 `landmark: null`（lab G-8） |
+| `EXP_LAB`（新 action） | 見下表 | 同 P0 | — |
+
+`EXP_LAB` 新增的 `action`（P0 的欄位規則不變；`control_id` 不再只限 `sun`）：
+
+| action | 額外欄位 | 規則 |
+| --- | --- | --- |
+| `continue_solo` | 無 | `lab_continue_solo` 開啟時，已 `locked` 的人轉入同一題的私人副本（lab §2.2）；首答仍是原鎖定那一筆 |
+| `role_yield` | 無 | `lab_roles` 開啟時，讓出本人當值角色擁有的全部控制項（同 P0 `yield` 的時序與 `rev` 規則） |
+| `move`、`take`（擴充） | `control_id` | `control_id` 必須在登錄表的控制項集合內（`shared/protocol.py` 的 `LAB_CONTROL_IDS`，由 `backend/packs/registry.py` 在啟動時登錄；預設 `sun`、`page`、`mark`、`compare`、`reason_draft`）；不在集合內 → `INVALID_MESSAGE` |
+
+### 新增 Server → Client 訊息（全部只送本人）
+
+| 類型 | payload | 何時 |
+| --- | --- | --- |
+| `EXP_DIRECTOR` | `{suggestion_id, intent, reason_key, text, option_id: str \| null, point_id: str \| null}` | 導演在四個觸發點產生建議時（SPEC-EXP-AI §3.4、learning §1.2）。可忽略；不改島、題、關卡或移動權 |
+| `EXP_GUIDE` | `{turn_id: int, mode: "follow" \| "hidden" \| "muted", memory: [{concept_id, point_id, state}], line: {intent_id, template_id, text, source: "template" \| "ai"} \| null}` | 學徒狀態或台詞改變時；擴充房重連順序 `EXP_WORLD → EXP_LAB → EXP_STATE → EXP_GUIDE` |
+| `EXP_BATTLE`（擴充） | 原 `{encounter_id, battle}` 加 `pick_reason: {reason_key, point_id \| null} \| null` | 只在收件人**自己的**副本；`battle` 公開快照、隊友的副本、集合、重連與重播都不帶誰被個人化 |
+
+### `EXP_LAB.lab` 新欄位（組員）
+
+- `role_set_id: str | null`、`members[].role: str | null`（`lab_roles` 關閉時為 null 或不出現）。
+- `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
+- `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
+
+### 私人性的驗收（金絲雀）
+
+每一種新訊息各一個測試：在本人的私人欄位放金絲雀字串，逐一檢查同島其他每位收件人收到的每一則訊息都不含它；Hub 對錯誤地址（`ALL`、`team`）的私人訊息一律不送。
