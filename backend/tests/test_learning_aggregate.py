@@ -96,8 +96,13 @@ class Gen:
         return v
 
 
-async def check(db, cache, user, visit_id, visit_events, due):
-    h = await cache.handle(db, user)
+_HELD: dict = {}
+
+
+async def check(db, cache, user, visit_id, visit_events, due, reuse=False):
+    h = _HELD.get(id(cache)) if reuse else None
+    if h is None:
+        h = _HELD[id(cache)] = await cache.handle(db, user)
     got = h.analysis(PACK, visit_events, visit_id=visit_id, due_points=due)
     want = build_analysis(await load_history(db, user) + list(visit_events), items=pack_items(PACK),
                           point_order=point_order(PACK), due_points=due, pack_id="pk", visit_id=visit_id)
@@ -105,18 +110,22 @@ async def check(db, cache, user, visit_id, visit_events, due):
     return h
 
 
+@pytest.mark.parametrize("resident", [1, 2, 3])
 @pytest.mark.parametrize("seed", range(40))
-async def test_incremental_equals_full_recompute(db, seed):
+async def test_incremental_equals_full_recompute(db, seed, resident):
+    """resident：常駐的最近趟數（R-1）。1、2 會讓上一趟遲到的結算落在視窗外，必須回資料庫重建。"""
     rng = random.Random(seed)
     gen, other = Gen(rng), Gen(rng, "yi")
-    cache = LearningHistory({"pk": PACK})
-    t, held = 0.0, []
-    for _ in range(rng.randint(3, 6)):
+
+    def new_cache():
+        return LearningHistory({"pk": PACK}, resident_visits=resident)
+    cache = new_cache()
+    t, held = 0.0, []                                                # held：[(還要等幾趟, 遲到的列)]
+    for _ in range(rng.randint(3, 7)):
         v = gen.visit(t)
         await commit(db, cache, other.visit(t).events)                # 別人的證據不影響本人
         evs = list(v.events)
-        late = [e for e in evs[1:] if e["verb"] == "predicted" and rng.random() < 0.3][:1]
-        sent: list = []
+        late = [e for e in evs[1:] if e["verb"] == "predicted" and rng.random() < 0.35][:1]
         rest = [e for e in evs if e not in late]
         while rest:
             k = rng.randint(1, 3)
@@ -125,22 +134,27 @@ async def test_incremental_equals_full_recompute(db, seed):
             if r < 0.15:
                 await conflict(db, cache, chunk)                      # 回滾：快取不能變
             elif r < 0.25:
-                cache = LearningHistory({"pk": PACK})                  # 重新啟動：空快取
+                cache = new_cache()                                    # 重新啟動：空快取
             await commit(db, cache, chunk)
-            sent += chunk
             due = {(c, p) for c in ("c1", "c2") for p in ("p1", "p2") if rng.random() < 0.2}
-            await check(db, cache, "jia", v.visit_id, evs, due)
-        if held:                                                     # 上一趟離組者遲到的結算
-            await commit(db, cache, held)
-            held = []
-        held = late
+            # 遊戲手上的物件（不經 handle）或重新 handle：兩條路都要等於全量重算
+            await check(db, cache, "jia", v.visit_id, evs, due, reuse=rng.random() < 0.5)
+            for item in held:                                         # 舊趟離組者遲到的結算（可能已在視窗外）
+                item[0] -= 1
+            for _, rows in [x for x in held if x[0] <= 0]:
+                await commit(db, cache, rows)
+                await check(db, cache, "jia", v.visit_id, evs, due, reuse=True)
+            held = [x for x in held if x[0] > 0]
+        if late:
+            held.append([rng.randint(1, 8), late])
         await check(db, cache, "jia", v.visit_id, evs, set())
         t = v.end + rng.choice((5, 100, 3600))
     nxt = Visit("jia", 999, start=t + 10)
     await check(db, cache, "jia", nxt.visit_id, nxt.events, {("c1", "p2")})
-    await commit(db, cache, held)
-    await check(db, cache, "jia", nxt.visit_id, nxt.events, set())
-    cache = LearningHistory({"pk": PACK})
+    for _, rows in held:
+        await commit(db, cache, rows)
+        await check(db, cache, "jia", nxt.visit_id, nxt.events, set(), reuse=True)
+    cache = new_cache()
     await check(db, cache, "jia", nxt.visit_id, nxt.events, set())
 
 
@@ -220,7 +234,7 @@ async def test_join_and_leave_cost_is_flat_in_history(tmp_path):
     calls_l, folded_l, st_l = await _cost(tmp_path, 60)
     assert calls_s == calls_l == []                                   # 熱快取：登島不讀證據
     assert folded_s == folded_l                                       # 只處理上一趟與本趟
-    assert folded_l[0] == 0 and folded_l[1] <= 3 + 2                   # 再登島 0 筆；離島：上一趟 3 筆 + 本趟 2 筆
+    assert folded_l[0] == 0 and folded_l[1] <= 3 * 3 + 2               # 再登島 0 筆；離島：視窗內各趟 + 本趟
     assert st_l["full_recomputes"] == st_s["full_recomputes"] == 0
     assert st_l["loaded_rows"] == 3                                   # 只有第一次登島讀了一趟的列
 
@@ -344,3 +358,57 @@ async def test_lesson_cache_fold_equals_reread(db, seed):
         strip = lambda ops: [(o["lesson_id"], o["attempt"], o["fields"]) for o in ops]   # noqa: E731
         assert strip(settlement_lesson_ops(lessons, attempts, nxt)) == strip(
             settlement_lesson_ops(fresh_l, fresh_a, nxt))
+
+
+# ---------------------------------------------------------------- R-1：常駐量有上限
+
+async def test_resident_rows_bounded_and_db_read_only_on_rebuild(db):
+    """30 趟 × 19 列（約負載工具 30 分鐘的 570 列）：常駐列數 ≤ 最近 3 趟；資料庫只在第一次載入與
+    視窗外的遲到結算（重建）時讀；結果仍等於全量重算。"""
+    cache = LearningHistory({"pk": PACK})
+    calls = []
+    real = db.evidence
+
+    async def counting(user):
+        calls.append(user)
+        return await real(user)
+    db.evidence = counting
+    h = await cache.handle(db, "jia")
+    t, peak, att = 0.0, 0, 0
+    late = None
+    for n in range(30):
+        v = Visit("jia", n + 1, start=t)
+        for i in range(18):
+            att += 1
+            if i % 3 == 0:
+                v.add("hint_used", t + i + 1, encounter_id="e1", covers_item_ids=[f"i{i % 5}"])
+            else:
+                v.predicted(t + i + 1, att, "ok" if i % 2 else "wrong", 3, item_id=f"i{(n + i) % 7}",
+                            point_id=f"p{1 + i % 2}", context_id=f"ctx{n % 3}")
+        if n == 5:
+            late = v.events.pop()                                     # 這一趟的一筆結算延後
+        for k in range(0, len(v.events), 4):
+            await commit(db, cache, v.events[k:k + 4])
+            peak = max(peak, len(h.rows))
+        h.analysis(PACK, v.events, visit_id=v.visit_id)               # 遊戲每趟都會算
+        t += 100
+    assert len(v.events) == 19
+    assert peak <= 3 * 19                                             # O(最近幾趟)，不隨 570 列成長
+    assert calls == ["jia"] and h.stats["db_reads"] == 1              # 沒有重建：只有第一次載入
+    await commit(db, cache, [late])                                   # 第 6 趟（早已不在視窗）的遲到結算
+    assert await cache.handle(db, "jia") is h
+    assert calls == ["jia", "jia"] and h.stats["rebuilds"] == 1       # 重建時回資料庫讀（db.evidence）
+    db.evidence = real
+    nxt = Visit("jia", 999, start=t)
+    await check(db, cache, "jia", nxt.visit_id, nxt.events, set(), reuse=False)
+    assert len(h.rows) <= 3 * 19
+
+
+def test_next_step_basis_keeps_only_most_recent_events():
+    """§3.5（R-1）：下一步的依據只列最近 BASIS_MAX 筆，常駐的逐重點狀態因此有上限。"""
+    from backend.learning.metrics import BASIS_MAX, next_step
+
+    v = Visit("jia", 1)
+    ids = [v.answered(10 + i, i + 1, "ok", 2, item_id=f"i{i}", assistance=["hint"])["event_id"] for i in range(15)]
+    got = next_step(["p1"], v.events, due_points=set())
+    assert got["template_id"] == "next.supported" and got["basis"] == ids[-BASIS_MAX:]

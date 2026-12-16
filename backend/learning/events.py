@@ -152,9 +152,17 @@ def parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+_VERB_RANK = {"predicted": 0, "answered": 1, "revised": 2, "provided_evidence": 3}
+
+
 def order_key(e: Mapping) -> tuple:
-    """事件的全序：occurred_at，同一時刻再依 event_id 字典序（SPEC-EVENT §4 is_first）。"""
-    return (parse_time(e["occurred_at"]), e["event_id"])
+    """事件的全序（SPEC-EVENT §4 is_first，R-1）：occurred_at；同一時刻依 settled_at（先結算者在前，
+    沒有的視為與 occurred_at 相同）、t_ms、動詞順序（predicted → answered → revised → provided_evidence
+    → 其他），最後才依 event_id 字典序（attempt_id 是隨機 uuid，只在以上全部相同時才用到）。"""
+    occurred = parse_time(e["occurred_at"])
+    settled = e.get("settled_at")
+    return (occurred, parse_time(settled) if settled else occurred, int(e.get("t_ms") or 0),
+            _VERB_RANK.get(e.get("verb"), 9), e["event_id"])
 
 
 # ---------------------------------------------------------------- event_id（SPEC-EXP-SYNC §1）

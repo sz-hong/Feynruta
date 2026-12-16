@@ -9,8 +9,8 @@
 - 只在 commit 之後併入（``LearningHistory.committed``）。交易回滾（StorageError、Duplicate、Conflict）
   時快取不動；Conflict 之後的重讀不需要重讀證據。
 - 增量摺疊只在「各趟的事件依時間成塊、不交錯」時成立（SPEC-EVENT §4 的旗標依趟次起點與全序）。
-  偵測到不成立（遲到的舊趟結算、同一時刻的起點、(attempt_id, verb) 重複…）就從快取內的原始列重建；
-  原始資料本身交錯時退回全量計算（``build_analysis``），一樣精確，只是比較慢。
+  只常駐最近 RESIDENT_VISITS 趟的原始列（R-1），更早的折進彙總；視窗內的遲到列只重摺視窗，
+  需要更舊原始列時回資料庫重建；原始資料本身交錯時退回全量計算（``build_analysis``），一樣精確。
 - 退休清理（purge）刪除舊證據後，Hub 呼叫 ``invalidate()``，下次登島重新載入。
 
 成本：已載入後，登島 O(1)（不讀證據）；``analysis`` 為 O(本趟事件 + 上一趟尾段 + 這個主題包的概念數)，
@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import sqlite3
 import weakref
 from collections import OrderedDict
@@ -26,7 +27,7 @@ from typing import Iterable, Mapping, Optional
 from .analysis import ANALYSIS_MAX_BYTES, assemble_analysis, build_analysis, pack_items, point_order
 from .events import (FIRST_VERBS, SCHEMA_VERSION, SETTLE_UNIQUE, SETTLE_VERBS, TRANSFER_VERBS, VERBS, order_key,
                      parse_time, readable, row_to_event)
-from .metrics import NON_FIRST_QTYPES, _RULES, _memberships, metrics_from_derived
+from .metrics import BASIS_MAX, NON_FIRST_QTYPES, _RULES, _memberships, metrics_from_derived
 
 __all__ = ["LearningHistory", "UserHistory", "EvidenceRecorder"]
 
@@ -54,19 +55,41 @@ def _supported(e: Mapping) -> bool:
 
 # ---------------------------------------------------------------- 旗標狀態（events.derive_flags 的增量版）
 
+class _Bloom:
+    """已折進彙總的 visit_id（R-1：常駐量不隨趟數成長）。誤判只會讓那一筆走「回資料庫重建」，結果仍精確。"""
+
+    __slots__ = ("bits",)
+    SIZE = 1 << 15                       # 4 KB
+
+    def __init__(self) -> None:
+        self.bits = bytearray(self.SIZE // 8)
+
+    def _idx(self, key):
+        h = hashlib.blake2b(str(key).encode(), digest_size=12).digest()
+        return [int.from_bytes(h[i:i + 4], "little") % self.SIZE for i in (0, 4, 8)]
+
+    def add(self, key) -> None:
+        for i in self._idx(key):
+            self.bits[i >> 3] |= 1 << (i & 7)
+
+    def __contains__(self, key) -> bool:
+        return all(self.bits[i >> 3] & (1 << (i & 7)) for i in self._idx(key))
+
+
 class _Flags:
-    """derive_flags 走到某個前綴時的狀態。parent 給定時為寫入時複製的覆蓋層（不改 parent）。"""
+    """derive_flags 走到某個前綴時的狀態。parent 給定時為寫入時複製的覆蓋層（不改 parent）。
+    track_visits=False（各概念的子序列）：不記趟次；趟次交錯由全域狀態先偵測（子序列必然也成塊）。"""
 
     __slots__ = ("parent", "exposed", "first_seen", "pc_seen", "point_ctx", "visits", "last_visit",
                  "start", "watermark")
 
-    def __init__(self, parent: Optional["_Flags"] = None) -> None:
+    def __init__(self, parent: Optional["_Flags"] = None, track_visits: bool = True) -> None:
         self.parent = parent
         self.exposed: dict = {}          # item_id → 最早曝光的 visit_id（結算的 item_id 或 covers_item_ids）
         self.first_seen: set = set()     # 已有首答類動詞的 item_id
         self.pc_seen: set = set()        # (point_id, context_id)，非 AI 結算
         self.point_ctx: dict = {}        # point_id → frozenset(context_id)
-        self.visits: set = set()
+        self.visits = (set() if parent is not None else _Bloom()) if track_visits else None
         if parent is None:
             self.last_visit, self.start, self.watermark = None, None, None
         else:
@@ -76,7 +99,7 @@ class _Flags:
         s = self
         while s is not None:
             d = getattr(s, name)
-            if key in d:
+            if d is not None and key in d:
                 return d[key] if isinstance(d, dict) else True
             s = s.parent
         return None
@@ -89,11 +112,12 @@ class _Flags:
         v = e["visit_id"]
         t = parse_time(e["occurred_at"])
         if v != self.last_visit:
-            if self._get("visits", v):
+            if self.visits is not None and self._get("visits", v):
                 raise _Violation("visit interleaved")
             if self.start is not None and t <= self.start:
                 raise _Violation("visit start tie")
-            self.visits.add(v)
+            if self.visits is not None:
+                self.visits.add(v)
             self.last_visit, self.start = v, t
         if e["verb"] == "visit_started":
             self.start = t                                  # _visit_starts：visit_started 優先
@@ -142,7 +166,7 @@ class _Partition:
 
     def __init__(self, parent: Optional["_Partition"] = None) -> None:
         self.parent = parent
-        self.flags = _Flags(parent.flags if parent else None)
+        self.flags = _Flags(parent.flags if parent else None, track_visits=False)
         self.points: dict = {}
 
     def point(self, pid) -> tuple:
@@ -172,7 +196,8 @@ class _Partition:
             sup = sup + (e["event_id"],)
         if verb not in SETTLE_VERBS:
             part = part + (e["event_id"],)
-        self.points[pid] = (sw, sup, has_first or first, part, oks, has_tr or f["is_transfer"])
+        n = BASIS_MAX                                  # 依據只列最近幾筆（§3.5），常駐狀態不隨歷史成長
+        self.points[pid] = (sw[-n:], sup[-n:], has_first or first, part[-n:], oks[-n:], has_tr or f["is_transfer"])
 
     def next_step(self, pts: list[str], due_points: set[str]) -> Optional[dict]:
         for rule in _RULES:
@@ -226,89 +251,146 @@ class _Fold:
 
 # ---------------------------------------------------------------- 每位玩家
 
+RESIDENT_VISITS = 3        # 常駐原始列的最近趟數（含最新一趟）；更早的趟折進彙總（§6「增量彙總」R-1）
+
+
+def _read_evidence_sync(db, user: str) -> list[dict]:
+    """需要較舊原始列的重建（analysis 是同步函式）：以唯讀連線讀同一個資料庫檔，與 db.evidence 同一個查詢。"""
+    path = getattr(db, "path", None)
+    if not path or path == ":memory:":
+        raise RuntimeError("rebuild needs a file database")
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+    try:
+        con.row_factory = sqlite3.Row
+        rows = con.execute("SELECT * FROM expedition_evidence WHERE username=? ORDER BY occurred_at, event_id",
+                           (user,)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        con.close()
+
+
 class UserHistory:
-    """一位玩家已提交的證據（原始列）＋增量摺疊。由 LearningHistory 建立；遊戲與 record_report 持有同一個物件。"""
+    """一位玩家的增量彙總（R-1：常駐量有上限）。
+
+    - ``_base``：最近 RESIDENT_VISITS 趟以前的所有事件折成的彙總（不留原始列）。
+    - ``_win``：最近幾趟的原始列（依趟次先後）；``rows`` 是它們的清單（/debug/stats 的常駐列數）。
+    - 新的一趟出現時，最舊的一趟折進 ``_base``、丟掉原始列。
+    - 視窗內的遲到列（舊趟的延後結算）只重摺視窗；視窗外的遲到列、時間交錯等需要更舊原始列的情況，
+      重建時回資料庫讀（``handle`` 用 db.evidence；``analysis`` 用同一個查詢的同步唯讀連線）。"""
 
     def __init__(self, owner: "LearningHistory", user: str) -> None:
         self._owner = owner
         self.user = user
-        self.stats = {"loaded_rows": 0, "folded": 0, "rebuilds": 0, "full_recomputes": 0}
-        self._reset([])
-
-    def _reset(self, rows: list[dict]) -> None:
-        self.rows: list[dict] = []           # 已提交的事件（row_to_event 後，未去重），依併入順序
-        self._keys: dict = {}                 # readable 去重鍵 → visit_id
-        self._by_visit: dict[str, list] = {}
-        self._unsealed: list[dict] = []       # 尚未併入封存狀態的列
-        self._tail: Optional[str] = None      # 最新一趟（最大 order_key 的事件所屬）：不封存
-        self._latest = None
-        self._dirty = False
-        self._raw_only = False                # 原始資料交錯：一律全量計算
+        self._db = None
+        self.stats = {"loaded_rows": 0, "folded": 0, "rebuilds": 0, "full_recomputes": 0, "db_reads": 0}
         self.reload_needed = False
-        self._sealed = _Fold()
-        for e in rows:
-            self._add(e)
+        self._clear()
 
-    # ---- 寫入端
-    def _add(self, e: dict) -> None:
-        self.rows.append(e)
-        if not _supported(e):
-            return
-        for k in _keys(e):
-            if k in self._keys:
-                self._dirty = True            # (attempt_id, verb) 重複：readable 依 DB 順序取第一筆，重建
-            else:
-                self._keys[k] = e["visit_id"]
-        self._by_visit.setdefault(e["visit_id"], []).append(e)
-        self._unsealed.append(e)
-        k = order_key(e)
-        if self._latest is None or k > self._latest:
-            self._latest, self._tail = k, e["visit_id"]
+    def _clear(self) -> None:
+        self._base = _Fold()
+        self._win: "OrderedDict[str, list]" = OrderedDict()
+        self._keys: dict = {}                 # 常駐列的 readable 去重鍵 → visit_id
+        self._sealed: Optional[_Fold] = None  # _base ＋ 視窗內最新一趟以外的趟（延遲計算）
+        self._latest = None
+        self._needs_db = False                # 要回資料庫重建
+        self._raw_only = False                # 原始資料本身交錯：一律全量計算（每次讀資料庫）
 
-    def events(self) -> list[dict]:
-        """與 load_history(db, user) 相同的事件清單（DB 順序、readable 去重）。全量路徑使用。"""
-        kept, _ = readable(sorted(self.rows, key=_db_order))
-        return kept
+    @property
+    def rows(self) -> list[dict]:
+        return [e for evs in self._win.values() for e in evs]
 
-    # ---- 封存
+    @property
+    def _tail(self) -> Optional[str]:
+        return next(reversed(self._win), None)
+
     def _items_of(self, pack_id) -> Mapping:
         return self._owner.items_for(pack_id)
 
-    def _rebuild(self) -> None:
-        self.stats["rebuilds"] += 1
-        evs = self.events()
-        fold = _Fold()
+    # ---- 載入與重建（全量：只在第一次、清理之後、或需要更舊原始列時）
+    def _load(self, events: list[dict]) -> None:
+        self._clear()
+        kept, _ = readable(sorted(events, key=_db_order))
+        blocks: list[tuple[str, list]] = []
+        for e in sorted(kept, key=order_key):
+            if blocks and blocks[-1][0] == e["visit_id"]:
+                blocks[-1][1].append(e)
+            else:
+                blocks.append((e["visit_id"], [e]))
+        if len({v for v, _ in blocks}) != len(blocks):
+            self._raw_only = True             # 某一趟的事件和別趟交錯：不能增量
+            return
+        keep = blocks[-self._owner.resident_visits:] if blocks else []
         try:
-            for e in sorted((e for e in evs if e["visit_id"] != self._tail), key=order_key):
-                fold.fold(e, self._items_of)
-                self.stats["folded"] += 1
+            for _, evs in blocks[:len(blocks) - len(keep)]:
+                for e in evs:
+                    self._base.fold(e, self._items_of)
+                    self.stats["folded"] += 1
         except _Violation:
-            self._raw_only, self._sealed = True, None
-        else:
-            self._sealed, self._raw_only = fold, False
-        self._unsealed = [e for e in evs if e["visit_id"] == self._tail]
-        self._dirty = False
+            self._clear()
+            self._raw_only = True
+            return
+        for v, evs in keep:
+            self._win[v] = []
+            for e in evs:
+                self._win[v].append(e)
+                for k in _keys(e):
+                    self._keys[k] = v
+        self._latest = order_key(kept and max(kept, key=order_key)) if kept else None
 
-    def _sync(self) -> None:
-        """把尾段以外、尚未封存的列併入封存狀態。O(新列數)。"""
-        if self._dirty or (self._sealed is not None and self._tail is not None
-                           and self._sealed.flags._get("visits", self._tail)):
-            self._rebuild()
+    def _reload_sync(self) -> None:
+        if self._db is None:
+            raise RuntimeError("no database to rebuild from")
+        rows = _read_evidence_sync(self._db, self.user)
+        self.stats["db_reads"] += 1
+        self.stats["rebuilds"] += 1
+        self._load([row_to_event(r) for r in rows])
+
+    # ---- 寫入端（commit 之後）
+    def _add(self, e: dict) -> None:
+        if not _supported(e) or self._raw_only or self._needs_db or self.reload_needed:
+            return                            # 不支援的列 readable 本來就略過；其他情況下次重建時會讀到
+        v = e["visit_id"]
+        if any(k in self._keys for k in _keys(e)):
+            self._needs_db = True             # 重複鍵：readable 依資料庫順序取第一筆，交給重建
             return
-        if self._raw_only:
-            self._unsealed = []
+        k = order_key(e)
+        if v in self._win:
+            if v != self._tail:
+                self._sealed = None           # 視窗內舊趟的遲到列：只重摺視窗（記一次 rebuild，不讀資料庫）
+                self.stats["rebuilds"] += 1
+        elif self._base.flags._get("visits", v) or (self._latest is not None and k <= self._latest):
+            self._needs_db = True             # 視窗外的舊趟，或時間在已知事件之前的新趟：需要更舊的原始列
             return
-        new = [e for e in self._unsealed if e["visit_id"] != self._tail]
-        if not new:
-            return
-        try:
-            for e in sorted(new, key=order_key):
-                self._sealed.fold(e, self._items_of)
-                self.stats["folded"] += 1
-        except _Violation:
-            self._rebuild()
-            return
-        self._unsealed = [e for e in self._unsealed if e["visit_id"] == self._tail]
+        else:
+            self._win[v] = []                 # 新的一趟
+            self._sealed = None
+            while len(self._win) > self._owner.resident_visits:
+                old, evs = self._win.popitem(last=False)
+                try:
+                    for x in sorted(evs, key=order_key):
+                        self._base.fold(x, self._items_of)
+                        self.stats["folded"] += 1
+                except _Violation:
+                    self._needs_db = True
+                    return
+                for x in evs:
+                    for kk in _keys(x):
+                        self._keys.pop(kk, None)
+        self._win[v].append(e)
+        for kk in _keys(e):
+            self._keys[kk] = v
+        if self._latest is None or k > self._latest:
+            self._latest = k
+
+    def _sealed_fold(self) -> _Fold:
+        if self._sealed is None:
+            s = _Fold(self._base)
+            older = [e for v, evs in self._win.items() if v != self._tail for e in evs]
+            for e in sorted(older, key=order_key):
+                s.fold(e, self._items_of)     # _Violation 往上拋
+            self.stats["folded"] += len(older)
+            self._sealed = s
+        return self._sealed
 
     # ---- 讀取端
     def analysis(self, pack, visit_events: Iterable[Mapping] = (), *, visit_id: Optional[str],
@@ -316,49 +398,65 @@ class UserHistory:
                  max_bytes: Optional[int] = ANALYSIS_MAX_BYTES) -> dict:
         """等於 ``build_analysis(load_history(db, user) + visit_events, items=pack_items(pack),
         point_order=point_order(pack), due_points=due_points, pack_id=pack.pack_id, visit_id=visit_id,
-        max_bytes=max_bytes)``，但只處理本趟事件與增量狀態。"""
+        max_bytes=max_bytes)``，但只處理最近幾趟與本趟的事件。"""
         visit_events = list(visit_events)
+        if self._needs_db or self.reload_needed:
+            self._reload_sync()
+            self.reload_needed = False
         try:
             return self._incremental(pack, visit_events, visit_id, set(due_points), max_bytes)
         except _Violation:
             self.stats["full_recomputes"] += 1
-            return build_analysis(self.events() + visit_events, items=pack_items(pack),
+            rows = _read_evidence_sync(self._db, self.user) if self._db is not None else []
+            self.stats["db_reads"] += 1
+            history, _ = readable(row_to_event(r) for r in rows)
+            return build_analysis(history + visit_events, items=pack_items(pack),
                                   point_order=point_order(pack), due_points=due_points, pack_id=pack.pack_id,
                                   visit_id=visit_id, max_bytes=max_bytes)
 
     def _incremental(self, pack, visit_events, visit_id, due, max_bytes) -> dict:
-        self._sync()
-        if self._raw_only or self._sealed is None or not visit_id:
+        if self._raw_only or not visit_id:
             raise _Violation("raw")
         pid_pack = pack.pack_id
         items = pack_items(pack)
         if items != self._items_of(pid_pack):
             raise _Violation("pack items differ from the cache's pack")
-        committed = sorted(self._by_visit.get(visit_id, ()), key=_db_order)
+        if self._base.flags._get("visits", visit_id):
+            raise _Violation("visit already folded")
+        committed = sorted(self._win.get(visit_id, ()), key=_db_order)
         E, _ = readable(committed + visit_events)
         for e in E:
             if e.get("username") != self.user or e.get("visit_id") != visit_id:
                 raise _Violation("foreign event")
             if any(self._keys.get(k, visit_id) != visit_id for k in _keys(e)):
                 raise _Violation("key shared with another visit")
-        base = _Fold(self._sealed)
-        if self._sealed.flags._get("visits", visit_id):
-            raise _Violation("visit already sealed")
-        if self._tail is not None and self._tail != visit_id:
-            tail_events, _ = readable(sorted(self._by_visit.get(self._tail, ()), key=_db_order))
-            for e in sorted(tail_events, key=order_key):
-                base.fold(e, self._items_of)
+        items_of = (lambda p: items if p == pid_pack else self._items_of(p))
+        visits = list(self._win)
+        if visit_id in self._win and visit_id != self._tail:
+            ov = _Fold(self._base)                         # 視窗內較舊的一趟：從 _base 依序重摺
+            before = visits[:visits.index(visit_id)]
+            after = visits[visits.index(visit_id) + 1:]
+            for e in sorted((x for v in before for x in self._win[v]), key=order_key):
+                ov.fold(e, items_of)
+        else:
+            ov = _Fold(self._sealed_fold())
+            after = []
+            if self._tail is not None and self._tail != visit_id:
+                for e in sorted(self._win[self._tail], key=order_key):
+                    ov.fold(e, items_of)
+                self.stats["folded"] += len(self._win[self._tail])
         derived = []
         for e in sorted(E, key=order_key):
-            f = base.fold(e, lambda p: items if p == pid_pack else self._items_of(p))
-            derived.append({**e, "flags": f})
+            derived.append({**e, "flags": ov.fold(e, items_of)})
         self.stats["folded"] += len(derived)
+        for e in sorted((x for v in after for x in self._win[v]), key=order_key):
+            ov.fold(e, items_of)                           # 之後的趟只影響「下一步」的逐重點狀態
         member = _memberships(derived)
         scoped = [e for e in E if e.get("pack_id") == pid_pack]
         kw = {"pack_id": pid_pack, "visit_id": visit_id}
 
         def next_for(cid, pts, due_pts):
-            part = base.part_or_none((pid_pack, cid))
+            part = ov.part_or_none((pid_pack, cid))
             return (part or _Partition()).next_step(pts, due_pts)
 
         return assemble_analysis(
@@ -402,7 +500,9 @@ class LearningHistory:
 
     記憶體：最近使用的 max_users 位常駐；被遊戲或報告持有的 UserHistory 透過弱參照仍會收到新提交的列。"""
 
-    def __init__(self, packs: Optional[Mapping] = None, *, max_users: int = 256) -> None:
+    def __init__(self, packs: Optional[Mapping] = None, *, max_users: int = 256,
+                 resident_visits: int = RESIDENT_VISITS) -> None:
+        self.resident_visits = max(1, resident_visits)
         self._packs = packs if packs is not None else {}
         self._items: dict = {}
         self._lru: OrderedDict = OrderedDict()
@@ -422,7 +522,7 @@ class LearningHistory:
 
     async def handle(self, db, user: str) -> UserHistory:
         h = self._live.get(user)
-        if h is None or h.reload_needed:
+        if h is None or h.reload_needed or h._needs_db:
             fut = self._loads.get(user)
             if fut is not None:
                 return await asyncio.shield(fut)
@@ -435,8 +535,13 @@ class LearningHistory:
                 evs += [e for e in self._buffer[user] if e.get("event_id") not in seen]   # 讀取期間提交的列
                 if h is None:
                     h = UserHistory(self, user)
-                h._reset(evs)
+                else:
+                    h.stats["rebuilds"] += 1
+                h._db = db
+                h._load(evs)
+                h.reload_needed = False
                 h.stats["loaded_rows"] += len(rows)
+                h.stats["db_reads"] += 1
                 self._live[user] = h
                 fut.set_result(h)
             except BaseException as exc:
@@ -446,7 +551,7 @@ class LearningHistory:
             finally:
                 self._buffer.pop(user, None)
                 self._loads.pop(user, None)
-        h._sync()                                  # 封存上一趟以前的新列：O(上次登島以後提交的列)
+        h._db = db
         self._lru[user] = h
         self._lru.move_to_end(user)
         while len(self._lru) > self.max_users:

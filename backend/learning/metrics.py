@@ -229,6 +229,8 @@ NEXT_TEMPLATES: dict[str, str] = {
     "next.try_yourself": "你看過大家怎麼做了，下次輪到你自己放旗預測看看。",
     "next.transfer": "你已經能在原本的情境答對，換一個新情境試試同一個道理。",
 }
+BASIS_MAX = 10      # §3.5（R-1）：依據只列最近 10 筆事件
+
 _RULES = ("next.lesson_due", "next.sure_wrong", "next.supported", "next.try_yourself", "next.transfer")
 
 
@@ -278,7 +280,7 @@ def next_step(point_order: list[str], events: Iterable[Mapping], due_points: set
         for pid in point_order:
             basis = check(rule, pid)
             if basis is not None:
-                return {"template_id": rule, "point_id": pid, "basis": basis}
+                return {"template_id": rule, "point_id": pid, "basis": basis[-BASIS_MAX:]}
     return None
 
 
