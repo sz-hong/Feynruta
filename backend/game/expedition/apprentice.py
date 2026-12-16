@@ -24,8 +24,11 @@
 
 H-10（AI 結果）與 H-12（私人台詞快取）屬延後的 `exp_dialogue`，W4 沒有。
 
-新動詞與新欄位值（`taught`、`followup_offered`、`answer_kind = apprentice_demo`、`source = apprentice`）
-以 `EventIntent` 回傳，經 `GatedSink` 寫出：learning 交讀取支援前一律暫存（X-7）。
+新動詞與新欄位值（`taught`、`followup_offered`、`answer_kind = apprentice_demo`、`hint_source = apprentice`）
+以 `EventIntent` 回傳，欄位名與值照 SPEC-EVENT §2、§3（`backend/learning/events.py` 的 `validate_event`）。
+`fields` 只放動詞專屬欄位與題目欄位；呼叫端補共同欄位：schema_version、username、event_id、session_id、
+visit_id、occurred_at、t_ms、pack_id、pack_revision、encounter_id，`hint_used` 另補 covers_item_ids。
+`GatedSink` 預設放行 X-7 已支援的值（learning 452fe42）；`supported` 收窄時才暫存。
 """
 from __future__ import annotations
 
@@ -42,7 +45,7 @@ MODES = ("follow", "hidden", "muted")
 SAVE_KEY = "companion"
 SAVE_VERSION = 1
 
-INTENTS = ("new_condition", "causal", "counterexample", "original")      # SPEC-EVENT followup_kind
+INTENTS = ("new_condition", "causal_link", "counterexample", "original")      # SPEC-EVENT followup_kind
 OUTCOMES = ("answered", "skipped", "left")                              # rulings learning 3：只有 skipped 算略過
 
 FACT_KINDS = ("talk_answered", "retell", "predicted", "evidence", "variant", "item_done", "observed_reveal",
@@ -189,25 +192,26 @@ NEW_VERBS = frozenset({"taught", "followup_offered"})
 NEW_ANSWER_KINDS = frozenset({"apprentice_demo"})
 NEW_SOURCES = frozenset({"apprentice"})
 READER_FEATURES_X7 = frozenset({"verb:taught", "verb:followup_offered", "answer_kind:apprentice_demo",
-                                "source:apprentice"})
+                                "hint_source:apprentice"})              # learning 已交讀取支援（452fe42）
+# 存檔用 new/practicing/ready；事件用 SPEC-EVENT 的 APPRENTICE_STATES
+EVENT_STATE = {NEW: "unlearned", PRACTICING: "practicing", READY: "can_demo"}
 
 
 def _features(e: EventIntent) -> set[str]:
     need = set()
     if e.verb in NEW_VERBS:
         need.add(f"verb:{e.verb}")
-    detail = e.fields.get("detail") or {}
-    if detail.get("answer_kind") in NEW_ANSWER_KINDS:
-        need.add(f"answer_kind:{detail['answer_kind']}")
-    if detail.get("source") in NEW_SOURCES:
-        need.add(f"source:{detail['source']}")
+    if e.fields.get("answer_kind") in NEW_ANSWER_KINDS:
+        need.add(f"answer_kind:{e.fields['answer_kind']}")
+    if e.fields.get("hint_source") in NEW_SOURCES:
+        need.add(f"hint_source:{e.fields['hint_source']}")
     return need
 
 
 class GatedSink:
     """把 EventIntent 交給寫入端；需要讀取端尚未支援的動詞或值時先暫存（X-7）。"""
 
-    def __init__(self, write: Callable[[EventIntent], None], supported: Iterable[str] = ()) -> None:
+    def __init__(self, write: Callable[[EventIntent], None], supported: Iterable[str] = READER_FEATURES_X7) -> None:
         self.write = write
         self.supported = frozenset(supported)
         self.held: list[EventIntent] = []
@@ -301,7 +305,8 @@ def on_settled(eai: dict, pack, f: Fact, rules: Rules = DEFAULT_RULES, pack_revi
     store(eai, c)
     tr = Transition(f.concept_id, f.point_id, before, to, tuple(basis))
     ev = EventIntent("taught", {"concept_id": f.concept_id, "point_id": f.point_id,
-                                "detail": {"from": before, "to": to, "basis": list(basis)}})
+                                "state_from": EVENT_STATE[before], "state_to": EVENT_STATE[to],
+                                "basis": list(basis)})
     return SettleResult(tr, (ev,))
 
 
@@ -394,7 +399,7 @@ def followup_candidate(eai: dict, pack, ctx: FollowupCtx, rules: Rules = DEFAULT
     prefer_choice = c.text_skips >= rules.text_skip_threshold
     if choice is not None and (prefer_choice or (ctx.path == "lab" and ctx.sequence_partial)):
         prompt, key, choices, answer = choice
-        return Followup("causal", card="choice", prompt=prompt, key=key, bonus_eligible=False,
+        return Followup("causal_link", card="choice", prompt=prompt, key=key, bonus_eligible=False,
                         modality="choice", choices=choices, answer_choice=answer, **common)
 
     mis = next((m for m in concept.misconceptions if m.id == ctx.misconception_id), None)
@@ -410,7 +415,7 @@ def followup_candidate(eai: dict, pack, ctx: FollowupCtx, rules: Rules = DEFAULT
         missing = next((p for p in concept.points if p.point_id == ctx.missing_point_id), None)
         if missing is not None:
             prompt, key = _point_followup(concept, point, missing, "why")
-            return Followup("causal", card="why", prompt=prompt, key=key, bonus_eligible=False, **common)
+            return Followup("causal_link", card="why", prompt=prompt, key=key, bonus_eligible=False, **common)
     if ctx.verdict == "ok":
         prompt, key = _point_followup(concept, point, point, "whatif")       # rulings G-3：只用 whatif 範本
         return Followup("new_condition", card="whatif", prompt=prompt, key=key, bonus_eligible=False, **common)
@@ -443,8 +448,8 @@ def close_followup(eai: dict, f: Followup, outcome: str, rules: Rules = DEFAULT_
             c.text_skips = 0
         store(eai, c)
     return EventIntent("followup_offered", {"concept_id": f.concept_id, "point_id": f.point_id,
-                                            "detail": {"asker": f.asker, "followup_kind": f.intent,
-                                                       "followup_outcome": outcome}})
+                                            "asker": f.asker, "followup_kind": f.intent,
+                                            "followup_outcome": outcome})
 
 
 # ---------------------------------------------------------------------- H-7 求助、H-8 示範
@@ -499,7 +504,7 @@ def on_help(eai: dict, pack, *, concept_id: str, point_id: str, stage: str, hint
         if bp is None:
             return Help("hint", text, None, "hint", None, True)
         ev = EventIntent("hint_used", {"concept_id": concept_id, "point_id": point_id,
-                                       "detail": {"source": "apprentice"}})
+                                       "hint_source": "apprentice"})
         return Help("hint", text, _speaker(c), "apprentice", (concept_id, bp), True, (ev,))
     if stage in NO_HELP_STAGES or bp is None:
         return None
@@ -522,9 +527,10 @@ def on_answer_result(eai: dict, pack, *, concept_id: str, point_id: str, pending
     d = _demo(c, pack, concept_id, point_id)
     if d is None:
         return AnswerResult(None)
+    if not covers_item_ids:                       # SPEC-EVENT：曝光事件的 covers_item_ids 至少 1 筆
+        return AnswerResult(d)
     ev = EventIntent("answer_seen", {"concept_id": d.basis[0], "point_id": d.basis[1],
-                                     "covers_item_ids": list(covers_item_ids),
-                                     "detail": {"answer_kind": "apprentice_demo"}})
+                                     "covers_item_ids": list(covers_item_ids), "answer_kind": "apprentice_demo"})
     return AnswerResult(d, (ev,))
 
 

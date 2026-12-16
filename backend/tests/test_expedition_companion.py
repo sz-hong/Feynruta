@@ -46,8 +46,8 @@ def test_ac_eai_01_independent_talk_ok_is_ready_with_basis(seasons):
     assert ap.state_of(ap.load(eai, seasons), SA, "p2") == ap.READY
     ev = [e for e in r.events if e.verb == "taught"]
     assert len(ev) == 1
-    assert ev[0].fields == {"concept_id": SA, "point_id": "p2",
-                            "detail": {"from": "new", "to": "ready", "basis": ["att_a:answered:1"]}}
+    assert ev[0].fields == {"concept_id": SA, "point_id": "p2", "state_from": "unlearned", "state_to": "can_demo",
+                            "basis": ["att_a:answered:1"]}
 
 
 @pytest.mark.parametrize("f", [
@@ -177,7 +177,7 @@ def test_ac_eai_01_help_before_answer_is_hint_with_apprentice_assist(seasons):
     assert hb.assistance == "hint" and hb.basis is None and hb.speaker is None
     assert point.content not in ha.text
     [ev] = ha.events
-    assert ev.verb == "hint_used" and ev.fields["detail"] == {"source": "apprentice"}
+    assert ev.verb == "hint_used" and ev.fields["hint_source"] == "apprentice"
     assert hb.events == ()
 
 
@@ -216,7 +216,7 @@ def test_ac_eai_01_demo_only_after_answer(seasons):
     p2 = seasons.concept(SA).point("p2")
     assert d.demo.basis == (SA, "p2") and d.demo.text == p2.content and d.demo.source == p2.source
     [ev] = d.events
-    assert ev.verb == "answer_seen" and ev.fields["detail"] == {"answer_kind": "apprentice_demo"}
+    assert ev.verb == "answer_seen" and ev.fields["answer_kind"] == "apprentice_demo"
     assert ev.fields["covers_item_ids"] == ["sa-p2-flagpole"]
     for kw in (dict(pending_steps=True, is_probe=False), dict(pending_steps=False, is_probe=True)):
         assert ap.on_answer_result(a, seasons, concept_id=SA, point_id="p4", covers_item_ids=[], **kw).demo is None
@@ -304,7 +304,7 @@ def test_ac_eai_02_three_intents(seasons):
     assert ok.intent == "new_condition" and ok.card == "whatif" and ok.modality == "text"
     assert c.point("p2").name in ok.prompt and ok.key["answer_card"]["content"] == c.point("p2").content
     part = cand({}, seasons, verdict="partial", missing_point_id="p1")
-    assert part.intent == "causal" and part.card == "why" and c.point("p1").name in part.prompt
+    assert part.intent == "causal_link" and part.card == "why" and c.point("p1").name in part.prompt
     assert part.key["answer_card"]["content"] == c.point("p1").content
     m2 = next(m for m in c.misconceptions if m.id == "m2")
     mis = cand({}, seasons, verdict="wrong", misconception_id="m2")
@@ -355,7 +355,7 @@ def test_ac_eai_02_operate_path_only_when_done(seasons):
     assert done.intent == "new_condition"
     seq = cand({}, seasons, verdict="partial", path="lab", lab_stage="done", sequence_partial=True)
     act = seasons.concept(SA).activities[0]
-    assert seq.intent == "causal" and seq.modality == "choice"
+    assert seq.intent == "causal_link" and seq.modality == "choice"
     assert seq.prompt == next(ln.text for ln in act.lines if ln.event == "ev_sequence")
     assert [ch["choice_id"] for ch in seq.choices] == [c.card_id for c in act.evidence.cards]
     assert ap.grade_choice(seq, "c_sun_higher") == "ok" and ap.grade_choice(seq, "c_pole_taller") == "wrong"
@@ -373,7 +373,7 @@ def test_ac_eai_02_two_text_skips_switch_to_choice(seasons):
     assert cand(eai, seasons, verdict="ok").modality == "text"
     ap.close_followup(eai, f, "skipped")
     nxt = cand(eai, seasons, verdict="ok")
-    assert nxt.modality == "choice" and nxt.intent == "causal"
+    assert nxt.modality == "choice" and nxt.intent == "causal_link"
     ap.close_followup(eai, nxt, "answered")                             # 點選作答不歸零
     assert cand(eai, seasons, verdict="ok").modality == "choice"
     ap.close_followup(eai, f, "answered")
@@ -390,9 +390,8 @@ def test_ac_eai_02_close_writes_followup_offered(seasons):
     f = cand(eai, seasons, verdict="wrong", misconception_id="m2")
     ev = ap.close_followup(eai, f, "skipped")
     assert ev.verb == "followup_offered"
-    assert ev.fields == {"concept_id": SA, "point_id": "p2",
-                         "detail": {"asker": "apprentice", "followup_kind": "counterexample",
-                                    "followup_outcome": "skipped"}}
+    assert ev.fields == {"concept_id": SA, "point_id": "p2", "asker": "apprentice",
+                         "followup_kind": "counterexample", "followup_outcome": "skipped"}
     with pytest.raises(ValueError):
         ap.close_followup(eai, f, "maybe")
 
@@ -472,15 +471,78 @@ def test_guide_public_is_own_snapshot(seasons):
 
 # ====================================================================== 事件介面（X-7）
 
-def test_events_held_until_reader_support():
-    """X-7：讀取端支援前，新動詞與新欄位值都暫存不寫；支援後才放行。"""
+def test_events_gated_by_supported_features():
+    """GatedSink：收窄 `supported` 時，需要未支援的動詞或值的事件暫存；一般事件照寫。"""
     written = []
-    sink = ap.GatedSink(written.append)
-    taught = ap.EventIntent("taught", {"concept_id": SA, "point_id": "p2", "detail": {"from": "new", "to": "ready"}})
-    demo = ap.EventIntent("answer_seen", {"covers_item_ids": [], "detail": {"answer_kind": "apprentice_demo"}})
-    plain = ap.EventIntent("answer_seen", {"covers_item_ids": [], "detail": {"answer_kind": "answer_card"}})
-    hint = ap.EventIntent("hint_used", {"covers_item_ids": [], "detail": {"source": "apprentice"}})
+    sink = ap.GatedSink(written.append, supported=())
+    taught = ap.EventIntent("taught", {"concept_id": SA, "point_id": "p2", "state_from": "unlearned",
+                                       "state_to": "can_demo"})
+    demo = ap.EventIntent("answer_seen", {"covers_item_ids": ["x"], "answer_kind": "apprentice_demo"})
+    plain = ap.EventIntent("answer_seen", {"covers_item_ids": ["x"], "answer_kind": "answer_card"})
+    hint = ap.EventIntent("hint_used", {"hint_source": "apprentice"})
     assert [sink.emit(e) for e in (taught, demo, plain, hint)] == [False, False, True, False]
     assert written == [plain] and sink.held == [taught, demo, hint]
-    open_sink = ap.GatedSink(written.append, supported=ap.READER_FEATURES_X7)
+    open_sink = ap.GatedSink(written.append)
     assert all(open_sink.emit(e) for e in (taught, demo, hint))
+
+
+# ====================================================================== 事件 schema（X-7，SPEC-EVENT §2、§3）
+
+def _all_intents(pack) -> list:
+    """走一遍會發出事件的每個掛鉤，收集所有 EventIntent。"""
+    out = []
+    eai: dict = {}
+    out += ap.on_settled(eai, pack, fact("predicted", "p3", verdict="ok", eid="e0")).events     # new → practicing
+    out += ap.on_settled(eai, pack, fact("item_done", "p3", verdict="ok", first_verdict="ok", eid="e1")).events
+    out += teach(eai, pack, point="p2").events                                                    # new → ready
+    kw = dict(concept_id=SA, point_id="p4", hint_text="h", fallback_text="f")
+    out += ap.on_help(eai, pack, stage="question", **kw).events
+    out += ap.on_answer_result(eai, pack, concept_id=SA, point_id="p4", pending_steps=False, is_probe=False,
+                               covers_item_ids=["sa-p2-flagpole"]).events
+    for ctx in (dict(verdict="ok"), dict(verdict="partial", missing_point_id="p1"),
+                dict(verdict="wrong", misconception_id="m2"), dict(verdict="partial")):
+        f = cand(eai, pack, **ctx)
+        for outcome in ap.OUTCOMES:
+            out.append(ap.close_followup(eai, f, outcome))
+    hidden: dict = {}
+    ap.set_mode(hidden, "hidden")
+    out.append(ap.close_followup(hidden, cand(hidden, pack, verdict="ok"), "answered"))
+    return out
+
+
+def test_x7_every_emitted_event_passes_validate_event(seasons):
+    """X-7：每個 EventIntent 加上呼叫端的共同欄位後，都能通過 `validate_event`（learning 的寫入端驗證）。
+
+    呼叫端（lab-engine）補：schema_version、username、event_id、session_id、visit_id、occurred_at、t_ms、
+    pack_id、pack_revision、encounter_id；`hint_used` 另補 covers_item_ids（本題）。"""
+    from backend.learning.events import COVER_TAG, make_event_id, validate_event
+    visit = "v_" + "0" * 32
+    intents = _all_intents(seasons)
+    verbs = {e.verb for e in intents}
+    assert verbs == {"taught", "hint_used", "answer_seen", "followup_offered"}
+    for seq, e in enumerate(intents, start=1):
+        row = {"schema_version": 1, "username": "alice", "session_id": 1, "visit_id": visit,
+               "event_id": make_event_id(e.verb, visit_id=visit, seq=seq), "occurred_at": "2026-12-16T00:00:00.000Z",
+               "t_ms": seq, "pack_id": seasons.pack_id, "pack_revision": "r1", "encounter_id": "z2-villager-0",
+               "verb": e.verb}
+        if e.verb in COVER_TAG and "covers_item_ids" not in e.fields:
+            row["covers_item_ids"] = ["sa-p2-flagpole"]
+        validate_event({**row, **e.fields})                              # 不合格會丟 EventError
+
+
+def test_x7_reader_support_is_on():
+    """X-7：learning 已交讀取支援（452fe42），新動詞與新值直接寫出，不再暫存。"""
+    written = []
+    sink = ap.GatedSink(written.append)
+    e = ap.EventIntent("taught", {"concept_id": SA, "point_id": "p2", "state_from": "unlearned",
+                                  "state_to": "can_demo"})
+    assert sink.emit(e) and written == [e] and sink.held == []
+
+
+def test_x7_demo_without_covered_items_writes_no_event(seasons):
+    """SPEC-EVENT：answer_seen 的 covers_item_ids 至少 1 筆；沒有可涵蓋的題目時照樣示範，但不寫事件。"""
+    a: dict = {}
+    teach(a, seasons)
+    r = ap.on_answer_result(a, seasons, concept_id=SA, point_id="p2", pending_steps=False, is_probe=False,
+                            covers_item_ids=[])
+    assert r.demo is not None and r.events == ()
