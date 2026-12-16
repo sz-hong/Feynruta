@@ -137,3 +137,27 @@ async def test_purge_runs_in_a_thread(db, monkeypatch):
     monkeypatch.setattr(db, "_run", spy)
     await db.purge()
     assert seen and seen[0] is True
+
+
+async def test_reads_run_inline_on_the_loop_thread_when_the_read_lock_is_free(db):
+    seen = []
+    await db._read(lambda c: seen.append(threading.current_thread() is threading.main_thread()))
+    assert seen == [True]
+    hold, release = threading.Event(), threading.Event()
+
+    def reader():
+        with db._rlock:
+            hold.set()
+            release.wait(5)
+    t = threading.Thread(target=reader)
+    t.start()
+    hold.wait(2)
+    try:
+        job = asyncio.create_task(db._read(lambda c: seen.append(threading.current_thread() is threading.main_thread())))
+        await asyncio.sleep(0.02)
+        assert not job.done()                          # 鎖被拿著：到執行緒等，事件迴圈不卡
+    finally:
+        release.set()
+        t.join()
+    await job
+    assert seen == [True, False]

@@ -578,26 +578,35 @@ class Database:
 
     async def _read(self, fn, *args):
         """只讀的公開方法：WAL 下用另一條連線讀，不排在寫入（交易、批次 events）後面等同一把鎖。
-        讀到的是呼叫當下已 COMMIT 的資料（BEGIN … COMMIT 內一致）。:memory: 資料庫只有一條連線，照舊走 _run。"""
+        讀到的是呼叫當下已 COMMIT 的資料（BEGIN … COMMIT 內一致）。和 _write 一樣，讀取鎖空著就直接在事件迴圈上讀
+        （索引查詢多半不到 1 ms；換執行緒要在 0.5 CPU 下搶 GIL，學習報告一份要讀十幾次）。:memory: 資料庫只有一條連線，走 _run。"""
         if self.path == ":memory:":
             return await self._run(fn, *args)
 
         def task():
-            with self._rlock:
-                if self._rconn is None:
-                    self._connect_lock_free_check()
-                    self._rconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
-                    self._rconn.row_factory = sqlite3.Row
-                    self._rconn.execute("PRAGMA query_only=1")
-                    self._rconn.execute("PRAGMA busy_timeout=5000")
-                c = self._rconn
-                c.execute("BEGIN")
-                try:
-                    return fn(c, *args)
-                finally:
-                    c.execute("COMMIT")
+            if self._rconn is None:
+                self._connect_lock_free_check()
+                self._rconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+                self._rconn.row_factory = sqlite3.Row
+                self._rconn.execute("PRAGMA query_only=1")
+                self._rconn.execute("PRAGMA busy_timeout=5000")
+            c = self._rconn
+            c.execute("BEGIN")
+            try:
+                return fn(c, *args)
+            finally:
+                c.execute("COMMIT")
 
-        return await asyncio.to_thread(task)
+        if self._rlock.acquire(blocking=False):
+            try:
+                return task()
+            finally:
+                self._rlock.release()
+
+        def locked():
+            with self._rlock:
+                return task()
+        return await asyncio.to_thread(locked)
 
     def _connect_lock_free_check(self) -> None:
         """讀取連線第一次開之前，主連線要先開過（建立檔案、設 WAL）。"""
