@@ -282,6 +282,77 @@ const CASES = {
     const t = await text(page);
     return [(await sent(page)).length === 1 && !/錯誤|STALE/.test(t), t];
   },
+  // ---------------------------------------------------------------- SPEC-EXP-SYNC §4.3／AC-SYNC-44：每人每秒 20 則的流量上限
+  async rate_limited_move_clears_preview_silently(page) {
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await key(page, "ArrowRight");
+    await page.clock.runFor(300);
+    const f = (await sent(page))[0];
+    const during = await page.evaluate(() => document.querySelector("#root [data-tick][aria-current=true]").dataset.tick);
+    await page.evaluate(f => window.ctl.onReply({ action: "EXP_LAB", ok: false, payload: { code: "RATE_LIMITED" }, request: f.payload }), f);
+    const after = await page.evaluate(() => document.querySelector("#root [data-tick][aria-current=true]").dataset.tick);
+    await page.clock.runFor(3000);
+    const n = (await sent(page)).length, toasts = await page.evaluate(() => document.querySelectorAll("#toasts .toast").length);
+    return [during === "a45" && after === "a30" && n === 1 && toasts === 0, { during, after, n, toasts }];
+  },
+  async rate_limited_submit_retried_once_same_action_id(page) {
+    await setup(page, { lab: lab({ phase: "revealed", observations: OBS }), priv: priv({ stage: "evidence", item: ITEM_REVEALED }), hp: 10, items: {} });
+    for (const id of ["std@a30", "std@a60", "c_sun_higher", "c_shadow_shorter"]) await page.click(`#root [data-ev="${id}"]`);
+    await page.click("#root [data-tab=submit]");
+    const RL = f => page.evaluate(f => window.ctl.onReply({ action: "EXP_LAB", ok: false, payload: { code: "RATE_LIMITED" }, request: f.payload }), f);
+    const first = (await sent(page))[0];
+    await RL(first);
+    await page.clock.runFor(700);
+    const early = (await sent(page)).length;
+    await page.clock.runFor(600);
+    const s = await sent(page), second = s[1];
+    const toastAfterFirst = await page.evaluate(() => document.querySelectorAll("#toasts .toast").length);
+    if (second) await RL(second);
+    await page.clock.runFor(3000);
+    const n = (await sent(page)).length;
+    const toast = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map(t => t.textContent).join("|"));
+    const btn = await page.evaluate(() => { const b = document.querySelector("#root [data-tab=submit]"); return b && !b.disabled; });
+    return [early === 1 && !!second && second.payload.action_id === first.payload.action_id
+      && JSON.stringify(second.payload.choice_ids) === JSON.stringify(first.payload.choice_ids)
+      && toastAfterFirst === 0 && n === 2 && /太快/.test(toast) && !/RATE|錯誤/.test(toast) && btn,
+      { early, first: first.payload, second: second && second.payload, n, toast, toastAfterFirst, btn }];
+  },
+  async rate_limited_noon_retried_once(page) {
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "乙", idle_ms: 0, noon_any: true, rev: 9 }) } }),
+      priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await page.click("#root [data-tab=noon]");
+    const first = (await sent(page))[0];
+    await page.evaluate(f => window.ctl.onReply({ action: "EXP_LAB", ok: false, payload: { code: "RATE_LIMITED" }, request: f.payload }), first);
+    await page.clock.runFor(1300);
+    const s = await sent(page);
+    return [s.length === 2 && s[1].payload.action_id === first.payload.action_id && s[1].payload.value_id === "a60", s.map(x => x.payload)];
+  },
+  async rate_limited_hint_retried_once(page) {
+    await setup(page, { lab: lab(), priv: priv(), hp: 10, items: { hint: 1 } });
+    await page.click("#root [data-tab=hint]");
+    const RL = () => page.evaluate(() => window.ctl.onReply({ action: "EXP_USE_ITEM", ok: false, payload: { code: "RATE_LIMITED" } }));
+    await RL();
+    await page.clock.runFor(1300);
+    const n1 = (await sent(page)).filter(x => x.action === "EXP_USE_ITEM").length;
+    await RL();
+    await page.clock.runFor(3000);
+    const n2 = (await sent(page)).filter(x => x.action === "EXP_USE_ITEM").length;
+    const hintBtn = await page.evaluate(() => { const b = document.querySelector("#root [data-tab=hint]"); return b && !b.disabled; });
+    return [n1 === 2 && n2 === 2 && hintBtn, { n1, n2, hintBtn }];
+  },
+  async held_arrow_stays_under_rate_cap(page) {     // 按住方向鍵（自動重複約 30 ms 一次）與連點都不會超過每秒 20 則
+    await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0, value_id: "a15" }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    const times = [];
+    await page.evaluate(() => { const o = window.ctl; window.__t = []; const s = window.sent; s.push = function (x) { window.__t.push(Date.now()); return Array.prototype.push.call(this, x); }; });
+    for (let i = 0; i < 100; i++) { await key(page, i % 2 ? "ArrowRight" : "ArrowLeft", { repeat: i > 0 }); await page.clock.runFor(30); }
+    await page.clock.runFor(400);
+    for (let i = 0; i < 12; i++) { await key(page, i % 2 ? "ArrowRight" : "ArrowLeft"); await page.clock.runFor(260); }
+    await page.clock.runFor(400);
+    const t = await page.evaluate(() => window.__t);
+    let maxPerSec = 0;
+    for (const a of t) maxPerSec = Math.max(maxPerSec, t.filter(b => b >= a && b < a + 1000).length);
+    return [t.length >= 2 && maxPerSec <= 5 && maxPerSec < 20, { sends: t.length, maxPerSec }];
+  },
   async dial_geometry(page) {
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", value_id: "a45", idle_ms: 0 }) },
       shadows: [{ pole_id: "std", length: 1.0 }] }), priv: priv({ stage: "locked" }), hp: 10, items: {} });

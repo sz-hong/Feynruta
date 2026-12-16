@@ -4,7 +4,8 @@
  * APP.expLab.create({root, me, send, reducedMotion}) → 控制器
  *   update({lab, priv, hp, items})  以 Server 快照（EXP_LAB.lab、EXP_STATE.private）重畫
  *   onKey(KeyboardEvent) → 有處理就回 true（盤面開著時，方向鍵與 WASD 只操作盤面，SPEC-UI §7.1「按鍵」）
- *   onReply({action, ok, payload, request})  STALE_REVISION 的「直接看正午」自動重送一次
+ *   onReply({action, ok, payload, request})  STALE_REVISION 的「直接看正午」自動重送一次；
+ *                                            RATE_LIMITED（SPEC-EXP-SYNC §4.3）：移動不提示，送出／提示卷／看正午約 1 秒後同一 action_id 重送一次
  *   destroy()
  *
  * 安全：所有文字（玩家名稱、題目、選項、台詞）一律經 textContent（APP.ui.el 的子節點字串），不用 innerHTML。
@@ -18,6 +19,8 @@
   const MOVE_DEBOUNCE_MS = 250;   // 停止 250 ms 後才送一則 move（SPEC-UI §7.1）
   const LIVE_MIN_MS = 500;        // aria-live 最快每 500 ms 一則
   const TICK_MS = 200;
+  const RATE_RETRY_MS = 1000;     // RATE_LIMITED 後重送前的等待（SPEC-EXP-SYNC §4.3：每人每秒 20 則）
+  const SLOW_TEXT = "動作有點太快了，等一下再試一次。";
   const STATUS = { joined: "已加入", predicting: "預測中", locked: "🚩 已放旗", observing: "這輪先看", working: "實驗中" };
   const LEVELS = [{ level: 1, text: "1・不太確定" }, { level: 2, text: "2・大概懂" }, { level: 3, text: "3・非常確定" }];
 
@@ -99,6 +102,10 @@
                     // 探針（SPEC-EXP-LAB §2.4；探針文字版入口）：opts.probe 表示從文字入口的「換個情境試試」進來，直接顯示探針
                     probeOpen: !!opts.probe, probeChoice: null, probeLevel: null, probeResult: null };
     let moveTimer = null, noonReq = null, sig = "", prev = {};
+    const rateRetried = new Set();           // 已因 RATE_LIMITED 重送過的 action_id（只重送一次）
+    const retryTimers = new Set();
+    let hintReq = null;                      // 提示卷：{retried}
+    function later(ms, fn) { const t = setTimeout(() => { retryTimers.delete(t); if (!dead) fn(); }, ms); retryTimers.add(t); }
     let liveAt = -Infinity, livePending = null, liveTimer = null;
     const ticker = setInterval(tick, TICK_MS);
     let dead = false;
@@ -269,7 +276,7 @@
       } else if (pv.stage === "predicting" && lab.phase === "predict" && isDial(it)) {   // P04、P05
         // Tab 順序（W2b 裁定由 Client 決定）：提示卷放在日晷與選項「之前」——卡住的人先遇到求助，
         // 已有想法的人按一次 Tab 就跳過；提示文字緊接在按鈕後，螢幕報讀順序與畫面一致。
-        if (snap.items && snap.items.hint > 0) parts.push(button("💡 提示卷", "hint", () => opts.send("EXP_USE_ITEM", { item: "hint" }), { ghost: true }));
+        if (snap.items && snap.items.hint > 0) parts.push(button("💡 提示卷", "hint", () => { hintReq = { retried: false }; opts.send("EXP_USE_ITEM", { item: "hint" }); }, { ghost: true }));
         if (local.hint) parts.push(el("div.lab-hint", local.hint));
         parts.push(dial());
         const flags = el("div.lab-group", { role: "radiogroup", "aria-label": "旗位" }, it.predict_choices.map((c, i) =>
@@ -455,7 +462,13 @@
     function onReply(ev) {
       if (!ev || dead) return;
       const p = ev.payload || {};
-      if (ev.action === "EXP_USE_ITEM" && ev.ok && p.hint) { local.hint = p.hint; render(); return; }
+      if (ev.action === "EXP_USE_ITEM" && ev.ok && p.hint) { hintReq = null; local.hint = p.hint; render(); return; }
+      if (ev.action === "EXP_USE_ITEM" && !ev.ok && p.code === "RATE_LIMITED" && hintReq) {
+        if (hintReq.retried) { hintReq = null; if (ui.toast) ui.toast(SLOW_TEXT, "info"); return; }
+        hintReq.retried = true;
+        later(RATE_RETRY_MS, () => opts.send("EXP_USE_ITEM", { item: "hint" }));
+        return;
+      }
       if (ev.action === "EXP_LAB" && ev.ok) {
         const req = ev.request || {}, res = p.result || {};
         if (req.action === "predict" && res.probe && typeof res.probe === "object") {      // 探針的判定只在回覆裡
@@ -467,6 +480,22 @@
         return;
       }
       if (ev.action !== "EXP_LAB") return;
+      if (p.code === "RATE_LIMITED") {        // Server 什麼都沒寫：回到 Server 快照；移動不提示也不重送
+        const req = ev.request || {};
+        local.preview = null;
+        const isNoon = noonReq && req.action_id === noonReq.action_id;
+        if (req.action_id && (req.action !== "move" || isNoon)) {
+          if (rateRetried.has(req.action_id)) { if (ui.toast) ui.toast(SLOW_TEXT, "info"); }
+          else {
+            rateRetried.add(req.action_id);
+            const { lab_id, action_id, action, ...extra } = req;
+            if (action === "move") extra.rev = sunOf().rev;              // 看正午：用目前的 rev
+            later(RATE_RETRY_MS, () => send(action, extra, action_id));
+          }
+        }
+        render();
+        return;
+      }
       if (p.code === "STALE_REVISION") {
         const req = ev.request || {};
         if (noonReq && req.action_id === noonReq.action_id && !noonReq.retried && typeof p.rev === "number") {
@@ -526,6 +555,7 @@
     function destroy() {
       dead = true;
       clearInterval(ticker); clearTimeout(moveTimer); clearTimeout(liveTimer);
+      retryTimers.forEach(clearTimeout); retryTimers.clear();
       root.innerHTML = "";
     }
     return { update, onKey, onReply, destroy, live };
