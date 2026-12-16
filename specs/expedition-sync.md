@@ -634,5 +634,15 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `lab_move_coalesce_ms` | 100 | §4.3：同一位組員的 `move` 推送合併間隔 |
 | `report_queue_max` | 1000 | §2.3：報告重試佇列上限 |
 | `FEYNRUTA_STATS_TOKEN` | 未設定 | §11.4：設定時才提供 `GET /debug/stats` |
+| `cross_pack_recall` | `false` | W4 P1-A：跨包回想。開啟時 lab-engine 可讀同一位玩家**來源包自己的** `eai_v1.npc`；來源存檔不存在（`fresh` 清除過）就當來源已消失 |
+| `lab_roles` | `false` | W4 P1-A：實驗角色（`role_set_id`、`members[].role`、`role_yield`） |
+| `lab_continue_solo` | `false` | W4 P1-A：組員離開後一人續做（`continue_solo`） |
+| `strategy_registry_enabled` | `false` | W4 P1-A：導演／學徒改走策略登錄器（`EXP_DIRECTOR`、`EXP_GUIDE`） |
 
-所有鍵照 `backend/config.py` 的慣例，可用 `FEYNRUTA_<名稱大寫>` 覆寫。
+**跨包回想的讀取（W4 P1-A，`cross_pack_recall`）。** 只讀不寫。登島前（房鎖外，同 §2.6）Hub 為本人讀
+每個來源包 `src` 的存檔 `expedition_saves(本人, src)`，只取其中 `eai_v1.npc[src]`（來源包**自己的**分區；存檔裡別包的分區、
+`pending`、其他欄位一律不讀出），放進 `learning_ctx[user]["recall"][src]`。來源存檔不存在（從沒玩過，或以 `fresh` 清除過）
+→ 值為 `null`，表示「來源已消失」，目的包用初見台詞；存檔在但沒有 `npc[src]` → `{}`。來源包清單由內容包的跨包映射決定
+（雙方宣告才啟用，rulings PM-1、G-6）；開關關閉時不讀任何來源存檔，`recall` 鍵不存在。
+
+所有鍵照 `backend/config.py` 的慣例，可用 `FEYNRUTA_<名稱大寫>` 覆寫；布林鍵接受 `1`／`true`／`yes`／`on`（不分大小寫），其他值都是 `false`。

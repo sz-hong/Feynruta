@@ -351,6 +351,16 @@ def _update_lesson_sql(lesson_id: int, fields: dict) -> tuple[str, tuple]:
     return "UPDATE lesson_book SET " + ", ".join(f"{k}=?" for k, _ in items) + " WHERE id=?", (*values, lesson_id)
 
 
+def npc_partition(state: dict | None, pack_id: str) -> dict | None:
+    """從一份存檔取出 eai_v1.npc[pack_id]（跨包回想只讀這一塊）；state 為 None → None。"""
+    if state is None:
+        return None
+    eai = state.get("eai_v1") if isinstance(state, dict) else None
+    npc = eai.get("npc") if isinstance(eai, dict) else None
+    part = npc.get(pack_id) if isinstance(npc, dict) else None
+    return part if isinstance(part, dict) else {}
+
+
 class UnitOfWork:
     """一筆交易的語句清單（ADR-0001 §5.1）。tx.* 只把語句記下來，不碰資料庫；區塊內不能讀。
 
@@ -530,7 +540,8 @@ def lesson_d1_end(lesson: dict) -> datetime:
 
 class Database:
     """clock：Unix 秒（測試注入），用於新表的時間欄位、清除期限與備份到期。
-    fault：接下來幾筆 transaction() 在 COMMIT 前失敗（ADR-0001 §5.1「測試注入」）；也可呼叫 inject_fault()。"""
+    fault：接下來幾筆 transaction() 在 COMMIT 前失敗（ADR-0001 §5.1「測試注入」）；也可呼叫 inject_fault()。
+    inject_lost_notice()：接下來幾筆 COMMIT 成功，但呼叫端收到 StorageError（提交後通知遺失，AC-EXT-07b）。"""
 
     def __init__(self, path: str, clock: Optional[Callable[[], float]] = None, fault: int = 0) -> None:
         self.path = path
@@ -544,6 +555,7 @@ class Database:
         self._writes_since_ckpt = 0
         self._rlock = threading.Lock()
         self._fault = fault
+        self._lost = 0
         self.tx_ms: collections.deque = collections.deque(maxlen=1000)   # 最近的交易耗時（毫秒）
         # 非權威的 events 紀錄（聊天、一般房訊息、AI_RESULT…）：排進佇列，由一個背景 task 成批寫入（SYNC §11.5）
         self.event_queue_max = EVENT_QUEUE_MAX
@@ -557,6 +569,9 @@ class Database:
 
     def inject_fault(self, count: int = 1) -> None:
         self._fault += count
+
+    def inject_lost_notice(self, count: int = 1) -> None:
+        self._lost += count
 
     def _connect(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -738,6 +753,9 @@ class Database:
             with _suppress():
                 c.execute("ROLLBACK")
             raise
+        if self._lost > 0:                       # 已 COMMIT；只是呼叫端以為失敗（測試注入）
+            self._lost -= 1
+            raise StorageError("injected: commit notice lost")
 
     # ------------------------------------------------------------------ 啟動與遷移（SPEC-EXP-SYNC §2.4）
 
@@ -1195,6 +1213,12 @@ class Database:
         text = json.dumps(state, ensure_ascii=False)
         now = datetime.now(timezone.utc).isoformat()
         await self._run(lambda c: c.execute(_SAVE_EXPEDITION, (username, pack_id, text, now)))
+
+    async def npc_memory(self, username: str, source_pack_id: str) -> dict | None:
+        """跨包回想（SYNC §12）：本人來源包存檔裡**來源包自己的** eai_v1.npc[source_pack_id]。
+        存檔不存在（fresh 清除過）→ None（來源已消失）；有存檔但沒有這個分區或格式不對 → {}。"""
+        state = await self.get_expedition_save(username, source_pack_id)
+        return npc_partition(state, source_pack_id)
 
     async def list_expedition_saves(self, username: str) -> list[dict]:
         rows = await self._read(lambda c: c.execute(
