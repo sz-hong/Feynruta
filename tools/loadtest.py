@@ -291,6 +291,14 @@ def pcts(xs: list[float]) -> dict:
     return {"n": len(v), "p50_ms": q(.5), "p95_ms": q(.95), "p99_ms": q(.99)}
 
 
+class SocketClosed(ConnectionError):
+    """讀取迴圈結束時，等待中的請求收到這個：帶著是哪條連線、收到的 close code（可能沒有）。"""
+
+    def __init__(self, client: "LabClient", code: int | None) -> None:
+        super().__init__(f"socket closed code={code}")
+        self.client, self.code = client, code
+
+
 class LabClient:
     """一條（可重連的）WebSocket。RESULT／ERROR 對應 req_id；記住最後的 EXP_WORLD 與每個實驗組的公開快照。"""
 
@@ -306,6 +314,16 @@ class LabClient:
         self.task: asyncio.Task | None = None
         self.expect_close = False                     # 注入的斷線／被踢：不算非注入斷線
         self.closed_code: int | None = None
+        self.injected_codes: list[int] = []          # 每次注入關閉預期的 close code；open() 不清（R-5）
+
+    @property
+    def injected_closes(self) -> int:
+        return len(self.injected_codes)
+
+    def expect_injected_close(self, code: int) -> None:
+        """接下來的關閉是注入的（§11.2 斷線重連：drop() 的 code；被踢：4000）。"""
+        self.expect_close = True
+        self.injected_codes.append(code)
 
     async def login(self) -> None:
         await self.http.post("/auth/register", json={"username": self.name, "password": self.password})
@@ -352,7 +370,7 @@ class LabClient:
                 self.st.err(f"unexpected disconnect code={self.closed_code}")
             for fut in list(self.waiting.values()):
                 if not fut.done():
-                    fut.set_exception(ConnectionError("socket closed"))
+                    fut.set_exception(SocketClosed(self, self.closed_code))
             self.waiting.clear()
 
     async def req(self, t: str, payload: dict, kind: str | None = None, timeout: float = 30) -> dict:
@@ -390,10 +408,56 @@ class LabClient:
         await self.ws.send(json.dumps({"type": "EXP_MOVE", "payload": {"x": x, "z": z, "heading": 0}}))
 
     async def drop(self, code: int = 1000) -> None:
-        self.expect_close = True
+        self.expect_injected_close(code)
         await self.ws.close(code)
         if self.task is not None:
             await asyncio.gather(self.task, return_exceptions=True)
+
+
+CLOSED_ERRORS = (ConnectionError, websockets.ConnectionClosed)
+KICK_CODE = 4000                                       # REST 重新登入：Server 以 4000 關掉舊連線
+ALWAYS_ERROR_CODES = frozenset({1008, 1009, 1011})      # 洗訊息、訊息過大、keepalive／內部錯誤：注入不會產生
+
+
+def close_codes(exc: BaseException) -> set[int]:
+    """例外帶的 close code：websockets 的 rcvd／sent，或 SocketClosed 收到的 code。"""
+    if isinstance(exc, websockets.ConnectionClosed):
+        return {f.code for f in (exc.rcvd, exc.sent) if f is not None}
+    code = getattr(exc, "code", None)
+    return {code} if isinstance(code, int) else set()
+
+
+def is_injected_close(exc: BaseException, clients: list[LabClient], marks: list[int],
+                      raiser: LabClient | None = None) -> bool:
+    """R-5：這個關閉造成的例外能不能算注入。三個條件都要成立：
+    1. marks 之後（這一輪／這次請求開始後）有連線被注入關閉；
+    2. 例外的 close code 是那次注入會產生的（被踢 4000、drop() 的 code）；沒有 code 時，
+       只有在知道是哪條連線（raiser 或 SocketClosed.client）、且正是被注入關閉的那條時才算；
+    3. 1008／1009／1011 一律是非注入錯誤，其他不是注入產生的 code 也是。"""
+    if not isinstance(exc, CLOSED_ERRORS + (asyncio.TimeoutError,)):
+        return False
+    new = {c: c.injected_codes[m:] for c, m in zip(clients, marks) if c.injected_closes > m}
+    if not new:
+        return False
+    owner = raiser or getattr(exc, "client", None)
+    codes = close_codes(exc)
+    if codes & ALWAYS_ERROR_CODES:
+        return False
+    if codes:
+        if owner is not None:
+            return owner in new and codes <= set(new[owner])
+        return codes <= {x for v in new.values() for x in v}
+    return owner is not None and owner in new
+
+
+async def kick_relogin(c: LabClient, st: LabStats) -> None:
+    """§11.2：REST 重新登入（被踢）。舊連線收到 close 4000，之後重連。"""
+    c.expect_injected_close(KICK_CODE)
+    st.err("kick_relogin", injected=True)
+    await c.login()                                    # 舊連線收到 KICKED／close 4000
+    await asyncio.gather(c.task, return_exceptions=True)
+    st.err(f"kicked_close_code={c.closed_code}", injected=True)
+    await c.open()
 
 
 def _sun(lab: dict) -> dict:
@@ -433,12 +497,13 @@ class Room:
         await asyncio.gather(*(one(c, k) for k, c in enumerate(self.clients[2:])))
 
     async def _probe(self, c: LabClient, t: str, payload: dict) -> None:
+        mark = c.injected_closes
         try:
             m = await c.req(t, payload, "other")
             if m["type"] == "ERROR":
                 self.st.err(f"{t}:{m['payload'].get('code')}")
         except (ConnectionError, asyncio.TimeoutError, websockets.ConnectionClosed) as exc:
-            if not c.expect_close:
+            if not is_injected_close(exc, [c], [mark], raiser=c):
                 self.st.err(f"{t} {type(exc).__name__}")
 
     async def round(self) -> None:
@@ -579,10 +644,16 @@ class Room:
                     self.st.err("room stopped: a client socket closed")
                     return
                 continue
+            marks = [c.injected_closes for c in self.clients]
             try:
                 await self.round()
             except Exception as exc:                              # noqa: BLE001
-                self.st.err(f"round {type(exc).__name__}: {exc}"[:100])
+                # R-5：只有這一輪中注入的關閉、且 code 對得上才算注入（is_injected_close）。踢除可能已重連、
+                # expect_close 已被 open() 清掉，所以看這一輪開始後的 injected_codes，不看 expect_close。
+                if is_injected_close(exc, self.clients, marks):
+                    self.st.err(f"round aborted by injected close: {type(exc).__name__}", injected=True)
+                else:
+                    self.st.err(f"round {type(exc).__name__}: {exc}"[:100])
                 for c in self.clients:
                     try:
                         if c.alive:
@@ -641,12 +712,7 @@ async def run_lab(args) -> dict:
                 c = random.choice(room.clients[2:])
                 if not c.alive:
                     continue
-                c.expect_close = True
-                st.err("kick_relogin", injected=True)
-                await c.login()                                    # 舊連線收到 KICKED／close 4000
-                await asyncio.gather(c.task, return_exceptions=True)
-                st.err(f"kicked_close_code={c.closed_code}", injected=True)
-                await c.open()
+                await kick_relogin(c, st)
         pt, kt = asyncio.create_task(poll()), asyncio.create_task(kicks())
         await asyncio.gather(*(rm.loop(until) for rm in rooms))
         kt.cancel()
