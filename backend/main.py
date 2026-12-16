@@ -316,6 +316,8 @@ class Hub:
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
         self.db = db if db is not None else Database(settings.db_path)   # AC-EXT-07b：可替換儲存（測試替身）
+        # 跨包回想的來源包（SYNC §12）：目的包 pack_id → 來源包清單。內容包的跨包映射（雙方宣告才啟用）接上前是空的
+        self.recall_sources: Callable[[str], list[str]] = lambda pack_id: []
         self.tokens = TokenStore(ttl=settings.token_ttl_sec or None)
         self.ai_budget = AIBudget(settings.ai_per_user_hour, settings.ai_global_hour)
         self.login_ip = RateLimiter.per(settings.login_per_min, 60)
@@ -367,10 +369,21 @@ class Hub:
         now = self.clock()
         view = await self.learning_history.handle(self.db, user)
         lessons = [e for e in await self.db.lessons(user) if e["pack_id"] == pack_id and e.get("resolved_at") is None]
-        return {"history_view": view,
-                "due_points": {(e["concept_id"], e["point_id"]) for e in lessons if lesson_due(e, now)},
-                "lessons": lessons,
-                "attempts_by_lesson": {e["id"]: await self.db.lesson_attempts(e["id"]) for e in lessons}}
+        ctx = {"history_view": view,
+               "due_points": {(e["concept_id"], e["point_id"]) for e in lessons if lesson_due(e, now)},
+               "lessons": lessons,
+               "attempts_by_lesson": {e["id"]: await self.db.lesson_attempts(e["id"]) for e in lessons}}
+        if self.settings.cross_pack_recall:
+            ctx["recall"] = await self._load_recall(user, pack_id)
+        return ctx
+
+    async def _load_recall(self, user: str, pack_id: str) -> dict:
+        """跨包回想（SYNC §12）：{來源包: 本人該包自己的 eai_v1.npc 分區，或 None＝來源已消失}。只讀，不含目的包自己。"""
+        out: dict = {}
+        for src in self.recall_sources(pack_id):
+            if src != pack_id and src not in out:
+                out[src] = await self.db.npc_memory(user, src)
+        return out
 
     async def _real_sleep_until(self, deadline: float) -> None:
         while (left := deadline - self.mono_clock()) > 0:

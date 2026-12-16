@@ -351,6 +351,16 @@ def _update_lesson_sql(lesson_id: int, fields: dict) -> tuple[str, tuple]:
     return "UPDATE lesson_book SET " + ", ".join(f"{k}=?" for k, _ in items) + " WHERE id=?", (*values, lesson_id)
 
 
+def npc_partition(state: dict | None, pack_id: str) -> dict | None:
+    """從一份存檔取出 eai_v1.npc[pack_id]（跨包回想只讀這一塊）；state 為 None → None。"""
+    if state is None:
+        return None
+    eai = state.get("eai_v1") if isinstance(state, dict) else None
+    npc = eai.get("npc") if isinstance(eai, dict) else None
+    part = npc.get(pack_id) if isinstance(npc, dict) else None
+    return part if isinstance(part, dict) else {}
+
+
 class UnitOfWork:
     """一筆交易的語句清單（ADR-0001 §5.1）。tx.* 只把語句記下來，不碰資料庫；區塊內不能讀。
 
@@ -1203,6 +1213,12 @@ class Database:
         text = json.dumps(state, ensure_ascii=False)
         now = datetime.now(timezone.utc).isoformat()
         await self._run(lambda c: c.execute(_SAVE_EXPEDITION, (username, pack_id, text, now)))
+
+    async def npc_memory(self, username: str, source_pack_id: str) -> dict | None:
+        """跨包回想（SYNC §12）：本人來源包存檔裡**來源包自己的** eai_v1.npc[source_pack_id]。
+        存檔不存在（fresh 清除過）→ None（來源已消失）；有存檔但沒有這個分區或格式不對 → {}。"""
+        state = await self.get_expedition_save(username, source_pack_id)
+        return npc_partition(state, source_pack_id)
 
     async def list_expedition_saves(self, username: str) -> list[dict]:
         rows = await self._read(lambda c: c.execute(

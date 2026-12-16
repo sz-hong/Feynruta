@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 from backend.store.db import (PARTICIPATION_VERBS, RESULT_MAX_BYTES, Conflict, Duplicate, StorageError,
-                              UnitOfWork, _in_tx)
+                              UnitOfWork, _in_tx, npc_partition)
 
 
 def _json(obj):
@@ -258,6 +258,9 @@ class MemoryDatabase:
     async def save_expedition(self, username: str, pack_id: str, state: dict) -> None:
         state = _json(state)
         self._write(lambda s: s.saves.__setitem__((username, pack_id), state))
+
+    async def npc_memory(self, username: str, source_pack_id: str) -> dict | None:
+        return npc_partition(await self.get_expedition_save(username, source_pack_id), source_pack_id)
 
     async def list_expedition_saves(self, username: str) -> list[dict]:
         return [{"pack_id": p, "state": copy.deepcopy(st), "updated_at": None}
