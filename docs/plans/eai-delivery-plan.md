@@ -136,3 +136,8 @@ G01 第一輪後：AC-SYNC-40/41 的 10 分鐘指標達標（「錯誤」一列�
 | R-5 | `tools/loadtest.py` 的 `RoomRunner.loop()` 要看 `expect_close`，注入踢除的 4000 不算非注入錯誤；加測試 | QA |
 
 三項合併後，QA 重跑 AC-SYNC-40/41 與 30 分鐘長跑。
+
+R-1 審查（G03 `g03-w3-bound`，合併於本次）：
+- 核准：每位玩家常駐 3 趟原始列，較舊的折成彙總；「first」依 `occurred_at`→`settled_at`→`t_ms`→動詞排序（SPEC-EVENT）。
+- 核准（技術主管裁定，PM 知悉）：§3.5 下一步建議的 `basis` 只列最近 10 筆依據；規則是否成立仍以完整歷史判斷。
+- 後續（G01）：`analysis()` 同步重建目前以 `file:…?mode=ro` 自開連線讀資料庫，改由 `Database` 提供同步的只讀方法（走既有只讀連線，支援 `:memory:` 測試庫），G03 改呼叫該方法。
