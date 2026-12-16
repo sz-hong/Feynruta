@@ -56,6 +56,7 @@ AI_FOG_TEXT_MAX = 80        # AI 迷霧講法每句的字數上限（提示詞�
 LOG_MAX = 200               # 航海日誌最多保留的題數
 TALK_BONUS = 1              # 村民反問答對的燈火加成（§4.2）；答錯不扣分
 TALK_QTYPES = ("retell", "followup")   # 再講一次、反問：只進日誌，不算探索度、校準、星等與回饋句
+HINT_FALLBACK = "先想想題目問的是哪個條件在改變，再比較改變前後的差別。"   # w4-rulings X-3：題目沒有 hint 時的通用提示（不含正解）
 
 
 def level_for(lights: int) -> int:
@@ -684,7 +685,7 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint inside an encounter, once")
             cur["hint_used"] = True
             key = cur["key"]
-            data["hint"] = key.get("hint") or (key.get("correction", "")[:12] + "……")
+            data["hint"] = key.get("hint") or HINT_FALLBACK    # w4-rulings X-3：不截取正解
         p.items[item] -= 1
         return data, [self._state_msg(p)]
 
@@ -986,12 +987,16 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             out += self._battle_round(p, cur, verdict, level, result)
         else:
             out += self._encounter_outcome(p, cur, enc, verdict, first_try, result)
-            if enc.kind == "villager" and p.hp > 0:      # 講完之後：再講一次（◐／✖）或村民反問（§4.2）
-                self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
-                result["talk"] = self._talk_public(p)
+        probe = False
         if cur.get("lab_text") and qtype == "talk":
             # P25：文字首答 → done／variant、answered 事件；結果只給作答者，帶這次是否提供探針（SPEC-PROTO）
-            result["probe_available"] = bool(self.lab_text_settled(p, cur, verdict, detail))
+            probe = bool(self.lab_text_settled(p, cur, verdict, detail))
+            result["probe_available"] = probe
+        if "battle" not in cur and enc.kind == "villager" and p.hp > 0 and not probe:
+            # 講完之後：再講一次（◐／✖）或村民反問（§4.2）。SPEC-JOURNEY §1、w4-rulings X-1／X-2：
+            # 探針優先，提供探針時這次不再插入反問
+            self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
+            result["talk"] = self._talk_public(p)
         if p.hp <= 0:
             out += self._knock_out(p, result)
         out.append(self._state_msg(p))
