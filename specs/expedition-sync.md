@@ -634,5 +634,9 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `lab_move_coalesce_ms` | 100 | §4.3：同一位組員的 `move` 推送合併間隔 |
 | `report_queue_max` | 1000 | §2.3：報告重試佇列上限 |
 | `FEYNRUTA_STATS_TOKEN` | 未設定 | §11.4：設定時才提供 `GET /debug/stats` |
+| `cross_pack_recall` | `false` | W4 P1-A：跨包回想。開啟時 lab-engine 可讀同一位玩家**來源包自己的** `eai_v1.npc`；來源存檔不存在（`fresh` 清除過）就當來源已消失 |
+| `lab_roles` | `false` | W4 P1-A：實驗角色（`role_set_id`、`members[].role`、`role_yield`） |
+| `lab_continue_solo` | `false` | W4 P1-A：組員離開後一人續做（`continue_solo`） |
+| `strategy_registry_enabled` | `false` | W4 P1-A：導演／學徒改走策略登錄器（`EXP_DIRECTOR`、`EXP_GUIDE`） |
 
-所有鍵照 `backend/config.py` 的慣例，可用 `FEYNRUTA_<名稱大寫>` 覆寫。
+所有鍵照 `backend/config.py` 的慣例，可用 `FEYNRUTA_<名稱大寫>` 覆寫；布林鍵接受 `1`／`true`／`yes`／`on`（不分大小寫），其他值都是 `false`。

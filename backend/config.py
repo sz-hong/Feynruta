@@ -28,6 +28,11 @@ class Settings:
     harbor_flush_sec: float = 0.1        # 港口合併廣播的間隔
     # ---- EAI（specs/expedition-sync.md §12）
     exp_ai_enabled: bool = False         # §5：開啟時 AUTH 的 RESULT 帶 features: ["exp_ai_v1"]
+    # W4 P1-A 開關（§12），預設全關
+    cross_pack_recall: bool = False      # 跨包回想：只讀來源包自己的 eai_v1.npc
+    lab_roles: bool = False              # 實驗角色與 role_yield
+    lab_continue_solo: bool = False      # 一人續做 continue_solo
+    strategy_registry_enabled: bool = False   # 導演／學徒走策略登錄器
     # §11.4：有設定才提供 GET /debug/stats（Bearer）。直接讀環境變數，測試與正式啟動都一樣
     report_queue_max: int = 1000         # SYNC §2.3：報告重試佇列上限，滿了丟最舊的
     session_actions_per_sec: int = 20    # SYNC §4.3：每位玩家每場次每秒的探險動作（最多累積同數）；0 表示不限
@@ -98,5 +103,6 @@ def get_settings() -> Settings:
                  "ai_queue_wait_s", "lab_move_coalesce_ms"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
-    s.exp_ai_enabled = os.environ.get("FEYNRUTA_EXP_AI_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled"):
+        setattr(s, name, os.environ.get("FEYNRUTA_" + name.upper(), "").strip().lower() in ("1", "true", "yes", "on"))
     return s

@@ -35,3 +35,21 @@ def test_exp_ai_enabled_false_values(monkeypatch):
     for v in ("0", "false", "no", ""):
         monkeypatch.setenv("FEYNRUTA_EXP_AI_ENABLED", v)
         assert get_settings().exp_ai_enabled is False
+
+
+W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled")
+
+
+def test_w4_flags_default_off(monkeypatch):
+    """SYNC §12（W4 P1-A）：四個新開關預設都關，正式啟動也一樣。"""
+    for name in W4_FLAGS:
+        monkeypatch.delenv("FEYNRUTA_" + name.upper(), raising=False)
+        assert getattr(Settings(), name) is False, name
+        assert getattr(get_settings(), name) is False, name
+
+
+def test_w4_flags_env_override(monkeypatch):
+    for name in W4_FLAGS:
+        for raw, want in (("1", True), ("TRUE", True), ("on", True), ("0", False), ("no", False), ("", False)):
+            monkeypatch.setenv("FEYNRUTA_" + name.upper(), raw)
+            assert getattr(get_settings(), name) is want, (name, raw)
