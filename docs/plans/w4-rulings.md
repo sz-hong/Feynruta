@@ -1,0 +1,75 @@
+# W4 P1-A 設計審查裁定
+
+> 技術主管 · 依據：`w4-lab.md`、`w4-content.md`、`w4-learning.md`、`w4-companion.md`。
+> 四份備忘核准為 W4 的實作依據；下列裁定優先於備忘中的「暫定」。標 **〔PM〕** 者已送 PM，回覆前依「暫行」實作，並以設定旗標隔離，PM 改判時只改旗標或資料。
+
+## 1. 技術主管裁定
+
+### 1.1 跨模組
+
+| 編號 | 問題（出處） | 裁定 |
+| --- | --- | --- |
+| X-1 | 學徒與村民共用一次追問的仲裁者（lab G-9、companion H 系列） | 仲裁在 `game.py`（lab-engine）的 `ask_slot`：每個事件一次。順序：探針 → 迷霧追問（G08，W5）→ 學徒或村民追問。`apprentice.py` 只提供候選，不直接送訊息 |
+| X-2 | 文字路徑答對同時送探針與追問（companion G-14 前段、`game.py` ≈988–995） | **現行缺陷**，SPEC-JOURNEY §1 探針優先。lab-engine 在 W4 第一個提交修正，先寫失敗測試 |
+| X-3 | 非實驗遭遇提示卷沒有 `hint` 時回 `correction[:12]`（companion G-14） | **現行缺陷（部分洩答）**。改回固定的通用提示句（不含正解內容）；content-model 的載入驗證要求每個可用提示卷的題目都有 `hint`，舊包缺的照通用句。lab-engine 修，先寫失敗測試 |
+| X-4 | `peer_result_seen` 從未寫入、AC-EXT-04c 沒有遊戲層整合測試（learning §3） | lab-engine 補整合測試與事件；EXT-04 在此之前不勾完成 |
+| X-5 | 學徒求助的 `assistance` 標籤（learning 10、companion G-11） | 用保留的 `apprentice`。成本與上限照提示卷。作答後示範記 `answer_seen`，`answer_kind = apprentice_demo` |
+| X-6 | 是否寫 `taught`（companion G-12） | 寫，`detail` 只放 ID 與 `{from, to}`，不入任何指標 |
+| X-7 | 新動詞的讀取支援 | learning 先交讀取支援（`suggested`、`followup_offered`、`taught`、`answer_kind = apprentice_demo`），其他人才可寫入 |
+| X-8 | 新協定訊息 | 一律只送本人；名稱以 backend-core 為準，訂在 protocol §3：`EXP_DIRECTOR`（導演建議）、`EXP_GUIDE`（學徒雙向）、`EXP_IDLE`（Client 報閒置、Server 回地標，同區同趟一次）；`EXP_BATTLE` 的個人 `pick_reason` 只在本人的副本 |
+
+### 1.2 lab-engine（`w4-lab.md`）
+
+| 編號 | 裁定 |
+| --- | --- |
+| G-1 | 多人共用情境時排除的「上次」是**開組者**的上次（與 §1.2 第 6 點一致） |
+| G-2 | 第二情境在**第一次互動**時選（需要本人歷程），之後凍結 |
+| G-6 | `talk_bonus` 新鍵為 `npc_id`；讀舊存檔時以遭遇→`npc_id` 對照轉換，沒有對照的舊鍵保留原樣、照舊生效（不重發加成）。寫測試 |
+| G-7 | 三類題型對照由 content-model 在登錄表標記（`boss_category: recall｜contradiction｜apply`），全隊題型不變，只在相容回合內換個人題（同 learning 7） |
+| G-8 | 閒置計時在 Client，Server 只驗證並限次（X-8 的 `EXP_IDLE`）。Server 拒絕作答、集合、實驗中與離線時的請求 |
+| G-10 | 支線的 `effect_id` 與其他成果共用同一個「每島一次」集合 |
+
+### 1.3 content-model（`w4-content.md`）
+
+| 編號 | 裁定 |
+| --- | --- |
+| G-1 | 港史卡片在操作階段翻閱，全部翻過才揭曉（SPEC-PACK §1.1 一句由技術主管改寫為一致），PM 知悉 |
+| G-3 | 有 `villagers` 表時，活動的 `npc_id` 只需屬於該村民的情境清單；沒有表時維持包內唯一 |
+| G-5 | 集合對、順序錯為 `partial`（非 `ok`，符合「排序必須逐項相符」） |
+| G-6 | 跨包相容：格式版本相容，且對方宣告的成果 ID 仍存在；不比摘要 |
+| 新增 | 登錄表標記 `boss_category`（上表 G-7）；關主題帶 `item_id`、`context_id`（learning 6）；預測選項選填 `misconception_id`（companion G-2）；策略登錄標記涵蓋的意圖與是否需打字（learning 8） |
+
+### 1.4 learning（`w4-learning.md`）
+
+| 編號 | 裁定 |
+| --- | --- |
+| 1 | 表頭「同概念最近的正式首答」適用第 1、2、4 列；第 3 列改看同概念最近兩次 `followup_offered` 的結果。規格由技術主管補 |
+| 2 | 照表逐列，到期複習屬第 5 列的既有下一步提示，不提前 |
+| 3 | 只有明確「跳過」算略過；離開不算 |
+| 4 | 核准備忘的判定 |
+| 9 | AC-EXT-03p 照舊（P0 策略 ID 為空），W4 新增 AC-EXT-03a 的非空測試 |
+| 11 | `identified_error`、`assisted_peer` 不在 W4 範圍 |
+
+### 1.5 companion（`w4-companion.md`）
+
+| 編號 | 裁定 |
+| --- | --- |
+| G-1 | W4 只交規則＋範本路徑，AI 關閉即完整。`exp_dialogue` 學徒改寫與 §7.3 診斷欄位都延到 W4 之後，另案 |
+| G-3 | 「新條件」只用 `whatif` 範本，不消耗未見變式 |
+| G-7 | 以產生方式判定：由原 `followup_question` 產生的才算原題、可領加成 |
+| G-9 | 預測前不主動提醒；確認桿高只在求助時出現，並照提示卷規則 |
+| G-10 | 操作路徑只在 `done` 且沒有探針時追問；「連續兩次略過」同包跨趟計數，存在 `companion` |
+| G-13 | 同一事件只有一個追問，迷霧追問（W5）優先；W4 以非迷霧遭遇驗收 AC-EAI-01，迷霧部分隨 G08 |
+
+## 2. 送 PM 的問題〔PM〕
+
+| 編號 | 問題 | 暫行 |
+| --- | --- | --- |
+| PM-1 | 跨包回憶：world-progression §2「首版無跨包讀取」與 AC-EXT-06b、tasks.md 的 P1 矛盾 | 依 AC-EXT-06b 實作（雙方宣告才啟用），旗標 `cross_pack_recall` 預設關 |
+| PM-2 | 四角色、「自己繼續」私人副本、策略登錄都寫「啟用前須依 P0 試玩結果重新審查」 | 全部實作並驗收，旗標預設關（`lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`）；試玩審查後由 PM 決定開啟 |
+| PM-3 | 港史教材由誰審核為 `reviewed`；虛構練習資料是否可上正式島 | 先標 `review: pending`，只在測試與開發島載入 |
+| PM-4 | 查證者、講解者的共用草稿：揭曉前對組員是否可見、算不算協助 | 草稿只在本人提交後對組員可見；看過他人草稿再提交記 `assistance: peer` |
+| PM-5 | 學徒「可示範」：示範模式完成、用提示卷或同伴協助的完成算不算；重講講對算不算 | 只認無協助的獨立講對，或無示範模式、無協助、含必要變式的操作完成；重講講對算「練習中」 |
+| PM-6 | 觀摩他人示範是否讓學徒進入「練習中」；「靜音」的定義 | 只認本人事件；靜音＝不主動出現示範台詞，求助與追問照常 |
+| PM-7 | 證據階段向學徒求助，是否提早進入示範模式（P18） | 是，沿用 P18：該次證據記 `answer`，不給 `points_first_ok` |
+| PM-8 | 主題包新增迷思對應與學徒句框（需教材審核） | content-model 先做欄位與驗證；現有季節包只補 PM 核可的內容，沒有就走「不猜錯因」路徑 |
