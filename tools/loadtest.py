@@ -20,6 +20,14 @@
     python tools/loadtest.py --scenario lab --server http://127.0.0.1:8000 --rooms 50 --duration 600 \
         --json out.json --check-db data/feynruta.db
 
+  --faults none 關閉 §11.2 的五項故障（預設 all）。--fake-ai off|fast|timeout|saturate（AC-SYNC-41 用 saturate）
+  只能在 Server 端設定：加 --launch-server 時本工具在另一個程序啟動 tools/loadserver.py，並以 FEYNRUTA_FAKE_AI
+  帶入（不限 CPU，只供本機檢查；§11.1 的正式量測仍用上面的 Docker）；對外部 Server 只印警告，輸出的 ai_mode
+  是 Server 實際的模式：
+
+    python tools/loadtest.py --scenario lab --launch-server --server http://127.0.0.1:8123 --rooms 2 \
+        --warmup 5 --duration 30 --fake-ai saturate --faults none
+
 每個階段（--stages）先讓 N 個帳號登入、連上 WebSocket，再一起移動 --duration 秒（預設每秒 10 次，同 Client），
 期間每 2 秒送一次 LIST_ROOMS 量往返延遲。最後印出每個階段的：
 - 登入時間、成功連線數
@@ -38,10 +46,15 @@ import json
 import math
 import os
 import random
+import secrets
+import subprocess
+import sys
+import tempfile
 import statistics
 import time
 import uuid
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 import httpx
 import websockets
@@ -274,6 +287,7 @@ class LabStats:
     groups_done: int = 0
     server: list[dict] = field(default_factory=list)                        # 每 10 秒的 /debug/stats＋/_loadtest/state
     client_cpu_s: float = 0.0
+    faults: bool = True                                                     # --faults all（§11.4）
 
     def counted(self, t: float) -> bool:
         return t >= self.t0 + self.warmup
@@ -396,7 +410,7 @@ class LabClient:
             self.st.by_action.setdefault(action, []).append(time.perf_counter() - t0)
         if m["type"] == "ERROR":
             return m
-        if dup and random.random() < 0.05:                       # §11.2：5% 同 action_id 同內容重送
+        if dup and self.st.faults and random.random() < 0.05:                       # §11.2：5% 同 action_id 同內容重送
             d = await self.req("EXP_LAB", payload, "lab")
             if d["type"] == "RESULT" and d["payload"].get("duplicate"):
                 self.st.err("dup_same_payload", injected=True)
@@ -593,7 +607,7 @@ class Room:
             st.err("operate without holder")
             return
         other = b if holder is a else a
-        if time.perf_counter() >= self.next_disconnect:          # §11.2：每組每 2 分鐘斷線重連一次
+        if st.faults and time.perf_counter() >= self.next_disconnect:          # §11.2：每組每 2 分鐘斷線重連一次
             self.next_disconnect = time.perf_counter() + self.args.disconnect_every
             st.err("disconnect_reconnect", injected=True)
             await holder.drop()
@@ -611,11 +625,11 @@ class Room:
         cur = _sun(holder.labs[lab_id]).get("value_id")
         for _ in range(random.randint(3, 6)):                     # §11.2：move 3–6 次（每秒 1 次）
             await asyncio.sleep(1.0)
-            if random.random() < 0.03:                            # 舊 rev
+            if st.faults and random.random() < 0.03:              # 舊 rev
                 e = await holder.lab(lab_id, "move", dup=False, control_id="sun", value_id=SWEEP[0], rev=rev + 7)
                 st.err(f"stale_rev->{e['type']}:{e['payload'].get('code')}", injected=True)
             value = random.choice([v for v in SWEEP if v != cur])
-            if random.random() < 0.01:                            # 同 action_id 換內容
+            if st.faults and random.random() < 0.01:              # 同 action_id 換內容
                 aid = uuid.uuid4().hex
                 m = await holder.lab(lab_id, "move", action_id=aid, dup=False, control_id="sun", value_id=value, rev=rev)
                 other_v = next(v for v in SWEEP if v != value)
@@ -668,7 +682,7 @@ class Room:
 
 
 async def run_lab(args) -> dict:
-    st = LabStats(warmup=args.warmup)
+    st = LabStats(warmup=args.warmup, faults=args.faults == "all")
     base = args.server.rstrip("/")
     ws_url = base.replace("http", "ws", 1) + "/ws"
     seam_h = {"Authorization": f"Bearer {args.seam_token}"}
@@ -718,7 +732,8 @@ async def run_lab(args) -> dict:
                 if not c.alive:
                     continue
                 await kick_relogin(c, st)
-        pt, kt = asyncio.create_task(poll()), asyncio.create_task(kicks())
+        pt = asyncio.create_task(poll())
+        kt = asyncio.create_task(kicks()) if kicks_enabled(args) else asyncio.create_task(asyncio.sleep(0))
         await asyncio.gather(*(rm.loop(until) for rm in rooms))
         kt.cancel()
         await asyncio.gather(pt, return_exceptions=True)
@@ -775,11 +790,95 @@ def check_db(path: str, inflight: list[int]) -> dict:
     return out
 
 
+def kicks_enabled(args) -> bool:
+    """全場踢除是 §11.2 的故障之一：--faults none 時不排。"""
+    return args.faults == "all"
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def server_cmd(args) -> list[str]:
+    """--launch-server：啟動壓測接縫 tools/loadserver.py（不是 backend.main），用產品映像同樣的 uvicorn 參數。"""
+    u = urlparse(args.server)
+    return [sys.executable, "-m", "uvicorn", "tools.loadserver:app", "--factory",
+            "--host", u.hostname or "127.0.0.1", "--port", str(u.port or 8000),
+            "--ws-max-size", "65536", "--ws-per-message-deflate", "false"]
+
+
+def server_env(args, base: dict | None = None, db_path: str = "") -> dict:
+    """--launch-server 的環境變數：接縫旗標與權杖、--fake-ai → FEYNRUTA_FAKE_AI（§11.4 第 2 點）、資料庫路徑。
+    REST 登入／註冊頻率不限：200 個帳號從同一個 IP 登入，踢除故障又會重新登入（與正式壓測的設定相同）。"""
+    env = dict(os.environ if base is None else base)
+    env.update({"FEYNRUTA_LOADTEST_SEAM": "1", "FEYNRUTA_LOADTEST_TOKEN": args.seam_token,
+                "FEYNRUTA_STATS_TOKEN": args.stats_token, "FEYNRUTA_FAKE_AI": args.fake_ai or "off",
+                "FEYNRUTA_DB_PATH": db_path, "FEYNRUTA_LOGIN_PER_MIN": "0", "FEYNRUTA_REGISTER_PER_HOUR": "0",
+                "FEYNRUTA_REGISTER_GLOBAL_HOUR": "0", "FEYNRUTA_LOGIN_FAIL_PER_USER": "0"})
+    return env
+
+
+def fake_ai_warning(args) -> str | None:
+    """外部 Server：--fake-ai 只能在 Server 端以 FEYNRUTA_FAKE_AI 設定（§11.4 第 2 點），本工具套不上。"""
+    if args.fake_ai is None or args.launch_server:
+        return None
+    return (f"WARNING: --fake-ai {args.fake_ai} cannot be applied to an external server ({args.server}); "
+            f"start it with FEYNRUTA_FAKE_AI={args.fake_ai} (tools/loadserver.py), or use --launch-server. "
+            "The run reports the server's actual ai_mode.")
+
+
+def _wait_healthy(url: str, proc: subprocess.Popen, timeout: float = 60) -> None:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if proc.poll() is not None:
+            raise SystemExit(f"launched server exited with code {proc.returncode}")
+        try:
+            if httpx.get(url.rstrip("/") + "/healthz", timeout=2).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.5)
+    raise SystemExit("launched server did not become healthy")
+
+
 async def main_lab(args) -> None:
+    proc = None
+    if args.launch_server:
+        args.seam_token = args.seam_token or secrets.token_hex(16)
+        args.stats_token = args.stats_token or secrets.token_hex(16)
+        db = args.check_db or os.path.join(tempfile.mkdtemp(prefix="loadtest-"), "feynruta.db")
+        args.check_db = db
+        os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
+        log_path = os.path.join(os.path.dirname(os.path.abspath(db)), "server.log")
+        log = open(log_path, "ab")                       # Server 的輸出不混進本工具 stdout 的 JSON
+        print(f"launched tools/loadserver.py (FEYNRUTA_FAKE_AI={args.fake_ai or 'off'}), log: {log_path}",
+              file=sys.stderr, flush=True)
+        proc = subprocess.Popen(server_cmd(args), cwd=ROOT, env=server_env(args, db_path=db),
+                                stdout=log, stderr=subprocess.STDOUT)
+        _wait_healthy(args.server, proc)
+    try:
+        await _main_lab(args)
+    finally:
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            log.close()
+
+
+async def _main_lab(args) -> None:
+    warning = fake_ai_warning(args)
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
     if not args.seam_token or not args.stats_token:
         raise SystemExit("--scenario lab needs --seam-token (FEYNRUTA_LOADTEST_TOKEN) and --stats-token "
-                         "(FEYNRUTA_STATS_TOKEN); start the server with tools/loadserver.py")
+                         "(FEYNRUTA_STATS_TOKEN); start the server with tools/loadserver.py or use --launch-server")
     out = await run_lab(args)
+    out["faults"] = args.faults
+    if args.fake_ai is not None and out.get("ai_mode") not in (None, args.fake_ai):
+        print(f"WARNING: requested --fake-ai {args.fake_ai}, server runs ai_mode={out.get('ai_mode')}",
+              file=sys.stderr, flush=True)
     summary = {k: v for k, v in out.items() if k != "server_samples"}
     print(json.dumps(summary, ensure_ascii=False, indent=1))
     if args.json:
@@ -787,7 +886,7 @@ async def main_lab(args) -> None:
             json.dump(out, f, ensure_ascii=False, indent=1)
 
 
-async def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server", default="http://127.0.0.1:8000")
     ap.add_argument("--stages", default="10,25,50", help="每個階段的同時在線人數，逗號分隔")
@@ -808,7 +907,19 @@ async def main() -> None:
     ap.add_argument("--password", default=os.environ.get("LOADTEST_PASSWORD", "loadtest-password"))
     ap.add_argument("--pack", default="jh-science-seasons")
     ap.add_argument("--login-concurrency", type=int, default=8)
-    args = ap.parse_args()
+    ap.add_argument("--faults", choices=["all", "none"], default="all",
+                    help="lab：§11.2 的故障注入（none = 全部關閉；§11.4）")
+    ap.add_argument("--fake-ai", choices=["off", "fast", "timeout", "saturate"], default=None,
+                    help="lab：FakeAI 模式（AC-SYNC-41 用 saturate）。只對 --launch-server 啟動的 Server 生效"
+                         "（FEYNRUTA_FAKE_AI）；對外部 Server 只會警告")
+    ap.add_argument("--launch-server", action="store_true",
+                    help="lab：由本工具在另一個程序啟動 tools/loadserver.py（埠取自 --server；不限 CPU，"
+                         "§11.1 的正式量測仍用 Docker --cpus 0.5 --memory 512m）")
+    return ap
+
+
+async def main() -> None:
+    args = build_parser().parse_args()
     if args.scenario == "lab":
         await main_lab(args)
         return

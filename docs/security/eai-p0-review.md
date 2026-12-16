@@ -2,7 +2,8 @@
 
 Scope: the island-expedition AI expansion at P0 (extension rooms `exp_ai_v1`, `EXP_LAB` group and solo lab, deferred
 settlement, learning reports, REST profile and replay). Branch `qa-w3`, based on `0be8406`. Reviewer role: qa-security
-(W3). I fixed no product code. Each defect has a strict-xfail test that turns green when someone fixes it.
+(W3). I fixed no product code. Each defect has a strict-xfail test that turns green when someone fixes it. The remediation status of every finding is in "Remediation status" below. The "Load test" section is
+the early in-process picture; the formal §11 verdict is `docs/security/eai-p0-load.md`.
 
 Method: I read `backend/main.py`, `backend/store/db.py`, `backend/config.py`, `shared/protocol.py`,
 `backend/game/expedition/{game,lab,coop,world}.py`, `backend/learning/service.py`, `backend/packs/loader.py`,
@@ -22,6 +23,43 @@ privacy weakness that needs sustained effort, an authenticated account, or an op
 | High | 2 | S-9 room timer busy-loops on a real clock after anyone leaves an extension island (DEFECT-3); S-10 batched departures lose each other's removals, so the group gets stuck and a locked first answer is never settled (DEFECT-4) |
 | Medium | 3 | S-1 chunked REST body bypasses the 16 KB limit (DEFECT-1); S-2 lab action spam grows the ledger, evidence and events without a per-session cap; S-3 report retry queue is unbounded while storage keeps failing |
 | Low | 5 | S-4 `/debug/stats` missing (DEFECT-2); S-5 `events` keeps raw answer text forever; S-6 homoglyph and case-variant usernames; S-7 chat accepts bidi and control characters; S-8 `esc()` does not escape `'` |
+
+## Remediation status (W3 close-out, integration `fe0ab2a`)
+
+Status as of `fe0ab2a`, checked on branch `qa-w3-close`.
+
+- **Fixed** means that the product fix is merged and the named regression tests pass in the fast suite.
+  No strict xfail is left in `backend/tests` or `client/tests`.
+- **Deferred** means that the item was handed to PM in the W3 rulings (`docs/plans/eai-delivery-plan.md`,
+  "延後交 PM").
+- Test paths are relative to the repository root.
+
+| Finding | Severity | Status | Fix commit(s) | Regression tests |
+| --- | --- | --- | --- | --- |
+| S-1 chunked REST body bypasses 16 KB (DEFECT-1) | Medium | **Fixed** | `f25c513` (backend-core) | `backend/tests/test_core_rest_limits.py::test_chunked_body_over_16_kb_gets_413_and_reading_stops`, `::test_chunked_body_under_limit_is_processed`, `::test_content_length_over_limit_still_413_without_reading`; QA repro `backend/tests/test_flow_security.py::test_rest_body_limit_applies_to_chunked_bodies` (strict xfail removed in `f25c513`) |
+| S-2 lab `move` spam grows ledger, evidence and events | Medium | **Fixed** as ruled: per-session action cap of 20/s with burst 20, `RATE_LIMITED` before the room lock with nothing written or pushed, and 100 ms `move` coalescing for peers (SYNC §4.3, AC-SYNC-44). The ruling chose a rate cap, not a total per-attempt cap. | Spec `8c3db56`; tests `a946ec3`; fix `ed5d053` (backend-core) | `backend/tests/test_core_action_cap.py::test_ac_sync_44_300_moves_in_one_second_write_at_most_20_ledger_rows`, `::test_rate_limited_action_writes_nothing_pushes_nothing_and_can_be_resent`, `::test_cap_is_per_member_and_refills_on_the_injected_clock`, `::test_moves_within_100ms_are_coalesced_for_peers_and_the_latest_is_sent` |
+| S-3 report retry queue unbounded | Medium | **Fixed** as ruled: `report_queue_max` 1000; overflow drops the oldest, logs only ids and counts `reports_dropped`; shutdown flush is bounded to 5 s (SYNC §2.3). | Spec `8c3db56`; fix `0311f75` (backend-core) | `backend/tests/test_core_report_queue.py::test_report_queue_max_defaults_to_1000`, `::test_full_queue_drops_the_oldest_and_logs_only_ids`, `::test_shutdown_flush_is_bounded`, `::test_shutdown_flush_writes_pending_reports` |
+| S-4 `/debug/stats` missing (DEFECT-2) | Low | **Fixed** | `ec38130` (backend-core) | `backend/tests/test_core_debug_stats.py::test_debug_stats_is_404_without_a_configured_token`, `::test_debug_stats_requires_the_bearer_token`, `::test_debug_stats_reports_the_spec_metrics`; QA repro `backend/tests/test_flow_security.py::test_debug_stats_endpoint_requires_token_and_reports_metrics` (strict xfail removed in `ec38130`) |
+| S-5 `events` keeps raw answer text forever | Low | **Deferred to PM**: retention is an open item in SYNC §2.5. Owner: PM, then backend-core for the purge. It must be decided before real student data is collected (PM Q10). | none | none (no spec clause yet) |
+| S-6 homoglyph and case-variant usernames | Low | **Deferred to PM**. Owner: PM, then backend-core. Bidi and control characters in usernames are already stripped by `027ad03`, see S-7. | none (partial: `027ad03`) | partial: `backend/tests/test_core_sanitize.py::test_usernames_are_stripped_on_register_and_login`, `::test_username_of_only_control_characters_is_rejected` |
+| S-7 chat accepts bidi and control characters | Low | **Fixed**: bidi overrides and isolates and C0/C1 controls are stripped from `EXP_CHAT` text and usernames before validation; `\n` is kept in chat (deployment.md 登入與註冊). | `027ad03` (backend-core) | `backend/tests/test_core_sanitize.py::test_strip_unsafe_removes_every_listed_code_point`, `::test_chat_text_strips_each_bidi_and_control_character`, `::test_chat_spoof_reordering_is_removed`, `::test_chat_keeps_newline_and_rejects_text_that_becomes_empty` |
+| S-8 `esc()` does not escape `'` | Low | **Fixed** | `62d5892` (client) | `client/tests/test_analysis_web.py::test_analysis_web[unit-esc_escapes_single_quote_in_attribute_context]` (case in `client/tests/web/analysis_cases.js`) |
+| S-9 room timer busy-loops on a real clock (DEFECT-3) | High | **Fixed** | `90d3258` (lab-engine: stable pending deadline); `646ad03` (backend-core: one clock read per firing, no re-arm of a due deadline) | QA repros `backend/tests/test_flow_lab_timers.py::test_island_departure_flushes_events_without_spinning`, `::test_last_member_leaving_island_closes_and_settles_promptly` (strict xfail removed in `3b1308c`); `backend/tests/test_lab_timers_w3.py::test_sync_8_ticking_clock_departure_flushes_in_one_fire_without_spinning`; `backend/tests/test_core_timer_ticking.py::test_deadline_read_as_now_fires_once_with_a_moving_clock`, `::test_idle_firing_never_rearms_at_or_before_its_read_time` |
+| S-10 batched departures lose removals and settlement (DEFECT-4) | High | **Fixed** | `90d3258` (lab-engine: departures folded in order into one timer plan) | QA repro `backend/tests/test_flow_lab_timers.py::test_departures_handled_in_one_timer_firing_still_settle` (strict xfail removed in `3b1308c`); `backend/tests/test_lab_timers_w3.py::test_ac_lab_p09_l15_three_departures_in_one_firing_close_and_settle_once`; load check: 0 missing settlements in AC-SYNC-40/41 and the 30-min soak (`docs/security/eai-p0-load.md` §0) |
+| Spec ambiguity 1: lab villager behind two bosses (no remote repeat) | — | **Deferred to PM**. Owner: PM, then content-model. Worked around for load tests by the test-only launcher seam `tools/loadserver.py`, which cannot be enabled in production (`backend/tests/test_flow_loadseam.py`). | none (workaround `8eb9924`) | `backend/tests/test_flow_loadseam.py` |
+| Spec ambiguity 5: §11.4 `--faults none`, `--fake-ai saturate`, disconnect and kick faults | — | **Fixed** (tool) | `8eb9924` (disconnect and kick faults); `5db5c1f` (`--faults all\|none`, `--fake-ai`, `--launch-server`) | `backend/tests/test_flow_loadtest_cli.py`, `backend/tests/test_flow_loadtest_classify.py` |
+| Load defects DEFECT-5 to DEFECT-8 (see `docs/security/eai-p0-load.md`) | High / Medium | **Fixed**: every §11.3 row passes in the formal AC-SYNC-40, AC-SYNC-41 and 30-min soak at `292f22b` (merged at `fe0ab2a`). | See `eai-p0-load.md` §0.1 | `tools/loadtest.py --scenario lab` (§0 numbers); not unit-testable at 0.5 vCPU |
+
+**W3 exit condition: "no unaddressed High/Medium". Met.**
+
+- Both Highs, S-9 and S-10, are fixed.
+- All three Mediums, S-1, S-2 and S-3, are fixed.
+- The load Highs and Mediums, DEFECT-5 to DEFECT-8, are closed by the formal round.
+- The open items are all Low or spec questions: S-5, S-6 and the villager placement, all three deferred to PM by
+  ruling.
+- Nothing is open without an owner.
+
+**Watch item for W4, no threshold broken.** Latency drifts upward over the 30-minute soak (`eai-p0-load.md` §0.4).
 
 ## Verified controls (no finding)
 
