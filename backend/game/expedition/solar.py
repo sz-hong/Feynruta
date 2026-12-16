@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, Optional, Sequence
 
 if TYPE_CHECKING:   # 只為型別；schema 在驗證時才延後匯入本模組，避免循環
+    from ...packs.registry import ControlInfo
     from ...packs.schema import Activity, Pack, Rubric, SolarShadowParams, Variant
 
 PHASES = ("predict", "operate", "revealed")
@@ -137,6 +138,57 @@ class Lab:
     @property
     def item_id(self) -> str:
         return self.activity.item_id
+
+    # ---------------------------------------------------------------- ActivityLab 轉接（w4-content §1.3）
+
+    @property
+    def control(self) -> "ControlInfo":
+        from ...packs.registry import ControlInfo
+        m = self.model
+        return ControlInfo("sun", m.path, m.morning, m.noon)
+
+    def initial_value(self) -> str:
+        return self.model.morning
+
+    def reveal_value(self) -> str:
+        return self.model.noon
+
+    def can_move_to(self, value_id: str) -> bool:
+        return self.model.can_move_to(value_id)
+
+    def reveals(self, value_id: str, seen: frozenset = frozenset()) -> bool:
+        """轉到正午即揭曉（SPEC-EXP-LAB §2.3）。"""
+        return self.model.is_noon(value_id)
+
+    def view(self, phase: str, value_id: Optional[str] = None, seen: frozenset = frozenset()) -> dict:
+        """lab 階段 → 公開的 shadows（＋revealed 時的 observations），與 P0 lab._lab_public 相同：
+        forming 用 predict 投影；revealed／closed 用揭曉投影；值缺省用早晨；不合法的值退回 predict 投影。"""
+        post = phase in ("revealed", "closed")
+        shadow_phase = "predict" if phase == "forming" else ("revealed" if post else phase)
+        value = value_id or self.model.morning
+        try:
+            out = {"shadows": self.shadows(shadow_phase, None if shadow_phase == "predict" else value)}
+        except InvalidChoice:
+            out = {"shadows": self.shadows("predict")}
+        if phase == "revealed":
+            out["observations"] = self.observations("revealed")
+        return out
+
+    @property
+    def evidence_item_id(self) -> str:
+        return self.activity.evidence.item_id
+
+    @property
+    def effect_id(self) -> str:
+        return self.activity.effect_id
+
+    @property
+    def context_id(self) -> str:
+        return self.activity.context_id
+
+    @property
+    def roles(self) -> tuple:
+        return ROLES
 
     # ---------------------------------------------------------------- 投影（SPEC-EXP-LAB §3.1）
 
@@ -309,3 +361,24 @@ def grade_probe(pack: "Pack", variant_id: str, choice_id: str) -> Verdict:
         raise InvalidChoice(f"{variant_id!r} is not a probe")
     key = next(r.variants[variant_id] for r in pack.rubrics if variant_id in r.variants)
     return _grade_choices(v, key, [choice_id], lambda ok: None)
+
+
+# ---------------------------------------------------------------------- 登錄（SPEC-ACT §1；w4-content §1.1）
+
+ROLES = ("operator", "observer", "verifier", "explainer")
+
+
+def _spec():
+    from ...packs import schema
+    from ...packs.registry import ModelSpec
+    return ModelSpec(
+        name="solar_shadow", version=1, renderer_id="solar_shadow",
+        params_schema=schema.SolarShadowParams, evidence_schema=schema.EvidenceSpec,
+        evidence_key_schema=schema.EvidenceKey,
+        line_events=schema.LINE_EVENTS, pre_reveal_events=schema.PRE_REVEAL_EVENTS,
+        interactions=frozenset(schema.INTERACTIONS), roles=ROLES,
+        validate_activity=schema.solar_validate_activity, validate_rubric=schema.solar_validate_rubric,
+        build=Lab.from_pack)
+
+
+SPEC = _spec()

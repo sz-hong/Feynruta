@@ -15,7 +15,7 @@ from typing import Iterable, Mapping, Optional
 
 from backend.game.scoring import calibration_points
 
-from .events import FIRST_VERBS, SETTLE_VERBS, TRANSFER_VERBS, derive_flags, order_key, parse_time
+from .events import FIRST_VERBS, NON_ASSESSED_VERBS, SETTLE_VERBS, TRANSFER_VERBS, derive_flags, order_key, parse_time
 
 METRICS = ("first", "supported", "repair", "transfer", "sure_wrong")
 NON_FIRST_QTYPES = ("retell", "followup")     # 重講與反問不是首答（§8 AC-EAI-13b：反問不進任何分母）
@@ -245,7 +245,7 @@ def next_step(point_order: list[str], events: Iterable[Mapping], due_points: set
     member = _memberships(derived)
     by_point: dict[str, list[dict]] = {}
     for e in derived:
-        if e.get("point_id") and not e["flags"]["ai_item"]:
+        if e.get("point_id") and not e["flags"]["ai_item"] and e["verb"] not in NON_ASSESSED_VERBS:
             by_point.setdefault(e["point_id"], []).append(e)
 
     def indep_ok_after(evs, t0):

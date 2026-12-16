@@ -30,6 +30,7 @@ from shared.protocol import (
     ErrorCode,
     ProtocolError,
     error,
+    is_private_only,
     parse_client_message,
     result,
     server_message,
@@ -430,6 +431,10 @@ class Hub:
 
     async def _deliver(self, room: Room, outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         for ob in outbound:
+            if ob.audience.kind != "user" and is_private_only(ob.message):
+                log.error("privacy: dropped %s addressed to %s (only to_user allowed)",
+                          ob.message.get("type"), ob.audience.kind)              # protocol §3 W4 X-8
+                continue
             if room.mode == "expedition" and ob.message.get("type") == "EXP_WORLD":
                 ob.message.setdefault("payload", {}).setdefault("exp_ai", self.exp_ai_of(room))   # §5
             users = room.game.recipients(ob) if room.game else self.lobby.recipients(room, ob)
@@ -1366,6 +1371,9 @@ class Hub:
 
     async def broadcast(self, users: list[str], message: dict) -> None:
         """同一則訊息送給很多人：只序列化一次，同時送出（一個人網路慢不會拖到其他人）。"""
+        if is_private_only(message):
+            log.error("privacy: refused to broadcast %s", message.get("type"))   # protocol §3 W4 X-8
+            return
         text = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
         conns = [c for c in (self.connections.get(u) for u in users) if c is not None]
         await asyncio.gather(*(c.send_text(text) for c in conns))

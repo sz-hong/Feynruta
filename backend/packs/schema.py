@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import math
 from itertools import combinations
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, field_validator, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo,
+                      field_validator, model_validator)
 
 
 class _Model(BaseModel):
@@ -24,7 +25,7 @@ Text = Annotated[str, StringConstraints(min_length=1, max_length=300)]
 Source = Annotated[str, StringConstraints(min_length=1, max_length=120)]
 
 FORMAT_VERSIONS = (1, 2)
-MODELS = {"solar_shadow": (1,)}                                   # P0 只有 solar_shadow 版本 1（§1.1），不做登錄表
+MODELS = {"solar_shadow": (1,)}                                   # 內建模型（實際可用者以登錄表為準，backend/packs/registry.py）
 INTERACTIONS = ("manipulate", "simulate", "compare", "sequence", "teach")   # SPEC-ACT §2 已登錄者
 STRATEGIES = ("probe", "teach_back", "peer", "inquiry", "retrieval", "spaced")  # SPEC-STRAT §2
 OFFLINE_STRATEGIES = ("inquiry",)                                 # P0 確定能在關閉 AI 時完成者（SPEC-STRAT §1 P0 對應）
@@ -235,7 +236,7 @@ class EvidenceSpec(_Model):
 class Line(_Model):
     """回饋台詞範本（§1.7）：純文字 1–40 字，不含佔位符。"""
     template_id: Id
-    event: Literal[LINE_EVENTS]
+    event: Id                       # 可用事件由模型宣告（ModelSpec.line_events），在 Activity 檢查
     after_reveal_only: bool
     text: Annotated[str, StringConstraints(min_length=1, max_length=40)]
 
@@ -253,21 +254,47 @@ class SpoilerRefs(_Model):
     fog_ids: list[str] = Field(default_factory=list)
 
 
+def _registry(info: Optional[ValidationInfo]):
+    ctx = info.context if info is not None else None
+    if isinstance(ctx, dict) and ctx.get("registry") is not None:
+        return ctx["registry"]
+    from .registry import default_registry
+    return default_registry()
+
+
+def _sub_error(prefix: str, exc: ValidationError) -> ValueError:
+    """把子結構的 ValidationError 轉成「prefix.子路徑: 訊息」（只取第一個錯誤）。"""
+    from .loader import _loc
+    err = exc.errors()[0]
+    msg = err["msg"]
+    if msg.startswith("Value error, "):
+        msg = msg[len("Value error, "):]
+    loc = _loc(tuple(p for p in err["loc"] if p not in ("function-after", "function-before")))
+    if not loc:
+        return ValueError(msg if msg.startswith(prefix) else f"{prefix}: {msg}")
+    return ValueError(f"{prefix}.{loc}: {msg}")
+
+
+def model_spec(activity: "Activity", registry=None):
+    from .registry import default_registry
+    return (registry or default_registry()).get(activity.model, activity.model_version)
+
+
 class Activity(_Model):
-    """概念層的一筆活動（§1.1–§1.3）。P0 只有 solar_shadow 版本 1。"""
+    """概念層的一筆活動（§1.1–§1.3；SPEC-ACT §1）。模型與版本須已登錄；參數與證據的結構由模型宣告。"""
     item_id: Id
     point_id: str
     context_id: Id
     npc_id: Id
-    model: Literal[tuple(MODELS)]
-    model_version: Literal[MODELS["solar_shadow"]]
+    model: Id
+    model_version: int = Field(ge=1)
     cooperation: Literal[COOPERATIONS]
     interactions: list[Literal[INTERACTIONS]] = Field(min_length=1)
     strategy_ids: list[Literal[STRATEGIES]] = Field(min_length=1)
     prompt: Text
-    parameters: SolarShadowParams
-    predict_choices: list[Choice] = Field(min_length=3, max_length=3)
-    evidence: EvidenceSpec
+    parameters: Any                 # ModelSpec.params_schema
+    predict_choices: list[Choice] = Field(min_length=2, max_length=4)
+    evidence: Any                   # ModelSpec.evidence_schema（須有 item_id、prompt）
     variant_ids: list[Id] = Field(min_length=1)
     rubric_id: Id
     hint_pre: Annotated[str, StringConstraints(min_length=1, max_length=80)]
@@ -277,26 +304,51 @@ class Activity(_Model):
     effect_id: Id
     source: Source
 
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_model(cls, data, info: ValidationInfo):
+        """依登錄表解析 parameters 與 evidence（SPEC-ACT §1）。未登錄的模型或版本在此報錯。"""
+        if not isinstance(data, dict):
+            return data
+        name, version = data.get("model"), data.get("model_version")
+        if not isinstance(name, str) or not isinstance(version, int) or isinstance(version, bool):
+            return data
+        reg = _registry(info)
+        if not reg.versions(name):
+            raise ValueError(f"model: unknown model {name!r} (registered: {reg.names()})")
+        if not reg.has(name, version):
+            raise ValueError(f"model_version: {name!r} has no version {version} (registered: {reg.versions(name)})")
+        spec = reg.get(name, version)
+        data = dict(data)
+        for key, schema in (("parameters", spec.params_schema), ("evidence", spec.evidence_schema)):
+            if key not in data or isinstance(data[key], schema):
+                continue
+            try:
+                data[key] = schema.model_validate(data[key], context=info.context)
+            except ValidationError as exc:
+                raise _sub_error(key, exc) from None
+        return data
+
     @model_validator(mode="after")
-    def _check(self):
+    def _check(self, info: ValidationInfo):
+        spec = _registry(info).get(self.model, self.model_version)
+        if not isinstance(self.parameters, spec.params_schema):
+            raise ValueError("parameters: missing")
+        if not isinstance(self.evidence, spec.evidence_schema):
+            raise ValueError("evidence: missing")
         if _dups(self.interactions):
             raise ValueError("interactions: duplicate ids")
+        bad = [x for x in self.interactions if x not in spec.interactions]
+        if bad:
+            raise ValueError(f"interactions: {bad} not supported by model {self.model!r} "
+                             f"(allowed: {sorted(spec.interactions)})")
         if _dups(self.strategy_ids):
             raise ValueError("strategy_ids: duplicate ids")
         if not set(self.strategy_ids) & set(OFFLINE_STRATEGIES):
             raise ValueError(f"strategy_ids: need at least one strategy usable with AI off {list(OFFLINE_STRATEGIES)}")
-        if sorted(c.choice_id for c in self.predict_choices) != sorted(PREDICT_CHOICE_IDS):
-            raise ValueError(f"predict_choices: choice ids must be exactly {list(PREDICT_CHOICE_IDS)}")
-        poles = {p.pole_id for p in self.parameters.poles}
-        angles = {a.angle_id for a in self.parameters.angles}
-        for i, oid in enumerate(self.evidence.observation_ids):
-            pole, angle = oid.split("@")
-            if pole not in poles or angle not in angles:
-                raise ValueError(f"evidence.observation_ids[{i}]: unknown pole or angle in {oid!r}")
-        if _dups(self.evidence.observation_ids):
-            raise ValueError("evidence.observation_ids: duplicate ids")
-        if _dups(c.card_id for c in self.evidence.cards):
-            raise ValueError(f"evidence.cards: duplicate card_id {_dups(c.card_id for c in self.evidence.cards)}")
+        if _dups(c.choice_id for c in self.predict_choices):
+            raise ValueError("predict_choices: duplicate choice_id")
+        spec.validate_activity(self)
         if _dups(self.variant_ids):
             raise ValueError("variant_ids: duplicate ids")
         for term in self.spoiler_terms:
@@ -304,11 +356,13 @@ class Activity(_Model):
                 raise ValueError(f"hint_pre: contains spoiler term {term!r}")
         seen: set[str] = set()
         for i, ln in enumerate(self.lines):
+            if ln.event not in spec.line_events:
+                raise ValueError(f"lines[{i}].event: unknown event {ln.event!r} for model {self.model!r}")
             if ln.event in seen:
                 raise ValueError(f"lines[{i}]: duplicate event {ln.event!r} (at most one line per event)")
             seen.add(ln.event)
             if not ln.after_reveal_only:
-                if ln.event not in PRE_REVEAL_EVENTS:
+                if ln.event not in spec.pre_reveal_events:
                     raise ValueError(f"lines[{i}].after_reveal_only: event {ln.event!r} happens after reveal; must be true")
                 for term in self.spoiler_terms:
                     if term in ln.text:
@@ -384,7 +438,7 @@ class Rubric(_Model):
     version: int = Field(ge=1)
     item_id: Id
     predict: PredictKey
-    evidence: EvidenceKey
+    evidence: Any                   # ModelSpec.evidence_key_schema；Pack 依活動的模型解析
     variants: dict[Id, VariantKey] = Field(default_factory=dict)
 
 
@@ -437,7 +491,7 @@ class Pack(_Model):
     _revision: Optional[str] = PrivateAttr(default=None)
 
     @model_validator(mode="after")
-    def _check(self):
+    def _check(self, info: ValidationInfo):
         for ci, c in enumerate(self.concepts):
             for fi, f in enumerate(c.fog):
                 if f.origin != "pack":     # §1.8、SPEC-AI §1.1 第 1 條：只有 Server 能標 ai
@@ -449,7 +503,7 @@ class Pack(_Model):
         if has_v2 and self.format_version < 2:
             raise ValueError("format_version: activities, rubrics and variants need format_version 2")
         if has_v2:
-            _check_v2(self)
+            _check_v2(self, _registry(info))
         return self
 
     def concept(self, concept_id: str) -> Concept:
@@ -488,7 +542,7 @@ class Pack(_Model):
         raise KeyError(variant_id)
 
 
-def _check_v2(pack: Pack) -> None:
+def _check_v2(pack: Pack, registry) -> None:
     """跨欄位一致性（§1.3、§1.5–§1.7、§1.10）。訊息以欄位路徑開頭。"""
     concepts = {c.concept_id: c for c in pack.concepts}
     variants = {}
@@ -586,7 +640,13 @@ def _check_v2(pack: Pack) -> None:
             if a.rubric_id in used_rubrics:
                 raise ValueError(f"{base}.rubric_id: rubric {a.rubric_id!r} already used by another activity")
             used_rubrics.add(a.rubric_id)
-            _check_rubric(pack, c, a, r, ri, variants, covered)
+            spec = registry.get(a.model, a.model_version)
+            if not isinstance(r.evidence, spec.evidence_key_schema):
+                try:
+                    r.evidence = spec.evidence_key_schema.model_validate(r.evidence)
+                except ValidationError as exc:
+                    raise _sub_error(f"rubrics[{ri}].evidence", exc) from None
+            _check_rubric(pack, c, a, r, ri, variants, covered, spec)
             _check_lines(pack, a, r, base, variants)
     for ri, r in enumerate(pack.rubrics):
         if r.rubric_id not in used_rubrics:
@@ -614,18 +674,44 @@ def _check_spoiler_refs(c: Concept, a: Activity, base: str) -> None:
                 raise ValueError(f"{base}.spoiler_refs.{key}[{i}]: unknown id {rid!r} in concept {c.concept_id!r}")
 
 
-def _check_rubric(pack: Pack, c: Concept, a: Activity, r: Rubric, ri: int, variants: dict, covered: dict) -> None:
+def _check_rubric(pack: Pack, c: Concept, a: Activity, r: Rubric, ri: int, variants: dict, covered: dict,
+                  spec) -> None:
+    """判準的共通檢查（預測正解是選項、證據題號一致、變式答案）；模型專屬檢查交給 spec.validate_rubric。"""
+    at = f"rubrics[{ri}]"
+    if r.predict.answer not in {ch.choice_id for ch in a.predict_choices}:
+        raise ValueError(f"{at}.predict.answer: {r.predict.answer!r} is not a predict choice")
+    if r.evidence.item_id != a.evidence.item_id:
+        raise ValueError(f"{at}.evidence.item_id: {r.evidence.item_id!r} does not match activity evidence "
+                         f"{a.evidence.item_id!r}")
+    spec.validate_rubric(pack, c, a, r, ri)
+    _check_variant_keys(c, a, r, at, variants, covered)
+
+
+def solar_validate_activity(a: Activity) -> None:
+    """`solar_shadow` v1 的活動檢查（§1.3、§1.5）。"""
+    if sorted(c.choice_id for c in a.predict_choices) != sorted(PREDICT_CHOICE_IDS):
+        raise ValueError(f"predict_choices: choice ids must be exactly {list(PREDICT_CHOICE_IDS)}")
+    poles = {p.pole_id for p in a.parameters.poles}
+    angles = {x.angle_id for x in a.parameters.angles}
+    for i, oid in enumerate(a.evidence.observation_ids):
+        pole, angle = oid.split("@")
+        if pole not in poles or angle not in angles:
+            raise ValueError(f"evidence.observation_ids[{i}]: unknown pole or angle in {oid!r}")
+    if _dups(a.evidence.observation_ids):
+        raise ValueError("evidence.observation_ids: duplicate ids")
+    if _dups(c.card_id for c in a.evidence.cards):
+        raise ValueError(f"evidence.cards: duplicate card_id {_dups(c.card_id for c in a.evidence.cards)}")
+
+
+def solar_validate_rubric(pack: Pack, c: Concept, a: Activity, r: Rubric, ri: int) -> None:
+    """`solar_shadow` v1 的判準檢查：模型重算預測、公平配對幾何、誘答分類、配對全覆蓋、因果順序（§1.4、§1.5）。"""
     from ..game.expedition.solar import SolarShadow   # 延後匯入，同 SolarShadowParams._check
     at = f"rubrics[{ri}]"
     model = SolarShadow(a.parameters)
-    if r.predict.answer not in {ch.choice_id for ch in a.predict_choices}:
-        raise ValueError(f"{at}.predict.answer: {r.predict.answer!r} is not a predict choice")
     computed = model.predict_answer()
     if r.predict.answer != computed:
         raise ValueError(f"{at}.predict.answer: {r.predict.answer!r} disagrees with the model ({computed!r})")
     ev = r.evidence
-    if ev.item_id != a.evidence.item_id:
-        raise ValueError(f"{at}.evidence.item_id: {ev.item_id!r} does not match activity evidence {a.evidence.item_id!r}")
     obs = set(a.evidence.observation_ids)
     cards = {cd.card_id for cd in a.evidence.cards}
 
@@ -667,6 +753,8 @@ def _check_rubric(pack: Pack, c: Concept, a: Activity, r: Rubric, ri: int, varia
     if ev.sequence[0] == ev.sequence[1]:
         raise ValueError(f"{at}.evidence.sequence: cards must differ")
 
+
+def _check_variant_keys(c: Concept, a: Activity, r: Rubric, at: str, variants: dict, covered: dict) -> None:
     for vid in a.variant_ids:
         if vid not in r.variants:
             raise ValueError(f"{at}.variants: missing answer for variant {vid!r}")

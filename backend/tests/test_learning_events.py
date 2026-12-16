@@ -45,9 +45,9 @@ def test_valid_settlement_event_normalizes_assistance():
     assert e["assistance"] == ["hint", "peer"]          # 去重後排序
 
 
-def test_normalize_assistance_rejects_unknown_and_p1_tags():
+def test_normalize_assistance_rejects_unknown_tags():
     assert normalize_assistance(["reveal", "answer", "reveal"]) == ["answer", "reveal"]
-    for bad in (["apprentice"], ["chat"]):
+    for bad in (["voice"], ["chat"]):                  # apprentice 自 W4 起接受（裁定 X-5）
         with pytest.raises(EventError):
             normalize_assistance(bad)
 

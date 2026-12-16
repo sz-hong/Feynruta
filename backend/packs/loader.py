@@ -55,9 +55,9 @@ def _format(exc: ValidationError) -> str:
     return "; ".join(lines)
 
 
-def _validate(data, where: str) -> Pack:
+def _validate(data, where: str, registry=None) -> Pack:
     try:
-        return Pack.model_validate(data)
+        return Pack.model_validate(data, context={"registry": registry} if registry is not None else None)
     except ValidationError as exc:
         raise PackError(f"{where}: {_format(exc)}") from exc
 
@@ -72,7 +72,7 @@ def _read_json(file: Path, root: Path, where: str):
         raise PackError(f"{where}: {exc}") from exc
 
 
-def _load_split(folder: Path) -> Pack:
+def _load_split(folder: Path, registry=None) -> Pack:
     """分檔包（§2）：manifest＋concepts，misconceptions／activities 依 concept_id 填回，assessment 提供判準與變式。"""
     name = folder.name
     for entry in sorted(folder.iterdir()):
@@ -106,19 +106,20 @@ def _load_split(folder: Path) -> Pack:
         if not isinstance(assessment, dict) or set(assessment) - {"rubrics", "variants"}:
             raise PackError(f"{name}/assessment.json: only rubrics and variants are allowed")
         data.update(assessment)
-    return _validate(data, name)
+    return _validate(data, name, registry)
 
 
-def load_packs(directory: str) -> dict[str, Pack]:
+def load_packs(directory: str, registry=None) -> dict[str, Pack]:
+    """`registry`：活動模型登錄表（預設 `default_registry()`；測試可注入另一份，SPEC-ACT §1）。"""
     packs: dict[str, Pack] = {}
     path = Path(directory)
     if not path.is_dir():
         raise PackError(f"pack directory not found: {directory}")
     sources: list[tuple[str, Pack]] = []
     for file in sorted(path.glob("*.json")):
-        sources.append((file.name, _validate(_read_json(file, path, file.name), file.name)))
+        sources.append((file.name, _validate(_read_json(file, path, file.name), file.name, registry)))
     for folder in sorted(p for p in path.iterdir() if p.is_dir() and (p / "manifest.json").exists()):
-        sources.append((folder.name, _load_split(folder)))
+        sources.append((folder.name, _load_split(folder, registry)))
     for where, pack in sources:
         if pack.pack_id in packs:
             raise PackError(f"{where}: duplicate pack_id: {pack.pack_id}")

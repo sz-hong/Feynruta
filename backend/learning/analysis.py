@@ -16,7 +16,7 @@ import json
 from datetime import datetime
 from typing import Iterable, Mapping, Optional
 
-from .events import order_key, parse_time, readable, row_to_event
+from .events import NON_ASSESSED_VERBS, order_key, parse_time, readable, row_to_event
 from .metrics import METRICS, next_step, personal_metrics
 from .review import challenge
 
@@ -93,6 +93,7 @@ def assemble_analysis(scoped: list[dict], point_order: Optional[Mapping[str, lis
     learning.aggregate 以增量狀態提供這兩個函式，組裝規則共用，輸出與 build_analysis 相同。"""
     order = {k: list(v) for k, v in (point_order or {}).items()}
     due = set(due_points)
+    scoped = [e for e in scoped if e.get("verb") not in NON_ASSESSED_VERBS]     # SPEC-EVENT §3（X-7）
     concept_ids = list(dict.fromkeys(
         [c for c in order if any(e.get("concept_id") == c for e in scoped) or any(d[0] == c for d in due)]
         + sorted({e["concept_id"] for e in scoped if e.get("concept_id") and e.get("origin") != "ai"}
