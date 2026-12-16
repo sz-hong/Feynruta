@@ -173,9 +173,10 @@ def default_registry() -> Registry:
     """內建模型的登錄表（第一次呼叫時建立並凍結）。"""
     global _DEFAULT
     if _DEFAULT is None:
-        from ..game.expedition import solar      # 延後匯入：模型模組匯入 schema
+        from ..game.expedition import evidence_cards, solar   # 延後匯入：模型模組匯入 schema
         reg = Registry()
         reg.register(solar.SPEC)
+        reg.register(evidence_cards.SPEC)
         reg.freeze()
         _DEFAULT = reg
     return _DEFAULT
