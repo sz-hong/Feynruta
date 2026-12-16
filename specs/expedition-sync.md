@@ -411,7 +411,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 1. 依 SPEC-EXP-LAB 的判準算 `verdict`。
 2. 用現有規則算燈火：`lights_delta(level, verdict)`（`game.py:68-74`）、護符（`game.py:789-791`）、`HP_LOSS`（`game.py:33`）、`peak` 與升級（`game.py:826-840`）。觀摩者沒有燈火與體力變化。
 3. 區域燈火、`attempts`、`log`、`visit`、錯題依 SPEC-EXP-LAB 與 SPEC-EXP-LEARN。
-4. 寫正式 `predicted` 證據；`pending.settled = true`，`awarded` 加上 `lights`、`hp`。
+4. 寫正式 `predicted` 證據；`pending.settled = true`，`awarded` 加上 `lights`、`hp`。證據的 `visit_id` 為鎖定首答當趟的 `visit_id`，與結算當下本人是否已回島或在哪一趟無關。
 5. 全島燈火：把所有人的正燈火加總，**只呼叫一次** `_shared_add` 的純函式版本；跨過里程碑時，在線者的燈塔提示與他們的存檔也進同一筆交易。
 6. `done` 與開門：P0 的個人完成要等證據與變式（SPEC-EXP-LAB），所以揭曉時通常沒有新的 `done`；但不變式是**任何 `done` 或開門門檻的變化都不得早於該組的結算交易**。
 
@@ -474,6 +474,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | --- | --- | --- | --- |
 | AC-SYNC-31a | `FakeClock`；甲、乙同組，甲已鎖、乙握 `sun`；`grace_sec = 60` | 乙斷線；`advance(59)`；`advance(2)` | 59 秒時乙仍在名單、沒有 `visit_ended`；61 秒時乙離島，同一筆交易寫入乙的 `encounter_left (left_reason = visit_ended)` 與 `visit_ended (end_reason = grace_expired)`；甲收到的 `EXP_LAB.members` 不再有乙；整個測試實際耗時 < 1 秒 |
 | AC-SYNC-31b | 同上 | 乙斷線；`advance(30)`；乙重新 `AUTH`；`advance(60)` | 乙沒有離島；沒有 `visit_ended`；`visit_id` 不變 |
+| AC-SYNC-31c | 甲、乙同組，乙已鎖首答 | 乙離島（P09 departed），在組關閉前回到**同一座**島（新的 `visit_id`）；之後組關閉（L15） | 乙的 `predicted` 證據帶**舊**的 `visit_id`（鎖定當趟）；新一趟的 analysis 不計這筆首答；乙恰好 1 筆結算 |
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |

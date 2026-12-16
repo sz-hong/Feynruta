@@ -236,7 +236,8 @@ class LabMixin:
             return
         occurred = f.pop("occurred_at", None) or self._iso()
         t_ms = f.pop("t_ms", None)
-        row = {"schema_version": 1, "username": c.user, "session_id": self.session_id, "visit_id": c.visit_id,
+        visit_id = f.pop("visit_id", None) or c.visit_id                   # 延後結算：鎖定當趟（SYNC §7.3）
+        row = {"schema_version": 1, "username": c.user, "session_id": self.session_id, "visit_id": visit_id,
                "verb": verb, "occurred_at": occurred, "t_ms": self._t_ms(c) if t_ms is None else int(t_ms),
                "pack_id": self.pack.pack_id, "pack_revision": self.pack_revision(), **{k: v for k, v in f.items() if v is not None}}
         if verb == "provided_evidence":
@@ -252,7 +253,7 @@ class LabMixin:
         row["event_id"] = eid
         valid = validate_event(row, strict_ids=self.strict_ids)
         w.events.append(valid)
-        if hasattr(c, "events_mem"):
+        if hasattr(c, "events_mem") and visit_id == c.visit_id:          # 本趟的事件才進本趟的 analysis／報告
             c.events_mem.append(valid)
 
     def _buffer_event(self, p, verb: str, **f) -> None:
@@ -844,6 +845,7 @@ class LabMixin:
             c.items["charm"] -= 1                                           # P04：護符先預扣
         r.update(stage="locked", choice_id=pl.choice_id, level=pl.level, use_charm=bool(pl.use_charm),
                  locked_at=self._iso(), locked_t_ms=self._t_ms(c), settled=False, awarded=[])
+        r.setdefault("locked_visit", c.visit_id)                            # SYNC §7.3 第 4 步：結算證據用鎖定當趟
         r["result"] = {"line": s.line("locked", False)}                     # 揭曉前只用 after_reveal_only: false
         g.status[p.user] = "locked"
         g.lock_order.append(p.user)
@@ -1037,6 +1039,7 @@ class LabMixin:
         r.update(stage="evidence", settled=True, awarded=["lights", "hp"], first_verdict=verdict, result=result,
                  ev_tries=0)
         self._event(w, c, "predicted", occurred_at=r["locked_at"], t_ms=r.get("locked_t_ms", 0),
+                    visit_id=r.get("locked_visit"),                       # 舊 pending 沒有：沿用結算當下的趟次
                     settled_at=self._iso(), lab_id=r.get("lab_id"), group_size=r.get("group_size", 1),
                     path=r.get("path", "solo_lab"), encounter_id=enc_id, item_id=g_item,
                     context_id=s.activity.context_id, origin="pack", attempt_id=r["attempt_id"],
