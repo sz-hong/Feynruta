@@ -115,8 +115,13 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
         # §6：本趟的 analysis 存進報告的 expedition（重播保留當時結果；只有本人讀得到自己的報告）
         due = {(e["concept_id"], e["point_id"]) for e in st["lessons"]
                if e["pack_id"] == pid_pack and lesson_due(e, now)}
-        analysis = build_analysis(list(st.get("history", ())) + list(evidence), items=pack_items(pack),
-                                  point_order=point_order(pack), due_points=due, visit_id=visit_id)
+        view = st.get("history_view")
+        if view is not None:                          # 增量彙總（§6；等於下一行的全量重算）
+            analysis = view.analysis(pack, evidence, visit_id=visit_id, due_points=due)
+        else:
+            analysis = build_analysis(list(st.get("history", ())) + list(evidence), items=pack_items(pack),
+                                      point_order=point_order(pack), due_points=due, pack_id=pid_pack,
+                                      visit_id=visit_id)
         report = {**report, "expedition": {**(report.get("expedition") or {}), "analysis": analysis}}
     ops.append(lambda tx: tx.save_session_result(session_id, user, report["mode"], report, report["stars"],
                                                  report["xp"], now, visit_id))
@@ -265,7 +270,7 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
 
 async def record_report(db, pack, user: str, report: dict, session_id: int, now: datetime, *,
                         visit_id: Optional[str] = None, lock=None, extra: Optional[Callable] = None,
-                        expansion: bool = False, evidence=None) -> Optional[dict]:
+                        expansion: bool = False, evidence=None, history=None) -> Optional[dict]:
     """寫入一個人的一份學習報告（一場遊戲，或探險的一趟），回傳 LEARNING_UPDATE 的內容；已寫過回 None。
 
     SPEC-EXP-SYNC §2.3：所有寫入（session_results、concept_results、concept_mastery、lesson_book、
@@ -275,13 +280,17 @@ async def record_report(db, pack, user: str, report: dict, session_id: int, now:
     或並行寫入的 (source, source_key)（Duplicate）時重讀重做一次；仍衝突就讓例外上拋（呼叫端回 STORAGE_RETRY）。
 
     expansion：擴充房（partial 不建錯題，PM Q11）。evidence：本趟的事件（dict，已去重）；有新版報告時用來
-    依 occurred_at 做再挑戰（§4.3）並決定間隔複習（§4.5）。"""
+    依 occurred_at 做再挑戰（§4.3）並決定間隔複習（§4.5）。history：Hub 的 ``learning.aggregate.LearningHistory``；
+    給定時 analysis 走增量彙總、不讀全部證據（§6「增量彙總」）；None 時照舊讀 load_history。"""
     if visit_id is None:
         visit_id = report.get("visit_id") or ("" if report["mode"] == "expedition" else f"s{session_id}")
     chapters = list(dict.fromkeys(c["chapter_id"] for c in report.get("concepts", [])))
     async with (lock if lock is not None else contextlib.nullcontext()):
         for attempt in range(2):
-            st = await _read_state(db, pack.pack_id, user, chapters, with_history=evidence is not None)
+            st = await _read_state(db, pack.pack_id, user, chapters,
+                                   with_history=evidence is not None and history is None)
+            if evidence is not None and history is not None:
+                st["history_view"] = await history.handle(db, user)
             ops, update = _plan_report(pack, user, report, session_id, now, st, visit_id=visit_id,
                                        expansion=expansion, evidence=evidence)
             try:
