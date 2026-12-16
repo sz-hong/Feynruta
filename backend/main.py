@@ -313,6 +313,7 @@ class Hub:
         self.connections: dict[str, Connection] = {}
         self.grace_tasks: dict[str, asyncio.Task] = {}
         self.tick_tasks: set[asyncio.Task] = set()
+        self.cleanup_tasks: set[asyncio.Task] = set()   # 斷線後的離線清理（serve），不隨連線任務取消
         self.tick_sec = 1.0           # 海上砲戰：每秒推進一次時間（作答逾時、自動開火、比賽結束）
         self.harbor_task: Optional[asyncio.Task] = None
 
@@ -1082,6 +1083,8 @@ class Hub:
 
     async def shutdown(self) -> None:
         """關閉 Server：取消所有背景工作（AI、計時器、寬限、維護）並關閉資料庫。"""
+        if self.cleanup_tasks:                         # 斷線清理先做完（它可能再開寬限 task），最多等 SHUTDOWN_FLUSH_S
+            await asyncio.wait(list(self.cleanup_tasks), timeout=SHUTDOWN_FLUSH_S)
         tasks = (list(self.ai_tasks) + list(self.tick_tasks) + list(self.grace_tasks.values())
                  + list(self._ai_timeouts))
         for room in list(self.lobby.rooms.values()):
@@ -1547,6 +1550,21 @@ async def pump(hub: "Hub", conn: Connection, receive: Callable[[], Awaitable[str
             raise
 
 
+async def serve(hub: "Hub", conn: Connection, receive: Callable[[], Awaitable[str]],
+                close: Callable[[int], Awaitable]) -> None:
+    """已認證連線的其餘生命週期：收發（pump），結束後做離線清理（離港、斷線寬限）。
+
+    清理放在自己的 task、用 shield 等：連線任務在斷線後被取消（Starlette TestClient 關閉時、Server 關閉時；
+    anyio 的取消會在每個 await 重送）也不會把清理砍在一半，留下幽靈船或沒有寬限的玩家。"""
+    try:
+        await pump(hub, conn, receive, close)
+    finally:
+        cleanup = asyncio.ensure_future(hub.on_disconnected(conn))
+        hub.cleanup_tasks.add(cleanup)
+        cleanup.add_done_callback(hub.cleanup_tasks.discard)
+        await asyncio.shield(cleanup)
+
+
 def _decode(text: str):
     """一則 WebSocket 訊息：超過 MAX_FRAME_BYTES 或不是 JSON 就拒絕（protocol §1）。"""
     if len(text) > MAX_FRAME_BYTES or len(text.encode("utf-8")) > MAX_FRAME_BYTES:
@@ -1725,10 +1743,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
         conn = Connection(ws, user, settings.ws_msgs_per_sec)
         await conn.send(result(req_id, hub.auth_payload(user)))
         await hub.on_authenticated(conn)
-        try:
-            await pump(hub, conn, ws.receive_text, lambda code: ws.close(code=code))
-        finally:
-            await hub.on_disconnected(conn)
+        await serve(hub, conn, ws.receive_text, lambda code: ws.close(code=code))
 
     return app
 
