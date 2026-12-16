@@ -47,7 +47,7 @@ from .game.base import AIRequest, BaseGame, Outbound
 from .game.lobby import Lobby, Room, default_machine
 from .game.naval import NavalGame
 from .game.plan import LabPlan, payload_hash
-from .learning import analysis as learning_analysis
+from .learning.aggregate import LearningHistory
 from .learning import service as learning
 from .learning.review import lesson_due
 from .packs.loader import load_packs
@@ -298,6 +298,7 @@ class Hub:
         n = settings.session_actions_per_sec                  # SYNC §4.3：每位玩家每場次的動作上限
         self.session_actions = RateLimiter(n, n, clock=lambda: self.mono_clock()) if n > 0 else None
         self.packs = load_packs(settings.packs_dir)
+        self.learning_history = LearningHistory(self.packs)   # DEFECT-6：每位玩家的證據增量彙總（ADR-0001 §10）
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
         self.harbor = Harbor()
         self.connections: dict[str, Connection] = {}
@@ -332,13 +333,13 @@ class Hub:
     async def _load_learning_ctx(self, user: str, pack_id: str) -> dict:
         """登島前（房鎖外）讀好本人的學習資料，給 LabPlan 規劃用（SYNC §2.6；規劃不能讀資料庫）。
 
-        history：本人全部事件（learning.analysis.load_history）；due_points：{(concept_id, point_id)}
+        history_view：本人證據的增量彙總（learning.aggregate.LearningHistory.handle，第一次才讀 db.evidence）；due_points：{(concept_id, point_id)}
         這個主題包已到期、未結案的錯題（review.lesson_due）；lessons：這個主題包未結案的錯題本列；
         attempts_by_lesson：{lesson_id: db.lesson_attempts(lesson_id)}。"""
         now = self.clock()
-        history = await learning_analysis.load_history(self.db, user)
+        view = await self.learning_history.handle(self.db, user)
         lessons = [e for e in await self.db.lessons(user) if e["pack_id"] == pack_id and e.get("resolved_at") is None]
-        return {"history": list(history),
+        return {"history_view": view,
                 "due_points": {(e["concept_id"], e["point_id"]) for e in lessons if lesson_due(e, now)},
                 "lessons": lessons,
                 "attempts_by_lesson": {e["id"]: await self.db.lesson_attempts(e["id"]) for e in lessons}}
@@ -605,7 +606,8 @@ class Hub:
                 tx.add_xp(user, sid, xp, "expedition")
         return await learning.record_report(self.db, self.packs[job.pack_id], user, job.report, sid, job.now,
                                             visit_id=job.visit_id, lock=self.user_lock(user), extra=extra,
-                                            expansion=job.expansion, evidence=job.evidence)
+                                            expansion=job.expansion, evidence=job.evidence,
+                                            history=self.learning_history)
 
     async def _drain_reports(self) -> None:
         """依序寫入佇列中的報告（ADR-0001 §10）。回 None（同一趟已寫過）→ 不送 LEARNING_UPDATE。
@@ -1009,13 +1011,15 @@ class Hub:
             return True
         try:
             async with self.db.transaction() as tx:
+                rec = self.learning_history.recorder(tx)       # 記下這筆交易寫的證據，commit 後併入彙總
                 if extra is not None:
-                    extra(tx)
-                plan.writes(tx)
+                    extra(rec)
+                plan.writes(rec)
         except StorageError as exc:
             self.stats.storage_retry += 1
             log.warning("room %s: transaction failed: %s", room.code, exc)
             return False
+        self.learning_history.committed(rec)                   # 只在 commit 成功後；在 apply 之前
         try:
             plan.apply()
         except Exception:                      # apply 只做指派，不該拋例外；萬一發生記 CRITICAL（ADR-0001 §8）
@@ -1046,6 +1050,7 @@ class Hub:
             stats = await self.db.purge(action_keep_h=st.action_ledger_keep_h, evidence_keep_days=st.evidence_keep_days,
                                         event_keep_days=st.session_event_keep_days,
                                         evidence_max_rows=st.evidence_max_rows)
+            self.learning_history.invalidate()                 # 證據可能被刪：下次重新讀取
         except Exception:
             log.exception("retention purge failed")
         self.storage_low = self.db.storage_low(st.storage_min_free_mb)

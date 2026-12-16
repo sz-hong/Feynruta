@@ -172,7 +172,7 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
     await h.hub.db.add_lesson("alice", "other-pack", "x", "y", "q", "c", 3, created,
                               created + timedelta(days=1), created + timedelta(days=7))
     seen = {}
-    real = learning_analysis.load_history
+    real = h.hub.learning_history.handle
     # 「房鎖外」= 這條呼叫路徑沒有持有房鎖。只看 lock.locked() 會把別的 task（例如房間截止時間 task 正在
     # flush 甲的 visit_started）同時持有房鎖也算進來；機器忙時偶發失敗（W3 flake 追查）。所以記下持有者。
     monkeypatch.setattr(main.Hub, "_room_lock", staticmethod(_owned_room_lock))
@@ -187,7 +187,7 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
             seen["other_held"] = other_holds.is_set() and lock is not None and lock.locked()
             release.set()
         return await real(db, user)
-    monkeypatch.setattr(learning_analysis, "load_history", spy)
+    monkeypatch.setattr(h.hub.learning_history, "handle", spy)       # DEFECT-6：history_view 取代 load_history
 
     join = h.hub._expedition_join
 
@@ -222,8 +222,9 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
     assert seen["bob"] == {"holds_lock": False, "in_game": False}
     assert seen["other_held"]                           # 前提：乙讀資料時房鎖確實被別的 task 拿著
     ctx = g.learning_ctx["alice"]
-    assert set(ctx) == {"history", "due_points", "lessons", "attempts_by_lesson"}
-    assert isinstance(ctx["history"], list)
+    assert set(ctx) == {"history_view", "due_points", "lessons", "attempts_by_lesson"}
+    from backend.learning.aggregate import UserHistory
+    assert isinstance(ctx["history_view"], UserHistory)
     assert ctx["due_points"] == {(c.concept_id, pid)}
     assert [e["id"] for e in ctx["lessons"]] == [lid, lid2]    # 只含這個主題包、未結案的錯題
     assert ctx["attempts_by_lesson"] == {lid: [], lid2: []}
@@ -233,6 +234,7 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
 async def test_r4_regular_room_loads_no_learning_ctx(lab, monkeypatch):     # noqa: F811
     called = []
     monkeypatch.setattr(learning_analysis, "load_history", lambda *a: called.append(a))
+    monkeypatch.setattr(lab.hub.learning_history, "handle", lambda *a: called.append(a))
     room = await lab.island(exp_ai=False)
     assert called == [] and room.game.learning_ctx == {}
 
