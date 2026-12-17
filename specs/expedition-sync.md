@@ -318,6 +318,19 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-16 | 注入下一筆交易在 COMMIT 前失敗 | 甲送 `predict` `a3`；移除注入後重送 `a3` | 第一次 `ERROR STORAGE_RETRY {action_id: a3}`，甲的 `private.stage` 仍是 `predicting`，乙沒有收到訊息；第二次一般 `RESULT`（沒有 `duplicate`），乙收到 `EXP_LAB` |
 | AC-SYNC-17 | 交易成功，但讓甲的連線在送出 `RESULT` 時失敗 | 乙觀察；甲重連後重送同一動作 | 乙照常收到 `EXP_LAB`；甲重送得到 `duplicate: true` |
 | AC-SYNC-18 | 甲的 `move` `a4` 得到 `STALE_REVISION` | 甲以 `a4`、新的 `rev` 重送 | 視為新動作並成功（前次錯誤沒有記入） |
+| AC-SYNC-17b | 甲的 `predict` `a5` 交易已 COMMIT，但 Hub 收到失敗（提交後通知遺失） | 甲再送 `a5`，再以新的 `a6` 送 `predict` | 第一次就是一般 `RESULT`（Hub 查帳本確認已提交），乙收到 `EXP_LAB`；重送 `a5` 得 `duplicate: true`；`a6` 得 `ALREADY_SUBMITTED`。全程一筆已處理動作、一筆事件、一份存檔 |
+| AC-SYNC-17c | 同 17b，且 Hub 查帳本也失敗 | 甲以新的 `a6` 送 `predict`（查帳本恢復） | 第一次 `STORAGE_RETRY {action_id: a5}`；`a6` 前先補完 `a5`（套用或重讀存檔），`a6` 得 `ALREADY_SUBMITTED`；查帳本仍失敗時 `a6` 得 `STORAGE_RETRY {action_id: a6}` |
+
+**提交後通知遺失（W4b 裁定）。** 帶已處理動作的交易（`EXP_LAB`）拋 `StorageError` 時，Hub 不直接回
+`STORAGE_RETRY`，先以新的讀取查 `exp_lab_actions(session_id, 本人, action_id)`：
+
+1. 有這一列 → 交易其實已提交：照成功處理（併入學習彙總、`apply()`、一般 `RESULT`、`outbound()`）。
+2. 沒有 → `STORAGE_RETRY {action_id}`（同 AC-SYNC-16）。
+3. 查帳本也失敗 → `STORAGE_RETRY {action_id}`，並把（房間, 本人）標為**未核對**，記下這筆 plan。未核對期間本人在這間房的
+   每個 `EXP_LAB` 先重查那一列：查不到結果（又失敗）→ 這則也回 `STORAGE_RETRY {action_id: 這則的}`；查到有列 →
+   房間從那時起沒有其他變動就套用記下的 plan（`apply()`、`outbound()`），有變動就讀本人存檔重載進狀態機
+   （`game.reload_player(user, save)`，同重連時以存檔為準）；查到沒有列 → 解除標記。之後才處理這則訊息。
+   房間結束或本人離開時標記一併丟棄（存檔已是權威）。
 
 ### 4.3 每個場次的動作上限（W3 裁定；docs/security/eai-p0-review.md S-2）
 
@@ -639,10 +652,12 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `lab_continue_solo` | `false` | W4 P1-A：組員離開後一人續做（`continue_solo`） |
 | `strategy_registry_enabled` | `false` | W4 P1-A：導演／學徒改走策略登錄器（`EXP_DIRECTOR`、`EXP_GUIDE`） |
 
-**跨包回想的讀取（W4 P1-A，`cross_pack_recall`）。** 只讀不寫。登島前（房鎖外，同 §2.6）Hub 為本人讀
-每個來源包 `src` 的存檔 `expedition_saves(本人, src)`，只取其中 `eai_v1.npc[src]`（來源包**自己的**分區；存檔裡別包的分區、
-`pending`、其他欄位一律不讀出），放進 `learning_ctx[user]["recall"][src]`。來源存檔不存在（從沒玩過，或以 `fresh` 清除過）
-→ 值為 `null`，表示「來源已消失」，目的包用初見台詞；存檔在但沒有 `npc[src]` → `{}`。來源包清單由內容包的跨包映射決定
-（雙方宣告才啟用，rulings PM-1、G-6）；開關關閉時不讀任何來源存檔，`recall` 鍵不存在。
+**跨包回想的讀取（W4 P1-A，`cross_pack_recall`）。** 只讀不寫。登島前（房鎖外，同 §2.6）Hub 依內容包的跨包映射
+`active_travels(packs) -> {(pack_id, npc_id): TravelLink}`（w4-content §4.2，雙方宣告才啟用）找出目的包的每條映射，
+讀本人來源包 `src = link.partner_pack_id` 的存檔，只取 `eai_v1.npc[src][link.partner_npc_id].facts`（來源包**自己的**分區；
+別包分區、`pending` 與其他欄位一律不讀），把其中仍在目前來源包裡的活動換成它們的 `effect_id`（核可成果 ID），放進
+`learning_ctx[user]["travel_sources"] = {story_id: [成果 ID…]}`（排序、去重）。來源存檔不存在（從沒玩過，或以 `fresh`
+清除過）或沒有任何有效成果 → **沒有這個 `story_id`**（目的包用初見台詞）。開關關閉時不讀任何來源存檔，
+`travel_sources` 鍵不存在。開關也傳給狀態機：建立探險狀態機時 Hub 設 `game.flags`（§12 的四個 W4 鍵）。
 
 所有鍵照 `backend/config.py` 的慣例，可用 `FEYNRUTA_<名稱大寫>` 覆寫；布林鍵接受 `1`／`true`／`yes`／`on`（不分大小寫），其他值都是 `false`。

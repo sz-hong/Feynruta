@@ -1,7 +1,6 @@
 """G01：版本協商（SPEC-EXP-SYNC §5、protocol「EAI 草案」）與被踢下線（§6.2）。"""
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import pytest
 
@@ -141,16 +140,6 @@ async def test_new_client_joins_regular_room_normally(make):
     assert (await h.send("alice", "LEAVE_ROOM"))["type"] == "RESULT"
 
 
-def test_pack_supports_lab_reads_concept_activities(tmp_path, packs_dir):
-    hub = main.Hub(settings(tmp_path, packs_dir))
-    lab = SimpleNamespace(model="solar_shadow")
-    assert hub.pack_supports_lab(SimpleNamespace(concepts=[SimpleNamespace(activities=[lab])]))
-    assert hub.pack_supports_lab(SimpleNamespace(concepts=[SimpleNamespace(activities=[{"model": "solar_shadow"}])]))
-    assert not hub.pack_supports_lab(SimpleNamespace(concepts=[SimpleNamespace(activities=[])]))
-    assert not hub.pack_supports_lab(SimpleNamespace(concepts=[SimpleNamespace()]))
-    assert not hub.pack_supports_lab(None)
-
-
 # ---------------------------------------------------------------- 被踢下線（§6.2）
 
 async def island(h, *users):
@@ -210,8 +199,8 @@ async def test_rest_kick_in_other_modes_does_not_pause(make):
 
 
 def test_pack_supports_lab_with_real_content_packs(tmp_path, packs_dir):
-    """§5：真正的主題包（content/packs 的 jh-science-seasons）有 solar_shadow → True；
-    概念沒有 solar_shadow 活動的主題包 → False（測試包、以及把真包的活動拿掉）。"""
+    """§5（W4b：改用 registry.supports）：真正的主題包 → True；沒有活動的包 → False（測試包、把真包的活動拿掉）；
+    其他已登錄模型（港口包的 evidence_cards）→ True。細節見 test_core_packs_wiring。"""
     from backend.packs.loader import load_packs
     real = load_packs("content/packs")["jh-science-seasons"]
     hub = main.Hub(settings(tmp_path, packs_dir))
@@ -221,5 +210,6 @@ def test_pack_supports_lab_with_real_content_packs(tmp_path, packs_dir):
     for c in stripped.concepts:
         c.activities = []
     assert hub.pack_supports_lab(stripped) is False
-    other = SimpleNamespace(concepts=[SimpleNamespace(activities=[SimpleNamespace(model="evidence_cards")])])
-    assert hub.pack_supports_lab(other) is False
+    harbor = load_packs("content/packs/dev")["harbor-history"]
+    assert hub.pack_supports_lab(harbor) is True
+    assert not hub.pack_supports_lab(None)
