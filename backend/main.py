@@ -225,6 +225,26 @@ class Connection:
                 await self.ws.send_text(text)
 
 
+W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled")   # SYNC §12
+
+
+def _active_travels(packs) -> dict:
+    """內容包的跨包映射（w4-content §4.2）；content-model 還沒提供 active_travels 時是空的。"""
+    import importlib
+    fn = None
+    for name in ("backend.packs", "backend.packs.loader", "backend.packs.registry"):
+        fn = getattr(importlib.import_module(name), "active_travels", None)
+        if fn is not None:
+            break
+    if fn is None:
+        return {}
+    try:
+        return dict(fn(packs))
+    except Exception:                                                  # noqa: BLE001  映射有誤不擋啟動
+        log.exception("active_travels failed; cross-pack recall disabled")
+        return {}
+
+
 @dataclass(frozen=True)
 class LedgerKey:
     """一筆 EXP_LAB 已處理動作的鍵與雜湊（SYNC §4.2「提交後通知遺失」）。"""
@@ -349,8 +369,6 @@ class Hub:
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
         self.db = db if db is not None else Database(settings.db_path)   # AC-EXT-07b：可替換儲存（測試替身）
-        # 跨包回想的來源包（SYNC §12）：目的包 pack_id → 來源包清單。內容包的跨包映射（雙方宣告才啟用）接上前是空的
-        self.recall_sources: Callable[[str], list[str]] = lambda pack_id: []
         self.tokens = TokenStore(ttl=settings.token_ttl_sec or None)
         self.ai_budget = AIBudget(settings.ai_per_user_hour, settings.ai_global_hour)
         self.login_ip = RateLimiter.per(settings.login_per_min, 60)
@@ -362,6 +380,7 @@ class Hub:
         self.packs = load_packs(settings.packs_dir)
         self.learning_history = LearningHistory(self.packs)   # DEFECT-6：每位玩家的證據增量彙總（ADR-0001 §10）
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
+        self.travel_links: dict = _active_travels(self.packs)   # SYNC §12 跨包回想：{(pack_id, npc_id): TravelLink}
         self.harbor = Harbor()
         self.connections: dict[str, Connection] = {}
         self.grace_tasks: dict[str, asyncio.Task] = {}
@@ -383,6 +402,7 @@ class Hub:
             game.clock = self.mono_clock
             game.wall_clock = self.clock                                        # 事件的 occurred_at（SYNC §1）
             game.lab_cfg = {k: getattr(self.settings, k) for k in LAB_DEFAULTS}   # SYNC §13
+            game.flags = {k: bool(getattr(self.settings, k)) for k in W4_FLAGS}   # SYNC §12 W4 開關
             pack_id = room.pack_id
             game.learning_loader = lambda user: self._load_learning_ctx(user, pack_id)
         return game
@@ -407,16 +427,31 @@ class Hub:
                "lessons": lessons,
                "attempts_by_lesson": {e["id"]: await self.db.lesson_attempts(e["id"]) for e in lessons}}
         if self.settings.cross_pack_recall:
-            ctx["recall"] = await self._load_recall(user, pack_id)
+            ctx["travel_sources"] = await self._travel_sources(user, pack_id)
         return ctx
 
-    async def _load_recall(self, user: str, pack_id: str) -> dict:
-        """跨包回想（SYNC §12）：{來源包: 本人該包自己的 eai_v1.npc 分區，或 None＝來源已消失}。只讀，不含目的包自己。"""
-        out: dict = {}
-        for src in self.recall_sources(pack_id):
-            if src != pack_id and src not in out:
-                out[src] = await self.db.npc_memory(user, src)
-        return out
+    async def _travel_sources(self, user: str, pack_id: str) -> dict:
+        """SYNC §12 跨包回想：{story_id: [成果 ID…]}。只讀本人來源包自己的 eai_v1.npc[src][夥伴村民].facts，
+        換成目前來源包裡那些活動的 effect_id；來源存檔不存在（fresh）或沒有有效成果 → 沒有這個 story_id。"""
+        out: dict[str, set] = {}
+        for (dst, _npc), link in sorted(self.travel_links.items(), key=lambda kv: kv[0]):
+            src = getattr(link, "partner_pack_id", None)
+            if dst != pack_id or not src or src == pack_id or src not in self.packs:
+                continue
+            part = await self.db.npc_memory(user, src)
+            if not part:
+                continue
+            facts = (part.get(getattr(link, "partner_npc_id", None)) or {}).get("facts") or []
+            ids = set()
+            for item in facts if isinstance(facts, list) else []:
+                try:
+                    ids.add(self.packs[src].activity(item).effect_id)
+                except (KeyError, TypeError):
+                    continue                                    # 來源包已沒有這個活動
+            ids.discard(None)
+            if ids:
+                out.setdefault(link.story_id, set()).update(ids)
+        return {k: sorted(v) for k, v in out.items()}
 
     async def _real_sleep_until(self, deadline: float) -> None:
         while (left := deadline - self.mono_clock()) > 0:

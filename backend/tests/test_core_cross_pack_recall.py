@@ -47,15 +47,33 @@ async def test_save_without_partition_is_empty(db, state):
     assert await db.npc_memory("alice", "src") == {}
 
 
-# ---------------------------------------------------------------- Hub：登島前放進 learning_ctx
+# ---------------------------------------------------------------- Hub：登島前放進 learning_ctx["travel_sources"]
+
+from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+PACKS = Path(__file__).resolve().parents[2] / "content" / "packs"
+SRC = "jh-science-seasons"                    # 來源包：活動 sa-p2-flagpole 的 effect_id 是 builder-awning
+DST = "harbor-history"
+
+
+def link(story="shipwright-journey", partner_pack=SRC, partner_npc="shipwright"):
+    return SimpleNamespace(story_id=story, npc_id="shipwright", partner_pack_id=partner_pack,
+                           partner_npc_id=partner_npc, achievement_ids=["harbor-sail"])
+
+
+def src_save(facts, npc="shipwright"):
+    return {"eai_v1": {"v": 1, "npc": {SRC: {npc: {"facts": facts}},
+                                       "other": {npc: {"facts": ["sa-p2-flagpole"]}}}}}
+
 
 @pytest.fixture
-async def hub_for(tmp_path, packs_dir):
+async def hub_for(tmp_path):
     made = []
 
     async def make(**kw):
         clock = FakeClock()
-        hub = main.Hub(settings(tmp_path, packs_dir, exp_ai_enabled=True, **kw),
+        hub = main.Hub(settings(tmp_path, PACKS, exp_ai_enabled=True, **kw),
                        mono_clock=clock, sleep_until=clock.sleep_until)
         await hub.db.init()
         made.append(hub)
@@ -68,25 +86,75 @@ async def hub_for(tmp_path, packs_dir):
 async def test_flag_off_reads_nothing(hub_for):
     hub = await hub_for()
     assert hub.settings.cross_pack_recall is False
-    hub.recall_sources = lambda pack_id: ["src"]
+    hub.travel_links = {(DST, "shipwright"): link()}
 
     async def boom(*a):
         raise AssertionError("must not read source saves while the flag is off")
+    hub.db.get_expedition_save = boom
     hub.db.npc_memory = boom
-    ctx = await hub._load_learning_ctx("alice", "test-pack")
+    ctx = await hub._load_learning_ctx("alice", DST)
+    assert "travel_sources" not in ctx and "recall" not in ctx
+
+
+async def test_flag_on_maps_source_facts_to_achievement_ids(hub_for):
+    hub = await hub_for(cross_pack_recall=True)
+    await hub.db.save_expedition("alice", SRC, src_save(["sa-p2-flagpole", "sa-p2-flagpole", "gone-item"]))
+    await hub.db.save_expedition("bob", SRC, src_save(["sa-p2-flagpole"]))
+    hub.travel_links = {(DST, "shipwright"): link(), ("third", "shipwright"): link("other-story")}
+    ctx = await hub._load_learning_ctx("alice", DST)
+    assert ctx["travel_sources"] == {"shipwright-journey": ["builder-awning"]}
     assert "recall" not in ctx
 
 
-async def test_flag_on_loads_each_source(hub_for):
+@pytest.mark.parametrize("state", [None, {}, {"eai_v1": {"npc": {SRC: {"farmer": {"facts": ["sa-p2-flagpole"]}}}}},
+                                   src_save([]), src_save(["gone-item"])])
+async def test_no_entry_without_a_valid_source(hub_for, state):
+    """來源存檔不存在（fresh 清除）、沒有這位夥伴村民的事實、事實已不在來源包 → 沒有這個 story_id。"""
     hub = await hub_for(cross_pack_recall=True)
-    await hub.db.save_expedition("alice", "src", SRC_SAVE)
-    await hub.db.save_expedition("alice", "test-pack", {"eai_v1": {"npc": {"test-pack": {"me": {"facts": ["x"]}}}}})
-    hub.recall_sources = lambda pack_id: ["src", "gone", "test-pack"] if pack_id == "test-pack" else []
-    ctx = await hub._load_learning_ctx("alice", "test-pack")
-    assert ctx["recall"] == {"src": {"shipwright": {"facts": ["att1:done"], "seen_lines": ["l1"]}}, "gone": None}
+    if state is not None:
+        await hub.db.save_expedition("alice", SRC, state)
+    hub.travel_links = {(DST, "shipwright"): link()}
+    assert (await hub._load_learning_ctx("alice", DST))["travel_sources"] == {}
 
 
-async def test_default_sources_are_empty_until_packs_declare_links(hub_for):
+async def test_fresh_wipe_of_the_source_removes_the_entry(hub_for):
     hub = await hub_for(cross_pack_recall=True)
-    await hub.db.save_expedition("alice", "src", SRC_SAVE)
-    assert (await hub._load_learning_ctx("alice", "test-pack"))["recall"] == {}
+    hub.travel_links = {(DST, "shipwright"): link()}
+    await hub.db.save_expedition("alice", SRC, src_save(["sa-p2-flagpole"]))
+    assert (await hub._load_learning_ctx("alice", DST))["travel_sources"]
+    await hub.db.delete_expedition_save("alice", SRC)
+    assert (await hub._load_learning_ctx("alice", DST))["travel_sources"] == {}
+
+
+async def test_unknown_source_pack_is_skipped(hub_for):
+    hub = await hub_for(cross_pack_recall=True)
+    await hub.db.save_expedition("alice", "not-loaded", {"eai_v1": {"npc": {"not-loaded": {"shipwright": {"facts": ["x"]}}}}})
+    hub.travel_links = {(DST, "shipwright"): link(partner_pack="not-loaded")}
+    assert (await hub._load_learning_ctx("alice", DST))["travel_sources"] == {}
+
+
+async def test_default_links_come_from_active_travels(hub_for, monkeypatch):
+    """沒有 active_travels（內容包還沒接上）→ 空；有就用它。"""
+    import backend.packs as packs_mod
+    monkeypatch.delattr(packs_mod, "active_travels", raising=False)
+    hub = await hub_for(cross_pack_recall=True)
+    assert hub.travel_links == {}
+    monkeypatch.setattr(packs_mod, "active_travels", lambda packs: {(DST, "shipwright"): link()}, raising=False)
+    hub2 = await hub_for(cross_pack_recall=True)
+    assert hub2.travel_links == {(DST, "shipwright"): link()}
+
+
+# ---------------------------------------------------------------- game.flags（§12）
+
+FLAG_KEYS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled")
+
+
+@pytest.mark.parametrize("on", [False, True])
+async def test_expedition_game_gets_flags_from_settings(hub_for, on):
+    from backend.tests.core_hub import Harness
+    hub = await hub_for(**{k: on for k in FLAG_KEYS})
+    h = Harness(hub, hub.mono_clock)
+    await h.connect("alice")
+    r = await h.send("alice", "CREATE_ROOM", {"mode": "expedition", "pack_id": SRC, "team_size": 4, "exp_ai_v1": True})
+    assert r["type"] == "RESULT", r
+    assert h.room("alice").game.flags == {k: on for k in FLAG_KEYS}
