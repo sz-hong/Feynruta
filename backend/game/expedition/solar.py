@@ -22,8 +22,9 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, Optional, Sequence
+
+from ...packs.registry import EvidenceResult, InvalidChoice, Verdict, grade_choices   # noqa: F401（對外再匯出）
 
 if TYPE_CHECKING:   # 只為型別；schema 在驗證時才延後匯入本模組，避免循環
     from ...packs.registry import ControlInfo
@@ -31,10 +32,6 @@ if TYPE_CHECKING:   # 只為型別；schema 在驗證時才延後匯入本模組
 
 PHASES = ("predict", "operate", "revealed")
 TRANSFER_KINDS = frozenset({"reverse", "control"})
-
-
-class InvalidChoice(ValueError):
-    """選項、觀察、卡片或角度不屬於本題。"""
 
 
 def project_shadow(height: float, deg: float) -> float:
@@ -86,23 +83,6 @@ class SolarShadow:
 
     def visible_poles(self, revealed: bool) -> list[str]:
         return [p.pole_id for p in self.params.poles if revealed or p.show_from == "predict"]
-
-
-@dataclass(frozen=True)
-class EvidenceResult:
-    verdict: str                          # ok / partial / wrong
-    kind: str                             # fair / sequence / confounded / same_angle
-    template_id: Optional[str]            # 回饋台詞範本（PM Q2：錯時提示比較方法）
-    line: Optional[dict]                  # {template_id, text}；活動沒有該台詞時為 None
-    kept_pair: Optional[tuple[str, str]]  # partial 時保留已選對的配對
-
-
-@dataclass(frozen=True)
-class Verdict:
-    verdict: str                          # ok / wrong
-    correction: str
-    source: str
-    line: Optional[dict] = None
 
 
 def _pair_key(a: str, b: str) -> frozenset:
@@ -220,7 +200,7 @@ class Lab:
         if not revealed:
             params["poles"] = [p for p in params["poles"] if p["show_from"] == "predict"]
         return {"item_id": a.item_id, "prompt": a.prompt, "parameters": params,
-                "predict_choices": [c.model_dump() for c in a.predict_choices],
+                "predict_choices": [{"choice_id": c.choice_id, "text": c.text} for c in a.predict_choices],
                 "evidence": a.evidence.model_dump()}
 
     # ---------------------------------------------------------------- 預測（SPEC-EXP-LAB §2.3）
@@ -230,6 +210,13 @@ class Lab:
         if choice_id not in {c.choice_id for c in self.activity.predict_choices}:
             raise InvalidChoice(f"unknown choice {choice_id!r}")
         return "ok" if choice_id == self.rubric.predict.answer else "wrong"
+
+    def predict_misconception(self, choice_id: str) -> Optional[str]:
+        """選這個預測選項命中的迷思 ID（companion G-2）；沒有標或是正解時為 None。"""
+        ch = next((c for c in self.activity.predict_choices if c.choice_id == choice_id), None)
+        if ch is None:
+            raise InvalidChoice(f"unknown choice {choice_id!r}")
+        return ch.misconception_id
 
     def predict_correction(self) -> dict:
         return {"correction": self.rubric.predict.correction, "source": self.rubric.predict.source}
@@ -300,7 +287,7 @@ class Lab:
 
     def grade_variant(self, variant_id: str, choice_ids: Sequence[str]) -> Verdict:
         v = self._own_variant(variant_id)
-        return _grade_choices(v, self.rubric.variants[variant_id], choice_ids,
+        return grade_choices(v, self.rubric.variants[variant_id], choice_ids,
                               lambda ok: self.line("variant_ok" if ok else "variant_wrong", True))
 
     # ---------------------------------------------------------------- 台詞與提示（§1.7、§1.9.4）
@@ -322,14 +309,6 @@ class Lab:
     def hint(self, stage: str) -> str:
         """提示卷：`predicting` 顯示活動的 hint_pre（問觀察方法），其他（含文字入口）用重點原 hint。"""
         return self.activity.hint_pre if stage == "predicting" else self.point_hint
-
-
-def _grade_choices(v: "Variant", key, choice_ids: Sequence[str], line_for) -> Verdict:
-    ids = {c.choice_id for c in v.choices}
-    if isinstance(choice_ids, str) or not choice_ids or any(c not in ids for c in choice_ids):
-        raise InvalidChoice(f"choices do not belong to {v.variant_id!r}")
-    ok = set(choice_ids) == set(key.answer) and len(set(choice_ids)) == len(choice_ids)
-    return Verdict("ok" if ok else "wrong", key.correction, key.source, line_for(ok))
 
 
 # ---------------------------------------------------------------------- 變式種類與探針（§1.6、§1.10）
@@ -360,7 +339,7 @@ def grade_probe(pack: "Pack", variant_id: str, choice_id: str) -> Verdict:
     if not v.probe:
         raise InvalidChoice(f"{variant_id!r} is not a probe")
     key = next(r.variants[variant_id] for r in pack.rubrics if variant_id in r.variants)
-    return _grade_choices(v, key, [choice_id], lambda ok: None)
+    return grade_choices(v, key, [choice_id], lambda ok: None)
 
 
 # ---------------------------------------------------------------------- 登錄（SPEC-ACT §1；w4-content §1.1）
