@@ -57,8 +57,14 @@ class CoopMixin:
 
     # ------------------------------------------------------------------ 集合
 
+    def _rally_need(self, r: dict) -> list[str]:
+        """SYNC §9.3：擴充房的關主集合，need 不含先不參戰（excused）的人；一般房維持「所有在線的人」。"""
+        if self.exp_ai and r["kind"] == "boss":
+            return [u for u in self.online() if u not in r.setdefault("excused", set())]
+        return self.online()
+
     def _rally_public(self, r: dict, closed: bool = False) -> dict:
-        need = self.online()
+        need = self._rally_need(r)
         boss = r["kind"] == "boss"
         data = {"encounter_id": r["encounter_id"], "kind": r["kind"], "by": r["by"], "ready": list(r["ready"]),
                 "need": need, "min": len(need) if boss else JIGSAW_MIN, "max": len(need) if boss else JIGSAW_MAX}
@@ -70,6 +76,9 @@ class CoopMixin:
 
     def _rally_msg(self, r: dict, closed: bool = False) -> Outbound:
         if not closed:
+            if self.exp_ai and r["kind"] == "boss" and not r.get("announced"):
+                # SYNC §9.3：從首次集合公告起算 boss_invite_timeout_s，遲到與重連不延長
+                r["invite_deadline"] = self.clock() + self._cfg("boss_invite_timeout_s")
             r["announced"] = True
         return Outbound(ALL, server_message("EXP_RALLY", self._rally_public(r, closed)))
 
@@ -83,6 +92,7 @@ class CoopMixin:
         elif enc.kind == "cliff" and len(r["ready"]) >= JIGSAW_MAX:
             raise ProtocolError(ErrorCode.BUSY, "the ruin team is full")
         r["ready"].append(p.user)
+        r.setdefault("excused", set()).discard(p.user)     # AC-LAB-15：到場後 need 再含本人
         p.current = {"encounter_id": enc.encounter_id, "kind": enc.kind, "rally": True}
         out = self._rally_check(r, requester=p.user)
         if enc.encounter_id in self.rallies:
@@ -102,7 +112,7 @@ class CoopMixin:
     def _rally_check(self, r: dict, requester: str | None = None) -> list[Outbound]:
         """到齊就開始：所有在線的人都到了（關主一定要這樣；遺跡 2–4 人也可以先按開始）。"""
         r["ready"] = [u for u in r["ready"] if u in self.players and u not in self.disconnected]
-        online = set(self.online())
+        online = set(self._rally_need(r))
         if not r["ready"] or (r["kind"] == "cliff" and len(online) < JIGSAW_MIN):
             return self._rally_cancel(r)                # 沒人了，或島上只剩一個人（遺跡改回單人）
         if online <= set(r["ready"]) and (r["kind"] == "boss" or len(r["ready"]) >= JIGSAW_MIN):
@@ -133,6 +143,40 @@ class CoopMixin:
             raise ProtocolError(ErrorCode.WRONG_STEP, f"need at least {JIGSAW_MIN} people")
         out = self._rally_start(r, user)
         return self._coop_reply(user), out
+
+    def _on_exp_rally_skip(self, user, pl) -> tuple[dict, list[Outbound]]:
+        """SYNC §9.3：擴充房「先不參戰」：立即列入 excused、從 need 排除，回 RESULT {rally}。"""
+        if not self.exp_ai:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        self._player(user)
+        r = self.rallies.get(pl.encounter_id)
+        if r is None or r["kind"] != "boss":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no boss rally here")
+        if user in r["ready"]:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "already at the rally; leave it instead")
+        r.setdefault("excused", set()).add(user)
+        out = self._rally_check(r)
+        if pl.encounter_id in self.rallies:
+            out.append(self._rally_msg(r))
+        return {"rally": self._rally_public(r, closed=pl.encounter_id not in self.rallies)}, out
+
+    def rally_next_deadline(self):
+        ds = [r["invite_deadline"] for r in self.rallies.values() if r.get("invite_deadline") is not None]
+        return min(ds) if ds else None
+
+    def rally_on_timer(self, now: float) -> list[Outbound]:
+        """邀請逾時：仍未到場者列入 excused；只剩已到場者就開戰，零人撤銷（只改記憶體，不寫資料庫）。"""
+        out: list[Outbound] = []
+        for r in list(self.rallies.values()):
+            dl = r.get("invite_deadline")
+            if dl is None or now < dl:
+                continue
+            r["invite_deadline"] = None
+            r.setdefault("excused", set()).update(u for u in self.online() if u not in r["ready"])
+            out += self._rally_check(r)
+            if r["encounter_id"] in self.rallies:
+                out.append(self._rally_msg(r))
+        return out
 
     def _coop_recheck(self) -> list[Outbound]:
         """有人登島、離開、離線或回來之後：重新檢查每個集合（可能到齊了，或只剩一個人）。"""
@@ -179,20 +223,32 @@ class CoopMixin:
 
     def _battle_questions(self, b: dict) -> None:
         """這一回合：每位在場的人各一題（同一種題型、不同題目）。"""
-        cid, qtype = boss_round_type(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng)
+        exclude = self.world.excluded or None              # SPEC-PACK §1.9：擴充房的洩答排除（一般房為空）
+        cid, qtype = boss_round_type(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng,
+                                     exclude=exclude)
         b["last_type"] = qtype
         pub = self._battle_public(b)
         for i, u in enumerate(b["alive"]):
             cur = self.players[u].current
-            q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i,
-                                         ai_fogs=self.ai_fogs.get(cid, ()))
+            # SPEC-AI §1.1 第 3 條：區域與最終關主的回合題只用主題包段落（一般房也適用）
+            q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i, ai_fogs=(),
+                                         exclude=exclude)
             cur.update(qtype=qtype, key=key, question=q, awaiting=None, hint_used=False)
             cur["public"].update(question=q, battle=pub)
 
     def _battle_public(self, b: dict) -> dict:
-        return {"hp": b["hp"], "hp_max": b["hp_max"], "round": b["round"] + 1, "max_rounds": BOSS_MAX_ROUNDS,
-                "members": [{"user": u, "alive": u in b["alive"], "answered": u in b["answered"]} for u in b["members"]],
-                "waiting": [u for u in b["alive"] if u not in b["answered"]], "last": list(b["last"])}
+        pub = {"hp": b["hp"], "hp_max": b["hp_max"], "round": b["round"] + 1, "max_rounds": BOSS_MAX_ROUNDS,
+               "members": [{"user": u, "alive": u in b["alive"], "answered": u in b["answered"]} for u in b["members"]],
+               "waiting": [u for u in b["alive"] if u not in b["answered"]], "last": list(b["last"])}
+        if self.exp_ai:                                   # SYNC §9.2：不逐人公布，只給全隊總傷害
+            pub["last"] = []
+            pub["last_damage"] = sum(a["damage"] for a in b["last"])
+        return pub
+
+    def _battle_flush_shared(self, b: dict) -> list[Outbound]:
+        """SYNC §9.2：回合結算後才把本回合的正燈火併成一則 EXP_SHARED。"""
+        n, b["shared_pending"] = b.get("shared_pending", 0), 0
+        return self._shared_add(n) if n > 0 else []
 
     def _battle_push(self, b: dict, users) -> list[Outbound]:
         pub = self._battle_public(b)
@@ -245,6 +301,7 @@ class CoopMixin:
                     result["completed"] = True
             else:
                 out.append(Outbound(to_user(u), server_message("EXP_BATTLE", {"encounter_id": b["encounter_id"], **msg})))
+        out += self._battle_flush_shared(b)                 # 排在本回合 EXP_BATTLE 之後（AC-SYNC-32）
         if end.get("won"):
             out += self._battle_win(b, enc)
         elif end:
@@ -254,13 +311,14 @@ class CoopMixin:
     def _battle_end(self, b: dict) -> list[Outbound]:
         """戰鬥結束（勝利、撤退或沒人了）：放開每一位還在戰鬥裡的人。"""
         b["over"] = True
+        pending = self._battle_flush_shared(b)
         self.battles.pop(b["encounter_id"], None)
         for u in b["members"]:
             q = self.players.get(u)
             if q is not None and q.current and q.current.get("battle") is b:
                 q.current = None
         self.busy.pop(b["encounter_id"], None)
-        return [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": b["encounter_id"], "busy_by": None}))]
+        return pending + [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": b["encounter_id"], "busy_by": None}))]
 
     def _battle_win(self, b: dict, enc) -> list[Outbound]:
         out = self._battle_end(b)

@@ -222,6 +222,7 @@ Server 對外開放時的防護。限流與額度都只存在記憶體、單一�
 - 超過時回 HTTP 429、錯誤碼 `RATE_LIMITED`，訊息裡有還要等幾秒。
 - 密碼 8–128 字元（PBKDF2 對超長字串很耗 CPU，設上限避免被拿來拖慢伺服器）。
 - 帳號 3–20 字，只能用字母（含中文等各國文字）、數字、底線與連字號，不能有空白、引號、`<`、`>` 等可能被當成 HTML 或跳脫字元的符號。
+- 註冊與登入的帳號、聊天文字（`CHAT`、`EXP_CHAT`）在 Server 收到時先**刪除**雙向文字控制字元（U+202A–U+202E、U+2066–U+2069）與 C0／C1 控制字元（U+0000–U+001F、U+007F–U+009F；聊天文字保留換行 `\n`），再做長度與格式檢查（W3 裁定；docs/security/eai-p0-review.md S-7）。刪除後的帳號才拿去比對與儲存，所以 `am\u202Ey` 與 `amy` 是同一個帳號；刪除後變成空字串的聊天訊息回 `INVALID_MESSAGE`。
 - 登入 token 7 天後失效，要重新登入；同一個帳號重新登入時舊的 token 立刻失效（原本就有）。
 
 **WebSocket**
@@ -232,7 +233,7 @@ Server 對外開放時的防護。限流與額度都只存在記憶體、單一�
 
 **REST**
 
-- 請求 body 超過 16 KB 就回 413。
+- 請求 body 超過 16 KB 就回 413。以實際收到的位元組計算，不只看 `Content-Length`：分塊上傳（沒有 `Content-Length`）讀到第 16 KB 以上就停止讀取並回 413。
 - `GET /healthz` 給託管平台做健康檢查（不需登入、不碰資料庫）。
 
 **注入**
@@ -345,9 +346,17 @@ flowchart LR
 | 映像檔 | CD 在合併到 `main` 時推送 `:main`；`v*` tag 另推 `X.Y.Z`、`X.Y`、`latest`。映像檔要設成 Public，Render 才能不登入就拉取 |
 | 對外 | 只有 HTTPS／WSS（Render 提供憑證）；容器內聽 8000 埠 |
 | 健康檢查 | Health Check Path 設 `/healthz` |
-| 資料庫 | SQLite，`/data/feynruta.db`（Dockerfile 的 `FEYNRUTA_DB_PATH`），存在 Render 的持久硬碟 |
+| 資料庫 | SQLite，`/data/feynruta.db`（Dockerfile 的 `FEYNRUTA_DB_PATH`），存在 Render 的持久硬碟。WAL＋`synchronous=NORMAL`，見下方「資料庫的耐久性」 |
 | 持久硬碟 | 1 GB，Mount Path `/data`（2026-12-13 掛上）；重新部署、重啟都不會清空 |
 | AI | Claude API；金鑰只放在 Render 的環境變數，不在 repo、不在 Client |
+
+**WebSocket 壓縮**（W3 效能，SPEC-EXP-SYNC §11.5）：Docker 映像檔的 uvicorn 設 `--ws-per-message-deflate false`，不做 permessage-deflate。訊息多半是幾百位元組的 JSON，壓縮省下的頻寬很少；在 0.5 CPU 上，每則推送都要為每位收件人各壓一次（壓縮狀態每條連線一份，無法共用），每條連線還常駐一組 zlib 狀態。§11.1 的負載下關掉壓縮後，`EXP_LAB` p50 從 67 ms 降到 13 ms、p95 從 185 ms 降到 129 ms（150 秒的比較）。Client 不需要改：壓縮本來就是雙方協商的選項。
+
+**資料庫的耐久性**（W3 技術主管裁定，ADR-0001 §10）：Server 開資料庫時設 `PRAGMA journal_mode=WAL` 與 `PRAGMA synchronous=NORMAL`（新建的資料庫先設 `auto_vacuum = INCREMENTAL` 再切 WAL）。
+
+- 程序當掉、被 Render 重啟或重新部署（Render 的失敗方式）：已 `COMMIT` 的交易都在，不會遺失。
+- 整台機器斷電或作業系統當掉：可能遺失最後幾筆 `COMMIT`，但資料庫不會損毀，重開後是某個一致的時間點。
+- `/data` 旁會有 `feynruta.db-wal`、`feynruta.db-shm`，屬於資料庫的一部分；備份或搬移時三個檔一起，或用 `VACUUM INTO`。
 
 **Render 上要設的環境變數**
 

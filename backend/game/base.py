@@ -43,10 +43,24 @@ class AIRequest:
     data: dict
 
 
+@dataclass(frozen=True)
+class AILogEntry:
+    """on_ai_result 的結果（SPEC-AI §1.1「日誌」）：Hub 依 outcome 記 AI_RESULT 或 AI_FALLBACK。
+
+    outcome：accepted（遊戲收下；result 是原始結果）／rejected（驗證不過、走備案；result 為 None，
+    Hub 記 reject_reason = "validation"）。未知、過期、場次已結束的請求不產生紀錄；暫停中延後套用的結果
+    在真正套用時才產生紀錄。"""
+    request_id: str
+    kind: str
+    outcome: Literal["accepted", "rejected"]
+    result: Optional[dict] = None
+
+
 class BaseGame:
     mode: str = ""
     ALLOWED: dict[Step, set[str]] = {}
     ALLOWED_WHEN_FINISHED: set[str] = set()
+    exp_ai: int = 0          # 房間版本（SPEC-EXP-SYNC §5）：1＝擴充房；由 Hub 在建立時設定，之後不變
 
     def __init__(self, teams: dict[str, list[str]], creator: str,
                  rng: Optional[random.Random] = None, grace_sec: float = 60,
@@ -71,6 +85,9 @@ class BaseGame:
         self._ai_queue: list[AIRequest] = []
         self._ai_open: dict[str, tuple[str, dict]] = {}     # request_id -> (kind, meta)
         self._deferred: list[tuple[str, Optional[dict]]] = []
+        self._ai_log: list[AILogEntry] = []
+        from .plan import ActionLedger              # 避免循環匯入（plan 匯入本模組的 Outbound）
+        self.action_ledger = ActionLedger()         # 動作去重（SPEC-EXP-SYNC §4）；Hub 查詢與記錄
 
     # ------------------------------------------------------------------ helpers
 
@@ -154,14 +171,26 @@ class BaseGame:
         self._ai_queue.append(AIRequest(rid, kind, data))
         return rid
 
-    def _ai_status(self, rid: str, kind: str, attempt: int, state: str) -> Outbound:
-        return Outbound(ALL, server_message("AI_STATUS", {
+    def _ai_status(self, rid: str, kind: str, attempt: int, state: str, user: Optional[str] = None) -> Outbound:
+        """AI_STATUS：擴充房只送請求者（meta.user），其他房照舊 ALL（SPEC-EXP-SYNC §10、ai.md §9.1）。"""
+        audience = to_user(user) if self.exp_ai and user else ALL
+        return Outbound(audience, server_message("AI_STATUS", {
             "request_id": rid, "kind": kind, "attempt": attempt, "state": state}))
 
     def on_ai_retry(self, request_id: str, attempt: int) -> list[Outbound]:
         if request_id not in self._ai_open or self.finished:
             return []
-        return [self._ai_status(request_id, self._ai_open[request_id][0], attempt, "retrying")]
+        kind, meta = self._ai_open[request_id]
+        return [self._ai_status(request_id, kind, attempt, "retrying", meta.get("user"))]
+
+    def ai_request_user(self, request_id: str) -> Optional[str]:
+        """這個 AI 請求是哪位玩家在等（meta.user）；背景請求回 None。Hub 用來決定佇列優先序。"""
+        return (self._ai_open.get(request_id, ("", {}))[1] or {}).get("user")
+
+    def take_ai_log(self) -> list[AILogEntry]:
+        """取出（並清空）自上次以來 on_ai_result 的結果紀錄。"""
+        out, self._ai_log = self._ai_log, []
+        return out
 
     def on_ai_result(self, request_id: str, result: dict) -> list[Outbound]:
         if request_id not in self._ai_open or self.finished:
@@ -175,7 +204,9 @@ class BaseGame:
         except (KeyError, TypeError, ValueError, AttributeError, IndexError):
             out = None
         if out is None:
+            self._ai_log.append(AILogEntry(request_id, kind, "rejected"))
             return self._fail(request_id)
+        self._ai_log.append(AILogEntry(request_id, kind, "accepted", result))
         self._ai_open.pop(request_id, None)
         return out
 
@@ -189,7 +220,7 @@ class BaseGame:
 
     def _fail(self, request_id: str) -> list[Outbound]:
         kind, meta = self._ai_open.pop(request_id)
-        return [self._ai_status(request_id, kind, 0, "fallback")] + self._ai_fallback(request_id, kind, meta)
+        return [self._ai_status(request_id, kind, 0, "fallback", meta.get("user"))] + self._ai_fallback(request_id, kind, meta)
 
     def _apply_ai(self, rid: str, kind: str, meta: dict, result: dict) -> Optional[list[Outbound]]:
         """套用 AI 結果；回傳 None 表示格式不合（視同失敗）。"""
@@ -204,6 +235,26 @@ class BaseGame:
         for rid, res in deferred:
             out += self.on_ai_failed(rid) if res is None else self.on_ai_result(rid, res)
         return out
+
+    # ------------------------------------------------------------------ 計時與實驗（SPEC-EXP-SYNC §8、ADR-0001）
+    # 預設不做事；ExpeditionGame（lab-engine）覆寫。時間一律用 Hub 注入的同一個單調時鐘。
+
+    def next_deadline(self) -> Optional[float]:
+        """最近的截止時間（注入時鐘的秒數）；沒有就回 None。Hub 每次 dispatch 後重新排程。"""
+        return None
+
+    def on_timer(self, now: float) -> list:
+        """截止時間到：回傳 list[LabPlan | Outbound]。LabPlan 由 Hub 走交易（失敗依 storage_retry_s 重試）；
+        Outbound 是不寫資料庫的轉移，Hub 直接送出。同一個 now 可能被呼叫多次（重試），要冪等。"""
+        return []
+
+    def on_timer_giveup(self, now: float) -> list[Outbound]:
+        """伺服器端轉移的交易連續失敗超過 storage_retry_max：凍結受影響的組（之後 next_deadline 不再回它）。"""
+        return []
+
+    def lab_resync(self, user: str) -> list[Outbound]:
+        """重送命中（duplicate）或 STALE_REVISION 之後只給請求者的最新快照：EXP_LAB（若仍是成員）→ EXP_STATE。"""
+        return []
 
     # ------------------------------------------------------------------ presence（interfaces §2.7 第 4 點）
 

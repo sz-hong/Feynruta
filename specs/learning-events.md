@@ -48,12 +48,12 @@
 | `stage_after` | 條件 | text | `private.stage` | — | 造成階段轉移的事件必填 |
 | `choice_ids` | 條件 | text[] | 主題包選項 ID | — | 結算事件必填；預測只有 1 個 |
 | `confidence` | 條件 | int | `1`、`2`、`3` | — | `predicted`、`answered` 必填。原草案的 `level`；協定欄位 `predict.level` 寫入時改名 |
-| `assistance` | 條件 | text[] | `hint`、`answer`、`peer`、`reveal`；`apprentice` 保留給 P1 | — | 結算事件必填，可為空陣列。去重後排序 |
+| `assistance` | 條件 | text[] | `hint`、`answer`、`peer`、`reveal`、`apprentice`（P1，W4 裁定 X-5） | — | 結算事件必填，可為空陣列。去重後排序 |
 | `verdict` | 條件 | text | `ok`、`partial`、`wrong` | — | 結算事件必填，其他事件為空 |
 | `judge` | 條件 | text | `rule`、`auto`、`ai` | — | 結算事件必填 |
 | `covers_item_ids` | 條件 | text[] | 主題包題目 ID | — | 曝光事件必填：這次曝光揭露了哪些題的解答 |
 | `model`、`model_version`、`rubric_id` | 條件 | text | SPEC-PACK | — | 教具與判準事件必填 |
-| `strategy_id` | 否 | text | — | — | P1；P0 一律為空 |
+| `strategy_id` | 否 | text | 策略登錄 ID | — | P1：W4 只在 `suggested` 填寫；其他動詞在 `strategy_registry_enabled` 開啟前一律為空，P0 一律為空。不切分任何指標分母（AC-EXT-03b） |
 
 **列舉說明**
 
@@ -61,7 +61,7 @@
 - `qtype`：P0 教具為 `predict`、`evidence`、`variant`；文字入口為 `talk`、`retell`、`followup`。既有的 `fog`、`chain`、`quiz`、`scenario`、`peer` 在 P0 不寫事件，只進報告的 `stats` 摘要。首個行動與區域首答仍產生不含評量的參與事件（SPEC-EXP-LEARN §7.2）。
 - `judge`：`rule` 是 Server 規則判定，用於教具與封閉式題型；`auto` 是文字自動比對（`judge_talk`，`backend/game/expedition/game.py:516-521`）；`ai` 是 `verify_repair` 判定（`game.py:640-641`）。
 - SPEC-EXP-LAB 的 `assist` 寫入事件時對應如下：`hint` → `hint`；`peer`（預測關閉後收到本組成員造成的共享變化，SPEC-EXP-LAB §2.5）→ `peer`；`evidence_shown` 只標在 `provided_evidence`，不影響首答的 `assistance`；`seen_solution` 來自本趟的揭曉 → `reveal`，來自更早的趟次 → 不寫入 `assistance`，由讀取端的 `seen_before`（§4）判定。
-- `assistance` 由 Server 在鎖定或送出時，依**本趟**記憶體與 `pending` 中的協助狀態算出（不回讀證據表；曝光列可能延後寫入，見 SPEC-EXP-SYNC §1），對應的曝光事件是 `covers_item_ids` 含本題的 `hint_used`、`answer_seen`、`peer_result_seen`、`revealed`，依序對應 `hint`、`answer`、`peer`、`reveal`。鎖定之後的曝光不回頭改寫。
+- `assistance` 由 Server 在鎖定或送出時，依**本趟**記憶體與 `pending` 中的協助狀態算出（不回讀證據表；曝光列可能延後寫入，見 SPEC-EXP-SYNC §1），對應的曝光事件是 `covers_item_ids` 含本題的 `hint_used`、`answer_seen`、`peer_result_seen`、`revealed`，依序對應 `hint`、`answer`、`peer`、`reveal`；`hint_used` 的 `hint_source = apprentice`（向學徒求內容提示，成本與上限照提示卷）對應 `apprentice`（W4 裁定 X-5）。鎖定之後的曝光不回頭改寫。
 
 ## 3. 動詞
 
@@ -69,15 +69,15 @@ P1 私人台詞的試玩事件見 [SPEC-AI §8.7](ai.md)，沿用曝光事件授
 
 | 動詞 | 類別 | 何時寫 | 專屬欄位 | 每人唯一性 | 可採用的證據 |
 | --- | --- | --- | --- | --- | --- |
-| `visit_started` | 趟次 | `add_player` 接受登島（`game.py:220`） | `entry_source ∈ {self, assigned, unknown}`，**M4 之前一律 `unknown`**；`arm ∈ {lab, text}`、`team_size`（試玩登錄隊伍人數 1–4，非房間容量）、`team_key`（試玩內假名隊號）、`mixed`（臨時混隊）。存 detail，未登錄者不進主要比較 | 每個 `visit_id` 一筆 | 計時起點、回訪 |
-| `first_action` | 參與 | Server 首次接受本人有效操作或正式提交的當下，含奇花、遺跡等僅有摘要的題型 | detail 只存操作類別，不存內容 | 每趟至多一次 | 只用於[第一分鐘與有效回訪](player-journey.md)，不計分 |
+| `visit_started` | 趟次 | `add_player` 接受登島（`game.py:220`） | `entry_source ∈ {self, assigned, unknown}`，**M4 之前一律 `unknown`**；`arm ∈ {lab, text}`、`team_size`（試玩登錄隊伍人數 1–4，非房間容量）、`team_key`（試玩內假名隊號）、`mixed`（臨時混隊）；`features`（W4 PM-2：本趟房間開啟的 P1 旗標，⊂ {`lab_roles`, `lab_continue_solo`, `strategy_registry_enabled`, `cross_pack_recall`}，去重排序，全關時為空陣列；由 lab-engine 依房間設定寫入）。存 detail，未登錄者不進主要比較；沒有 `features` 的趟次（P0、舊資料）讀為「未知」，不當作關閉 | 每個 `visit_id` 一筆 | 計時起點、回訪、SPEC-EXP-LEARN §7.7 的旗標分列 |
+| `first_action` | 參與 | Server 首次接受本人有效操作或正式提交的當下，含奇花、遺跡等僅有摘要的題型 | detail 只存 `action_kind`（遭遇種類 `villager`／`monster`／`cliff`／`flower`／`chest`／`boss`，或 `lab_control`、`lab_submit`），不存內容 | 每趟至多一次 | 只用於[第一分鐘與有效回訪](player-journey.md)，不計分 |
 | `first_zone_submit` | 參與 | 各區首次接受本人正式首答，含非教具，排除關主、探針、追問、重試 | `zone` | 每趟每區一次 | 區域參與，只計作答深度，不重算成績 |
 | `visit_ended` | 趟次 | `remove_player`，即主動離開或寬限期滿（`game.py:244`） | `end_reason ∈ {leave, grace_expired, room_closed}` | 每個 `visit_id` 一筆 | 缺漏時（Server 重啟），讀取端以本趟最後一筆事件截尾，並標示 `ended: unknown` |
 | `encounter_entered` | 曝光 | Server 接受 `EXP_INTERACT`，或重連後回到未完成的實驗 | `resume`（bool） | 可多筆 | 每趟每村民第一筆 `resume = false` 即「接觸」 |
 | `encounter_left` | 曝光 | 關閉面板、走遠、`leave`、斷線、體力歸零、離島 | `left_reason ∈ {close, leave, disconnect, knocked_out, visit_ended}` | 可多筆 | 停留時間 |
 | `gate_reached` | 曝光 | 本人在線時，所在區第一次達到關主門檻（`_boss_ready`，`game.py:403-408`） | `zone` | 每 `(visit_id, zone)` 一筆 | 「已可過關後自願再接一題」的分母 |
-| `hint_used` | 曝光 | 在遭遇內用提示卷（`game.py:562-569`） | `covers_item_ids` | 可多筆 | 該題記 `hint` |
-| `answer_seen` | 曝光 | 收到含正解的更正卡或答案卡，揭曉本身除外 | `answer_kind ∈ {correction, answer_card}` | 可多筆 | 該題記 `answer` |
+| `hint_used` | 曝光 | 在遭遇內用提示卷（`game.py:562-569`），或作答前向學徒求內容提示（P1） | `covers_item_ids`；`hint_source ∈ {card, apprentice}`（選填，缺省為 `card`） | 可多筆 | 該題記 `hint`；`apprentice` 來源記 `apprentice` |
+| `answer_seen` | 曝光 | 收到含正解的更正卡或答案卡，揭曉本身除外；P1 含學徒在作答後的示範 | `answer_kind ∈ {correction, answer_card, apprentice_demo}` | 可多筆 | 該題記 `answer` |
 | `peer_result_seen` | 曝光 | 收到他人對同一題的選項或結果 | 不記對方帳號 | 可多筆 | 該題記 `peer` |
 | `revealed` | 曝光 | 本人收到正午揭曉 | `revealed_as ∈ {locked, observing}`、`ready_at`（全組都已表態的時刻） | 每個 `lab_id` 一筆 | 該題記 `reveal`；等待隊友秒數 |
 | `skipped` | 參與 | 選「這輪先看」，或預測窗口到時仍未提交 | `skip_reason ∈ {chose_observe, predict_timeout, restart_closed}` | 每個 `lab_id` 一筆 | `chose_observe`、`predict_timeout` 只計觀摩；`restart_closed`（PM Q7，已鎖但重啟前未結算）不帶選項與信心、不算首答、不算觀摩。三者都不進任何分母，不算答錯 |
@@ -88,18 +88,22 @@ P1 私人台詞的試玩事件見 [SPEC-AI §8.7](ai.md)，沿用曝光事件授
 | `revised` | 結算 | 變式（`transfer` 動作）或重講取得判定 | `root_id`、`verdict`、`assistance` | U | 修正；可衍生遷移（§4） |
 | `manipulated` | 參與 | 控制者的 `move` 被接受。回 `STALE_REVISION` 的不記 | `control_id`、`value_id` | 可多筆 | 只算參與，看過畫面不能證明理解 |
 | `observed` | 參與 | 本人的晨影標記 `mark` 被接受 | `value_id` | 可多筆 | 只算參與 |
-| `identified_error`、`taught`、`assisted_peer` | P1 | 迷霧攻防、示範、受邀協助 | 啟用前補欄位 | — | P1 才寫 |
+| `suggested` | 導演（P1） | 導演在觸發點產生與本趟上一筆不同的個人建議，或關主回合依本人歷程換題（SPEC-EXP-AI §3.4） | `concept_id` 必填；`point_id`、`encounter_id`（建議的目標）、`item_id`（關主換到的題）、`strategy_id` 選填；detail：`source ∈ {director, boss}`、`reason_key`（必填）、`trigger ∈ {zone_entered, encounter_done, peer_ended, free_explore, boss_round}`、`intent ∈ {counterexample, scaffold, no_typing, vary_context}`、`template_id`、`basis`（event_id，≤ 10） | 可多筆 | 本人日誌的「選題原因」。不評量 |
+| `followup_offered` | 曝光（P1） | 學徒或村民的文字反問卡關閉時補寫（同 `probe_offered`）。只由明確跳過記 `skipped`，離開記 `left`（W4 裁定 3） | `encounter_id`、`concept_id`、`point_id` 必填，`item_id` 選填；detail：`asker ∈ {apprentice, villager}`、`followup_kind ∈ {original, counterexample, causal_link, new_condition}`、`followup_outcome ∈ {answered, skipped, left}` | 可多筆 | 導演第 3 列；反問的判定仍記 `answered {qtype: followup}`。不評量 |
+| `taught` | 角色記憶（P1） | 學徒狀態轉移（SPEC-EXP-AI §3.1） | `concept_id`、`point_id` 必填；detail 只放 `state_from`、`state_to` ∈ `{unlearned, practicing, can_demo}` 與 `basis`（event_id，≤ 10）（W4 裁定 X-6） | 可多筆 | 示範可追溯（AC-FLOW-02）。學徒狀態不是掌握，不評量 |
+| `identified_error`、`assisted_peer` | P1 | 迷霧攻防、受邀協助 | 啟用前補欄位（W4 範圍外） | — | P1 才寫 |
 
 - 原草案的 `transferred` 動詞**刪除**，改用 §4 的衍生旗標。
+- **不評量的動詞**（W4 裁定 X-7）：`suggested`、`followup_offered`、`taught` 由讀取端認得（不列入「未納入」），但不進任何指標分母、錯題、D1／D7、試玩指標，也不算 SPEC-EXP-LEARN §3.5 第 4 列的「參與或觀摩」。`event_id` 依 SPEC-EXP-SYNC §1 的 `{visit_id}:{verb}:{seq}`。是否採納建議由讀取端衍生，不另設動詞。
 - 正式文字講解以 `answered` 加 `modality = text` 記錄。延宕提取由錯題的到期窗口判定，不為 D1、D7 另造答案。
 
 ## 4. 衍生旗標（讀取端計算，不入庫）
 
 | 旗標 | 定義 |
 | --- | --- |
-| `seen_before` | 本人在**更早的趟次**對同一 `item_id` 已有結算事件，或曾有 `covers_item_ids` 含該題的曝光事件 |
+| `seen_before` | 本人在**更早的趟次**對同一 `item_id` 已有結算事件，或曾有 `covers_item_ids` 含該題的曝光事件。觀摩者在揭曉時收到的 `revealed {observing}` 就是這種曝光：之後重做同題不算未見首答（W4 PM-6；同一趟由寫入端的 `assistance = [reveal]` 處理） |
 | `independent` | `assistance` 為空，且不是 `seen_before` |
-| `is_first` | 本人對該 `item_id` 的第一筆 `predicted` 或 `answered`（跨場次，依 `occurred_at` 排序，同一時刻再依 `event_id` 字典序） |
+| `is_first` | 本人對該題**首答鍵**的第一筆 `predicted` 或 `answered`。首答鍵預設是 `item_id`；同一村民在村民表（SPEC-PACK `villagers`）列出的各情境活動共用首答鍵 `npc:{npc_id}`，換情境不新增首答、不增加分母（SPEC-EXP-AI §3.2「不得因換皮增加事件分母」，W4 G02 待決 3）（跨場次，依 `occurred_at` 排序；同一時刻依序比 `settled_at`（先結算者在前，沒有則視同 `occurred_at`）、`t_ms`、動詞（`predicted` → `answered` → `revised` → `provided_evidence` → 其他），以上都相同才依 `event_id` 字典序。`attempt_id` 是隨機 uuid，不得作為一般情況下的先後依據（技術主管裁定 R-1）） |
 | `is_transfer` | 結算事件（`predicted`、`answered`、`revised`）同時符合：本人第一次在這組 `(point_id, context_id)` 結算；`independent`；本人更早已在同一 `point_id` 的**其他** `context_id` 有結算紀錄；**且該題的 `variant_kind` 含 `reverse`（反推，例如由影長推太陽高度）或 `control`（改變控制變因）**（PM Q3）。活動本身的預測題不帶 `variant_kind`，因此不成立；只換數字、桿子或場景（只有 `numeric` 或外觀不同）不算遷移，只換外觀時 `context_id` 相同，也不會成立 |
 | `ai_item` | `origin = ai`。所有指標先排除這些事件 |
 
@@ -154,4 +158,5 @@ P1 私人台詞的試玩事件見 [SPEC-AI §8.7](ai.md)，沿用曝光事件授
 | AC-EXT-04a | 同一重點、同一判準：一題無提示操作答對（`predicted`），一題無提示文字答錯（`answered`）；另有三筆 `manipulated`、一筆 `observed`；另一主題包有同名重點 | 獨立首答 1/2；依作答方式分列 `operate` 1/1、`text` 0/1。參與不加分。另一主題包不併入。 |
 | AC-EXT-04b | 重送正答事件（同 `event_id`），混入未知動詞、`schema_version = 2` 的事件與一份無版本舊報告後重播 | 已支援的首答仍為 1/2；報告列出「2 筆未納入」；舊報告照原統計可讀；XP 與複習排程不變。 |
 | AC-EXT-04c | 甲在 `predicting` 用提示卷後鎖定；乙鎖定後才收到隊友落點；丙鎖定後斷線，揭曉發生在離線期間，10 秒後重連 | 甲的 `predicted.assistance = [hint]`；乙為 `[]`，`peer_result_seen` 的 `occurred_at` 晚於乙的鎖定時刻；丙的 `predicted` 在揭曉時寫入，`revealed` 在重連補送時才寫，`occurred_at` 等於重連時刻。 |
+| AC-EXT-04e（W4） | 在 AC-EAI-13a 甲的事件中混入 `suggested`、`followup_offered {skipped}`、`taught` 各一筆（同一重點），另有一筆 `answer_seen {apprentice_demo}` 在乙鎖定前涵蓋乙的題，丙用 `hint_used {hint_source: apprentice}` 後預測 | 報告「未納入」為 0；甲的五項指標、下一步與錯題與未混入時相同；乙的首答 `assistance = [answer]`；丙的 `assistance = [apprentice]`，`supported` 1/1，來源 `apprentice` 1。 |
 | AC-EXT-04d | 同一趟：迷霧怪重試抽到 `origin = ai` 的段落，押 3 答錯；日影委託有 1 筆 `predicted` 無提示答對 | `first` 1/1，`sure_wrong` 0/0；報告 `stats` 的概念與題型分母不含 AI 段落，另列 `stats.ai_practice = 1`；錯題本筆數與 D1／D7 排程不變；航海日誌照列該題並標 `origin: ai`。 |

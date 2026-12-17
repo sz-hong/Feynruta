@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow
 from client.bridge import GameBridge
 from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
+from client.rules.lab import sanitize_effects, sanitize_lab, sanitize_private, sanitize_scene, sanitize_world_encounters
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
 from client.ui.common import error_text
@@ -23,7 +24,17 @@ INDEX_HTML = WEB_DIR / "index.html"
 SCREENS = ("login", "lobby", "room", "game", "learning", "explore", "naval")
 EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE", "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT",
-               "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE"}
+               "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE",
+               "EXP_LAB", "EXP_RALLY_SKIP"}           # SPEC-UI §7.1：擴充房實驗走探險的驗證路徑
+EXP_AI_FEATURE = "exp_ai_v1"                         # SPEC-EXP-SYNC §5
+LAB_STORAGE_TRIES = 3                                # SPEC-UI §7.1：STORAGE_RETRY 3 次仍失敗才顯示
+RATE_SLOW_TEXT = "動作有點太快了，等一下再試一次。"            # RATE_LIMITED 的溫和提示（與 lab.js SLOW_TEXT 相同）
+LAB_TEXT = {
+    "STORAGE_RETRY": "存檔忙碌，請再試一次",
+    "BUSY_GROUP": "這組已經開始或已滿，可以選「自己試」。",
+    "BUSY_KNOCKED": "先離開這位村民，才能接新的委託",
+    "DOWNGRADED": "這個主題包沒有實驗委託，這座島照一般探險進行。",
+}
 NAVAL_ACTIONS = {"SEA_HELM", "SEA_DRAW", "SEA_ANSWER", "SEA_CANCEL"}
 NAVAL_ERRORS = {"BUSY": "現在不能拿題目：正在作答、裝填中，或砲彈已經裝好了。", "WRONG_STEP": "這一題已經結束了。"}
 
@@ -64,6 +75,8 @@ class MainWindow(QMainWindow):
         else:
             self.setCentralWidget(QLabel("此電腦無法顯示 3D 遊戲畫面（需要 QtWebEngine）。"))
         self.exp: dict = {}                     # 島嶼探險：最近一次的 EXP_WORLD／EXP_STATE（畫面重新載入時重送）
+        self.features: list[str] = []            # AUTH 回覆的 features（SPEC-EXP-SYNC §5）
+        self._lab_inflight: dict[str, dict] = {}  # 已送出、還沒回覆的 EXP_LAB（action_id → payload；SPEC-EXP-SYNC §1）
         self.naval: dict = {}                   # 海上砲戰：最近一次的 SEA_START／SEA_END（畫面重新載入時重送）
         self.ws.message.connect(self._on_message)
         self.ws.status_changed.connect(self._on_status)
@@ -84,7 +97,7 @@ class MainWindow(QMainWindow):
         if self.packs:
             self.bridge.emit_event("packs", packs=self.packs)
         if self.screen == "explore":
-            for t in ("EXP_WORLD", "EXP_STATE"):
+            for t in ("EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE"):     # SPEC-EXP-SYNC §6.1 順序
                 if t in self.exp:
                     self.bridge.emit_event("exp", type=t, payload=self.exp[t])
         if self.screen == "naval":
@@ -199,7 +212,7 @@ class MainWindow(QMainWindow):
         `fresh: true` 開新的一局（清除這個主題包的存檔）；有 `code` 時是登上別人的探險島。"""
         fresh = payload.get("fresh") is True
         if isinstance(payload.get("code"), str) and payload["code"]:
-            self.ws.send("JOIN_ROOM", {"code": payload["code"], "team": "A", "fresh": fresh}, self._exp_reply)
+            self.ws.send("JOIN_ROOM", self._declare({"code": payload["code"], "team": "A", "fresh": fresh}), self._exp_reply)
             return
         try:
             size = max(1, min(4, int(payload.get("team_size", 1))))
@@ -208,17 +221,25 @@ class MainWindow(QMainWindow):
         if not payload.get("pack_id"):
             self.toast("請先選一個主題包。", "error")
             return
-        self.ws.send("CREATE_ROOM", {"mode": "expedition", "pack_id": payload["pack_id"], "team_size": size, "fresh": fresh},
-                     self._exp_reply)
+        self.ws.send("CREATE_ROOM", self._declare({"mode": "expedition", "pack_id": payload["pack_id"], "team_size": size,
+                                                   "fresh": fresh}), self._exp_reply)
+
+    def _declare(self, payload: dict) -> dict:
+        """SPEC-EXP-SYNC §5：只有 AUTH 回覆帶 exp_ai_v1 時，探險的 CREATE_ROOM／JOIN_ROOM 才宣告能力。"""
+        if EXP_AI_FEATURE in self.features:
+            payload["exp_ai_v1"] = True
+        return payload
 
     def _exp_reply(self, msg: dict) -> None:
         if msg["type"] == "ERROR":
             self.toast(error_text(msg["payload"]["code"]), "error")
+        elif (msg.get("payload") or {}).get("exp_ai") == 0 and EXP_AI_FEATURE in self.features:
+            self.toast(LAB_TEXT["DOWNGRADED"])           # SPEC-EXP-SYNC §5：降為一般房
 
     def _join_room(self, code: str, team: str) -> None:
         room = next((r for r in getattr(self, "rooms", []) if r.get("code") == code), None)
         if room is not None and room.get("mode") == "expedition":
-            self.ws.send("JOIN_ROOM", {"code": code, "team": "A"}, self._exp_reply)
+            self.ws.send("JOIN_ROOM", self._declare({"code": code, "team": "A"}), self._exp_reply)
             return
         if room is not None and room.get("mode") == "fib":
             self._fib_join(code, team, retried=False)
@@ -247,6 +268,7 @@ class MainWindow(QMainWindow):
 
     def _leave_room(self) -> None:
         self.exp = {}
+        self._lab_inflight = {}
         self.naval = {}
         self.ws.send("LEAVE_ROOM", {})
         user = self.state.user
@@ -299,22 +321,81 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ 島嶼探險（specs/expedition.md §11）
 
-    def _exp_send(self, action: str, payload: dict) -> Optional[str]:
+    def _exp_send(self, action: str, payload: dict, tries: int = 1) -> Optional[str]:
         problem = validate_expedition(action, payload, bool(self.exp))
         if problem:
             return problem
+        lab_action = action == "EXP_LAB"
+        if lab_action:
+            self._lab_inflight[payload["action_id"]] = payload
 
         def reply(msg: dict) -> None:
             ok = msg["type"] == "RESULT"
             p = msg.get("payload") or {}
+            if lab_action and self._lab_inflight.get(payload["action_id"]) is payload:
+                del self._lab_inflight[payload["action_id"]]
             if not ok:
                 code = p.get("code", "INVALID_MESSAGE")
-                text = "訊息傳太快了，等一下再傳。" if action == "EXP_CHAT" and code == "BUSY" else error_text(code)
-                self.toast(text, "error")
-            self.bridge.emit_event("reply", action=action, ok=ok, payload=p)
+                if code == "STORAGE_RETRY" and lab_action and tries < LAB_STORAGE_TRIES:
+                    self._exp_send(action, payload, tries + 1)      # 同一 action_id 重送（ADR-0001 §5.4）
+                    return
+                text = self._exp_error_text(action, payload, code)
+                if text:
+                    self.toast(text, "info" if code == "RATE_LIMITED" else "error")
+            else:
+                self._cache_lab_reply(p)
+            event = {"action": action, "ok": ok, "payload": p}
+            if lab_action:
+                event["request"] = payload
+            self.bridge.emit_event("reply", **event)
 
         self.ws.send(action, payload, reply)
         return None
+
+    def _exp_error_text(self, action: str, payload: dict, code: str) -> str:
+        """SPEC-UI §7.1「錯誤訊息」：STALE_REVISION 不顯示；STORAGE_RETRY 重送後仍失敗才顯示；BUSY 依情境。"""
+        if code == "STALE_REVISION":
+            return ""
+        if code == "RATE_LIMITED":                                    # SPEC-EXP-SYNC §4.3：每人每秒 20 則，Server 什麼都沒寫
+            in_lab = bool(((self.exp.get("EXP_STATE") or {}).get("private") or {}).get("lab_id"))
+            if action == "EXP_LAB" or (action == "EXP_USE_ITEM" and in_lab):
+                return ""                                             # 日影盤自己處理：移動回到快照，送出類 1 秒後重送一次
+            return RATE_SLOW_TEXT
+        if code == "STORAGE_RETRY":
+            return LAB_TEXT["STORAGE_RETRY"]
+        if code == "BUSY":
+            if action == "EXP_CHAT":
+                return "訊息傳太快了，等一下再傳。"
+            st = self.exp.get("EXP_STATE") or {}
+            if action == "EXP_INTERACT" and st.get("hp") == 0 and (st.get("private") or {}).get("lab_id"):
+                return LAB_TEXT["BUSY_KNOCKED"]                       # P30 體力歸零、尚未離開
+            if (action == "EXP_LAB" and payload.get("action") == "join") or \
+                    (action == "EXP_INTERACT" and payload.get("path") == "group_lab"):
+                return LAB_TEXT["BUSY_GROUP"]                         # L02、L03
+        return error_text(code)
+
+    def _cache_lab_reply(self, p: dict) -> None:
+        """RESULT {lab, private}（SPEC-PROTO EAI）也更新快取，畫面重新載入時用。"""
+        if "lab" in p:
+            p["lab"] = sanitize_lab(p["lab"])
+            self._cache_lab({"lab": p["lab"]})
+        if "private" in p:
+            p["private"] = sanitize_private(p["private"])
+            if "EXP_STATE" in self.exp:
+                self.exp["EXP_STATE"] = {**self.exp["EXP_STATE"], "private": p["private"]}
+
+    def _cache_lab(self, payload: dict) -> None:
+        lab = payload.get("lab")
+        if not lab or lab.get("phase") == "closed":
+            self.exp.pop("EXP_LAB", None)
+        else:
+            self.exp["EXP_LAB"] = payload
+
+    def _resend_lab_inflight(self) -> None:
+        """SPEC-EXP-SYNC §1：斷線時還沒回覆的 EXP_LAB 以同一 action_id 重送（Server 去重回 duplicate: true）。"""
+        pending, self._lab_inflight = list(self._lab_inflight.values()), {}
+        for payload in pending:
+            self._exp_send("EXP_LAB", payload)
 
     def exp_move(self, x: float, z: float, heading: float) -> None:
         if not self.exp:
@@ -325,6 +406,23 @@ class MainWindow(QMainWindow):
             pass
 
     def _on_exp_message(self, t: str, payload: dict) -> None:
+        if t == "EXP_LAB":                                 # 縱深防禦：只留白名單（SPEC-EXP-LAB §3.1）
+            payload = {"lab": sanitize_lab(payload.get("lab"))}
+            self._cache_lab(payload)
+        elif t == "EXP_SCENE":
+            payload = sanitize_scene(payload)
+            self.exp[t] = payload
+        elif t == "EXP_WORLD":
+            self.exp.pop("EXP_LAB", None)                  # SPEC-EXP-SYNC §6.1：之後若仍在組內會再收到 EXP_LAB
+            self.exp.pop("EXP_SCENE", None)
+            if "labs" in payload:
+                payload = {**payload, "labs": sanitize_scene({"labs": payload["labs"]})["labs"]}
+            if "effects" in payload:
+                payload = {**payload, "effects": sanitize_effects(payload["effects"])}
+            if "encounters" in payload:
+                payload = {**payload, "encounters": sanitize_world_encounters(payload["encounters"])}
+        if t == "EXP_STATE" and "private" in payload:
+            payload = {**payload, "private": sanitize_private(payload["private"])}
         if t in ("EXP_WORLD", "EXP_STATE"):
             self.exp[t] = payload
         if t == "EXP_WORLD" and self.screen != "explore":
@@ -391,6 +489,9 @@ class MainWindow(QMainWindow):
 
     def _on_message(self, msg: dict) -> None:
         t = msg.get("type")
+        if t == "RESULT" and msg.get("req_id") == 0:       # AUTH 回覆：記下 features（SPEC-EXP-SYNC §5）
+            feats = (msg.get("payload") or {}).get("features")
+            self.features = [f for f in feats if isinstance(f, str)] if isinstance(feats, list) else []
         if t in ("BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT"):   # BOAT_BATCH：定時合併的多艘船位置
             self.bridge.emit_event("boat", type=t, **(msg.get("payload") or {}))
             return
@@ -429,6 +530,8 @@ class MainWindow(QMainWindow):
         self.state.connected = status == "connected"
         self.conn = status
         self.push_state({"conn"})
+        if status == "connected" and self._lab_inflight:
+            self._resend_lab_inflight()
         if status == "connected" and self.screen == "lobby":
             self._refresh_rooms()
             self.harbor_enter()          # 重新連線後船要重新出現

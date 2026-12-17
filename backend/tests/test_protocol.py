@@ -25,6 +25,7 @@ def test_error_codes_cover_protocol_table():
         "TOO_CLOSE",   # spec: interfaces §7.1（真假大考驗）
         "TOO_FAR", "LOCKED", "BUSY",   # spec: expedition §11（島嶼探險）
         "RATE_LIMITED",                # spec: deployment「資安」
+        "STALE_REVISION", "CLIENT_OUTDATED", "STORAGE_RETRY",   # spec: protocol §7（EAI 草案）
     }
     assert {c.value for c in ErrorCode} == expected
 

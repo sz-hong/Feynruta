@@ -54,7 +54,8 @@
 ## 3. WebSocket 基本規則
 
 - **訊框**：一個文字訊框 ＝ 一則 UTF-8 JSON，上限 64 KB。超過時 Server 回 `ERROR INVALID_MESSAGE`（`message too large`）；部署的 uvicorn 設 `--ws-max-size 65536`，在解析前就以關閉碼 1009 斷線。認證前的第一則訊息超過上限或不是 JSON 就斷線。二進位訊框視同斷線。
-- **訊息頻率**：每條連線平均每秒最多 30 則（短時間可到 60 則）。超過的訊息直接丟掉：帶 `req_id` 的回 `ERROR RATE_LIMITED`，不帶的（移動）不回。一條連線累積被丟掉 200 則就以關閉碼 1008 斷線。Client 移動每秒 10 則，正常操作碰不到。
+- **訊息頻率**：每條連線平均每秒最多 30 則（短時間可到 60 則）。超過的訊息直接丟掉：帶 `req_id` 的回 `ERROR RATE_LIMITED`，不帶的（移動）不回。同一條連線在任意 60 秒內被丟掉 200 則以上就以關閉碼 1008 斷線（W3 效能第二輪 R-3；60 秒前被丟掉的不再計入，偶爾卡頓後的一陣補送不會累積到斷線）。Client 移動每秒 10 則，正常操作碰不到。
+- **收件佇列**（W3 效能，SPEC-EXP-SYNC §11.5）：Server 讀取與處理分開；處理不及時，訊息先在這條連線的佇列排隊，最多 512 則。佇列最後一則是 `EXP_MOVE`、新收到的也是 `EXP_MOVE` 時，新的取代舊的：只處理最新的位置，被取代的不回覆（移動本來就不回覆）、不計入上面的頻率。其他訊息一律照收到的順序處理，與移動的先後也不變，所以最多等前面的一則移動。頻率在處理時計算。佇列滿了，新收到的訊息視同超過頻率（回 `RATE_LIMITED`、計入 60 秒內的 200 則）。連線關閉前已收到的訊息照樣處理完。
 - **外層格式**（固定）：
 
   ```json
@@ -66,6 +67,7 @@
 - **連線偵測**：Server 採 uvicorn 的 WebSocket ping（20 秒間隔、20 秒逾時）；Client 每 15 秒送 ping，30 秒未收到 pong 視為斷線。
 - **重連**：Client 以同一 token 重新連線並 `AUTH`；token 失效（例如 Server 重啟）則先 `POST /auth/login`。若仍在場次中，Server 認證成功後推送 `SESSION_SYNC`。
 - **私有資訊**：押注、燈塔提示、迷霧講法的標示、指派的重點、個人報告只送給本人。
+- **只送本人的訊息**（W4 X-8）：`EXP_DIRECTOR`、`EXP_GUIDE`（S→C）以及帶 `pick_reason` 的 `EXP_BATTLE` 一律逐一 `to_user`；Hub 在分送前檢查，對象不是單一玩家的就不送、記 ERROR（傳輸層的最後一道防線，見「EAI P1-A」一節）。`EXP_IDLE`、`EXP_GUIDE`（C→S）的結果只在請求者的 `RESULT`。
 
 ## 4. 步驟與可動作者
 
@@ -88,7 +90,7 @@
 | `AUTH` | 認證（含重連） | `token` | `{user}`；若在場次中另推送 `SESSION_SYNC` |
 | `LIST_ROOMS` | 場次清單 | — | `{rooms:[{code, pack_title, mode, members, capacity, status, current_step}]}` |
 | `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`daily`／`fib`／`naval`）、`pack_id`、`concept_ids`（`fib` 1–3 個；`naval` 0–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib`、`naval` 1–3，容量為 2 倍；`expedition` 1–4）、`fresh`（`expedition`，預設 `false`：`true` 時先清除本人這個主題包的探險存檔，開新的一局；學習紀錄與錯題本不受影響）、`ai_fill`（`fib`，預設 `true`：開始時空位由 AI 船長補上，1 人就能開始；`false` 時要 2 人以上，v11）。v10 移除 `difficulty`（只給抓冒牌句用） | `{code}`；`expedition`／`daily` 建立後立即開始 |
-| `JOIN_ROOM` | 加入（`fib` 選隊；`naval` 選船、只能在開始前加入；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`）、`fresh`（`expedition`，預設 `false`：登上別人的探險島時開新的一局，只清除本人的存檔） | `{room}`（含 `mode`） |
+| `JOIN_ROOM` | 加入（`fib` 選隊；`naval` 選船、只能在開始前加入；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`）、`fresh`（`expedition`，預設 `false`：登上別人的探險島時開新的一局，只清除本人的存檔） | `{room}`（含 `mode`）。已經在同一房（例如重連後重送）：不回 `ALREADY_IN_ROOM`，回同樣的 `{room}`，再推目前的快照（同重連：探險 `EXP_WORLD → EXP_LAB → EXP_STATE`，其他模式 `SESSION_SYNC`，還在大廳則 `LOBBY_STATUS`）；不清存檔（`fresh` 不作用）、名單不變。版本檢查（`CLIENT_OUTDATED`）仍在前。在別的房才回 `ALREADY_IN_ROOM` |
 | `LEAVE_ROOM` | 離開場次 | — | — |
 | `START_GAME` | 建立者開始 | — | — |
 | `ADVANCE` | 建立者強制推進 | — | — |
@@ -327,6 +329,8 @@ sequenceDiagram
 - Server 開啟 `exp_ai_enabled` 時，`AUTH` 的 `RESULT` 帶 `features: ["exp_ai_v1"]`。Client 看到後，探險的 `CREATE_ROOM`、`JOIN_ROOM` 才帶 `exp_ai_v1: true`（舊版 Server 會因多餘欄位拒絕）。
 - 房間版本 `exp_ai`（0 或 1）在建立時決定，之後不變。主題包沒有 P0 活動時降為 0，`CREATE_ROOM` 的 `RESULT` 為 `{code, exp_ai}`。
 - `LIST_ROOMS.rooms[]` 增加 `exp_ai: int`；`EXP_WORLD` 增加 `exp_ai: int`。
+- （技術主管補，W2）擴充房的 `EXP_WORLD.encounters[]` 中掛上活動的村民多一個 `lab: true`（只有布林，不帶 `activity_id`、題目或答案）；一般房與沒掛活動的遭遇不帶此欄。Client 據此顯示「講解／實驗」選擇。
+- （技術主管補，W2）擴充房文字入口 `EXP_ANSWER` 的 `EXP_RESULT` 加 `probe_available: bool`（只送本人）：本人這次走到 `done` 或 `retry_later`、且本島本重點的探針尚未出現過時為 true（SPEC-EXP-LAB 探針文字版入口）。
 - 未宣告 `exp_ai_v1` 的 Client 加入 `exp_ai = 1` 的房間回 `CLIENT_OUTDATED`，檢查早於入房、離開港口與 `fresh` 清檔。不沿用 `SETTINGS_LOCKED`。
 - 完整的「Client 能力 × Server × 房間版本」表見 SPEC-EXP-SYNC §5。
 
@@ -357,7 +361,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 
 ### 推送與快照
 
-1. `EXP_LAB`（只送該組名單成員，逐一 `to_user`，不用 ALL）：`lab = {lab_id, encounter_id, path, phase, members: [{user, status, online}], controls: {sun: {holder, value_id, rev, idle_ms, noon_any}}, predict_left_s?, start?, continues?, shadows[], observations[]?, chat?}`（白名單以 SPEC-EXP-LAB §3.1 為準）。`predict_left_s` 只在多人組（2–4 人）`predict` 階段；`shadows[]`（`{pole_id, length}`）在 `predict` 只有 `std` 的早晨影子，高桿揭曉後才出現；`observations[]`（`{obs_id, length}`）只在 `revealed`。`phase` 為 `forming / predict / operate / revealed / closed`；成員 `status` 為 `joined / predicting / locked / observing / working`，不含任何人的選項、信心或判定；**揭曉後所有成員的 `status` 一律送 `working`**，不洩漏誰對誰錯。`idle_ms`（int）為產生這份快照時 `holder` 已閒置的毫秒數（Server 端 `clock() − idle_since`；`holder` 為 null 時為 null）；Server **不推送**閒置到期，Client 以 `lab_control_idle_s × 1000 − idle_ms` 自行倒數後亮「接手」，`take` 由 Server 以注入時鐘再驗（未滿回 `BUSY`）。`noon_any` 跨過門檻時主動推送。`chat`（`[{user, text}]`，即島上最近 `CHAT_KEEP` 30 則，同 `EXP_WORLD.chat` 格式）只在 `phase` 進入 `revealed` 或 `closed` 的那一則 `EXP_LAB` 出現，用來補回揭曉前收不到的島上聊天；揭曉時另帶揭曉值。
+1. `EXP_LAB`（只送該組名單成員，逐一 `to_user`，不用 ALL）：`lab = {lab_id, encounter_id, path, phase, members: [{user, status, online}], controls: {sun: {holder, value_id, rev, idle_ms, idle_limit_ms, noon_any}}, predict_left_s?, start?, continues?, shadows[], observations[]?, chat?}`（白名單以 SPEC-EXP-LAB §3.1 為準）。`predict_left_s` 只在多人組（2–4 人）`predict` 階段；`shadows[]`（`{pole_id, length}`）在 `predict` 只有 `std` 的早晨影子，高桿揭曉後才出現；`observations[]`（`{obs_id, length}`）只在 `revealed`。`phase` 為 `forming / predict / operate / revealed / closed`；成員 `status` 為 `joined / predicting / locked / observing / working`，不含任何人的選項、信心或判定；**揭曉後所有成員的 `status` 一律送 `working`**，不洩漏誰對誰錯。`idle_ms`（int）為產生這份快照時 `holder` 已閒置的毫秒數（Server 端 `clock() − idle_since`；`holder` 為 null 時為 null）；Server **不推送**閒置到期，Client 以 `lab_control_idle_s × 1000 − idle_ms` 自行倒數後亮「接手」，`take` 由 Server 以注入時鐘再驗（未滿回 `BUSY`）。`noon_any` 跨過門檻時主動推送。`chat`（`[{user, text}]`，即島上最近 `CHAT_KEEP` 30 則，同 `EXP_WORLD.chat` 格式）只在 `phase` 進入 `revealed` 或 `closed` 的那一則 `EXP_LAB` 出現，用來補回揭曉前收不到的島上聊天；揭曉時另帶揭曉值。
 2. `EXP_STATE` 增加 `private = {lab_id, attempt_id, stage, item, locked, result, assist, variant_left, guide}`，只給本人，空值為 null。`assist` 為 `["hint" | "seen_solution" | "peer" | "evidence_shown"]`；`variant_left` 為本島剩餘變式次數（上限 `lab_variant_max_per_island`）；`guide` 為 P1，P0 恆為 null。`result` 帶 `line: {template_id, text} | null`（每個回饋事件至多一句範本台詞，SPEC-EXP-LAB）。`stage` 為 `idle / predicting / locked / observing / evidence / variant / done / retry_later`。
 3. `EXP_SCENE {effects: [effect_id], labs: [{lab_id, encounter_id, path, members: [user], joinable}]}`（ALL；`EXP_WORLD.labs` 同格式）：只有公開場景，不含題目、答案或成員狀態。**有活動的村民不寫入 `busy`**，也不送 `EXP_ENCOUNTER_UPDATE {busy_by}`；占用一律以 `labs` 表示（滿 `lab_group_max` 時 `joinable = false`）。其他遭遇的 `busy` 照舊。
 4. **重連順序**（擴充房）：`EXP_WORLD → EXP_LAB → EXP_STATE（含 private）→ EXP_GUIDE`（`EXP_GUIDE` 為 P1，P0 不送）。探險不送 `SESSION_SYNC`。同帳號被踢下線的處理見 SPEC-EXP-SYNC §6.2。
@@ -398,3 +402,54 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 ### 大小
 
 沿用 64 KB 訊框。`EXP_LOG`、`EXP_CLEAR`、`GET /me/profile`、`GET /sessions/{id}/replay` 的新增欄位與大小預算見 SPEC-EXP-LEARN。注意：重播讀的是已截斷的報告（`learning/service.py:297-309`），不能當作完整個人日誌的來源。
+
+## EAI P1-A（W4）　導演、學徒、閒置指路、角色與私人副本
+
+> 依 [W4 裁定](../docs/plans/w4-rulings.md) X-8、lab G-8、content §5；設計見 `docs/plans/w4-*.md`。全部在擴充房（`exp_ai = 1`）且對應的設定鍵開啟時才出現（SPEC-EXP-SYNC §12：`lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`、`cross_pack_recall`，預設全關）；一般房與舊 Client 收不到。`shared/protocol.py` 對每一則新訊息都有嚴格模型（`extra="forbid"`、確切 JSON 型別）：C→S 解析失敗回 `INVALID_MESSAGE`；S→C 由 `server_message` 建立時驗證，不合格是 Server 的錯誤（拋例外，不送出）。
+
+### 新增 Client → Server 訊息
+
+| 類型 | payload | 成功時 `RESULT` | 規則 |
+| --- | --- | --- | --- |
+| `EXP_GUIDE` | `{action: "follow" \| "hidden" \| "muted" \| "help"}` | `{guide}`（同下方 S→C `EXP_GUIDE` 的 payload） | 學徒：跟隨、隱藏、靜音（PM-6：不主動出現示範台詞，求助與追問照常）、求助。求助的成本與上限照提示卷，記 `assistance: apprentice`（X-5） |
+| `EXP_IDLE` | `{}` | `{landmark: {landmark_id, zone} \| null}` | Client 本機計時（作答、集合、聊天、選單、背景頁暫停），到 45 秒送一次。Server 只驗證並限次：作答中、集合中、實驗中（任一組的成員）、不在島上回 `WRONG_STEP`；同一趟同一區只回一次地標，之後回 `landmark: null`（lab G-8） |
+| `EXP_LAB`（新 action） | 見下表 | 同 P0 | — |
+
+`EXP_LAB` 新增的 `action`（P0 的欄位規則不變；`control_id` 不再只限 `sun`）：
+
+| action | 額外欄位 | 規則 |
+| --- | --- | --- |
+| `continue_solo` | 無 | `lab_continue_solo` 開啟時，已 `locked` 的人轉入同一題的私人副本（lab §2.2）；首答仍是原鎖定那一筆 |
+| `role_yield` | 無 | `lab_roles` 開啟時，讓出本人當值角色擁有的全部控制項（同 P0 `yield` 的時序與 `rev` 規則） |
+| `draft` | `text: str`（去頭尾空白後 1–200 字；Server 以 `strip_unsafe` 清掉控制字元與標記） | `lab_roles` 開啟、本組在 `operate` 之後的查證或講解步驟、本人當值角色含查證者或講解者時才可送；其他 → `WRONG_STEP`。每人每組只送一次，第二次回 `ALREADY_SUBMITTED`。草稿未送出前只在本機，Server 不保存；送出後寫入 `exp_lab_actions`（同 P0 工作單元）。成功 `RESULT.private.draft = {author, role, text}`（只回作者本人） |
+| `draft_view` | `user: str`（草稿作者） | 作者已送出**且**原組已共同揭曉（`phase = revealed` 由原組產生；個人提前揭曉、私人副本揭曉都不算）才回 `RESULT.private.draft = {author, role, text}`，只給發問者本人；條件不成立、作者不在原組或未送出 → `WRONG_STEP`，不帶任何內容。展開後本人**下一次**提交的查證或講解步驟記 `assistance` 含 `peer`；已鎖定的獨立預測不回寫 |
+| `move`、`take`（擴充） | `control_id` | `control_id` 必須在登錄表的控制項集合內（`shared/protocol.py` 的 `LAB_CONTROL_IDS`，由 `backend/packs/registry.py` 在啟動時登錄；預設 `sun`、`page`、`mark`、`compare`、`reason_draft`）；不在集合內 → `INVALID_MESSAGE` |
+
+### 新增 Server → Client 訊息（全部只送本人）
+
+| 類型 | payload | 何時 |
+| --- | --- | --- |
+| `EXP_DIRECTOR` | `{suggestion_id, intent, reason_key, text, option_id: str \| null, point_id: str \| null}` | 導演在四個觸發點產生建議時（SPEC-EXP-AI §3.4、learning §1.2）。可忽略；不改島、題、關卡或移動權 |
+| `EXP_GUIDE` | `{turn_id: int, mode: "follow" \| "hidden" \| "muted", memory: [{concept_id, point_id, state}], line: {intent_id, template_id, text, source: "template" \| "ai"} \| null}` | 學徒狀態或台詞改變時；擴充房重連順序 `EXP_WORLD → EXP_LAB → EXP_STATE → EXP_GUIDE` |
+| `EXP_BATTLE`（擴充） | 原 `{encounter_id, battle}` 加 `pick_reason: {reason_key, point_id \| null} \| null` | 只在收件人**自己的**副本；`battle` 公開快照、隊友的副本、集合、重連與重播都不帶誰被個人化 |
+
+### `EXP_LAB.lab` 新欄位（組員）
+
+- `role_set_id: str | null`、`members[].role: str | null`（`lab_roles` 關閉時為 null 或不出現）。
+- `members[].has_draft: bool`（`lab_roles` 開啟時出現）：只表示該員已送出草稿，任何時候都不含內容；只看到有草稿不算受助。草稿內容只經 `draft`／`draft_view` 的 `RESULT.private` 送給單一收件人，**不得**出現在 `EXP_LAB` 推播、`EXP_STATE`、重連快照或重播；重連後作者本人的草稿放在 `EXP_LAB` 回覆的 `private.draft`。
+- `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
+- `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
+
+### Hub 路由與限次（W4b）
+
+`EXP_GUIDE`、`EXP_IDLE`（C→S）照一般探險訊息的路徑交給狀態機（`game.handle` → `_on_exp_guide`／`_on_exp_idle`，
+回 `(RESULT payload, outbound)`；需要寫資料庫時回 `LabPlan`，走工作單元路徑）。Hub 在交給狀態機前：
+
+1. 只在擴充房：一般房回 `WRONG_STEP`（同 `EXP_LAB`）。
+2. 連線上限（每條連線的訊息額度）照舊；兩者都算 SYNC §4.3 的每場次動作上限。
+3. `EXP_IDLE` 每條連線至少間隔 10 秒（Client 45 秒送一次）；太快回 `RATE_LIMITED`，不交給狀態機。
+4. RESULT 送出前以嚴格模型驗證（`ExpIdleResult`、`ExpGuideResult`）；不符記 ERROR、回 `WRONG_STEP`，不送出內容。
+
+### 私人性的驗收（金絲雀）
+
+每一種新訊息各一個測試：在本人的私人欄位放金絲雀字串，逐一檢查同島其他每位收件人收到的每一則訊息都不含它；Hub 對錯誤地址（`ALL`、`team`）的私人訊息一律不送。
