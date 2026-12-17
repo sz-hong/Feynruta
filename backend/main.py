@@ -31,12 +31,14 @@ from shared.protocol import (
     ProtocolError,
     error,
     is_private_only,
+    register_lab_control_ids,
     parse_client_message,
     result,
     server_message,
     strip_unsafe,
 )
 
+from .packs.registry import default_registry
 from .ai.client import AIBackend, AIRunner, AIUnavailable
 from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
@@ -228,21 +230,28 @@ class Connection:
 W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled")   # SYNC §12
 
 
-def _active_travels(packs) -> dict:
-    """內容包的跨包映射（w4-content §4.2）；content-model 還沒提供 active_travels 時是空的。"""
-    import importlib
-    fn = None
-    for name in ("backend.packs", "backend.packs.loader", "backend.packs.registry"):
-        fn = getattr(importlib.import_module(name), "active_travels", None)
-        if fn is not None:
-            break
-    if fn is None:
-        return {}
+def _active_travels(packs, settings) -> dict:
+    """內容包的跨包映射（backend/packs/travels.py）；旗標 cross_pack_recall 關閉時是空表。"""
+    from backend.packs import travels
     try:
-        return dict(fn(packs))
+        return dict(travels.active_travels(packs, settings))
     except Exception:                                                  # noqa: BLE001  映射有誤不擋啟動
         log.exception("active_travels failed; cross-pack recall disabled")
         return {}
+
+
+def pack_control_ids(packs, registry) -> set:
+    """主題包活動實際用到的控制 ID（由登錄表建出每個活動取 control.control_id）；建不出來的活動略過。"""
+    ids: set = set()
+    for pack in packs.values():
+        for _, a in pack.activities():
+            if not registry.has(a.model, a.model_version):
+                continue
+            try:
+                ids.add(registry.build(pack, a.item_id).control.control_id)
+            except Exception:                                          # noqa: BLE001
+                log.exception("pack %s: cannot build activity %s", pack.pack_id, a.item_id)
+    return ids
 
 
 @dataclass(frozen=True)
@@ -380,7 +389,10 @@ class Hub:
         self.packs = load_packs(settings.packs_dir)
         self.learning_history = LearningHistory(self.packs)   # DEFECT-6：每位玩家的證據增量彙總（ADR-0001 §10）
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
-        self.travel_links: dict = _active_travels(self.packs)   # SYNC §12 跨包回想：{(pack_id, npc_id): TravelLink}
+        self.travel_links: dict = _active_travels(self.packs, settings)
+        control_ids = pack_control_ids(self.packs, default_registry())      # protocol「EAI P1-A」：登錄控制 ID
+        if control_ids:
+            register_lab_control_ids(control_ids)   # SYNC §12 跨包回想：{(pack_id, npc_id): TravelLink}
         self.harbor = Harbor()
         self.connections: dict[str, Connection] = {}
         self.grace_tasks: dict[str, asyncio.Task] = {}
@@ -469,11 +481,10 @@ class Hub:
         return int(getattr(room, "exp_ai", 0) or 0) if room is not None else 0
 
     def pack_supports_lab(self, pack) -> bool:
-        """主題包有 P0 活動（solar_shadow）才能開擴充房；沒有就降為一般房（SPEC-EXP-SYNC §5）。"""
+        """主題包每個活動的模型版本都已登錄（registry.supports）才能開擴充房；否則降為一般房（SPEC-EXP-SYNC §5）。"""
         if pack is None:
             return False
-        acts = [a for c in getattr(pack, "concepts", None) or [] for a in (getattr(c, "activities", None) or [])]
-        return any((a.get("model") if isinstance(a, dict) else getattr(a, "model", None)) == LAB_MODEL for a in acts)
+        return default_registry().supports(pack)         # 每個活動的模型版本都登錄過（w4-content §5）
 
     def auth_payload(self, user: str) -> dict:
         """AUTH 的 RESULT：開關開啟時帶 features（SPEC-EXP-SYNC §5）。"""

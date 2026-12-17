@@ -133,15 +133,23 @@ async def test_unknown_source_pack_is_skipped(hub_for):
     assert (await hub._load_learning_ctx("alice", DST))["travel_sources"] == {}
 
 
-async def test_default_links_come_from_active_travels(hub_for, monkeypatch):
-    """沒有 active_travels（內容包還沒接上）→ 空；有就用它。"""
-    import backend.packs as packs_mod
-    monkeypatch.delattr(packs_mod, "active_travels", raising=False)
-    hub = await hub_for(cross_pack_recall=True)
+async def test_links_come_from_packs_travels_and_follow_the_flag(hub_for, monkeypatch):
+    """backend/packs/travels.active_travels(packs, settings)：旗標關回空表；Hub 啟動時呼叫一次。"""
+    from backend.packs import travels
+    calls = []
+
+    def fake(packs, settings):
+        calls.append(settings.cross_pack_recall)
+        return {(DST, "shipwright"): link()} if settings.cross_pack_recall else {}
+    monkeypatch.setattr(travels, "active_travels", fake)
+    assert (await hub_for()).travel_links == {}
+    assert (await hub_for(cross_pack_recall=True)).travel_links == {(DST, "shipwright"): link()}
+    assert calls == [False, True]
+
+
+async def test_real_active_travels_is_off_by_default(hub_for):
+    hub = await hub_for()
     assert hub.travel_links == {}
-    monkeypatch.setattr(packs_mod, "active_travels", lambda packs: {(DST, "shipwright"): link()}, raising=False)
-    hub2 = await hub_for(cross_pack_recall=True)
-    assert hub2.travel_links == {(DST, "shipwright"): link()}
 
 
 # ---------------------------------------------------------------- game.flags（§12）
