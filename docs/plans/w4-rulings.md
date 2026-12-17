@@ -91,3 +91,19 @@
 | 整合 | AC-EXT-05c 四人整合案例（含全員提早表態、自然逾時、1–3 人版本，旗標兩側） | QA 主筆，lab-engine 支援 |
 
 回報 PM 時分三欄：已通過測試／待內容審核／待試玩啟用，並附旗標開關兩側結果與斷線清理 100 次重跑紀錄（f173993：修正前 3/100 失敗，修正後 0/100）。
+
+## 4. 整合期裁定（2026-12-17）
+
+| # | 問題 | 裁定 | 負責 |
+| --- | --- | --- | --- |
+| I-1 | 草稿的傳輸形狀未定義 | `EXP_LAB` action `draft {text}`（1–200 字、`strip_unsafe`、每人每組一次）與 `draft_view {user}`；內容只經 `RESULT.private.draft` 給單一收件人；`members[].has_draft` 只表示存在。寫入 protocol.md「EAI P1-A」表格 | 模型 → G01；行為 → lab-engine；顯示 → client |
+| I-2 | 誰可寫草稿 | 當值角色含查證者或講解者，且 `lab_roles` 開啟；旗標關時一律 `WRONG_STEP` | lab-engine |
+| I-3 | `peer` 記在哪裡 | 只記在展開草稿後**下一次**提交的查證或講解步驟列；不回寫已鎖定的獨立預測，不新增事件動詞 | lab-engine |
+| I-4 | `EXP_GUIDE`／`EXP_IDLE` 狀態機方法名 | 照 protocol.md「Hub 路由與限次」：`game.handle` → `_on_exp_guide`／`_on_exp_idle`，回 `(RESULT, outbound)` 或 `LabPlan`；RESULT 須通過 `ExpGuideResult`／`ExpIdleResult` | lab-engine |
+| I-5 | 對帳失敗後重建玩家 | 狀態機提供 `reload_player(user, save) -> list[Outbound]`，行為同重連重建 | lab-engine |
+| I-6 | `continue_solo` 的 `left_reason` | 沿用 `leave`（它就是旗標開時的離組續做）；learning 指標照 `leave` 計 | lab-engine、G03 知悉 |
+| I-7 | 跨包回想的「有效成就」 | 確認 G01 定義：來源包夥伴村民記憶中各事實的 `effect_id`，且該活動仍在來源包內；`travel_line` 比對 `partner_achievement_ids`（lab-engine c58a393 已改） | G01、lab-engine |
+| I-8 | 只描述觀察的追問類型 | SPEC-EVENT 的 `followup_kind` 新增 `observe`；companion 改記 `observe`，不再借用 `new_condition` | G03 → companion |
+| I-9 | 虛構練習的判定 | 包內明確欄位 `fictional: true`，不以「虛構」字串偵測 | content-model |
+| I-10 | `OBSERVE_TEMPLATE` 文字 | 列入 PM 內容審核清單（`docs/content-review/`） | content-model |
+| I-11 | 診斷只涵蓋預測選項 | 暫行：只涵蓋預測選項；W4 收尾回報時請 PM 確認 | 技術主管 |
