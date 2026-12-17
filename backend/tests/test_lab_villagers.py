@@ -1,38 +1,53 @@
 """G06 村民與世界（W4；SPEC-EXP-AI §3.2、§4.2、SPEC-WORLD；w4-lab.md §1、w4-rulings G-1、G-2、G-6、G-10、PM-1）。
 
-主題包的 `villagers`／`travels` 由 G02 平行開發；這裡用本地夾具（深拷貝季節包，加一個同重點、同模型的
-第二情境活動，再掛上 G02 備忘 §4.1／§4.2 形狀的表）。G02 落地後改接真的資料，測試不變。"""
+接 G02 的真資料與介面（989a016）：以 G02 的 `with_mast` 夾具（季節包 + 同重點、同模型的第二情境 sa-p2-mast、
+村民表與 travels）經 `Pack.model_validate` 驗證後使用；候選情境取自 `pack.contexts()`。"""
 from __future__ import annotations
 
+import copy
 from types import SimpleNamespace
 
 from backend.game.expedition import villagers as V
+from backend.packs.schema import Pack
+from backend.tests.test_content_pack_v2 import v2
+from backend.tests.test_content_villagers import with_mast
 from backend.tests.test_lab_kit import PACK, Box
 from shared.protocol import ExpAnswerPayload
 
 BASE, ALT = "sa-p2-flagpole", "sa-p2-mast"
 NPC = "builder"
+MAST = "mast-box"
+STORY = "builder-journey"
+PARTNER_OUTCOME = "archivist-plaque"
 
 
-def _pack(context_ids=("flagpole-box", "mast-deck"), travels=()):
-    """季節包深拷貝 + 第二情境 sa-p2-mast（context mast-deck、effect builder-sail）+ villagers 表。"""
-    p = PACK.model_copy(deep=True)
-    concept = next(c for c, a in p.activities() if a.item_id == BASE)
-    base = next(a for a in concept.activities if a.item_id == BASE)
-    rub = p.rubric(base.rubric_id).model_copy(update={"rubric_id": "shadow_mast_v1", "item_id": ALT})
-    p.rubrics.append(rub)
-    alt = base.model_copy(update={"item_id": ALT, "context_id": "mast-deck", "effect_id": "builder-sail",
-                                  "rubric_id": "shadow_mast_v1"})
-    concept.activities.append(alt)
-    vil = SimpleNamespace(npc_id=NPC, name="建築師", concept_id=concept.concept_id, point_id=base.point_id,
-                          context_ids=list(context_ids),
-                          memory_lines=[SimpleNamespace(template_id="recall_self", requires="self_done",
-                                                        text="上次你幫我量過影子。"),
-                                        SimpleNamespace(template_id="recall_village", requires="village_demo",
-                                                        text="村子已經有示範了，你也來試試？")])
-    object.__setattr__(p, "villagers", [vil])
-    object.__setattr__(p, "travels", list(travels))
-    return p
+def _pack(context_ids=("flagpole-box", MAST), travels=()):
+    """G02 夾具：村民 builder 的 context_ids 依參數；沒有列 mast-box 時一併拿掉第二情境（G-3 要求包內情境都要列）。
+    travels 給 dict（G02 形狀），空 → 沒有跨包映射。"""
+    d = with_mast(v2())
+    if MAST not in context_ids:
+        d["concepts"][2]["activities"] = [a for a in d["concepts"][2]["activities"] if a["item_id"] != ALT]
+        d["rubrics"] = [r for r in d["rubrics"] if r["rubric_id"] != "shadow_mast_v1"]
+        d["variants"] = [v for v in d["variants"] if v["variant_id"] != "sa-p2-mast-v"]
+    d["villagers"][0]["context_ids"] = list(context_ids)
+    d["travels"] = [copy.deepcopy(t) for t in travels]
+    return Pack.model_validate(d)
+
+
+def _travel():
+    return {"story_id": STORY, "npc_id": NPC, "partner_pack_id": "harbor-history", "partner_npc_id": "archivist",
+            "achievement_ids": ["builder-awning"], "partner_achievement_ids": [PARTNER_OUTCOME],
+            "recall_line": {"template_id": "recall_travel", "text": "聽說你在港口翻過史料？"}}
+
+
+def _alt_seed(pack, user="amy") -> int:
+    """第一次互動會選到第二情境的種子（選擇可重現，這裡只是找一個）。"""
+    for seed in range(50):
+        b = Box((user,), seed=seed, pack=pack)
+        b.interact(user, "solo_lab")
+        if b.g.labs[b.lab_id(user)].item_id == ALT:
+            return seed
+    raise AssertionError("no seed picks the second context")
 
 
 def _box(pack, users=("amy",), seed=0, session_id=7):
@@ -76,7 +91,7 @@ def test_ac_eai_05_choose_context_filters_excludes_last_and_is_reproducible():
     cands = [acts[BASE], acts[ALT]]
     kw = dict(base=acts[BASE], unlocked_zone=5, seed=11, user="amy")
     assert V.choose_context(cands, last_context="flagpole-box", history_len=1, **kw).item_id == ALT
-    assert V.choose_context(cands, last_context="mast-deck", history_len=2, **kw).item_id == BASE
+    assert V.choose_context(cands, last_context=MAST, history_len=2, **kw).item_id == BASE
     first = V.choose_context(cands, last_context=None, history_len=0, **kw)
     assert all(V.choose_context(cands, last_context=None, history_len=0, **kw) is first for _ in range(5))
     assert V.choose_context([acts[BASE]], last_context="flagpole-box", history_len=3, **kw).item_id == BASE
@@ -97,8 +112,8 @@ def test_ac_eai_05_choose_context_drops_incompatible_or_locked_candidates():
 
 
 def test_ac_eai_05_candidates_follow_the_villager_table_order_and_skip_unknown_ids():
-    """G02 介面（context_candidates 尚未落地時的本地版）：依 context_ids 順序；包內沒有的 context 略過。"""
-    pack = _pack(context_ids=("mast-deck", "nope", "flagpole-box"))
+    """G02 介面 pack.contexts()：依村民 context_ids 的順序（包內不存在的情境由 G02 載入時拒絕）。"""
+    pack = _pack(context_ids=(MAST, "flagpole-box"))
     vil = V.villager_of_item(pack, BASE)
     assert vil.npc_id == NPC
     assert [a.item_id for a in V.candidates(pack, vil)] == [ALT, BASE]
@@ -128,13 +143,13 @@ def test_ac_eai_05_second_context_chosen_at_first_interaction_frozen_and_alterna
 
 def test_ac_eai_05_single_candidate_is_reused_and_no_table_keeps_the_original():
     """AC-EAI-05：只有一個情境可重用；沒有 villagers 表（P0 包）時永遠是世界掛的原題。"""
-    pack = _pack(context_ids=("mast-deck",))
+    pack = _pack(context_ids=("flagpole-box",))
     b = _box(pack)
     b.interact("amy", "solo_lab")
-    assert _lab_item(b, "amy") == ALT
+    assert _lab_item(b, "amy") == BASE
     d = _next_island(b, "amy", seed=5)
     d.interact("amy", "solo_lab")
-    assert _lab_item(d, "amy") == ALT
+    assert _lab_item(d, "amy") == BASE
     c = Box(("amy",))
     c.interact("amy", "solo_lab")
     assert _lab_item(c, "amy") == BASE
@@ -155,7 +170,7 @@ def test_g1_group_uses_the_openers_choice_excluding_the_openers_last_context():
     """w4-rulings G-1、EAI §3.2「多人用同一個公共情境」：開組者的上次被排除；組員一起用這個情境。"""
     pack = _pack()
     b = _box(pack, ("amy", "ben"))
-    b.p("amy").eai.setdefault("npc", {}).setdefault(pack.pack_id, {})[NPC] = {"contexts": ["mast-deck"]}
+    b.p("amy").eai.setdefault("npc", {}).setdefault(pack.pack_id, {})[NPC] = {"contexts": [MAST]}
     b.p("ben").eai.setdefault("npc", {}).setdefault(pack.pack_id, {})[NPC] = {"contexts": ["flagpole-box"]}
     b.interact("amy", "group_lab")
     lab_id = b.lab_id("amy")
@@ -166,8 +181,8 @@ def test_g1_group_uses_the_openers_choice_excluding_the_openers_last_context():
 
 def test_g2_text_route_uses_the_frozen_context_and_the_save_carries_it():
     """G-2：文字入口同樣走選好的情境；凍結隨存檔（eai_v1.ctx）。"""
-    pack = _pack(context_ids=("mast-deck",))
-    b = _box(pack)
+    pack = _pack()
+    b = _box(pack, seed=_alt_seed(pack))
     _text_ok(b, "amy")
     assert b.g._rec_ro(b.p("amy"), b.g._pkey(), ALT)["stage"] == "done"
     st = b.p("amy").save()
@@ -263,8 +278,10 @@ def test_ac_ext_06a_memory_survives_island_change_and_is_bounded():
 
 def test_g10_side_context_effect_shares_the_once_per_island_set():
     """w4-rulings G-10、SYNC §1 effect_id：第二情境（支線）的 effect_id 與其他成果共用「每島一次」集合。"""
-    pack = _pack(context_ids=("mast-deck",))
+    pack = _pack()
     b = _box(pack, ("amy", "ben"))
+    for u in ("amy", "ben"):
+        b.p(u).eai.setdefault("ctx", {})[b.g._pkey()] = {b.enc_id: ALT}       # 兩人都凍結在第二情境
     for u in ("amy", "ben"):
         b.interact(u, "solo_lab")
         b.lab(u, "predict", choice_id="inside", level=1)
@@ -277,19 +294,13 @@ def test_g10_side_context_effect_shares_the_once_per_island_set():
 # ---------------------------------------------------------------- 跨包回憶（AC-EXT-06b，旗標 cross_pack_recall）
 
 
-def _travel(story="shipwright-journey"):
-    return SimpleNamespace(story_id=story, npc_id=NPC, partner_pack_id="harbor-history", partner_npc_id="shipwright",
-                           achievement_ids=["harbor-sail"], min_partner_revision=None,
-                           recall_line=SimpleNamespace(template_id="recall_travel", text="你在港口幫我量過帆影吧？"))
-
-
 def test_ac_ext_06b_cross_pack_recall_needs_flag_mutual_link_and_a_valid_source():
     """AC-EXT-06b、PM-1：旗標關（預設）→ 不讀；開啟後只有雙方相容（Hub 依 active_travels 提供）且本人來源仍有效
     才有一句 recall_travel；無映射、來源已清除 → 初見。目的包獎勵與燈火不變。"""
     pack = _pack(context_ids=("flagpole-box",), travels=[_travel()])
     b = _box(pack, ("amy", "ben", "cal"))
     assert b.g.flags["cross_pack_recall"] is False
-    b.g.learning_ctx["amy"] = {"travel_sources": {"shipwright-journey": ["harbor-sail"]}}
+    b.g.learning_ctx["amy"] = {"travel_sources": {STORY: [PARTNER_OUTCOME]}}
     assert _npc_line(b.interact("amy", "solo_lab")) is None              # 旗標關
     b.leave("amy")
     b.g.flags["cross_pack_recall"] = True
@@ -299,7 +310,7 @@ def test_ac_ext_06b_cross_pack_recall_needs_flag_mutual_link_and_a_valid_source(
     assert b.p("amy").lights == lights
     b.g.learning_ctx["ben"] = {"travel_sources": {}}                        # 來源已清除（fresh）或單方映射
     assert _npc_line(b.interact("ben", "solo_lab")) is None
-    b.g.learning_ctx["cal"] = {"travel_sources": {"shipwright-journey": ["other-achievement"]}}
+    b.g.learning_ctx["cal"] = {"travel_sources": {STORY: ["builder-awning"]}}
     assert _npc_line(b.interact("cal", "solo_lab")) is None
 
 
@@ -308,5 +319,5 @@ def test_ac_ext_06b_no_travel_declared_means_first_meeting():
     pack = _pack(context_ids=("flagpole-box",))
     b = _box(pack)
     b.g.flags["cross_pack_recall"] = True
-    b.g.learning_ctx["amy"] = {"travel_sources": {"shipwright-journey": ["harbor-sail"]}}
+    b.g.learning_ctx["amy"] = {"travel_sources": {STORY: [PARTNER_OUTCOME]}}
     assert _npc_line(b.interact("amy", "solo_lab")) is None

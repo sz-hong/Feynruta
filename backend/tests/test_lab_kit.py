@@ -57,10 +57,13 @@ class FakeTx:
 class Box:
     """一場測試：遊戲、時鐘、所有交易與送出的訊息。"""
 
-    def __init__(self, users=("alice",), seed: int = 0, session_id=7, judge: str = "manual", pack=None) -> None:
+    def __init__(self, users=("alice",), seed: int = 0, session_id=7, judge: str = "manual", pack=None,
+                 registry=None) -> None:
         self.clock = Clock()
         self.g = ExpeditionGame(pack or PACK, users[0], judge=judge, rng=random.Random(seed), clock=self.clock)
         self.g.exp_ai = 1
+        if registry is not None:                     # W4 步驟 3：測試模型（registry.Registry）
+            self.g.registry = registry
         self.g.session_id = session_id
         base = datetime(2026, 12, 1, 8, 0, 0, tzinfo=timezone.utc)
         self.g.wall_clock = lambda: base + timedelta(seconds=self.clock.t - 1000.0)
