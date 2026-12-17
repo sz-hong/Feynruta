@@ -26,7 +26,7 @@ from typing import Iterable, Mapping, Optional
 
 from .analysis import ANALYSIS_MAX_BYTES, assemble_analysis, build_analysis, pack_items, point_order
 from .events import (FIRST_VERBS, NON_ASSESSED_VERBS, SCHEMA_VERSION, SETTLE_UNIQUE, SETTLE_VERBS, TRANSFER_VERBS, VERBS, order_key,
-                     parse_time, readable, row_to_event)
+                     first_key, parse_time, readable, row_to_event)
 from .director import DirectorView, SureWrong, build_director_view
 from .metrics import BASIS_MAX, NON_FIRST_QTYPES, _RULES, _memberships, metrics_from_derived
 
@@ -87,7 +87,7 @@ class _Flags:
     def __init__(self, parent: Optional["_Flags"] = None, track_visits: bool = True) -> None:
         self.parent = parent
         self.exposed: dict = {}          # item_id → 最早曝光的 visit_id（結算的 item_id 或 covers_item_ids）
-        self.first_seen: set = set()     # 已有首答類動詞的 item_id
+        self.first_seen: set = set()     # 已有首答類動詞的首答鍵（item_id，或村民情境共用的 npc:{npc_id}）
         self.pc_seen: set = set()        # (point_id, context_id)，非 AI 結算
         self.point_ctx: dict = {}        # point_id → frozenset(context_id)
         self.visits = (set() if parent is not None else _Bloom()) if track_visits else None
@@ -132,9 +132,10 @@ class _Flags:
             first_visit = self._get("exposed", item)
             f["seen_before"] = first_visit is not None and first_visit != v
             f["independent"] = not e.get("assistance") and not f["seen_before"]
-            if verb in FIRST_VERBS and not self._get("first_seen", item):
+            fk = first_key(item, items)
+            if verb in FIRST_VERBS and not self._get("first_seen", fk):
                 f["is_first"] = True
-                self.first_seen.add(item)
+                self.first_seen.add(fk)
             pid, ctx = e.get("point_id"), e.get("context_id")
             if verb in TRANSFER_VERBS and not ai:
                 kinds = set((items.get(item) or {}).get("variant_kind") or ())

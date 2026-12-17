@@ -27,10 +27,17 @@ ANALYSIS_MAX_BYTES = 16 * 1024          # §6：每則 analysis ≤ 16 KB（JSON
 # ---------------------------------------------------------------- 主題包中繼資料
 
 def pack_items(pack) -> dict[str, dict]:
-    """{item_id: {"variant_kind", "probe"}}：is_transfer（PM Q3）與探針需要。包層 variants 的 item_id = variant_id。"""
-    out = {}
+    """{item_id: {"variant_kind", "probe", "first_key"?}}：is_transfer（PM Q3）與探針需要。包層 variants 的
+    item_id = variant_id。村民表（SPEC-PACK villagers）列出的同一村民各情境活動共用首答鍵 ``npc:{npc_id}``
+    （SPEC-EVENT §4 is_first，G02 待決 3）；沒有村民表時不加，首答鍵就是 item_id。"""
+    out: dict[str, dict] = {}
     for v in getattr(pack, "variants", None) or ():
         out[v.variant_id] = {"variant_kind": list(v.variant_kind), "probe": bool(v.probe)}
+    villagers = {v.npc_id: set(v.context_ids) for v in getattr(pack, "villagers", None) or ()}
+    if villagers:
+        for _, a in pack.activities():
+            if a.context_id in villagers.get(getattr(a, "npc_id", None), ()):
+                out.setdefault(a.item_id, {})["first_key"] = f"npc:{a.npc_id}"
     return out
 
 
