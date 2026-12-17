@@ -99,6 +99,7 @@ class Lab:
         self.rubric = rubric
         self.variants = variants
         self.point_hint = point_hint
+        self.notice: Optional[dict] = None     # PM-3 虛構練習標示（from_pack 填入）
         self.model = SolarShadow(activity.parameters)
         self._obs = list(activity.evidence.observation_ids)
         self._cards = [c.card_id for c in activity.evidence.cards]
@@ -113,7 +114,10 @@ class Lab:
         concept = next(c for c, a in pack.activities() if a is activity)
         rubric = pack.rubric(activity.rubric_id)
         variants = {vid: pack.variant(vid) for vid in rubric.variants}
-        return cls(activity, rubric, variants, concept.point(activity.point_id).hint)
+        lab = cls(activity, rubric, variants, concept.point(activity.point_id).hint)
+        n = pack.practice_notice
+        lab.notice = {"label": n.label, "text": n.text} if n is not None else None   # PM-3
+        return lab
 
     @property
     def item_id(self) -> str:
@@ -152,6 +156,8 @@ class Lab:
             out = {"shadows": self.shadows("predict")}
         if phase == "revealed":
             out["observations"] = self.observations("revealed")
+        if self.notice is not None:
+            out["notice"] = dict(self.notice)
         return out
 
     @property
@@ -199,9 +205,12 @@ class Lab:
         params = a.parameters.model_dump()
         if not revealed:
             params["poles"] = [p for p in params["poles"] if p["show_from"] == "predict"]
-        return {"item_id": a.item_id, "prompt": a.prompt, "parameters": params,
-                "predict_choices": [{"choice_id": c.choice_id, "text": c.text} for c in a.predict_choices],
-                "evidence": a.evidence.model_dump()}
+        out = {"item_id": a.item_id, "prompt": a.prompt, "parameters": params,
+               "predict_choices": [{"choice_id": c.choice_id, "text": c.text} for c in a.predict_choices],
+               "evidence": a.evidence.model_dump()}
+        if self.notice is not None:
+            out["notice"] = dict(self.notice)
+        return out
 
     # ---------------------------------------------------------------- 預測（SPEC-EXP-LAB §2.3）
 
@@ -211,12 +220,15 @@ class Lab:
             raise InvalidChoice(f"unknown choice {choice_id!r}")
         return "ok" if choice_id == self.rubric.predict.answer else "wrong"
 
-    def predict_misconception(self, choice_id: str) -> Optional[str]:
-        """選這個預測選項命中的迷思 ID（companion G-2）；沒有標或是正解時為 None。"""
-        ch = next((c for c in self.activity.predict_choices if c.choice_id == choice_id), None)
-        if ch is None:
+    def predict_diagnosis(self, choice_id: str):
+        """核可且唯一的錯因（PM-8）；沒有、未核可或多種合理錯因時 None——只描述觀察並邀請驗證。"""
+        if choice_id not in {c.choice_id for c in self.activity.predict_choices}:
             raise InvalidChoice(f"unknown choice {choice_id!r}")
-        return ch.misconception_id
+        return self.activity.diagnosis_for(choice_id)
+
+    def predict_misconception(self, choice_id: str) -> Optional[str]:
+        d = self.predict_diagnosis(choice_id)
+        return d.misconception_id if d else None
 
     def predict_correction(self) -> dict:
         return {"correction": self.rubric.predict.correction, "source": self.rubric.predict.source}
