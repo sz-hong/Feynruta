@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from itertools import combinations
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo,
-                      field_validator, model_validator)
+                      field_validator, model_serializer, model_validator)
 
 
 class _Model(BaseModel):
@@ -221,6 +222,19 @@ class Choice(_Model):
     text: Annotated[str, StringConstraints(min_length=1, max_length=60)]
 
 
+class PredictChoice(Choice):
+    """預測選項。`misconception_id`（選填，w4-rulings §1.3、companion G-2）：選了這個錯誤選項時命中的本概念迷思。
+    判準層資訊，不進公開投影；未填時不序列化（pack_revision 不變）。"""
+    misconception_id: Optional[Id] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty(self, handler):
+        out = handler(self)
+        if isinstance(out, dict) and out.get("misconception_id") is None:
+            out.pop("misconception_id", None)
+        return out
+
+
 class EvidenceCard(_Model):
     card_id: Id
     text: Annotated[str, StringConstraints(min_length=1, max_length=40)]
@@ -293,7 +307,7 @@ class Activity(_Model):
     strategy_ids: list[Literal[STRATEGIES]] = Field(min_length=1)
     prompt: Text
     parameters: Any                 # ModelSpec.params_schema
-    predict_choices: list[Choice] = Field(min_length=2, max_length=4)
+    predict_choices: list[PredictChoice] = Field(min_length=2, max_length=4)
     evidence: Any                   # ModelSpec.evidence_schema（須有 item_id、prompt）
     variant_ids: list[Id] = Field(min_length=1)
     rubric_id: Id
@@ -442,6 +456,105 @@ class Rubric(_Model):
     variants: dict[Id, VariantKey] = Field(default_factory=dict)
 
 
+# ---------------------------------------------------------------------- P1：村民情境與跨包映射（w4-content §4；SPEC-EXP-AI §3.2）
+
+ShortLine = Annotated[str, StringConstraints(min_length=1, max_length=40)]
+MEMORY_REQUIRES = ("self_done", "village_demo")       # §3.2：未完成時只能說「村子已經有示範」
+
+
+def _plain_line(v: str) -> str:
+    if any(ch in v for ch in "{}<>$%"):
+        raise ValueError("line text must be plain text without placeholders or markup")
+    return v
+
+
+class MemoryLine(_Model):
+    template_id: Id
+    requires: Literal[MEMORY_REQUIRES]
+    text: ShortLine
+
+    @field_validator("text")
+    @classmethod
+    def _plain(cls, v: str) -> str:
+        return _plain_line(v)
+
+
+class Villager(_Model):
+    """村民 → 同一知識的情境候選（依序）。G-3：有此表時，活動的 npc_id 只需屬於該村民的情境清單。"""
+    npc_id: Id
+    name: Annotated[str, StringConstraints(min_length=1, max_length=20)]
+    look: Optional[Id] = None
+    concept_id: str
+    point_id: str
+    context_ids: list[Id] = Field(min_length=1)
+    memory_lines: list[MemoryLine] = Field(default_factory=list)
+
+
+class TravelLine(_Model):
+    template_id: Id
+    text: ShortLine
+
+    @field_validator("text")
+    @classmethod
+    def _plain(cls, v: str) -> str:
+        return _plain_line(v)
+
+
+class Travel(_Model):
+    """跨包映射（SPEC-WORLD §2、AC-EXT-06b）。雙方宣告同一 story_id、互指對方、彼此記得的成果 ID 仍存在才啟用
+    （backend/packs/travels.py；G-6 不比摘要）。"""
+    story_id: Id
+    npc_id: Id
+    partner_pack_id: Id
+    partner_npc_id: Id
+    achievement_ids: list[Id] = Field(min_length=1)            # 本包核可成果（活動的 effect_id）
+    partner_achievement_ids: list[Id] = Field(min_length=1)    # 期待對方仍有的核可成果
+    recall_line: TravelLine
+
+
+@dataclass(frozen=True)
+class RecallLine:
+    template_id: str
+    requires: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Npc:
+    """lab-engine 用的村民（w4-lab §1.5）。沒有 villagers 表時只有 npc_id。"""
+    npc_id: str
+    names: tuple
+    look: Optional[str]
+    line_templates: tuple
+    recall: tuple
+
+
+@dataclass(frozen=True)
+class ContextSpec:
+    """同一重點的一個情境（w4-lab §1.5）。zone_min 目前主題包沒有對應欄位，一律 None（島的區域由建島決定）。"""
+    context_id: str
+    item_id: str
+    model: str
+    model_version: int
+    zone_min: Optional[int]
+    npc_id: str
+    parameters: Any
+    prompt: str
+    effect_id: str
+
+
+@dataclass(frozen=True)
+class StoryLink:
+    story_id: str
+    npc_id: str
+    partner_pack_id: str
+    partner_npc_id: str
+    approved_outcome_ids: tuple
+    partner_outcome_ids: tuple
+    recall_template_id: str
+    recall_text: str
+
+
 class Concept(_Model):
     concept_id: str
     chapter_id: str
@@ -488,6 +601,8 @@ class Pack(_Model):
     concepts: list[Concept] = Field(min_length=1)
     rubrics: list[Rubric] = Field(default_factory=list)        # 版本 2（§1.1）
     variants: list[Variant] = Field(default_factory=list)      # 版本 2（§1.6、§1.10）
+    villagers: list[Villager] = Field(default_factory=list)  # P1（w4-content §4.1）；空時不序列化
+    travels: list[Travel] = Field(default_factory=list)      # P1（w4-content §4.2）；空時不序列化
     _revision: Optional[str] = PrivateAttr(default=None)
 
     @model_validator(mode="after")
@@ -499,18 +614,57 @@ class Pack(_Model):
                                      f"{f.origin!r} (fog_id {f.fog_id!r})")
                 if f.review is None:
                     f.review = "approved" if self.status == "reviewed" else "pending"
-        has_v2 = self.rubrics or self.variants or any(c.activities for c in self.concepts)
+        has_v2 = (self.rubrics or self.variants or self.villagers or self.travels
+                  or any(c.activities for c in self.concepts))
         if has_v2 and self.format_version < 2:
-            raise ValueError("format_version: activities, rubrics and variants need format_version 2")
+            raise ValueError("format_version: activities, rubrics, variants, villagers and travels need format_version 2")
         if has_v2:
             _check_v2(self, _registry(info))
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_p1(self, handler):
+        out = handler(self)
+        if isinstance(out, dict):
+            for key in ("villagers", "travels"):
+                if not out.get(key):
+                    out.pop(key, None)
+        return out
 
     def concept(self, concept_id: str) -> Concept:
         for c in self.concepts:
             if c.concept_id == concept_id:
                 return c
         raise KeyError(concept_id)
+
+    # ---------------------------------------------------------------- P1：村民、情境、跨包（w4-lab §1.5）
+    @property
+    def npcs(self) -> dict[str, Npc]:
+        out: dict[str, Npc] = {}
+        for v in self.villagers:
+            out[v.npc_id] = Npc(v.npc_id, (v.name,), v.look, tuple(m.template_id for m in v.memory_lines),
+                                tuple(RecallLine(m.template_id, m.requires, m.text) for m in v.memory_lines))
+        for _, a in self.activities():
+            out.setdefault(a.npc_id, Npc(a.npc_id, (), None, (), ()))
+        return out
+
+    def contexts(self, concept_id: str, point_id: str) -> list[ContextSpec]:
+        """該重點的情境，固定順序：有村民表時依村民 context_ids，其餘依活動順序。"""
+        acts = [a for c, a in self.activities() if c.concept_id == concept_id and a.point_id == point_id]
+        order: list[str] = []
+        for v in self.villagers:
+            if (v.concept_id, v.point_id) == (concept_id, point_id):
+                order += [x for x in v.context_ids if x not in order]
+        rank = {cid: i for i, cid in enumerate(order)}
+        acts.sort(key=lambda a: rank.get(a.context_id, len(rank)))   # 穩定排序：未列者保持活動順序
+        return [ContextSpec(a.context_id, a.item_id, a.model, a.model_version, None, a.npc_id, a.parameters,
+                            a.prompt, a.effect_id) for a in acts]
+
+    @property
+    def story_links(self) -> list[StoryLink]:
+        return [StoryLink(t.story_id, t.npc_id, t.partner_pack_id, t.partner_npc_id, tuple(t.achievement_ids),
+                          tuple(t.partner_achievement_ids), t.recall_line.template_id, t.recall_line.text)
+                for t in self.travels]
 
     # ---------------------------------------------------------------- 版本 2 查詢
     def activities(self) -> list[tuple[Concept, Activity]]:
@@ -564,15 +718,23 @@ def _check_v2(pack: Pack, registry) -> None:
         item_ids[item_id] = where
     contexts: dict[str, str] = {}
     npcs: dict[str, str] = {}
+    villagers = {v.npc_id: v for v in pack.villagers}
+    unlisted: list = []
     for ci, c in enumerate(pack.concepts):
         for ai, a in enumerate(c.activities):
             base = f"concepts[{ci}].activities[{ai}]"
             claim(a.item_id, f"{base}.item_id")
             claim(a.evidence.item_id, f"{base}.evidence.item_id")
-            for table, key, val in ((contexts, "context_id", a.context_id), (npcs, "npc_id", a.npc_id)):
-                if val in table:
-                    raise ValueError(f"{base}.{key}: duplicate {val!r} (also at {table[val]})")
-                table[val] = f"{base}.{key}"
+            if a.context_id in contexts:
+                raise ValueError(f"{base}.context_id: duplicate {a.context_id!r} (also at {contexts[a.context_id]})")
+            contexts[a.context_id] = f"{base}.context_id"
+            if a.npc_id in villagers:      # G-3：有村民表時，只需屬於該村民的情境清單（村民表檢查後再核對）
+                if a.context_id not in villagers[a.npc_id].context_ids:
+                    unlisted.append((base, a))
+                continue
+            if a.npc_id in npcs:
+                raise ValueError(f"{base}.npc_id: duplicate {a.npc_id!r} (also at {npcs[a.npc_id]})")
+            npcs[a.npc_id] = f"{base}.npc_id"
     for vi, v in enumerate(pack.variants):
         claim(v.variant_id, f"variants[{vi}].variant_id")
         if v.context_id is not None:
@@ -608,6 +770,12 @@ def _check_v2(pack: Pack, registry) -> None:
             c = concepts[v.concept_id]
             if v.variant_id in {sc.scenario_id for sc in c.scenarios} | {q.quiz_id for q in c.quiz}:
                 raise ValueError(f"{where}.variant_id: probe id {v.variant_id!r} reuses a chest or flower id")
+
+    # X-3（w4-rulings §1.1）：v2 包每個重點都要有提示卷 hint
+    for ci, c in enumerate(pack.concepts):
+        for pi, p in enumerate(c.points):
+            if not p.hint.strip():
+                raise ValueError(f"concepts[{ci}].points[{pi}].hint: format_version 2 packs need a hint for every point")
 
     used_rubrics: set[str] = set()
     covered: dict[str, str] = {}                                  # variant_id → rubric_id
@@ -647,6 +815,15 @@ def _check_v2(pack: Pack, registry) -> None:
                 except ValidationError as exc:
                     raise _sub_error(f"rubrics[{ri}].evidence", exc) from None
             _check_rubric(pack, c, a, r, ri, variants, covered, spec)
+            mids = {m.id for m in c.misconceptions}
+            for i, ch in enumerate(a.predict_choices):
+                if ch.misconception_id is None:
+                    continue
+                where = f"{base}.predict_choices[{i}].misconception_id"
+                if ch.misconception_id not in mids:
+                    raise ValueError(f"{where}: unknown misconception {ch.misconception_id!r} in concept {c.concept_id!r}")
+                if ch.choice_id == r.predict.answer:
+                    raise ValueError(f"{where}: the correct answer {ch.choice_id!r} cannot map to a misconception")
             _check_lines(pack, a, r, base, variants)
     for ri, r in enumerate(pack.rubrics):
         if r.rubric_id not in used_rubrics:
@@ -654,6 +831,10 @@ def _check_v2(pack: Pack, registry) -> None:
     for vi, v in enumerate(pack.variants):
         if v.variant_id not in covered:
             raise ValueError(f"variants[{vi}]: no rubric gives the answer for {v.variant_id!r}")
+    _check_villagers(pack)
+    for base, a in unlisted:
+        raise ValueError(f"{base}: context {a.context_id!r} is not listed in villager {a.npc_id!r} context_ids")
+    _check_travels(pack)
     for _, a in pack.activities():
         for vid in a.variant_ids:      # §1.10：探針不得出現在任何活動的 variant_ids（上面已擋），這裡確認變式不跨活動重用答案
             if covered[vid] != a.rubric_id:
@@ -786,3 +967,79 @@ def _check_lines(pack: Pack, a: Activity, r: Rubric, base: str, variants: dict) 
         for text in answers:
             if text in ln.text:
                 raise ValueError(f"{base}.lines[{i}].text: line spells out an answer choice {text!r}")
+
+
+def _answer_texts(pack: Pack, acts) -> list[str]:
+    out = []
+    for a in acts:
+        r = pack.rubric(a.rubric_id)
+        out += [ch.text for ch in a.predict_choices if ch.choice_id == r.predict.answer]
+        for vid, key in r.variants.items():
+            out += [ch.text for ch in pack.variant(vid).choices if ch.choice_id in key.answer]
+    return out
+
+
+def _check_villagers(pack: Pack) -> None:
+    """w4-content §4.1、G-3、AC-EAI-05：村民表的引用與台詞。"""
+    where_act = {}
+    for ci, c in enumerate(pack.concepts):
+        for ai, a in enumerate(c.activities):
+            where_act[a.context_id] = (f"concepts[{ci}].activities[{ai}]", c, a)
+    seen: dict[str, str] = {}
+    concepts = {c.concept_id: c for c in pack.concepts}
+    for vi, v in enumerate(pack.villagers):
+        at = f"villagers[{vi}]"
+        if v.npc_id in seen:
+            raise ValueError(f"{at}.npc_id: duplicate {v.npc_id!r} (also at {seen[v.npc_id]})")
+        seen[v.npc_id] = f"{at}.npc_id"
+        if v.concept_id not in concepts:
+            raise ValueError(f"{at}.concept_id: unknown concept {v.concept_id!r}")
+        if v.point_id not in {p.point_id for p in concepts[v.concept_id].points}:
+            raise ValueError(f"{at}.point_id: unknown point {v.point_id!r} in concept {v.concept_id!r}")
+        if _dups(v.context_ids):
+            raise ValueError(f"{at}.context_ids: duplicate ids {_dups(v.context_ids)}")
+        acts = []
+        for i, cid in enumerate(v.context_ids):
+            if cid not in where_act:
+                raise ValueError(f"{at}.context_ids[{i}]: unknown context {cid!r} (must be an activity context_id)")
+            base, c, a = where_act[cid]
+            if (c.concept_id, a.point_id) != (v.concept_id, v.point_id):
+                raise ValueError(f"{at}.context_ids[{i}]: context {cid!r} is {c.concept_id}/{a.point_id}, "
+                                 f"not {v.concept_id}/{v.point_id}")
+            if acts and (a.model, a.model_version) != (acts[0].model, acts[0].model_version):
+                raise ValueError(f"{at}.context_ids[{i}]: context {cid!r} uses another model; candidates of one "
+                                 f"villager must share model and version")
+            if a.npc_id != v.npc_id:
+                raise ValueError(f"{base}.npc_id: {a.npc_id!r} but villager {v.npc_id!r} lists context {cid!r}")
+            acts.append(a)
+        ids = [m.template_id for m in v.memory_lines]
+        if _dups(ids):
+            raise ValueError(f"{at}.memory_lines: duplicate template_id {_dups(ids)}")
+        answers = _answer_texts(pack, acts)
+        for i, m in enumerate(v.memory_lines):
+            for text in answers:
+                if text in m.text:
+                    raise ValueError(f"{at}.memory_lines[{i}].text: line spells out an answer choice {text!r}")
+
+
+def _check_travels(pack: Pack) -> None:
+    """w4-content §4.2：單包檢查。跨包啟用在 travels.active_travels，不讓載入失敗。"""
+    villagers = {v.npc_id for v in pack.villagers}
+    effects = {a.effect_id for _, a in pack.activities()}
+    answers = _answer_texts(pack, [a for _, a in pack.activities()])
+    seen: dict[str, str] = {}
+    for ti, t in enumerate(pack.travels):
+        at = f"travels[{ti}]"
+        if t.story_id in seen:
+            raise ValueError(f"{at}.story_id: duplicate {t.story_id!r} (also at {seen[t.story_id]})")
+        seen[t.story_id] = f"{at}.story_id"
+        if t.npc_id not in villagers:
+            raise ValueError(f"{at}.npc_id: unknown villager {t.npc_id!r}")
+        if t.partner_pack_id == pack.pack_id:
+            raise ValueError(f"{at}.partner_pack_id: must be another pack")
+        for i, eid in enumerate(t.achievement_ids):
+            if eid not in effects:
+                raise ValueError(f"{at}.achievement_ids[{i}]: {eid!r} is not an approved outcome (effect_id) of this pack")
+        for text in answers:
+            if text in t.recall_line.text:
+                raise ValueError(f"{at}.recall_line.text: line spells out an answer choice {text!r}")
