@@ -36,6 +36,8 @@ LAB_DEFAULTS = {
     "lab_departed_hold_s": 120.0, "lab_noon_any_s": 45.0, "lab_group_max": 4, "lab_evidence_tries": 2,
     "lab_variant_max_per_island": 2, "boss_invite_timeout_s": 30.0,
 }
+P0_VIEW_KEYS = ("shadows", "observations")             # ActivityLab.view 的 P0 頂層欄位（日影）
+LAB_VIEW_KEYS = ("cards",)                                # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
 PERSIST_STAGES = ("locked", "observing", "evidence", "variant", "done", "retry_later")   # SYNC §3.1
 ACTIVE_PHASES = ("forming", "predict", "operate")
 PRE_REVEAL = ("predict", "operate")                                   # §3.5：揭曉前隔離的組階段
@@ -420,10 +422,12 @@ class LabMixin:
                                  "noon_any": lab.noon_any}},
         }
         view = s.view(lab.phase, lab.value_id or s.initial_value(), frozenset(lab.seen))
-        if "model" in view:
-            pub["view"] = view                               # LabView（protocol 白名單）
-        else:
-            pub.update(view)                                 # 日影 P0：shadows（＋revealed 的 observations）
+        for k in P0_VIEW_KEYS:                               # 日影 P0：shadows（＋revealed 的 observations）照舊在頂層
+            if k in view:
+                pub[k] = view[k]
+        lv = {k: view[k] for k in LAB_VIEW_KEYS if k in view}
+        if lv:                                               # 其他模型：LabView 白名單 {model, cards?, seen?}
+            pub["view"] = {"model": s.activity.model, **lv, "seen": list(lab.seen)}
         if lab.phase == "predict" and lab.group_size >= 2 and lab.predict_deadline is not None:
             pub["predict_left_s"] = max(0, math.ceil(lab.predict_deadline - now))
         if lab.phase == "forming":
@@ -813,6 +817,7 @@ class LabMixin:
                        roster=[p.user], status={p.user: "locked" if stage == "locked" else "joined"},
                        value_id=s.initial_value() if phase == "operate" else self._end_value(s))
         if stage == "locked":                                            # P24
+            lab.seen = [lab.value_id]
             w.assign.append(lambda lid=lab.lab_id: self._continuation_labs.add(lid))
             lab.continues = r.get("attempt_id")
             lab.origin_lab = r.get("lab_id")
@@ -832,6 +837,7 @@ class LabMixin:
         r = self._rec(c, item)
         lab = LabGroup(self._new_id("lab"), enc_id, item, "solo_lab", "operate", now, members=[c.user],
                        roster=[c.user], status={c.user: "locked"}, value_id=self._model(item).initial_value())
+        lab.seen = [lab.value_id]
         w.assign.append(lambda lid=lab.lab_id: self._continuation_labs.add(lid))
         lab.continues = r.get("attempt_id")
         lab.origin_lab = r.get("lab_id")
@@ -1040,7 +1046,7 @@ class LabMixin:
             self._roles_refresh(g, now)
             g.holder = lab_roles.owner(self._model(g.item_id).control.control_id, g.roles) or g.holder
         g.value_id = self._model(g.item_id).initial_value()
-        g.seen = []
+        g.seen = [g.value_id]                                # 起始值一開始就顯示，算看過
         g.rev, g.operate_since, g.idle_since, g.noon_any = 0, now, now, False
 
     def _after_member_change(self, w: _Work, g: LabGroup, user: str, trans: Optional[str]) -> LabPlan:

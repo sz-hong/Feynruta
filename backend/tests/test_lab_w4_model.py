@@ -84,3 +84,35 @@ def test_ac_ext05_solar_projection_unchanged_without_view():
     _to_operate(b)
     pub = b.g._lab_public(b.g.labs[b.lab_id("alice")])
     assert "view" not in pub and pub["shadows"] and list(pub["controls"]) == ["sun"]
+
+
+def test_ac_ext05_evidence_cards_view_goes_into_lab_view_whitelist():
+    """G02 史料卡模型（dev 包 harbor-history）經 lab-engine：卡片投影進 EXP_LAB.lab.view（model、cards、seen），
+    通過 protocol 的 LabView 白名單；控制項是 page。"""
+    from pathlib import Path
+
+    from backend.packs.loader import load_packs
+    from shared.protocol import server_message
+    root = Path(__file__).resolve().parents[2]
+    pack = load_packs(str(root / "content" / "packs" / "dev"))["harbor-history"]
+    b = Box(("amy",), pack=pack)
+    pub = b.interact("amy", "solo_lab")["lab"]
+    assert list(pub["controls"]) == ["page"]
+    assert pub["view"]["model"] == "evidence_cards" and pub["view"]["cards"]
+    assert "cards" not in pub
+    server_message("EXP_LAB", {"lab": pub})
+
+
+def test_ac_ext05_initial_card_counts_as_seen_when_operate_starts():
+    """史料卡：operate 開始時顯示的起始卡算已看過（view 也把目前這張當翻過）；翻完其餘兩張即揭曉。"""
+    from pathlib import Path
+
+    from backend.packs.loader import load_packs
+    root = Path(__file__).resolve().parents[2]
+    pack = load_packs(str(root / "content" / "packs" / "dev"))["harbor-history"]
+    b = Box(("amy",), pack=pack)
+    b.interact("amy", "solo_lab")
+    b.lab("amy", "predict", choice_id="a_first", level=1)
+    for v in ("log_b", "drawing_c"):
+        b.lab("amy", "move", control_id="page", value_id=v, rev=b.rev("amy"))
+    assert b.g.labs[b.lab_id("amy")].phase == "revealed"
