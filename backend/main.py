@@ -28,6 +28,8 @@ from shared.protocol import (
     LOBBY_TYPES,
     MAX_FRAME_BYTES,
     ErrorCode,
+    ExpGuideResult,
+    ExpIdleResult,
     ProtocolError,
     error,
     is_private_only,
@@ -195,6 +197,7 @@ class Connection:
     def __init__(self, ws: WebSocket, user: str, msgs_per_sec: float = 0,
                  clock: Optional[Callable[[], float]] = None):
         self.ws, self.user = ws, user
+        self.idle_at: Optional[float] = None       # 上一次收到 EXP_IDLE 的單調時間（protocol「Hub 路由與限次」）
         self.lock = asyncio.Lock()
         self.kicked = False
         self.clock = clock or time.monotonic
@@ -307,7 +310,11 @@ class MoveHold:
 
 
 # SPEC-EXP-SYNC §4.3：計入每場次動作上限的訊息（EXP_PEER_* 另外以前綴判斷）；EXP_MOVE 不算
-SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP"})
+SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP",
+                            "EXP_GUIDE", "EXP_IDLE"})
+EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
+IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
+RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult}     # RESULT 送出前驗證
 
 
 @dataclass(eq=False)
@@ -1389,6 +1396,7 @@ class Hub:
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
             self._check_room_version(room, msg)
+            self._check_idle_interval(conn, msg.type)
             self._check_session_cap(room, user, msg.type)
             async with self._room_lock(room):
                 if msg.type == "EXP_LAB":
@@ -1407,6 +1415,14 @@ class Hub:
                     if rest:
                         await self.dispatch(room, rest)
                     return
+                model = RESULT_MODELS.get(msg.type)
+                if model is not None:
+                    try:
+                        model.model_validate(data)
+                    except ValueError as exc:
+                        log.error("room %s: %s result from the game is invalid; not sent: %s", room.code, msg.type,
+                                  str(exc).splitlines()[0])
+                        raise ProtocolError(ErrorCode.WRONG_STEP, f"{msg.type} not available") from None
                 await conn.send(result(msg.req_id, data))
                 if room.session_id is not None:
                     self.db.submit_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
@@ -1420,11 +1436,21 @@ class Hub:
         """§4.1 第 2 點：一般房的 EXP_LAB、EXP_RALLY_SKIP、EXP_INTERACT.path 回 WRONG_STEP；
         §2.5：磁碟低水位時拒絕建立新組（EXP_INTERACT path → STORAGE_RETRY）。"""
         lab_entry = msg.type == "EXP_INTERACT" and getattr(msg.payload, "path", None) is not None
-        if msg.type in ("EXP_LAB", "EXP_RALLY_SKIP") or lab_entry:
+        if msg.type in EAI_ONLY or lab_entry:
             if not self.exp_ai_of(room):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
         if lab_entry and self.storage_low:
             raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
+
+    def _check_idle_interval(self, conn: Connection, msg_type: str) -> None:
+        """EXP_IDLE 每條連線至少間隔 IDLE_MIN_INTERVAL_S（注入的單調時鐘）；太快 → RATE_LIMITED，不交給狀態機。"""
+        if msg_type != "EXP_IDLE":
+            return
+        now = self.mono_clock()
+        last = getattr(conn, "idle_at", None)
+        if last is not None and now - last < IDLE_MIN_INTERVAL_S:
+            raise ProtocolError(ErrorCode.RATE_LIMITED, "idle reports too frequent")
+        conn.idle_at = now
 
     def _check_session_cap(self, room: Room, user: str, msg_type: str) -> None:
         """§4.3：每位玩家每場次的探險動作上限（連線上限之後檢查）。超過 → RATE_LIMITED，不經狀態機、不寫任何列。"""

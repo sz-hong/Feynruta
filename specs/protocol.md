@@ -437,6 +437,16 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 - `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
 - `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
 
+### Hub 路由與限次（W4b）
+
+`EXP_GUIDE`、`EXP_IDLE`（C→S）照一般探險訊息的路徑交給狀態機（`game.handle` → `_on_exp_guide`／`_on_exp_idle`，
+回 `(RESULT payload, outbound)`；需要寫資料庫時回 `LabPlan`，走工作單元路徑）。Hub 在交給狀態機前：
+
+1. 只在擴充房：一般房回 `WRONG_STEP`（同 `EXP_LAB`）。
+2. 連線上限（每條連線的訊息額度）照舊；兩者都算 SYNC §4.3 的每場次動作上限。
+3. `EXP_IDLE` 每條連線至少間隔 10 秒（Client 45 秒送一次）；太快回 `RATE_LIMITED`，不交給狀態機。
+4. RESULT 送出前以嚴格模型驗證（`ExpIdleResult`、`ExpGuideResult`）；不符記 ERROR、回 `WRONG_STEP`，不送出內容。
+
 ### 私人性的驗收（金絲雀）
 
 每一種新訊息各一個測試：在本人的私人欄位放金絲雀字串，逐一檢查同島其他每位收件人收到的每一則訊息都不含它；Hub 對錯誤地址（`ALL`、`team`）的私人訊息一律不送。
