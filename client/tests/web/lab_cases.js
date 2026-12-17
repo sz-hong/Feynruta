@@ -32,10 +32,23 @@ const lab = (o = {}) => ({ lab_id: "L1", encounter_id: "z2-villager-1", path: "g
 const priv = (o = {}) => ({ lab_id: "L1", attempt_id: "t1", stage: "predicting", item: ITEM, locked: null, result: null,
   assist: [], variant_left: 2, guide: null, ...o });
 
+// W4 P1-A：evidence_cards（港史片段）的公開題目（evidence_cards.public_item）與 EXP_LAB.lab.view（shared/protocol.py LabView）
+const ITEM_EC = { item_id: "hh-p1", prompt: "哪一件事先發生？",
+  parameters: { cards: [{ card_id: "c1", title: "碼頭帳簿" }, { card_id: "c2", title: "燈塔日誌" }, { card_id: "c3", title: "無日期的信" }] },
+  predict_choices: [{ choice_id: "first_c1", text: "帳簿先" }, { choice_id: "first_c2", text: "日誌先" }, { choice_id: "unknown", text: "看不出來" }],
+  evidence: { item_id: "hh-p1-ev", prompt: "依時間先後排出卡片。", card_ids: ["c1", "c2", "c3"] } };
+const VIEW_TITLES = { model: "evidence_cards", cards: [{ card_id: "c1", title: "碼頭帳簿", seen: false }, { card_id: "c2", title: "燈塔日誌", seen: false },
+  { card_id: "c3", title: "無日期的信", seen: false }] };
+const VIEW_OP = { model: "evidence_cards", cards: [{ card_id: "c1", title: "碼頭帳簿", seen: true, text: "帳簿記到 1890 年三月。", date: "1890-03-01", source: "港務檔案" },
+  { card_id: "c2", title: "燈塔日誌", seen: false }, { card_id: "c3", title: "無日期的信", seen: false }], seen: ["c1"] };
+const page_ = (o = {}) => ({ holder: "alice", value_id: "c1", rev: 3, idle_ms: 0, idle_limit_ms: 15000, ...o });
+const labEC = (o = {}) => lab({ path: "solo_lab", members: [{ user: "alice", status: "working", online: true }], controls: { page: page_() }, shadows: undefined, ...o });
+
 /** 頁面裡建一個控制器；sent 收集送出的訊息；回傳 handle。 */
 async function setup(page, snap, extra = {}) {
   await page.evaluate(([s, x]) => {
     window.sent = [];
+    if (x.help) { delete x.help; x.onHelp = () => { window.helped = (window.helped || 0) + 1; }; }   // 函式不能跨 evaluate 傳
     window.ctl = APP.expLab.create({
       root: document.getElementById("root"), me: "alice",
       send: (action, payload) => { window.sent.push({ action, payload }); return Promise.resolve(""); },
@@ -559,6 +572,83 @@ const CASES = {
       && a.text.includes("你的燈火已記下，隊友還能預測時，島上進度會稍後更新。") && a.text.includes("證據進度會保留")
       && b.text.includes("體力耗盡：離開這位村民時會回到區域入口並回滿體力") && b.text.includes("回到入口，繼續探索")
       && s.length === 1 && s[0].payload.action === "leave", { a, b, s }];
+  },
+  // ---------------------------------------------------------------- W4 P1-A（protocol §3 EAI P1-A、SPEC-UI §7.1）
+  async w4_role_yield_only_when_offered(page) {          // role_yield 只在 Server 的 lab 有 role_set_id、我有角色且握有控制項時出現
+    const snap = o => ({ lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) }, ...o }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
+    await setup(page, snap({}));
+    const off = await page.evaluate(() => !!document.querySelector("#root [data-tab=role_yield]"));
+    await page.evaluate(s => window.ctl.update(s), snap({ role_set_id: "rs1",
+      members: [{ user: "alice", status: "locked", online: true, role: "reader" }, { user: "乙", status: "locked", online: true, role: "organizer" }] }));
+    const on = await page.evaluate(() => (document.querySelector("#root [data-tab=role_yield]") || {}).textContent || null);
+    await page.click("#root [data-tab=role_yield]");
+    const s = await sent(page);
+    const p = s[0] && s[0].payload;
+    return [!off && on === "讓出角色" && s.length === 1 && p.action === "role_yield" && JSON.stringify(Object.keys(p).sort()) === JSON.stringify(["action", "action_id", "lab_id"]),
+      { off, on, s }];
+  },
+  async w4_evidence_cards_predict_shows_titles_only(page) {
+    await setup(page, { lab: labEC({ phase: "predict", controls: { page: page_({ holder: null }) }, view: VIEW_TITLES }), priv: priv({ item: ITEM_EC }), hp: 10, items: {} });
+    const r = await page.evaluate(() => ({ text: document.getElementById("root").textContent, flags: document.querySelectorAll("#root [data-choice]").length,
+      cards: [...document.querySelectorAll("#root [data-card]")].map(n => n.dataset.card), dial: !!document.querySelector("#root .lab-dial") }));
+    return [r.flags === 3 && JSON.stringify(r.cards) === JSON.stringify(["c1", "c2", "c3"]) && r.text.includes("燈塔日誌") && !r.dial && !r.text.includes("實驗準備中"), r];
+  },
+  async w4_evidence_cards_operate_flip_keyboard(page) {
+    await setup(page, { lab: labEC({ phase: "operate", view: VIEW_OP }), priv: priv({ stage: "locked", item: ITEM_EC, locked: { choice_id: "first_c1", level: 2 } }), hp: 10, items: {} });
+    const a = await page.evaluate(() => ({ cur: (document.querySelector("#root .lab-card.current") || {}).textContent || "",
+      seen: [...document.querySelectorAll("#root [data-card][data-seen='1']")].map(n => n.dataset.card) }));
+    const handled = await key(page, "ArrowRight");
+    await page.clock.runFor(600);                       // aria-live 最快每 500 ms 一則
+    const s = await sent(page);
+    const lv = await live(page);
+    // 換成別人在翻：方向鍵不送
+    await page.evaluate(s => window.ctl.update(s), { lab: labEC({ phase: "operate", view: VIEW_OP, controls: { page: page_({ holder: "乙", rev: 4 }) },
+      members: [{ user: "alice", status: "working", online: true }, { user: "乙", status: "working", online: true }] }) });
+    await key(page, "ArrowRight");
+    await page.clock.runFor(400);
+    const s2 = await sent(page);
+    const m = s[0] && s[0].payload;
+    return [handled && a.cur.includes("帳簿記到 1890 年三月。") && a.cur.includes("1890-03-01") && a.cur.includes("港務檔案")
+      && JSON.stringify(a.seen) === JSON.stringify(["c1"]) && s.length === 1 && m.action === "move" && m.control_id === "page" && m.value_id === "c2" && m.rev === 3
+      && /第 2 張/.test(lv) && s2.length === 1, { a, s, s2, lv }];
+  },
+  async w4_unknown_view_model_falls_back(page) {        // 不認得的 renderer：不畫、不丟例外，指回文字入口
+    await setup(page, { lab: labEC({ phase: "operate", view: { model: "tide_table" }, controls: { mark: { holder: "alice", value_id: "m1", rev: 0, idle_ms: 0 } } }),
+      priv: priv({ stage: "locked", item: { item_id: "x1", prompt: "潮汐？", parameters: { rows: [] } } }), hp: 10, items: {} });
+    const r = await page.evaluate(() => ({ text: document.getElementById("root").textContent, leave: !!document.querySelector("#root [data-tab=leave]") }));
+    return [r.leave && r.text.includes("用自己的話講") && !r.text.includes("太陽"), r];
+  },
+  async w4_evidence_cards_sequence_submit(page) {
+    const revealed = { ...VIEW_OP, cards: VIEW_OP.cards.map(c => ({ ...c, seen: true, text: c.text || "內容", date: c.date || null, source: c.source || "港務檔案" })) };
+    await setup(page, { lab: labEC({ phase: "revealed", view: revealed }), priv: priv({ stage: "evidence", item: ITEM_EC, locked: { choice_id: "first_c1", level: 2 },
+      result: { verdict: "ok", lights: 1, hp_loss: 0, line: null } }), hp: 10, items: {} });
+    const dis0 = await page.evaluate(() => document.querySelector("#root [data-tab=submit]").disabled);
+    await page.click("#root [data-ev=c2]");
+    await page.click("#root [data-ev=c1]");
+    const marks = await page.$$eval("#root [data-ev]", ns => ns.map(n => n.textContent));
+    await page.click("#root [data-tab=submit]");
+    const s = await sent(page);
+    return [dis0 && s.length === 1 && s[0].payload.action === "evidence" && s[0].payload.item_id === "hh-p1-ev"
+      && JSON.stringify(s[0].payload.choice_ids) === JSON.stringify(["c2", "c1"]) && /^①/.test(marks[1]) && /^②/.test(marks[0]), { s, marks }];
+  },
+  async w4_evidence_help_button_pm_text(page) {          // w4-rulings §3：「看示範，這次會記為受助」，不另外確認
+    await setup(page, { lab: lab({ path: "solo_lab", phase: "revealed", observations: OBS, members: [{ user: "alice", status: "working", online: true }] }),
+      priv: priv({ stage: "evidence", item: ITEM_REVEALED, result: { verdict: "ok", lights: 1, hp_loss: 0, line: null } }), hp: 10, items: {} },
+      { help: true });
+    const b = await page.evaluate(() => (document.querySelector("#root [data-tab=guidehelp]") || {}).textContent || null);
+    await page.click("#root [data-tab=guidehelp]");
+    const r = await page.evaluate(() => ({ helped: window.helped, modal: !!document.querySelector(".modal.open, [role=dialog]"), sent: window.sent.length }));
+    // 已有示範時不再出現
+    await page.evaluate(s => window.ctl.update(s), { priv: { lab_id: "L1", attempt_id: "t1", stage: "evidence", item: ITEM_REVEALED, locked: null, assist: ["apprentice"],
+      result: { verdict: "ok", lights: 1, hp_loss: 0, line: null }, demo: { choice_ids: ["std@a30", "std@a60", "c_sun_higher", "c_shadow_shorter"] } } });
+    const after = await page.evaluate(() => !!document.querySelector("#root [data-tab=guidehelp]"));
+    return [b === "看示範，這次會記為受助" && r.helped === 1 && !r.modal && r.sent === 0 && !after, { b, r, after }];
+  },
+  async w4_no_help_button_without_hook(page) {
+    await setup(page, { lab: lab({ path: "solo_lab", phase: "revealed", observations: OBS, members: [{ user: "alice", status: "working", online: true }] }),
+      priv: priv({ stage: "evidence", item: ITEM_REVEALED, result: { verdict: "ok", lights: 1, hp_loss: 0, line: null } }), hp: 10, items: {} });
+    const b = await page.evaluate(() => !!document.querySelector("#root [data-tab=guidehelp]"));
+    return [!b, { b }];
   },
   async destroy_cleans_timers(page) {
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });

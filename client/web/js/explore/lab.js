@@ -59,12 +59,15 @@
     const c = ((item.predict_choices || []).find(x => x.choice_id === choiceId) || {}).text || "";
     return `正午，太陽高度 ${g.deg(g.noon)} 度。${g.pole(g.subject).label}影長 ${fmt(L)}，${relation(item, L)}。你的旗：${c}，${verdict === "ok" ? "答對" : "答錯"}。`;
   }
-  function announceControl(sun, me, canTake) {
+  function announceControl(sun, me, canTake, act = "操作太陽") {
     if (sun.noon_any) return "可以直接看正午";
-    if (sun.holder && sun.holder === me) return "你在操作太陽";
+    if (sun.holder && sun.holder === me) return `你在${act}`;
     if (canTake) return "現在可以接手";
-    return sun.holder ? `${sun.holder}在操作太陽` : "沒有人在操作太陽";
+    return sun.holder ? `${sun.holder}在${act}` : `沒有人在${act}`;
   }
+  /** W4 P1-A：EXP_LAB.lab.view 的 renderer 登錄（protocol §3 `view`、shared/protocol.py LabView）。
+   *  control：這個模型的主控制項（LAB_CONTROL_IDS）；不認得的 model 一律退回文字入口，不猜畫法。 */
+  const VIEWS = { evidence_cards: { control: "page", act: "翻卡片", label: "史料卡片" } };
   /** SPEC-EXP-LAB §3.1 start：依快照的 open_in_ms 本機倒數；到 0 改為「大家都能開始」（L04）。 */
   function startText(start, elapsedMs) {
     if (!start) return "大家都能開始";
@@ -123,9 +126,19 @@
 
     const L = () => snap.lab || {};
     const P = () => snap.priv || {};
-    const sunOf = () => (L().controls && L().controls.sun) || {};
+    const viewOf = () => { const v = L().view; return v && typeof v.model === "string" ? v : null; };
+    const viewSpec = () => { const v = viewOf(); return v ? VIEWS[v.model] || null : null; };
+    const unknownView = () => !!(viewOf() && !viewSpec());
+    const ctlId = () => (viewSpec() ? viewSpec().control : "sun");
+    const actText = () => (viewSpec() ? viewSpec().act : "操作太陽");
+    const sunOf = () => (L().controls && L().controls[ctlId()]) || {};     // 主控制項（日影盤是 sun；史料卡片是 page）
     const item = () => P().item;
-    const isDial = it => !!(it && it.parameters);
+    const isDial = it => !!(it && it.parameters && Array.isArray(it.parameters.angles));    // evidence_cards 的 parameters 只有 cards
+    const choiceItem = it => !!(it && Array.isArray(it.predict_choices) && (isDial(it) || viewSpec()));
+    const myMember = () => (L().members || []).find(m => m.user === me) || null;
+    // role_yield 只在 Server 提供時出現：lab_roles 開啟（role_set_id）、我有當值角色、且握有任一控制項（protocol §3 EAI P1-A）
+    const canRoleYield = () => !!(L().role_set_id && myMember() && myMember().role
+      && Object.values(L().controls || {}).some(c => c && c.holder === me));
     const multi = () => L().path === "group_lab" && (L().members || []).length >= 2;
     const elapsed = () => Date.now() - labAt;
     const memberOnline = u => { const m = (L().members || []).find(x => x.user === u); return !!(m && m.online); };
@@ -155,7 +168,8 @@
       if (lab.phase === "operate") {
         if (local.preview && s.value_id === local.preview) local.preview = null;
         if (prev.value && s.value_id !== prev.value && isDial(it)) say(announceSun(it, s.value_id, false));
-        if (s.holder !== prev.holder || s.noon_any !== prev.noonAny || prev.phase !== "operate") say(announceControl(s, me, canTake()));
+        if (prev.value && s.value_id !== prev.value && viewSpec()) say(cardCue(s.value_id));
+        if (s.holder !== prev.holder || s.noon_any !== prev.noonAny || prev.phase !== "operate") say(announceControl(s, me, canTake(), actText()));
       }
       if (lab.phase === "revealed" && pv.result && pv.result.verdict && pv.locked && isDial(it) && prev.verdictFor !== pv.attempt_id) {
         say(announceReveal(it, pv.locked.choice_id, pv.result.verdict));
@@ -265,7 +279,10 @@
       const nav = [];
       const leaveBtn = () => button("離開", "leave", leaveLab, { ghost: true });
 
-      if (lab.phase === "forming") {                                  // L04
+      if (unknownView()) {                                            // 不認得的 renderer：退回文字入口（W4 P1-A）
+        parts.push(el("div.lab-note", "這個實驗的畫面在這裡還不能操作。請離開，再從村民那裡選「用自己的話講」。"));
+        nav.push(leaveBtn());
+      } else if (lab.phase === "forming") {                                  // L04
         const st = lab.start, open = startText(st, elapsed());
         const mayStart = !st || st.initiator === me || open === "大家都能開始";
         const why = el("div.lab-note", { id: "lab-start-why" }, open);
@@ -273,12 +290,12 @@
         const b = button("開始", "start", () => send("start", {}), { primary: true, disabled: !mayStart });
         if (!mayStart) b.setAttribute("aria-describedby", "lab-start-why");
         nav.push(b, leaveBtn());
-      } else if (pv.stage === "predicting" && lab.phase === "predict" && isDial(it)) {   // P04、P05
+      } else if (pv.stage === "predicting" && lab.phase === "predict" && choiceItem(it)) {   // P04、P05
         // Tab 順序（W2b 裁定由 Client 決定）：提示卷放在日晷與選項「之前」——卡住的人先遇到求助，
         // 已有想法的人按一次 Tab 就跳過；提示文字緊接在按鈕後，螢幕報讀順序與畫面一致。
         if (snap.items && snap.items.hint > 0) parts.push(button("💡 提示卷", "hint", () => { hintReq = { retried: false }; opts.send("EXP_USE_ITEM", { item: "hint" }); }, { ghost: true }));
         if (local.hint) parts.push(el("div.lab-hint", local.hint));
-        parts.push(dial());
+        parts.push(dial() || cardsView());
         const flags = el("div.lab-group", { role: "radiogroup", "aria-label": "旗位" }, it.predict_choices.map((c, i) =>
           radio("flag", c.choice_id, c.text, local.choice === c.choice_id, () => { local.choice = c.choice_id; render(); }, { choice: c.choice_id })));
         const levels = el("div.lab-group", { role: "radiogroup", "aria-label": "信心" }, LEVELS.map(l =>
@@ -296,7 +313,7 @@
         if (multi()) nav.push(button("這輪先看", "observe", () => send("observe", {}), { ghost: true }));
         nav.push(leaveBtn());
       } else if (lab.phase === "predict") {                           // 已放旗或觀摩，等其他人
-        parts.push(dial());
+        parts.push(dial() || cardsView());
         const ms = lab.members || [];
         const done = ms.filter(m => m.status === "locked" || m.status === "observing").length;
         parts.push(el("div.lab-note", pv.stage === "observing" ? `這輪先看，等大家放好旗（${done}/${ms.length} 已表態）`
@@ -305,15 +322,17 @@
         if (left !== null) parts.push(el("div.lab-count", `倒數 ${left} 秒`));
         nav.push(leaveBtn());
       } else if (lab.phase === "operate") {                           // L08–L14
-        parts.push(dial());
-        parts.push(el("div.lab-note", announceControl(s, me, canTake())));
+        parts.push(dial() || cardsView());
+        parts.push(el("div.lab-note", announceControl(s, me, canTake(), actText())));
         if (local.note) parts.push(el("div.lab-note", local.note));
         if (s.holder === me) nav.push(button("讓出", "yield", () => send("yield", {}), { ghost: true }));
-        else nav.push(button("接手", "take", () => send("take", { control_id: "sun", rev: s.rev }), { disabled: !canTake() }));
+        else nav.push(button("接手", "take", () => send("take", { control_id: ctlId(), rev: s.rev }), { disabled: !canTake() }));
+        if (canRoleYield()) nav.push(button("讓出角色", "role_yield", () => send("role_yield", {}), { ghost: true }));
         if (s.noon_any) nav.push(button("直接看正午", "noon", goNoon));
         nav.push(leaveBtn());
       } else if (lab.phase === "revealed" || pv.stage === "evidence" || pv.stage === "variant" || pv.stage === "retry_later" || pv.stage === "done") {
         resultCard(parts);
+        if (viewSpec()) parts.push(cardsView());
         const ln = lineBox();
         if (ln) parts.push(ln);
         if (pv.stage === "evidence") evidence(parts, nav, !p30);
@@ -352,7 +371,7 @@
     }
     function resultCard(parts) {
       const pv = P(), r = pv.result, it = item();
-      if (!r || !r.verdict || !pv.locked || !isDial(it)) return;
+      if (!r || !r.verdict || !pv.locked || !choiceItem(it)) return;
       const c = (it.predict_choices.find(x => x.choice_id === pv.locked.choice_id) || {}).text || "";
       const bits = [`你的旗：${c}，${r.verdict === "ok" ? "答對" : "答錯"}`];
       if (typeof r.lights === "number") bits.push(`燈火 ${r.lights > 0 ? "+" : ""}${r.lights}`);
@@ -362,11 +381,14 @@
     function evidence(parts, nav, primary) {
       const pv = P(), it = item(), lab = L();
       if (!it || !it.evidence) return;
-      const g = geo(it);
       const dm = pv.demo || (pv.result && pv.result.demo);            // P18：Server 放在 private.demo
       const demo = dm && Array.isArray(dm.choice_ids) ? dm.choice_ids : null;
       parts.push(el("div.lab-prompt", it.evidence.prompt || ""));
       if (demo) parts.push(el("span.tag.lab-demo", "示範"));
+      // 學徒求助（protocol §3 EXP_GUIDE help；w4-rulings §3 PM：按鈕寫明會記為受助，不另外確認）
+      else if (typeof opts.onHelp === "function") parts.push(button("看示範，這次會記為受助", "guidehelp", () => opts.onHelp(), { ghost: true }));
+      if (!isDial(it)) { sequence(parts, nav, primary, demo); return; }
+      const g = geo(it);
       const label = id => { const [pole, ang] = id.split("@"); return `${g.pole(pole).label}・太陽 ${g.deg(ang)} 度`; };
       const pick = (kind, id) => {
         const list = kind === "obs" ? local.ev : local.cards;
@@ -390,6 +412,68 @@
       parts.push(el("div.lab-group.lab-cards", { role: "group", "aria-label": "原因 → 結果" }, cards));
       nav.push(button("送出", "submit", () => send("evidence", { item_id: it.evidence.item_id, choice_ids: [...local.ev, ...local.cards] }),
         { primary, disabled: local.ev.length !== 2 || local.cards.length !== 2 }));
+    }
+    /** 史料卡片的證據：依序點卡（①②③…），再點一次取消；送出 choice_ids 的順序就是排列（evidence_cards G-5）。 */
+    function sequence(parts, nav, primary, demo) {
+      const it = item(), v = viewOf();
+      const ids = (it.evidence.card_ids || []).filter(x => typeof x === "string");
+      const title = id => ((v && v.cards) || []).concat((it.parameters && it.parameters.cards) || []).find(c => c.card_id === id)?.title || id;
+      const marks = "①②③④⑤⑥";
+      const btns = ids.map(id => {
+        const n = local.cards.indexOf(id);
+        const b = el("button.btn.small" + (n >= 0 ? "" : ".ghost") + (demo && demo.includes(id) ? ".lab-demo-pick" : ""), { type: "button", onclick: () => {
+          const i = local.cards.indexOf(id);
+          if (i >= 0) local.cards.splice(i, 1); else if (local.cards.length < ids.length) local.cards.push(id);
+          render();
+        } }, (n >= 0 ? `${marks[n] || n + 1} ` : "") + title(id));
+        b.dataset.ev = id; b.dataset.k = "ev:" + id;
+        b.setAttribute("aria-pressed", n >= 0 ? "true" : "false");
+        if (demo && !demo.includes(id)) b.disabled = true;
+        return b;
+      });
+      parts.push(el("div.lab-group.lab-cards", { role: "group", "aria-label": "依先後排列" }, btns));
+      nav.push(button("送出", "submit", () => send("evidence", { item_id: it.evidence.item_id, choice_ids: [...local.cards] }),
+        { primary, disabled: !local.cards.length }));
+    }
+    /** evidence_cards 的公開卡片（LabView.cards）：predict 只有標題；operate 只有翻過的有內容；revealed 全部。文字一律 textContent。 */
+    function cardsView() {
+      const v = viewOf(), spec = viewSpec();
+      if (!v || !spec || !Array.isArray(v.cards)) return null;
+      const lab = L(), c = sunOf(), cur = lab.phase === "operate" ? c.value_id : null;
+      const rows = v.cards.map((cd, i) => {
+        const on = cd.card_id === cur;
+        const meta = [cd.seen && "date" in cd ? `日期：${cd.date || "沒有寫日期"}` : null, cd.source ? `出處：${cd.source}` : null].filter(Boolean).join("　");
+        const n = el("div.lab-card" + (on ? ".current" : "") + (cd.seen ? ".seen" : ""), { role: "listitem" }, [
+          el("b", `${i + 1}. ${cd.title || ""}`), cd.seen ? null : el("small.muted", "　還沒翻開"),
+          cd.text ? el("div.lab-cardtext", cd.text) : null, meta ? el("small.lab-cardmeta", meta) : null]);
+        n.dataset.card = cd.card_id; n.dataset.seen = cd.seen ? "1" : "0";
+        if (on) n.setAttribute("aria-current", "true");
+        return n;
+      });
+      const box = [el("div.lab-cardlist", { role: "list", "aria-label": spec.label }, rows)];
+      if (lab.phase === "operate") {
+        const mine = c.holder === me;
+        box.push(el("div.lab-pager", { role: "group", "aria-label": "翻卡" }, [
+          button("‹ 上一張", "pageprev", () => flip(-1), { ghost: true, disabled: !mine }),
+          button("下一張 ›", "pagenext", () => flip(1), { ghost: true, disabled: !mine })]));
+      }
+      return el("div.lab-cardsview", box);
+    }
+    function cardCue(id) {
+      const cards = (viewOf() && viewOf().cards) || [];
+      const i = cards.findIndex(c => c.card_id === id);
+      return i < 0 ? "" : `第 ${i + 1} 張：${cards[i].title || ""}`;
+    }
+    /** 翻卡：每一下是一個離散動作，立即送 move {control_id: page, value_id, rev}（不像太陽要等停手）。 */
+    function flip(dir) {
+      const s = sunOf(), cards = (viewOf() && viewOf().cards) || [];
+      if (L().phase !== "operate" || !cards.length) return;
+      if (s.holder !== me) { local.note = s.holder ? `${s.holder}在${actText()}` : `沒有人在${actText()}，先按「接手」`; render(); return; }
+      const i = cards.findIndex(c => c.card_id === s.value_id);
+      const j = Math.max(0, Math.min(cards.length - 1, (i < 0 ? 0 : i) + dir));
+      if (j === i) return;
+      say(cardCue(cards[j].card_id));
+      send("move", { control_id: ctlId(), value_id: cards[j].card_id, rev: s.rev });
     }
     function variantItem() {                  // Server 放在 private.variant；item 仍是日影盤題目
       const pv = P(), v = pv.variant;
@@ -522,7 +606,7 @@
       if (dir !== undefined) {
         e.preventDefault && e.preventDefault();
         const horiz = ["ArrowLeft", "ArrowRight", "a", "d"].includes(k);
-        if (lab.phase === "operate") { if (horiz) step(dir); return true; }
+        if (lab.phase === "operate") { if (horiz) (viewSpec() ? flip(dir) : step(dir)); return true; }
         if (pv.stage === "predicting" && lab.phase === "predict") {
           const a = document.activeElement;
           const grp = a && a.dataset && (a.dataset.tab === "level" ? "level" : "flag");

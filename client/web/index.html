@@ -428,6 +428,14 @@
   .lab-line, .lab-note, .lab-hint, .lab-correction { margin: 6px 0; line-height: 1.5; }
   .lab-demo-pick { outline: 2px dashed var(--gold-2); }
   .lab-count { font-size: 13px; opacity: .8; }
+  /* W4 P1-A：史料卡片（evidence_cards view）；矮視窗只捲卡片清單，不把按鈕推出畫面 */
+  .lab-cardlist { display: grid; gap: 6px; margin: 6px 0; max-height: 40vh; overflow-y: auto; }
+  @media (max-height: 720px) { .lab-cardlist { max-height: 28vh; } }
+  .lab-card { padding: 6px 9px; border-radius: 9px; background: rgba(255,255,255,.07); line-height: 1.45; }
+  .lab-card.current { box-shadow: 0 0 0 2px var(--gold-2); }
+  .lab-cardtext { margin-top: 2px; }
+  .lab-cardmeta { display: block; opacity: .8; }
+  .lab-pager { display: flex; gap: 6px; }
   /* 個人學習分析（js/explore/analysis.js，SPEC-UI §7「回港與圖書塔」） */
   .an-panel { margin: 8px 0; padding: 8px 10px; border-radius: 10px; background: rgba(120,80,20,.10); line-height: 1.55; }
   .an-heading { font-weight: 700; margin-bottom: 4px; }
