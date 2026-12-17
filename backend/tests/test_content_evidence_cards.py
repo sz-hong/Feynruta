@@ -24,6 +24,7 @@ def harbor() -> dict:
     """最小港史包（只放本檔需要的欄位；正式教材在 content/packs/harbor-history.json）。"""
     return {
         "format_version": 2, "pack_id": "toy-harbor", "title": "港史練習", "status": "draft",
+        "practice_notice": {"kind": "fictional_practice", "label": "虛構練習", "text": "虛構的港史練習資料。"},
         "chapters": [{"chapter_id": "h1", "title": "港口", "order": 1}],
         "concepts": [{
             "concept_id": HC, "chapter_id": "h1", "title": "從日期判定先後",
@@ -63,7 +64,7 @@ def activity() -> dict:
             "predict_claims": {"a_first": "log_a", "b_first": "log_b", "cannot_tell": None},
         },
         "predict_choices": [{"choice_id": "a_first", "text": "港口先建成"},
-                            {"choice_id": "b_first", "text": "首班船先入港", "misconception_id": "m1"},
+                            {"choice_id": "b_first", "text": "首班船先入港"},
                             {"choice_id": "cannot_tell", "text": "看不出來"}],
         "evidence": {"item_id": "hh-p1-ev", "prompt": "挑出能排先後的史料，依時間排好。",
                      "card_ids": ["log_a", "log_b", "drawing_c"]},
@@ -77,6 +78,9 @@ def activity() -> dict:
                   {"template_id": "ev_incomplete", "event": "ev_incomplete", "after_reveal_only": True, "text": "還少一張有日期的資料。"},
                   {"template_id": "variant_ok", "event": "variant_ok", "after_reveal_only": True, "text": "換個港口也排得出來！"}],
         "effect_id": "harbor-plaque", "source": "虛構港史練習資料",
+        "diagnoses": [{"choice_id": "b_first", "observation": "船誌乙的日期比工程簿甲晚。", "misconception_id": "m1",
+                       "apprentice_lines": ["你是看插畫的位置排的嗎？"], "approval": "approved", "reviewer": "測試",
+                       "source": "虛構港史練習資料"}],
     }
 
 
@@ -153,8 +157,12 @@ def test_g1_reveal_after_all_cards_seen(lab):
     assert lab.reveals("log_a", frozenset({"log_a", "log_b", "drawing_c"}))
 
 
-def test_view_does_not_leak_before_flip(lab):
+def test_view_does_not_leak_before_flip():
     """view：predict 只有標題；operate 只有翻過（含目前這張）的內容；revealed／closed 全部。不含判準。"""
+    lab = default_registry().build(load(harbor()), "hh-p1")
+    notice = {"label": "虛構練習", "text": "虛構的港史練習資料。"}
+    assert all(lab.view(ph)["notice"] == notice for ph in ("forming", "predict", "operate", "revealed", "closed"))
+    lab.notice = None                                   # 下面只看卡片內容
     pre = lab.view("predict")
     assert pre == {"cards": [{"card_id": "log_a", "title": "工程簿甲", "seen": False},
                              {"card_id": "log_b", "title": "船誌乙", "seen": False},

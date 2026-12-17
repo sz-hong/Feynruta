@@ -157,6 +157,7 @@ class CardsLab:
         self.rubric = rubric
         self.variants = variants
         self.point_hint = point_hint
+        self.notice: Optional[dict] = None     # PM-3 虛構練習標示（from_pack 填入）
         self.params: CardsParams = activity.parameters
         self._ids = tuple(c.card_id for c in self.params.cards)
         self._ev_ids = list(activity.evidence.card_ids)
@@ -167,7 +168,10 @@ class CardsLab:
         concept = next(c for c, a in pack.activities() if a is activity)
         rubric = pack.rubric(activity.rubric_id)
         variants = {vid: pack.variant(vid) for vid in rubric.variants}
-        return cls(activity, rubric, variants, concept.point(activity.point_id).hint)
+        lab = cls(activity, rubric, variants, concept.point(activity.point_id).hint)
+        n = pack.practice_notice
+        lab.notice = {"label": n.label, "text": n.text} if n is not None else None   # PM-3
+        return lab
 
     @property
     def item_id(self) -> str:
@@ -197,6 +201,12 @@ class CardsLab:
         return out
 
     def view(self, phase: str, value_id: Optional[str] = None, seen: frozenset = frozenset()) -> dict:
+        out = self._view(phase, value_id, seen)
+        if self.notice is not None:
+            out["notice"] = dict(self.notice)
+        return out
+
+    def _view(self, phase: str, value_id: Optional[str], seen: frozenset) -> dict:
         """forming／predict 只有標題；operate 只有翻過（含目前這張）的內容；revealed／closed 全部。"""
         if phase in ("forming", "predict"):
             return {"cards": [self._card_view(c, False) for c in self.params.cards]}
@@ -213,11 +223,14 @@ class CardsLab:
     def public_item(self, revealed: bool) -> dict:
         """EXP_STATE.private.item：題目、卡片標題、預測選項與證據的公開部分。卡片內容只走 view。"""
         a = self.activity
-        return {"item_id": a.item_id, "prompt": a.prompt,
+        out = {"item_id": a.item_id, "prompt": a.prompt,
                 "parameters": {"cards": [{"card_id": c.card_id, "title": c.title} for c in self.params.cards]},
                 "predict_choices": [{"choice_id": c.choice_id, "text": c.text} for c in a.predict_choices],
                 "evidence": {"item_id": a.evidence.item_id, "prompt": a.evidence.prompt,
                              "card_ids": list(a.evidence.card_ids)}}
+        if self.notice is not None:
+            out["notice"] = dict(self.notice)
+        return out
 
     # ---------------------------------------------------------------- 預測
 
@@ -226,11 +239,15 @@ class CardsLab:
             raise InvalidChoice(f"unknown choice {choice_id!r}")
         return "ok" if choice_id == self.rubric.predict.answer else "wrong"
 
-    def predict_misconception(self, choice_id: str) -> Optional[str]:
-        ch = next((c for c in self.activity.predict_choices if c.choice_id == choice_id), None)
-        if ch is None:
+    def predict_diagnosis(self, choice_id: str):
+        """核可且唯一的錯因（PM-8）；沒有、未核可或多種合理錯因時 None——只描述觀察並邀請驗證。"""
+        if choice_id not in {c.choice_id for c in self.activity.predict_choices}:
             raise InvalidChoice(f"unknown choice {choice_id!r}")
-        return ch.misconception_id
+        return self.activity.diagnosis_for(choice_id)
+
+    def predict_misconception(self, choice_id: str) -> Optional[str]:
+        d = self.predict_diagnosis(choice_id)
+        return d.misconception_id if d else None
 
     def predict_correction(self) -> dict:
         return {"correction": self.rubric.predict.correction, "source": self.rubric.predict.source}

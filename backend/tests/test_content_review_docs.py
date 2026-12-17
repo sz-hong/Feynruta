@@ -1,0 +1,60 @@
+"""審稿文件與資料一致（PM-3、PM-8）：docs/content-review/*.md 列出包內每張卡、每個選項與答案；
+季節包審核清單裡的 JSON 草稿符合 diagnoses 驗證規則（以 pending 載入）。"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+from pathlib import Path
+
+from backend.packs.loader import load_packs
+from backend.packs.schema import Pack
+
+HARBOR_DOC = Path("docs/content-review/harbor-history.md")
+SEASONS_DOC = Path("docs/content-review/seasons-misconceptions.md")
+
+
+def test_pm3_harbor_doc_covers_every_card_choice_and_answer():
+    doc = HARBOR_DOC.read_text(encoding="utf-8")
+    pack = load_packs("content/packs/dev")["harbor-history"]
+    (c, a), = pack.activities()
+    r = pack.rubric(a.rubric_id)
+    for card in a.parameters.cards:
+        assert f"`{card.card_id}`" in doc and card.title in doc and card.text in doc
+        assert (card.date or "無") in doc
+    for ch in a.predict_choices:
+        assert f"`{ch.choice_id}`" in doc and ch.text in doc
+    assert r.predict.correction in doc
+    for v in pack.variants:
+        assert v.prompt in doc
+        for ch in v.choices:
+            assert f"`{ch.choice_id}`" in doc
+        assert r.variants[v.variant_id].correction in doc
+    for ln in a.lines:
+        assert ln.text in doc
+    for q in c.quiz:
+        assert q.prompt in doc
+    assert "不作史實引用" in doc and "虛構練習" in doc and "review_record" in doc
+
+
+def test_pm8_seasons_doc_lists_every_choice_and_draft_validates():
+    doc = SEASONS_DOC.read_text(encoding="utf-8")
+    raw = json.loads(Path("content/packs/jh-science-seasons.json").read_text(encoding="utf-8"))
+    pack = Pack.model_validate(raw)
+    a = pack.activity("sa-p2-flagpole")
+    for ch in a.predict_choices:
+        assert f"`{ch.choice_id}`" in doc
+    for v in pack.variants:
+        for ch in v.choices:
+            assert f"`{ch.choice_id}`" in doc, ch.choice_id
+    blocks = re.findall(r"```json\n(.*?)```", doc, re.S)
+    assert len(blocks) == 1
+    draft = json.loads(blocks[0])
+    assert draft and all(d["approval"] == "pending" for d in draft)
+    d = copy.deepcopy(raw)
+    d["concepts"][2]["activities"][0]["diagnoses"] = draft
+    loaded = Pack.model_validate(d)                       # 草稿通過全部驗證
+    assert loaded.activity("sa-p2-flagpole").diagnoses == []          # pending 視為不存在
+    approved = copy.deepcopy(raw)
+    approved["concepts"][2]["activities"][0]["diagnoses"] = [{**x, "approval": "approved", "reviewer": "PM"} for x in draft]
+    assert Pack.model_validate(approved).activity("sa-p2-flagpole").diagnosis_for("outside").misconception_id == "m2"

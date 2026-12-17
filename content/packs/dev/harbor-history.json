@@ -3,6 +3,11 @@
   "pack_id": "harbor-history",
   "title": "港史練習（虛構資料）",
   "status": "pending",
+  "practice_notice": {
+    "kind": "fictional_practice",
+    "label": "虛構練習",
+    "text": "本島史料為虛構的港史練習資料，不作史實引用。"
+  },
   "chapters": [
     {
       "chapter_id": "hh1",
@@ -225,8 +230,7 @@
             },
             {
               "choice_id": "b_first",
-              "text": "首班船先入港",
-              "misconception_id": "m1"
+              "text": "首班船先入港"
             },
             {
               "choice_id": "cannot_tell",
@@ -320,7 +324,22 @@
             }
           ],
           "effect_id": "archivist-plaque",
-          "source": "虛構港史練習資料，不作史實引用"
+          "source": "虛構港史練習資料，不作史實引用",
+          "diagnoses": [
+            {
+              "choice_id": "b_first",
+              "observation": "船誌乙的日期比工程簿甲晚。",
+              "misconception_id": "m1",
+              "apprentice_lines": [
+                "你是不是看插畫的位置來排先後？"
+              ],
+              "counterexamples": [
+                "插畫丙沒有日期，放在哪一頁都說不出先後。"
+              ],
+              "approval": "pending",
+              "source": "虛構港史練習資料，不作史實引用"
+            }
+          ]
         }
       ]
     }
