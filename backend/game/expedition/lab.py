@@ -24,7 +24,7 @@ from shared.protocol import ErrorCode, ProtocolError, server_message
 
 from ..base import ALL, Outbound, to_user
 from ..plan import LabPlan
-from . import villagers
+from . import roles as lab_roles, villagers
 from .coop import RALLY_REACH
 from .solar import InvalidChoice, probe_for, public_probe, grade_probe
 
@@ -91,6 +91,9 @@ class LabGroup:
     ready_at: Optional[str] = None
     revealed_to: list = field(default_factory=list)      # 已寫 revealed 曝光的人
     p30_at: Optional[float] = None
+    roles: dict = field(default_factory=dict)            # lab_roles：user → 角色標籤（w4-lab §2.1）
+    role_set_id: Optional[str] = None
+    role_rotate: int = 0
     seen: list = field(default_factory=list)             # 這一輪 operate 轉過的值（ActivityLab.reveals 的 seen；w4-content §1.3）
 
 
@@ -164,6 +167,7 @@ class LabMixin:
         self.flags: dict[str, bool] = {"cross_pack_recall": False, "lab_roles": False, "lab_continue_solo": False}
         self.registry = None                               # None → packs.registry.default_registry()；測試可注入
         self._model_cache: dict[str, Any] = {}
+        self._role_rotate: dict[tuple, int] = {}            # lab_roles：同一組人下一次開組輪換首位
         self._pack_rev: Optional[str] = None
         self.effects: list[str] = []
         self.learning_ctx: dict[str, dict] = {}            # Hub 在登島前讀好：{user: {history, due_points}}（見報告的請求）
@@ -428,6 +432,11 @@ class LabMixin:
             pub["start"] = {"initiator": lab.initiator, "open_in_ms": open_ms}
         if lab.continues:
             pub["continues"] = lab.continues
+        if self._roles_on(lab):                              # protocol EAI P1-A：role_set_id、members[].role、holder_role
+            pub["role_set_id"] = lab.role_set_id
+            for m in pub["members"]:
+                m["role"] = lab.roles.get(m["user"])
+            pub["controls"][s.control.control_id]["holder_role"] = lab.roles.get(h) if h else None
         if chat:
             pub["chat"] = list(self.chat)
         return pub
@@ -818,6 +827,23 @@ class LabMixin:
         reply = {"lab": self._lab_public(lab), "private": self._w_private(c, item)}
         return self._plan(w, reply, lambda: [self._scene_msg()])
 
+    def _w_continue_locked(self, w: _Work, c, enc_id: str, item: str, now: float) -> LabGroup:
+        """P24 個人續做實例（operate、continues、自己是 holder），供 continue_solo 在同一筆交易內使用。"""
+        r = self._rec(c, item)
+        lab = LabGroup(self._new_id("lab"), enc_id, item, "solo_lab", "operate", now, members=[c.user],
+                       roster=[c.user], status={c.user: "locked"}, value_id=self._model(item).initial_value())
+        w.assign.append(lambda lid=lab.lab_id: self._continuation_labs.add(lid))
+        lab.continues = r.get("attempt_id")
+        lab.origin_lab = r.get("lab_id")
+        lab.holder, lab.idle_since, lab.operate_since = c.user, now, now
+        lab.attempts[c.user] = r.get("attempt_id")
+        r["result"] = {**(r.get("result") or {}), "notice": NOTICE_CONTINUE}
+        w.add_lab(lab)
+        c.current = {"encounter_id": enc_id, "kind": "villager", "lab": lab.lab_id}
+        c.talk = None
+        self._event(w, c, "encounter_entered", encounter_id=enc_id, path="solo_lab", resume=True, lab_id=lab.lab_id)
+        return lab
+
     def _probe_instance(self, p, enc, item: str) -> LabPlan:
         """探針的文字版入口：開單人實例（revealed），本人 stage 維持 done／retry_later，不建新 attempt_id、
         不進 predicting；以 predict 作答（_probe_answer），離開即 skipped（_w_probe_skip）。"""
@@ -866,6 +892,11 @@ class LabMixin:
             r.pop("demo", None)
             if r.get("seen_visit") and "seen_solution" not in r.get("assist", []):
                 r.setdefault("assist", []).append("seen_solution")
+        if self._roles_on(lab):
+            key = tuple(sorted(lab.roster))
+            lab.role_rotate = self._role_rotate.get(key, 0)
+            w.assign.append(lambda k=key, n=lab.role_rotate + 1: self._role_rotate.__setitem__(k, n))
+            self._roles_refresh(lab, now)
 
     # ------------------------------------------------------------------ EXP_LAB
 
@@ -1005,6 +1036,9 @@ class LabMixin:
         locked = [u for u in g.lock_order if u in g.members and self._online(u)]
         online = [u for u in g.members if self._online(u)]
         g.holder = (locked or online or [None])[0]
+        if self._roles_on(g):                                # lab_roles：控制項歸擁有它的角色
+            self._roles_refresh(g, now)
+            g.holder = lab_roles.owner(self._model(g.item_id).control.control_id, g.roles) or g.holder
         g.value_id = self._model(g.item_id).initial_value()
         g.seen = []
         g.rev, g.operate_since, g.idle_since, g.noon_any = 0, now, now, False
@@ -1088,6 +1122,52 @@ class LabMixin:
         g = w.lab(lab.lab_id)
         g.holder, g.rev, g.idle_since = None, g.rev + 1, None
         return self._plan(w, {"lab": self._lab_public(g)}, lambda: self._members_msgs(self.labs[g.lab_id], skip=p.user))
+
+    def _lab_role_yield(self, p, lab: LabGroup, pl) -> LabPlan:
+        """lab_roles：讓出本人拿著的全部控制項（日影只有一個，同 P0 yield 的時序與 rev 規則）。"""
+        if not self._roles_on(lab):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "roles are not enabled")
+        return self._lab_yield(p, lab, pl)
+
+    def _roles_on(self, g: LabGroup) -> bool:
+        return bool(self.flags.get("lab_roles")) and g.path == "group_lab" and not g.continues
+
+    def _roles_refresh(self, g: LabGroup, now: float) -> None:
+        """lab_roles：依加入順序重派在線組員（離線、離組者除外）；拿著控制項的人不在了，立即交給新的擁有者。"""
+        if not self._roles_on(g) or g.phase not in ("predict", "operate"):
+            return
+        active = [u for u in g.members if self._online(u)]
+        s = self._model(g.item_id)
+        g.roles = lab_roles.assign(active, s.roles, g.role_rotate)
+        g.role_set_id = lab_roles.role_set_id(g.roles, active, g.role_rotate)
+        if g.phase == "operate" and g.holder is not None and g.holder not in active:
+            new = lab_roles.owner(s.control.control_id, g.roles)
+            g.holder, g.rev, g.idle_since = new, g.rev + 1, (now if new else None)
+
+    def _lab_continue_solo(self, p, lab: LabGroup, pl) -> LabPlan:
+        """lab_continue_solo（w4-lab §2.2）：已 locked 的人不必先離組，直接轉入同一題的私人副本——
+        一筆交易內做 P09（離組、首答掛 departed）＋ P24（個人續做實例）。首答仍是原鎖定那一筆。"""
+        if not self.flags.get("lab_continue_solo"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "continue_solo is not enabled")
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if lab.path != "group_lab" or lab.continues or lab.phase not in PRE_REVEAL or rec.get("stage") != "locked":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "only a locked group member can continue alone")
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        self._w_leave(w, g, c, now, reason="leave")
+        solo = self._w_continue_locked(w, c, g.encounter_id, g.item_id, now)
+        reply = {"lab": self._lab_public(solo), "private": self._w_private(c, g.item_id)}
+
+        def out():
+            msgs: list[Outbound] = []
+            lab_now = self.labs.get(g.lab_id)
+            if lab_now is not None:
+                msgs += self._members_msgs(lab_now)
+            msgs.append(self._scene_msg())
+            return msgs
+        return self._plan(w, reply, out)
 
     def _lab_take(self, p, lab: LabGroup, pl) -> LabPlan:
         if lab.phase != "operate":
@@ -1435,7 +1515,8 @@ class LabMixin:
                     g.frozen_pos[user] = (c.x, c.z, c.heading)
                 result = {"notice": NOTICE_CONTINUE}
             g.status.pop(user, None)
-            if was_holder:                                                   # L12：立即釋出
+            self._roles_refresh(g, now)                                      # lab_roles：離組即遞補
+            if was_holder and g.holder == user:                              # L12：立即釋出
                 g.holder, g.rev, g.idle_since = None, g.rev + 1, None
             if not g.members:                                                # L15：最後一位組員離組
                 self._w_gate_release(w, g)
@@ -1818,6 +1899,7 @@ class LabMixin:
             return []
         self._buffer_event(p, "encounter_left", encounter_id=lab.encounter_id, left_reason="disconnect",
                            lab_id=lab.lab_id)
+        self._roles_refresh(lab, self.clock())                   # lab_roles：離線即遞補（控制鎖只在記憶體，SYNC §3.3）
         if lab.holder == p.user:
             lab.holder, lab.rev, lab.idle_since = None, lab.rev + 1, None
         return self._members_msgs(lab, skip=p.user)
@@ -1836,6 +1918,7 @@ class LabMixin:
                                path=lab.path, item_id=lab.item_id, **self._ids(lab.item_id))
         self._buffer_event(p, "encounter_entered", encounter_id=lab.encounter_id, path=lab.path, resume=True,
                            lab_id=lab.lab_id)
+        self._roles_refresh(lab, self.clock())
         return self._members_msgs(lab, skip=p.user)
 
     def lab_on_remove(self, p) -> None:
