@@ -316,4 +316,5 @@ const CASES = {
   },
 };
 
-require("./clocked").run(CASES, { gl: true, noRender: true, viewport: { width: 960, height: 600 } });
+require("./clocked").run(CASES, { gl: true, noRender: true, viewport: { width: 960, height: 600 },
+  warmup: page => island(page) });     // 瀏覽器與 GPU 行程啟動不算在第一案（chooser_three_paths_and_esc 偶發超時）
