@@ -212,6 +212,21 @@ PM 要求特別列出逾時轉觀摩人數，避免用強制跳過製造「變�
 
 **樣本數**　以提交率 0.80、雙尾 α = 0.05、檢定力 0.8 試算，若邊界是 −2 個百分點，每組約需 6,300 個接觸（未計同一人多次接觸的相關，實際更多）；邊界放寬為 −5 個百分點時，每組約 1,000 個接觸。課堂試玩規模多半達不到前者。PM 第二輪決定**維持 −2 個百分點**，不因樣本難收而放寬；未達最少樣本時只做描述統計，不判定採用與否。
 
+### 7.7 〔P1〕合作功能的試玩指標（W4 PM-2）
+
+PM 在開啟 `lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`（另列 `cross_pack_recall`）之前，依下列四項判斷。每項都**依旗標分列開、關兩側**：趟次的旗標讀 `visit_started.features`（SPEC-EVENT §3）；沒有 `features` 的趟次列「未知」，不併入「關」。以實驗為單位的指標（a、b）取組員各趟的旗標；組員之間不一致時列「混合」，不進開關比較。只在 Server 端彙總，不含帳號；分層不足 5 人照 §6 不單獨報告（呼叫端以 `suppress_small` 處理）。純函式 `learning.metrics.coop_trial_metrics(events)`。
+
+| 指標 | 分子（或統計量） | 分母（或母體） | 來源事件 |
+| --- | --- | --- | --- |
+| (a) 非操作者有效參與 | 分母中，在同一 `lab_id` 至少有一筆 `observed`、`provided_evidence` 或 `revised` 的人 | 多人實驗（`group_size ≥ 2`）的組員中，在該 `lab_id` 沒有任何 `manipulated` 的人（每人每實驗一次；組員＝該 `lab_id` 有 `predicted`、`skipped` 或 `revealed` 的人）。另依 `group_size` 分列 | `manipulated`、`observed`、`provided_evidence`、`revised`、`predicted`、`skipped`、`revealed` |
+| (b) 恢復下一個操作的等待 | 中位數與 p90：同一 `lab_id` 依時間排列的 `manipulated` 中，操作者換人時，前一位最後一次操作到下一位第一次操作的秒數。另列「未恢復」：最後一位操作者之後、揭曉前沒有人再操作，且該實驗沒有揭曉的次數 | 有換手的多人實驗 | `manipulated`、`revealed` |
+| (c) 免打字提交 | 分母中 `modality = operate` 的筆數 | 本人的結算事件（`predicted`、`answered`、`provided_evidence`、`revised`），排除 `origin = ai` | 結算事件 |
+| (d) 無提示遷移 | 同 §3.2 `transfer`：`is_transfer`（已要求獨立）的結算事件中 `ok` 的筆數 | `is_transfer` 的結算事件；換情境但受助的另列 | 同 §3.2 |
+
+- (b) 只看得到「換手」；同一人停下再接續不算等待。只有一位操作者的實驗不進分母。
+- (c) 文字反問不寫結算事件（SPEC-EVENT §3），不在此項。
+- 新增的事件欄位只有 `visit_started.features`，由 lab-engine 寫入；其餘都用既有事件。
+
 ## 8. TDD 數值案例
 
 時間以 `t0 = 2026-01-01T00:00:00Z` 起算。「停留」指 §7.1 的遭遇內時間。`T` 為 `lab_predict_window_s`（試玩值 30）。分層與注入見 §9。
@@ -230,6 +245,7 @@ PM 要求特別列出逾時轉觀摩人數，避免用強制跳過製造「變�
 | AC-EAI-13d-2 | #74 回歸。一般探險房，N = 2 趟：第 1 趟 210 題（第 1 題錯，其餘對），第 2 趟 40 題全對，都是新版報告。另一份無版本的舊報告，`log` 已截成 200 筆 | 新版兩趟：`learner_model` 該概念 `answered` 250、答對 249（現行程式只得 240／240）；加上舊報告後 `answered` 450。第 1 趟在圖書塔「歷史」的航海日誌（`visits[0].log`）顯示 200 筆，是第 11–210 題，不含答錯的第 1 題；但統計仍算到它。舊報告照 200 筆計，畫面註明無法回補。 |
 | AC-EAI-13e | 擴充房場次 S：甲乙是成員，丙已註冊但從未進入 S。乙走文字入口，回答含金絲雀字串 `CANARY-B-7f3a`，押 3，鎖定前用提示卷，提示文字含 `CANARY-HINT-2c9e`。錄下甲與丙從連線到結束收到的全部 WebSocket 訊框 | 甲、丙收到的任何訊框都不含兩個金絲雀字串，也不含乙的 `analysis`、`confidence`、`assistance`。帶 `analysis` 的訊框只送給它的主人。甲 `GET /sessions/S/replay` → 200，`visits` 只有甲的趟次、不含金絲雀；加上 `?user=乙` 結果相同。甲送 `EXP_LOG {"user": "乙"}` → `ERROR {code: INVALID_MESSAGE}`（`EmptyPayload` 禁止額外欄位，`shared/protocol.py:59-70`、`:268`）。丙 `GET /sessions/S/replay` → **404 `ROOM_NOT_FOUND`**，因為丙在 S 沒有任何趟次，先丟 `KeyError`（`service.py:302-304` → `backend/main.py:613-614`），不是 403。丙送 `EXP_LOG {}` → `ERROR {code: WRONG_STEP, message: "not in a game"}`（`main.py:370-371`）。`FakeAI.calls` 中，乙的金絲雀只出現在乙自己的 `verify_repair` 請求。P0 沒有 AI 摘要。 |
 | AC-EAI-13f | 甲在概念 K：p1 有到期錯題；p2 有獨立押 3 答錯（其錯題尚未到期）；p3 只有用提示後答對；p4 只有觀摩；p5 獨立答對但沒有換情境。依序處理：p1 完成 D1 → p2 變式答對 → p3 獨立答對 → p4 獨立答對 | 下一步依序為 `next.lesson_due`(p1) → `next.sure_wrong`(p2) → `next.supported`(p3) → `next.try_yourself`(p4) → `next.transfer`(p3，主題包排序最前)。每一步只回 1 個建議。範本文字不含「不會」「太慢」。 |
+| AC-EXT-05d（W4 PM-2） | 旗標開的趟：三人實驗 L1，甲 10、12 秒操作，乙 20 秒接手操作（等待 8 秒），丙 15 秒標記晨影、30 秒交證據；甲、乙、丙都鎖定，40 秒揭曉。旗標關的趟：雙人實驗 L2，丁 10 秒操作，戊只鎖定、沒有其他動作，40 秒揭曉。另一趟沒有 `features` | 開：(a) 1/1（丙），(b) n = 1、p90 = 8 秒，(c) 甲乙丙的 `predicted` 加丙的 `provided_evidence` 4/4 = 1.00。關：(a) 0/1（戊），(b) n = 0。沒有 `features` 的趟次只進「未知」。 |
 | AC-EAI-13g | 甲在概念 K 有一份舊報告（2 題 `talk` 答對）；新版有 `predicted` 情境 C1 獨立答對，之後 `predicted` 情境 C2 獨立答對（`is_transfer`），以及 `(輪 1, d7, 成功)` 的無提示嘗試。乙只有舊報告，等級 `mastered` | 〔P0〕雷達仍為六軸，`talk` 為 2 題、rate 1.00，其他軸不因日影盤改變；K 的答題數 4、加權答對率 1.00。〔P1〕K 顯示「已獨立應用」與「延後仍會」，並註明「含舊版紀錄，協助狀態不詳」；「操作預測」另顯示 2/2。乙沒有這兩個標示。 |
 
 ## 9. 測試分層
