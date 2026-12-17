@@ -24,7 +24,8 @@ class PackError(Exception):
 
 # 分檔包的固定檔名（§2）。其他檔案或目錄（含 quests／characters／environments／assets 等 P1 表）一律拒絕，
 # 不讀也不執行。
-SPLIT_FILES = ("manifest.json", "concepts.json", "misconceptions.json", "activities.json", "assessment.json")
+SPLIT_FILES = ("manifest.json", "concepts.json", "misconceptions.json", "activities.json", "assessment.json",
+               "characters.json")
 MANIFEST_KEYS = ("format_version", "pack_id", "title", "status", "chapters")
 _PATH_IN_MSG = re.compile(r"^([A-Za-z_][\w\-]*(?:\[\d+\])*(?:\.[\w\-@]+(?:\[\d+\])*)*): ")
 
@@ -106,6 +107,11 @@ def _load_split(folder: Path, registry=None) -> Pack:
         if not isinstance(assessment, dict) or set(assessment) - {"rubrics", "variants"}:
             raise PackError(f"{name}/assessment.json: only rubrics and variants are allowed")
         data.update(assessment)
+    if (folder / "characters.json").is_file():   # P1 村民與跨包映射（w4-content §2 第 2 點）
+        characters = _read_json(folder / "characters.json", folder, f"{name}/characters.json")
+        if not isinstance(characters, dict) or set(characters) - {"villagers", "travels"}:
+            raise PackError(f"{name}/characters.json: only villagers and travels are allowed")
+        data.update(characters)
     return _validate(data, name, registry)
 
 
