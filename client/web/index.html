@@ -428,6 +428,18 @@
   .lab-line, .lab-note, .lab-hint, .lab-correction { margin: 6px 0; line-height: 1.5; }
   .lab-demo-pick { outline: 2px dashed var(--gold-2); }
   .lab-count { font-size: 13px; opacity: .8; }
+  /* W4 P1-A：導演建議卡、學徒、閒置指路、關主選題原因（js/explore/assist.js）；矮視窗縮小、不蓋住題目卡 */
+  .exp-director, .exp-idlehint { position: absolute; left: 50%; top: 56px; transform: translateX(-50%); z-index: 6; max-width: min(460px, 90vw);
+                padding: 8px 12px; border-radius: 12px; background: rgba(20,24,40,.85); color: var(--text); font-size: 14px; line-height: 1.5;
+                box-shadow: 0 4px 14px rgba(0,0,0,.3); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .exp-idlehint { top: 104px; }
+  .exp-director-head { font-weight: 700; color: var(--gold-2); }
+  .exp-guide { position: absolute; left: 12px; top: 120px; z-index: 5; max-width: min(300px, 44vw); padding: 7px 10px; border-radius: 12px;
+               background: rgba(20,24,40,.78); color: var(--text); font-size: 13px; line-height: 1.5; }
+  .exp-guidectl { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .exp-pickreason { margin: 4px 0; font-size: 13px; opacity: .9; }
+  body.exp-focus .exp-director, body.exp-focus .exp-idlehint { display: none; }
+  @media (max-height: 600px) { .exp-guide { top: 84px; font-size: 12px; } .exp-director, .exp-idlehint { top: 44px; font-size: 13px; } }
   /* W4 P1-A：史料卡片（evidence_cards view）；矮視窗只捲卡片清單，不把按鈕推出畫面 */
   .lab-cardlist { display: grid; gap: 6px; margin: 6px 0; max-height: 40vh; overflow-y: auto; }
   @media (max-height: 720px) { .lab-cardlist { max-height: 28vh; } }
@@ -708,6 +720,7 @@
 <script src="js/explore/lantern.js"></script>
 <script src="js/explore/lab.js"></script>
 <script src="js/explore/analysis.js"></script>
+<script src="js/explore/assist.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
 <script src="js/mock_naval.js"></script>

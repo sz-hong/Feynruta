@@ -132,3 +132,16 @@ def test_w4_guide_and_idle_sent_and_results_forwarded(win):
     r = [e for e in win.bridge.sent if e["kind"] == "reply" and e["action"] == "EXP_IDLE"][-1]
     assert r["payload"]["landmark"] == {"landmark_id": "lm-tower", "zone": 1}
     assert win.send("EXP_GUIDE", {"action": "dance"})           # Client 先擋
+
+
+def test_w4_idle_result_landmark_whitelisted(win):
+    """protocol §3 EXP_IDLE RESULT：landmark 只留 IdleLandmark 欄位；形狀不對 → null（縱深防禦，AC-EAI-08）。"""
+    on_island(win)
+    win.send("EXP_IDLE", {})
+    win.ws.sent[-1][2](server_message("RESULT", {"landmark": {"landmark_id": "lm-tower", "zone": 1, "who": "乙"}}) | {"req_id": 3})
+    r = [e for e in win.bridge.sent if e["kind"] == "reply" and e["action"] == "EXP_IDLE"][-1]
+    assert r["payload"]["landmark"] == {"landmark_id": "lm-tower", "zone": 1}
+    win.send("EXP_IDLE", {})
+    win.ws.sent[-1][2](server_message("RESULT", {"landmark": {"landmark_id": "<b>", "zone": "x"}}) | {"req_id": 4})
+    r = [e for e in win.bridge.sent if e["kind"] == "reply" and e["action"] == "EXP_IDLE"][-1]
+    assert r["payload"]["landmark"] is None

@@ -34,6 +34,8 @@
     const solo = opts.preset === "solo" || labMode;
     const LAB_VILLAGER = labMode ? (W.encounters.find(e => e.kind === "villager" && e.zone === 0) || {}).encounter_id : null;
     let labRun = null, labTextOk = false, probeSeen = false;
+    let guideMode = "follow", guideTurn = 0;
+    const idleZones = new Set();
     const shared = { total: 0, reached: 0 };
     const NPC = "小華";
     const out = (type, payload) => emit({ kind: "exp", type, payload });
@@ -543,6 +545,21 @@
         return r;
       },
       EXP_RALLY_SKIP() { return {}; },
+      // W4 P1-A（protocol §3 EXP_GUIDE、EXP_IDLE）：學徒模式與求助示範；閒置指路每區一次
+      EXP_GUIDE(pl) {
+        const LINES = { follow: "我跟著你，需要時按求助。", hidden: "我先躲起來，有需要再叫我。", muted: null,
+                        help: "看我示範一次：先挑能公平比較的兩次觀察。" };
+        if (pl.action !== "help") guideMode = pl.action;
+        const text = LINES[pl.action];
+        return { guide: { turn_id: ++guideTurn, mode: guideMode, memory: [],
+          line: text ? { intent_id: pl.action, template_id: "mock_" + pl.action, text, source: "template" } : null } };
+      },
+      EXP_IDLE() {
+        const zone = Math.max(0, W.zones.findIndex(z => p.z <= z.south && p.z >= z.north));
+        if (idleZones.has(zone)) return { landmark: null };
+        idleZones.add(zone);
+        return { landmark: { landmark_id: "lm_z" + zone, zone } };
+      },
       EXP_PEER_INVITE(pl) {
         if (pl.user !== NPC) return "內容格式不正確，請檢查後再送出。";
         if (peer) return "有人正在進行這個事件，或你已經在另一個事件裡。";

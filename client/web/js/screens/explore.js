@@ -59,6 +59,8 @@
   let peer = null, peerDraft = {}, peerShown = null;     // 互問（expedition §7）：最近一次的 EXP_PEER 與本機草稿
   let labCtl = null, labSnap = { lab: null, priv: null }, sceneLabs = [], rallyChip = null;   // 日影盤（SPEC-UI §7.1）
   let labProbeIntent = false;
+  // W4 P1-A（protocol §3 EAI P1-A）：導演建議卡與本趟的選題原因、學徒、閒置指路；全部只來自本人的私人訊息
+  let directorCard = null, directorLog = [], guide = null, guideLineHidden = null, guidePending = null, idle = null, idleHint = null;
   let rallySkipping = null;                     // 剛送出「先不參戰」的集合；Server 拒絕（例如 RATE_LIMITED）時把小條放回來                   // 文字入口的「換個情境試試」：下一個開啟的實例直接顯示探針
   let effects = new Set(), effectObjs = [];     // 場景成果（SPEC-EXP-SYNC §1 effect_id）
   const EFFECT_ID = /^[a-z0-9_-]{1,48}$/;
@@ -166,6 +168,7 @@
       tip("peer", `走到 ${ui.esc(p.user)} 旁邊按 Enter，可以互問。`);
       paintTeam();
       paintStage();
+      paintGuide();                                   // 有別人在島上：不再畫學徒（SPEC-EXP-AI §5）
       return;
     }
     Object.assign(o, { tx: p.x, tz: p.z, th: p.heading });
@@ -280,6 +283,7 @@
     const dt = Math.min(0.1, lastT ? (now - lastT) / 1000 : 0.016);
     lastT = now;
     if (!isle || !me) return;
+    if (keys.size && idle) idle.activity();          // 走動＝互動，閒置計時歸零（AC-EAI-08）
     if (!busy()) {
       let dx = 0, dz = 0;
       if (keys.has("w") || keys.has("arrowup")) dz -= 1;
@@ -367,12 +371,18 @@
   function onKey(e) {
     if (!active || typing() || modalOpen()) return;
     const k = e.key.toLowerCase();
+    if (e.type === "keydown" && idle) idle.activity();
     if (enc && enc.phase === "lab" && labCtl) {      // SPEC-UI §7.1：盤面開著時方向鍵與 WASD 只操作盤面，角色永不移動
       keys.clear();
       if (e.type === "keydown" && labCtl.onKey(e)) e.preventDefault();
       return;
     }
     if (enc && enc.phase === "labchoice" && e.type === "keydown" && k === "escape") { e.preventDefault(); closeEncounter(false); return; }
+    if (e.type === "keydown" && k === "escape" && !enc && (directorCard || idleHint)) {   // 建議卡與指路先關，不擋其他鍵
+      e.preventDefault();
+      if (directorCard) dismissDirector(); else dismissIdle();
+      return;
+    }
     if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
       if (busy()) return;
       e.preventDefault();
@@ -395,6 +405,7 @@
   const onBlur = () => keys.clear();
   /** 在 3D 畫面上拖曳超過 40 px：學會轉動視角（G5）。 */
   function onDragStart(e) {
+    if (idle) idle.activity();
     if (e.target.tagName !== "CANVAS" || !e.target.closest("#scene")) return;
     const sx = e.clientX, sy = e.clientY;
     const move = ev => { if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 40) { APP.hints.done("drag"); up(); } };
@@ -551,6 +562,10 @@
       island: shared,
     });
     if (an) head.push(an);
+    if (directorLog.length) {             // 本人日誌的「選題原因」（SPEC-EXP-LEARN §3.5；只描述行為，未知鍵用通用句）
+      const why = [...new Set(directorLog.map(k => APP.expAssist.reasonText(k)))];
+      head.push(el("div.exp-feedback.exp-reasons", [el("b", "🧭 選題原因"), el("ul", why.map(t => el("li", t)))]));
+    }
     if ((p.feedback || []).length) {      // 說明性回饋（§9）：每個概念的信心和結果對不對得上、下一步
       head.push(el("div.exp-feedback", [el("b", "🧭 這一趟的回顧"), el("ul", p.feedback.map(t => el("li", t)))]));
     }
@@ -664,7 +679,8 @@
     if (labCtl) labCtl.destroy();
     const root = ui.el("div.lab-root");
     card.append(root);
-    labCtl = APP.expLab.create({ root, me: myName(), send: (a, pl) => APP.api.send(a, pl), reducedMotion: () => APP.reducedMotion(), probe: labProbeIntent });
+    labCtl = APP.expLab.create({ root, me: myName(), send: (a, pl) => APP.api.send(a, pl), reducedMotion: () => APP.reducedMotion(), probe: labProbeIntent,
+      onHelp: guide ? () => sendGuide("help") : undefined });
     labProbeIntent = false;
     labCtl.update(labSnapshot());
   }
@@ -902,6 +918,7 @@
     syncLantern(panel);
     panel.appendChild(el("div.decktitle", [el("span", e.icon), e.name, qt ? el("span.tag.v-pending", `${qt.name}・${qt.desc}`) : null]));
     if (enc.battle) panel.appendChild(hud.bossbar = bossBar(enc.battle));
+    if (enc.battle && enc.pickReason) panel.appendChild(pickReasonNode());
     const card = cardFor(panel, `${vid(enc)}|${enc.phase}|${vid(enc.q)}`);
     panel.appendChild(card);
     const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", e.icon), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
@@ -1036,6 +1053,20 @@
     return el("div", [bar, el("div.exp-mates", ms.map(m => el("span.exp-mate" + (!m.alive ? ".down" : m.answered ? ".ok" : ""),
       `${!m.alive ? "💫" : m.answered ? "✅" : "⏳"} ${m.user}${m.user === myName() ? "（你）" : ""}`)))]);
   }
+  /** 關主為你挑這一題的原因（AC-EAI-07）：只讀本人 EXP_BATTLE 頂層的 pick_reason，從不讀公開的 battle 快照。 */
+  function pickReasonNode() {
+    return ui.el("div.exp-pickreason", { role: "note" }, `🎯 ${APP.expAssist.reasonText(enc.pickReason.reason_key)}`);
+  }
+  function paintPickReason() {
+    const panel = hud.panel;
+    if (!enc || !panel) return;
+    const old = panel.querySelector(".exp-pickreason");
+    const nb = enc.battle && enc.pickReason ? pickReasonNode() : null;
+    if (old && nb) old.replaceWith(nb);
+    else if (old) old.remove();
+    else if (nb && hud.bossbar && hud.bossbar.isConnected) hud.bossbar.after(nb);
+  }
+
   function paintBossBar() {
     if (!enc || !enc.battle || !hud.bossbar || !hud.bossbar.isConnected) return renderPanel();
     const nb = bossBar(enc.battle);
@@ -1311,8 +1342,10 @@
   function onBattle(p) {
     if (p.start) {
       if (!enc || enc.id !== p.encounter_id || enc.phase === "rally") openEncounter(p.encounter);
+      if (enc && enc.id === p.encounter_id) { enc.pickReason = p.pick_reason || null; paintPickReason(); }
       return;
     }
+    if (enc && enc.id === p.encounter_id && "pick_reason" in p) enc.pickReason = p.pick_reason || null;
     if (!enc || enc.id !== p.encounter_id || !enc.battle) {
       if (p.battle && p.battle.won) ui.toast("🏆 隊友打倒了關主！", "info", 4000);    // 被擊倒、已經回到入口的人
       return;
@@ -1330,6 +1363,60 @@
     }
     if (enc.phase === "question") paintBossBar();
     else if (enc.phase === "result" || enc.phase === "intro") renderPanel();
+    paintPickReason();
+  }
+
+  // ================================================================== W4 P1-A：導演、學徒、閒置指路
+  function onDirector(p) {                    // SPEC-EXP-AI §3.4：可忽略；不改島、題、關卡或移動權
+    if (!p || typeof p.text !== "string") return;
+    directorLog.push(typeof p.reason_key === "string" ? p.reason_key : "");
+    if (directorLog.length > 20) directorLog.shift();
+    if (directorCard) directorCard.remove();
+    directorCard = ui.mount(APP.expAssist.directorCard(p, dismissDirector));
+  }
+  function dismissDirector() { if (directorCard) { directorCard.remove(); directorCard = null; } }
+
+  function setGuide(g) {
+    if (!g || typeof g.mode !== "string") return;
+    const key = g.line ? `${g.turn_id}|${g.line.template_id}` : null;
+    if (key !== guideLineHidden) guideLineHidden = null;
+    guide = g;
+    paintGuide();
+  }
+  function paintGuide() {
+    if (hud.guide) { hud.guide.remove(); hud.guide = null; }
+    if (!guide || !active) return;
+    const lineKey = guide.line ? `${guide.turn_id}|${guide.line.template_id}` : null;
+    const node = APP.expAssist.guideBox(guide, { multi: others.size > 0, pending: guidePending, lineHidden: !!lineKey && guideLineHidden === lineKey,
+      send: sendGuide, onSkip: () => { guideLineHidden = lineKey; paintGuide(); } });
+    if (node) hud.guide = ui.mount(node);
+  }
+  function sendGuide(action) {
+    if (others.size > 0 && action !== "help") return;
+    if (action !== "help") { guidePending = action; paintGuide(); }
+    APP.api.send("EXP_GUIDE", { action }).then(err => { if (err) { guidePending = null; paintGuide(); ui.toast(err, "error"); } });
+  }
+
+  const IDLE_MS = 45000;                       // AC-EAI-08：自由探索 45 秒沒有移動或互動，送一次 EXP_IDLE
+  function idlePaused() {                      // 作答／集合／實驗（enc）、過場、互問、選單或日誌（modal）、聊天輸入、背景頁都暫停
+    return !active || !world || !world.exp_ai || !me || busy() || !!labCtl || modalOpen() || typing() || document.hidden;
+  }
+  function startIdle() {
+    if (idle) idle.destroy();
+    idle = APP.expAssist.createIdle({ limitMs: IDLE_MS, paused: idlePaused,
+      send: () => APP.api.send("EXP_IDLE", {}) });             // 失敗（WRONG_STEP 等）不提示：這是背景動作
+  }
+  function showIdleHint(lm) {
+    if (!lm || typeof lm.zone !== "number" || !idle || idle.state().off) return;
+    if (idleHint) idleHint.remove();
+    const { el } = ui;
+    idleHint = ui.mount(el("div.exp-idlehint", { role: "status" }, [
+      `🧭 不知道往哪走嗎？${zoneName(lm.zone) || "附近"}有個地方值得去看看。`, " ",
+      el("button.btn.small.ghost", { type: "button", onclick: dismissIdle }, "知道了，不用再提醒")]));
+  }
+  function dismissIdle() {                     // 點掉之後這一趟不再催（AC-EAI-08）
+    if (idle) idle.dismiss();
+    if (idleHint) { idleHint.remove(); idleHint = null; }
   }
 
   function openJigsaw(v) {
@@ -1934,7 +2021,7 @@
         break;
       case "EXP_PLAYER_LEFT": {
         const o = others.get(p.user);
-        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); addChat({ sys: `${p.user} 離開了島` }); paintTeam(); paintStage(); }
+        if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); addChat({ sys: `${p.user} 離開了島` }); paintTeam(); paintStage(); paintGuide(); }
         break;
       }
       case "EXP_CHAT":
@@ -1974,6 +2061,13 @@
       case "EXP_LAB":
         onLab(p);
         break;
+      case "EXP_DIRECTOR":
+        onDirector(p);
+        break;
+      case "EXP_GUIDE":
+        guidePending = null;
+        setGuide(p);
+        break;
       case "EXP_SCENE":
         sceneLabs = Array.isArray(p.labs) ? p.labs : [];
         paintLabels();
@@ -2000,6 +2094,12 @@
       if (p.lab) onLab({ lab: p.lab });
       return;
     }
+    if (ev.action === "EXP_GUIDE") {                                          // 失敗時按鈕留在原本的模式
+      guidePending = null;
+      if (ev.ok && p.guide) setGuide(p.guide); else paintGuide();
+      return;
+    }
+    if (ev.action === "EXP_IDLE") { if (ev.ok) showIdleHint(p.landmark); return; }
     if (ev.action === "EXP_USE_ITEM" && labCtl) return;
     if (ev.action === "EXP_INTERACT" || ev.action === "EXP_RALLY_START") {
       if (!ev.ok) return;
@@ -2042,6 +2142,7 @@
       window.addEventListener("blur", onBlur);
       window.addEventListener("pointerdown", onDragStart);
       unframe = APP.world.onFrame(frame);
+      startIdle();
       const cached = APP.store.exp;
       if (cached && cached.world) {
         st = cached.state;
@@ -2064,6 +2165,8 @@
       if (labCtl) { labCtl.destroy(); labCtl = null; }
       labSnap = { lab: null, priv: null }; sceneLabs = [];
       if (rallyChip) { rallyChip.remove(); rallyChip = null; }
+      if (idle) { idle.destroy(); idle = null; }
+      dismissDirector(); directorLog = []; guide = null; guidePending = null; guideLineHidden = null; idleHint = null;
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
       peer = null; peerDraft = {}; peerShown = null;
       rallies = new Map();

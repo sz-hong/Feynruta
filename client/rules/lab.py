@@ -170,3 +170,9 @@ def sanitize_guide(payload: Any) -> dict | None:
 def sanitize_pick_reason(v: Any) -> dict | None:
     from shared.protocol import PickReason
     return _model_whitelist(PickReason, v)
+
+
+def sanitize_idle_landmark(v: Any) -> dict | None:
+    """protocol §3 EXP_IDLE RESULT.landmark：只留 IdleLandmark 欄位；形狀不對 → None（AC-EAI-08）。"""
+    from shared.protocol import IdleLandmark
+    return _model_whitelist(IdleLandmark, v)

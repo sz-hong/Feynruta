@@ -28,6 +28,16 @@ async function spy(page) {
   });
 }
 
+// ---------------------------------------------------------------- W4 P1-A（protocol §3 EAI P1-A；SPEC-EXP-AI §3.4、§5；AC-EAI-08）
+const DIRECTOR = { suggestion_id: "s1", intent: "counterexample", reason_key: "director.sure_wrong",
+  text: "<img src=x onerror=window.__xss=1>去找能驗證它的反例", option_id: null, point_id: null };
+const GUIDE = (mode, text) => ({ turn_id: 1, mode, memory: [], line: text ? { intent_id: "greet", template_id: "g1", text, source: "template" } : null });
+const inject = (page, type, payload) => page.evaluate(([t, p]) => APP.screens.explore.onExp({ type: t, payload: p }), [type, payload]);
+const idleSends = async page => (await sends(page)).filter(s => s.action === "EXP_IDLE").length;
+async function nudge(page) {                 // 一次移動＝互動，閒置計時歸零（之後的 fastForward 才是精確的閒置秒數）
+  await page.keyboard.down("w"); await page.clock.runFor(100); await page.keyboard.up("w"); await page.clock.runFor(100);
+}
+
 const CASES = {
   async chooser_three_paths_and_esc(page) {
     await island(page);
@@ -313,6 +323,141 @@ const CASES = {
     await page.waitForFunction(() => APP.screens.explore.debug().enc, null, { timeout: 5000 });
     const r = await page.evaluate(() => ({ enc: APP.screens.explore.debug().enc, chooser: !!document.querySelector("[data-labpath]") }));
     return [r.enc.phase === "question" && !r.chooser, r];
+  },
+
+  async w4_director_card_private_dismissable_and_in_log(page) {     // SPEC-EXP-AI §3.4：可忽略；原因只寫在本人日誌
+    await island(page);
+    await spy(page);
+    await inject(page, "EXP_DIRECTOR", DIRECTOR);
+    const a = await page.evaluate(() => { const c = document.querySelector(".exp-director");
+      return c && { text: c.textContent, role: c.getAttribute("role"), img: !!c.querySelector("img"), btn: !!c.querySelector("button"), xss: window.__xss }; });
+    const p0 = await me(page);                                         // 卡片不擋走路
+    await page.keyboard.down("s");
+    await page.waitForFunction(p0 => { const m = APP.screens.explore.debug().me; return Math.hypot(m.x - p0.x, m.z - p0.z) > 0.3; }, p0, { timeout: 5000 }).catch(() => {});
+    await page.keyboard.up("s");
+    const p1 = await me(page);
+    await page.keyboard.press("Escape");
+    const gone = await page.evaluate(() => !document.querySelector(".exp-director"));
+    await page.keyboard.press("l");
+    await page.waitForSelector("#modal.open");
+    const log = await page.evaluate(() => document.getElementById("modal").textContent);
+    const ex = (await sends(page)).map(s => s.action).filter(x => x !== "EXP_LOG");
+    return [a && a.text.includes("<img src=x") && !a.img && a.btn && a.role === "status" && a.xss === undefined
+      && Math.hypot(p1.x - p0.x, p1.z - p0.z) > 0.3 && gone && log.includes("選題原因") && log.includes("先找一個能驗證它的反例") && ex.length === 0,
+      { a, moved: Math.hypot(p1.x - p0.x, p1.z - p0.z), gone, log: log.slice(0, 300), ex }];
+  },
+  async w4_director_unknown_reason_generic_text(page) {
+    await island(page);
+    await inject(page, "EXP_DIRECTOR", { ...DIRECTOR, reason_key: "director.future_thing", text: "看看別處" });
+    await page.click(".exp-director button");
+    await page.keyboard.press("l");
+    await page.waitForSelector("#modal.open");
+    const log = await page.evaluate(() => document.getElementById("modal").textContent);
+    return [log.includes("選題原因") && log.includes("依你目前的紀錄") && !log.includes("director.future_thing"), { log: log.slice(0, 300) }];
+  },
+  async w4_idle_44s_quiet_45s_once(page) {          // AC-EAI-08：44 秒無提醒，45 秒僅一次
+    await island(page);
+    await spy(page);
+    await nudge(page);
+    await page.clock.fastForward(44000);
+    const at44 = await idleSends(page);
+    await page.clock.fastForward(1200);
+    await page.clock.runFor(300);
+    const at45 = await idleSends(page);
+    await page.waitForSelector(".exp-idlehint", { timeout: 5000 }).catch(() => {});
+    const hint = await page.evaluate(() => (document.querySelector(".exp-idlehint") || {}).textContent || "");
+    await page.clock.fastForward(60000);
+    const later = await idleSends(page);
+    return [at44 === 0 && at45 === 1 && later === 1 && hint.length > 0, { at44, at45, later, hint }];
+  },
+  async w4_idle_dismiss_stops_nudges(page) {
+    await island(page);
+    await spy(page);
+    await nudge(page);
+    await page.clock.fastForward(45500);
+    await page.waitForSelector(".exp-idlehint button");
+    await page.click(".exp-idlehint button");
+    await nudge(page);
+    await page.clock.fastForward(50000);
+    await page.clock.runFor(300);
+    const n = await idleSends(page);
+    const hint = await page.evaluate(() => !!document.querySelector(".exp-idlehint"));
+    return [n === 1 && !hint, { n, hint }];
+  },
+  async w4_idle_paused_reading_answering_background(page) {      // AC-EAI-08：閱讀、作答、背景頁都不計時
+    await island(page);
+    await spy(page);
+    await nudge(page);
+    await page.keyboard.press("l");                                  // 閱讀（日誌）
+    await page.waitForSelector("#modal.open");
+    await page.clock.fastForward(50000);
+    const reading = await idleSends(page);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.getElementById("modal").classList.contains("open"), null, { timeout: 5000 }).catch(() => {});
+    await approach(page, await labVillager(page));                   // 作答（實驗選擇卡）
+    await page.waitForSelector(".exp-panel [data-labpath]");
+    await page.clock.fastForward(50000);
+    const answering = await idleSends(page);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector(".exp-panel"), null, { timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => { Object.defineProperty(document, "hidden", { value: true, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); });
+    await page.clock.fastForward(50000);
+    const background = await idleSends(page);
+    // 累計：前面暫停的時間都不算，回到前景後 44 秒仍不提醒
+    await page.evaluate(() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); });
+    await nudge(page);
+    await page.clock.fastForward(44000);
+    const fg44 = await idleSends(page);
+    await page.clock.fastForward(1200);                              // 計時仍然活著：再 1.2 秒到 45 秒就送一次
+    const fg45 = await idleSends(page);
+    return [reading === 0 && answering === 0 && background === 0 && fg44 === 0 && fg45 === 1, { reading, answering, background, fg44, fg45 }];
+  },
+  async w4_guide_controls_speaker_and_mute_label(page) {          // protocol §3 EXP_GUIDE；w4-rulings §3 PM：「關閉主動示範」
+    await island(page);
+    await spy(page);
+    await inject(page, "EXP_GUIDE", GUIDE("follow", "<b>我跟著你</b>"));
+    const a = await page.evaluate(() => { const g = document.querySelector(".exp-guide");
+      return g && { text: g.textContent, b: !!g.querySelector("b.injected, b:not(.exp-speaker)"),
+        btns: [...g.querySelectorAll("[data-guide]")].map(n => [n.dataset.guide, n.textContent, n.getAttribute("aria-pressed")]) }; });
+    await page.click(".exp-guide [data-guide=hidden]");
+    await page.waitForFunction(() => /村民/.test((document.querySelector(".exp-guide .exp-speaker") || {}).textContent || ""), null, { timeout: 5000 }).catch(() => {});
+    const b = await page.evaluate(() => ({ speaker: (document.querySelector(".exp-guide .exp-speaker") || {}).textContent,
+      pressed: (document.querySelector(".exp-guide [data-guide=hidden]") || {}).getAttribute && document.querySelector(".exp-guide [data-guide=hidden]").getAttribute("aria-pressed") }));
+    const gs = (await sends(page)).filter(s => s.action === "EXP_GUIDE").map(s => JSON.stringify(s.payload));
+    // 送出失敗：按鈕狀態留在原本的模式
+    await page.evaluate(() => APP.screens.explore.onReply({ action: "EXP_GUIDE", ok: false, payload: { code: "WRONG_STEP" }, request: { action: "follow" } }));
+    const c = await page.evaluate(() => document.querySelector(".exp-guide [data-guide=hidden]").getAttribute("aria-pressed"));
+    const mute = (a && a.btns.find(x => x[0] === "muted")) || [];
+    return [a && a.text.includes("學徒") && a.text.includes("<b>我跟著你</b>") && mute[1] === "關閉主動示範"
+      && a.btns.map(x => x[0]).join() === "follow,hidden,muted,help" && b.speaker && b.speaker.includes("村民") && b.pressed === "true"
+      && JSON.stringify(gs) === JSON.stringify([JSON.stringify({ action: "hidden" })]) && c === "true", { a, b, gs, c }];
+  },
+  async w4_guide_no_apprentice_in_multiplayer(page) {             // SPEC-EXP-AI §5：多人時沒有學徒實體
+    await island(page);
+    await inject(page, "EXP_PLAYERS", { user: "乙", x: 2, z: 2, heading: 0, joined: true });
+    await inject(page, "EXP_GUIDE", GUIDE("follow", "看這邊"));
+    const r = await page.evaluate(() => ({ ctl: document.querySelectorAll(".exp-guide [data-guide]").length,
+      speaker: (document.querySelector(".exp-guide .exp-speaker") || {}).textContent || "", text: (document.querySelector(".exp-guide") || {}).textContent || "" }));
+    return [r.ctl === 0 && !r.text.includes("學徒") && (r.text === "" || r.speaker.includes("村民")), r];
+  },
+  async w4_boss_pick_reason_only_own_copy(page) {                 // AC-EAI-07：只有本人看得到個人化原因
+    await island(page, "boss");
+    const base = await page.evaluate(() => {
+      const e = APP.screens.explore.debug().world.encounters.find(x => x.kind === "boss");
+      const q = window.FEYN_MOCK_EXP.questions.find(x => x.question && x.question.type === "choice") || window.FEYN_MOCK_EXP.questions[0];
+      const battle = { hp: 6, hp_max: 6, round: 1, alive: ["alice", "小華"], last: [], team: true, members: ["alice", "小華"] };
+      return { e, q: q.question, battle };
+    });
+    const start = { encounter_id: base.e.encounter_id, start: true, battle: base.battle,
+      encounter: { ...base.e, line: "來吧", boss_name: "霧王", question: base.q, battle: base.battle } };
+    await inject(page, "EXP_BATTLE", { ...start, battle: { ...base.battle, pick_reason: { reason_key: "boss.sure_wrong_new_context", point_id: null } } });
+    await page.waitForSelector(".exp-panel");
+    const leak = await page.evaluate(() => !!document.querySelector(".exp-pickreason"));
+    await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: base.battle, pick_reason: { reason_key: "boss.sure_wrong_new_context", point_id: null } });
+    const own = await page.evaluate(() => (document.querySelector(".exp-pickreason") || {}).textContent || "");
+    await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: { ...base.battle, round: 2 }, pick_reason: null });
+    const cleared = await page.evaluate(() => !document.querySelector(".exp-pickreason"));
+    return [!leak && own.includes("換了新情境") && cleared, { leak, own, cleared }];
   },
 };
 

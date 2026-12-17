@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow
 from client.bridge import GameBridge
 from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
-from client.rules.lab import (sanitize_director, sanitize_effects, sanitize_guide, sanitize_lab, sanitize_pick_reason,
+from client.rules.lab import (sanitize_director, sanitize_effects, sanitize_guide, sanitize_idle_landmark, sanitize_lab, sanitize_pick_reason,
                               sanitize_private, sanitize_scene, sanitize_world_encounters)
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
@@ -350,6 +350,8 @@ class MainWindow(QMainWindow):
                     p["guide"] = sanitize_guide(p.get("guide"))
                     if p["guide"] is not None:
                         self.exp["EXP_GUIDE"] = p["guide"]
+                elif action == "EXP_IDLE":                 # W4：RESULT {landmark}；只留 IdleLandmark 欄位
+                    p = {"landmark": sanitize_idle_landmark(p.get("landmark"))}
             event = {"action": action, "ok": ok, "payload": p}
             if lab_action:
                 event["request"] = payload
