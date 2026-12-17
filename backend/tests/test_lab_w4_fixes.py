@@ -78,3 +78,25 @@ def test_x3_regression_hint_scroll_with_hint_is_unchanged():
     b.p("amy").items["hint"] = 1
     data, _ = b.g.handle("amy", "EXP_USE_ITEM", ExpUseItemPayload(item="hint"))
     assert data["hint"] == "先看條件"
+
+
+def test_pm6_observer_exposure_is_recorded_and_redo_is_not_an_unseen_first_answer():
+    """PM-6（SPEC-EXP-AI §3.1）：觀摩者不推進、不結算，但記錄已看過的揭曉（revealed_as observing、seen_solution）；
+    之後重做同題，首答帶 reveal 協助，不算未見首答。"""
+    from backend.tests.test_lab_kit import Box
+    b = Box(("amy", "ben"))
+    b.interact("amy", "group_lab")
+    lab = b.lab_id("amy")
+    b.lab("ben", "join", lab_id=lab)
+    b.lab("amy", "start")
+    b.lab("amy", "predict", choice_id="inside", level=1)
+    b.lab("ben", "observe")
+    b.noon("amy")
+    assert [e["revealed_as"] for e in b.events("revealed") if e["username"] == "ben"] == ["observing"]
+    assert "seen_solution" in b.rec("ben")["assist"] and not [e for e in b.events("predicted") if e["username"] == "ben"]
+    b.leave("ben")
+    b.interact("ben", "solo_lab")
+    b.lab("ben", "predict", choice_id="inside", level=1)
+    b.noon("ben")
+    (pred,) = [e for e in b.events("predicted") if e["username"] == "ben"]
+    assert "reveal" in pred["assistance"]
