@@ -146,6 +146,12 @@ def _interleave(first: list[str], second: list[str]) -> list[str]:
     return out
 
 
+def _ids(qtype: str, c: Concept, native_id: str) -> dict:
+    """關主／遭遇題的 `item_id`、`context_id`（w4-rulings §1.3、learning 6）：只在 key（Server 端）。
+    item_id = `{qtype}:{concept_id}:{題目原 ID}`，包內唯一且同一題固定；這些題沒有情境，context_id 為 None。"""
+    return {"item_id": f"{qtype}:{c.concept_id}:{native_id}"[:64], "context_id": None}
+
+
 def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: int,
                   rng: random.Random, extra: Optional[dict] = None,
                   ai_fogs: Sequence[FogSegment] = ()) -> tuple[dict, dict]:
@@ -165,7 +171,7 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
             public["prompt"] = f"重講一次：「{p.name}」。"
         key = {"open": True, "concept_id": c.concept_id, "point_id": pid,
                "answer_card": {"name": p.name, "content": p.content, "source": p.source}, "hint": p.hint,
-               "correction": p.content, "source": p.source}
+               "correction": p.content, "source": p.source, **_ids("talk", c, pid)}
         return public, key
     if qtype == "fog":
         live_ai = [f for f in ai_fogs if live_fog(f)]
@@ -186,7 +192,8 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
         key = {"error_id": err.id, "correct_choice": fog.correct_choice, "has_reasons": bool(fog.reason_choices),
                "concept_id": c.concept_id, "point_id": _closest_point(c, correction), "correction": correction,
                "wrong_text": err.text, "source": m.source if m else "",
-               "origin": fog.origin}                # SPEC-AI §1.1 第 1 條；key 只留在 Server
+               "origin": fog.origin,                # SPEC-AI §1.1 第 1 條；key 只留在 Server
+               **_ids("fog", c, fog.fog_id)}
         return public, key
     if qtype == "chain":
         steps = chain_steps(c)
@@ -198,7 +205,7 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
         public = {"type": "chain", "concept_id": c.concept_id, "cards": shuffled,
                   "prompt": "把石塊照正確的因果順序排好（從原因到結果）。"}
         key = {"order": ids, "concept_id": c.concept_id, "point_id": _closest_point(c, "".join(steps)),
-               "correction": " → ".join(steps), "source": c.points[0].source}
+               "correction": " → ".join(steps), "source": c.points[0].source, **_ids("chain", c, "steps")}
         return public, key
     if qtype in ("quiz", "scenario"):
         if qtype == "quiz":
@@ -215,7 +222,8 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
         key = {"answer": item["answer"], "concept_id": c.concept_id,
                "point_id": _closest_point(c, item["prompt"] + item.get("explain", "")),
                "correction": item.get("explain") or item["choices"][item["answer"]], "source": item.get("source", ""),
-               "wrong_text": item["prompt"]}
+               "wrong_text": item["prompt"],
+               **_ids(qtype, c, item.get("scenario_id") or item.get("quiz_id"))}
         return public, key
     raise ValueError(f"unknown question type: {qtype}")
 

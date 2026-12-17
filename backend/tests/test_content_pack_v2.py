@@ -156,7 +156,7 @@ def test_ac_ext_02c_bad_pack_blocks_server_start(tmp_path, monkeypatch):
 
 def _bad_wrong_point(d): act(d)["point_id"] = "p9"
 def _bad_cyclic_variant(d): variant(d, "sa-p2-bamboo")["variant_ids"] = ["sa-p2-two-poles"]
-def _bad_unknown_model(d): act(d)["model"] = "evidence_cards"
+def _bad_unknown_model(d): act(d)["model"] = "no_such_model"     # evidence_cards 已於 W4 登錄
 def _bad_model_version(d): act(d)["model_version"] = 2
 def _bad_format(d): d["format_version"] = 3
 def _bad_path_id(d): act(d)["effect_id"] = "../../etc/passwd"
