@@ -208,8 +208,18 @@ def test_ac_ext_05c_four_players(make_srv, flags, path):
 
 # ====================================================================== 1、2、3 人
 
-@pytest.mark.parametrize("n", [1, 2, 3])
-@pytest.mark.parametrize("flags", FLAG_SIDES)
+# 單人旗標開：一人身兼四角，不涉草稿與私人副本，g04-w4 步驟 3 合併後已轉綠（XPASS 提醒後移除標記）。
+SMALL_GROUP_CASES = [
+    pytest.param("off", 1, id="flags-off-1"),
+    pytest.param("off", 2, id="flags-off-2"),
+    pytest.param("off", 3, id="flags-off-3"),
+    pytest.param("on", 1, id="flags-on-1"),
+    pytest.param("on", 2, id="flags-on-2", marks=ON_XFAIL),
+    pytest.param("on", 3, id="flags-on-3", marks=ON_XFAIL),
+]
+
+
+@pytest.mark.parametrize("flags,n", SMALL_GROUP_CASES)
 def test_ac_ext_05c_one_two_three_players(make_srv, flags, n):
     """各人數都能完成，沒有空缺職位造成等待：不推時鐘（只有走路的 0.1 秒）就能從開始走到共同揭曉。"""
     srv = make_srv(flags)
