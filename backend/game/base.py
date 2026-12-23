@@ -76,6 +76,9 @@ class BaseGame:
         self.active: set[str] = set(self.members)
         self.disconnected: set[str] = set()
         self.paused = False
+        # W5-7 固定分組（protocol「固定分組」）：Hub 在有人登島時改寫；狀態機只讀。沒有 Hub 時是未登錄。
+        self.trial = {"team_key": None, "dialogue_arm": "template", "registered": False, "mixed": False,
+                      "team_size": None}
         self.finished = False
         self.step: Step = Step.SUMMARY        # 子類別在建構時設定第一個步驟
         self.done: set[str] = set()
