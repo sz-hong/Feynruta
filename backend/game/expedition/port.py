@@ -40,6 +40,8 @@ CARD_TEXT = {
     "transfer": "你已經能用「{name}」答對了，下次換一個新的情境試試：",
     TEACH_KIND: "學徒想用「{name}」幫村民的忙，你要檢查牠的做法嗎？",
 }
+FREE_TEMPLATE = "port.free"
+FREE_TEXT = "這座島上沒有找到上次說好的任務，自由探索看看吧。"   # W5-17：只描述行為
 NO_TYPING_KINDS = ("villager",)        # 再登島：教具（world.activities）優先；文字村民其次
 
 
@@ -296,15 +298,19 @@ class PortMixin:
             zone = next((z.index for z in self.world.zones if z.concept_id == card["target"]["concept_id"]), None)
             card["state"], card["landed_visit"] = "landed", p.visit_id
             p.landing_goal = {"goal_id": goal_id_for(p.visit_id or "", f"teach:{card['card_id']}"),
-                              "kind": TEACH_KIND, "encounter_id": None, "zone": zone,
+                              "state": "landed", "kind": TEACH_KIND, "encounter_id": None, "zone": zone,
                               "template_id": card["template_id"], "text": card["text"], "from_card": True}
             return
         enc, swapped = self._port_find(p, card)
         card["state"] = "free" if enc is None else ("swapped" if swapped else "landed")
         card["landed_visit"] = p.visit_id
-        if enc is None:
-            return                                          # 沒有可行任務 → 自由探索，不假裝有新內容
-        p.landing_goal = {"goal_id": goal_id_for(p.visit_id or "", enc.encounter_id), "kind": card["kind"],
+        if enc is None:                                     # 沒有可行任務 → 自由探索，不假裝有新內容（W5-17：仍送目標）
+            p.landing_goal = {"goal_id": goal_id_for(p.visit_id or "", None), "state": "free", "kind": card["kind"],
+                              "encounter_id": None, "zone": None, "template_id": FREE_TEMPLATE, "text": FREE_TEXT,
+                              "from_card": True}
+            return
+        p.landing_goal = {"goal_id": goal_id_for(p.visit_id or "", enc.encounter_id),
+                          "state": card["state"], "kind": card["kind"],
                           "encounter_id": enc.encounter_id, "zone": enc.zone, "template_id": card["template_id"],
                           "text": card["text"], "from_card": True}
 
