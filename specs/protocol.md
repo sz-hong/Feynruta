@@ -563,6 +563,10 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
    - **回顧的累加（W5-18，lab-engine `recap_for`）**：空的回顧不凍結——登島後先開 `EXP_LOG` 得到空回顧，之後玩完實驗再開就有事實。
      已展示過的事實同趟保留 `fact_id`、順序與文字（含已採用的 AI 句子），不改寫；之後每次展示（`EXP_LOG` 或 `EXP_CLEAR`）
      把**尚未展示過的種類**（`success`、`repair`、`next` 的順序）接在後面，合計至多 3 筆，所以 `EXP_CLEAR` 涵蓋整趟。
+     `repair` 只在本趟該重點**先有**答錯或部分對時才有（不創造沒做過的修正）；全部做對只有 `success`。
+     **`next`（W5-19）**：只在 `EXP_CLEAR`（`EXP_LOG` 永遠不帶），且已有 `success` 或 `repair` 時才加；取自與回港卡同一個
+     SPEC-EXP-LEARN §3.5 選擇、用回港卡的核可範本句，`fact_id` 為 `{visit_id}:next:{template_id}`；沒有下一步就不加。
+     `next` 不是本人事件：不送進 `exp_recap` 請求，也不會單獨觸發呼叫。
      AI 仍是每人每趟至多 1 次，由**第一次非空**的規則回顧觸發；採用依 `fact_id` 套在當下已展示的回顧上（之後接上的事實保留規則句）。
      採用後 `source` 一直是 `"ai"`，之後接上新事實也不再觸發第二次呼叫。新的一趟（新 `visit_id`）從空的開始。
 3. **結果**：AI 回來後 Hub 取房鎖，確認本人仍在同一房、同一趟（`visit_id` 相同），再呼叫 `Hub.on_recap_result(room_code, user, result, templates)`
