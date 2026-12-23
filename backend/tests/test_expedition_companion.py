@@ -626,11 +626,11 @@ def test_pm8_absent_or_ambiguous_cause_is_observation_only(seasons, cands):
 
 
 def test_pm8_observation_without_activity_uses_point_template(seasons):
-    """PM-8：沒有教具活動的重點，用觀察範本（只含重點名稱，不含任何迷思或答案內容）。"""
+    """PM-8、G08 §G.8：沒有教具活動的重點，用通用觀察邀請句（不含迷思或答案內容）。"""
     c = seasons.concept("day-length")
     f = ap.followup_candidate({}, seasons, ap.FollowupCtx(concept_id="day-length", point_id="p1", verdict="wrong",
                                                           misconception_candidates=("m1", "m2")))
-    assert f.intent == "observe" and c.point("p1").name in f.prompt
+    assert f.intent == "observe" and f.prompt == ap.OBSERVE_TEMPLATE
     for m in c.misconceptions:
         assert m.wrong not in f.prompt
     assert c.point("p1").content not in f.prompt
