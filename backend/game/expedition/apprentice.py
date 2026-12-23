@@ -499,6 +499,15 @@ class DisplayIntent:
     keep_prediction: bool = True               # 前一步的預測與其結算不變
 
 
+def apply_display(assist: list, intent: Optional[DisplayIntent]) -> list:
+    """PM-7：示範實際展示給本人時由 lab-engine 呼叫，回傳新的 `private.assist`（加 `evidence_shown`，冪等）。
+    該次證據事件的 assistance 用 `intent.assistance`，`points_first_ok` 依 `intent.points_first_ok`。
+    求助請求本身不呼叫這個函式，所以沒展示就不會記受助。"""
+    if intent is None:
+        return sorted(set(assist))
+    return sorted(set(assist) | {intent.assist_flag})
+
+
 @dataclass(frozen=True)
 class Help:
     kind: str                        # hint（扣提示卷）／evidence_demo（P18）／demo（已完成，免費）
