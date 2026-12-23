@@ -458,6 +458,12 @@
   .tc-result { padding: 6px 8px; border-radius: 8px; background: rgba(120,80,20,.25); }
   .tc-note { opacity: .8; }
   .port-card.port-check { bottom: 56px; max-height: calc(100vh - 200px); }     /* 島上：在「島上聊天」上方 */
+  .port-card.port-check { width: min(320px, calc(100vw - 24px)); }
+  .port-card.port-check.invite { max-height: 126px; }      /* 邀請：停在對話框（.bubble bottom 190px）下方，不重疊 */
+  /* 窄視窗（按鍵提示 .keyhint 會碰到面板）：邀請只留按鈕，目標文字已在「下一步」 */
+  @media (max-width: 920px) { .port-check.invite { width: auto; }
+    .port-check.invite .port-title, .port-check.invite .port-text { display: none; } }
+  body.tc-open .bubble, body.tc-open .keyhint { display: none; }   /* 檢查中：對話框與按鍵提示先收起，檢查完再顯示 */
   body.exp-focus .port-check { display: none; }
   /* W4 P1-A：史料卡片（evidence_cards view）；矮視窗只捲卡片清單，不把按鈕推出畫面 */
   .lab-cardlist { display: grid; gap: 6px; margin: 6px 0; max-height: 40vh; overflow-y: auto; }

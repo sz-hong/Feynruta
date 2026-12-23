@@ -595,6 +595,25 @@ const CASES = {
     const card = await page.evaluate(() => !!document.querySelector(".port-card"));
     return [d && d.state === "free" && t.includes("自由探索") && !card, { d, t, card }];
   },
+  async w5_17_free_from_server_survives_reload(page) {           // W5-17：狀態由 Server 給（不靠本機記得接受過卡），重新整理後仍是自由探索
+    await island(page, "lab", "&landing=free");
+    await page.waitForFunction(() => APP.screens.explore.debug().landing);
+    const d0 = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t0 = await nextText(page);
+    await island(page, "lab", "&landing=free");                       // 重新載入整頁
+    await page.waitForFunction(() => APP.screens.explore.debug().landing);
+    const d1 = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t1 = await nextText(page);
+    const gone = await page.evaluate(() => typeof APP.expPort.takeAccepted);
+    return [d0.state === "free" && d1.state === "free" && t0.includes("自由探索") && t1.includes("自由探索") && gone === "undefined", { d0, d1, t0, t1, gone }];
+  },
+  async w5_17_swapped_read_from_state_not_inferred(page) {       // W5-17：即使目標遭遇掛著活動，Server 說 swapped 就是 swapped
+    await island(page, "lab", "&landing=swapped_lab");
+    await page.waitForFunction(() => APP.screens.explore.debug().landing);
+    const d = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const lab = await labVillager(page);
+    return [d.state === "swapped" && d.encounter_id === lab && (await nextText(page)).includes("換成同一個重點"), { d, lab }];
+  },
   async w5_3_no_card_no_goal_plain_quest(page) {                  // 一般登島：沒有目標，下一步照舊
     await island(page, "lab");
     await page.waitForTimeout(500);
@@ -638,6 +657,33 @@ const CASES = {
       && r2.t.includes("兩次量的是同一根桿子") && r2.t.includes("正確說法") && r2.t.includes("出處：") && !r2.pick
       && JSON.stringify(s) === JSON.stringify([{}, { action: "change_condition" }, { action: "missing_evidence", choice_id: "k_wind" }, { action: "finish" }])
       && !NUDGE.test(all), { goal, v0: v0.slice(0, 200), r1, r2, s, end }];
+  },
+  async w5b_check_panel_clear_of_bubble_wide_and_narrow(page) {  // 長老的登島對話框不能蓋住學徒檢查面板（960×600 與 600×600）
+    const overlap = () => page.evaluate(() => {           // 對話框與按鍵提示（WASD）都不能蓋住面板
+      const b = document.querySelector(".port-check");
+      const box = n => { const r = n.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
+      const hits = sel => { const a = document.querySelector(sel); if (!a || !b) return false;
+        const r = a.getBoundingClientRect(), q = b.getBoundingClientRect();
+        return r.width > 0 && r.left < q.right && q.left < r.right && r.top < q.bottom && q.top < r.bottom; };
+      const k = document.querySelector(".keyhint");
+      return { bubble: !!document.querySelector(".bubble"), panel: !!b, hit: hits(".bubble") || hits(".keyhint"),
+        hitBubble: hits(".bubble"), key: !!k, k: k && box(k), q: b && box(b) };
+    });
+    const out = { 960: {}, 600: {} };
+    const sizes = [[960, 600], [600, 600]];
+    const say = t => page.evaluate(t => APP.ui.bubble("🧓 村長", t, { ok: "好", ms: 0 }), t);
+    await island(page, "lab", "&landing=teach");
+    await page.waitForSelector(".port-check [data-tc=start]");
+    await say("這裡有 3 位村民想聽你講〈季節成因〉，每人想聽一個重點。講給他們聽，就能挑戰北邊的巨蟹守衛。");
+    for (const [w, h] of sizes) { await page.setViewportSize({ width: w, height: h }); await page.clock.runFor(100); out[w].invite = await overlap(); }
+    await page.click(".port-check [data-tc=start]");
+    await page.waitForSelector(".port-check [data-tc=finish]");
+    for (const [w, h] of sizes) { await page.setViewportSize({ width: w, height: h }); await page.clock.runFor(100); out[w].check = await overlap(); }
+    await say("再一句話。");
+    for (const [w, h] of sizes) { await page.setViewportSize({ width: w, height: h }); await page.clock.runFor(100); out[w].later = await overlap(); }
+    await page.setViewportSize({ width: 960, height: 600 });
+    const ok = out[600].invite.key && Object.values(out).every(o => o.invite.bubble && o.invite.panel && !o.invite.hit && o.check.panel && !o.check.hit && !o.later.hit);
+    return [ok, out];
   },
   async w5_13_teach_check_null_shows_no_panel_keeps_goal(page) {  // W5-13：teach_check null → 不開面板、目標不變
     await island(page, "lab", "&landing=teach&tc=none");
