@@ -62,6 +62,7 @@
   // W4 P1-A（protocol §3 EAI P1-A）：導演建議卡與本趟的選題原因、學徒、閒置指路；全部只來自本人的私人訊息
   let directorCard = null, directorLog = [], guide = null, guideLineHidden = null, guidePending = null, idle = null, idleHint = null;
   // W5（G10）：再登島的目標（同趟凍結；只指方向，不自動移動）與「這次接受過的卡」（沒有目標時＝自由探索）
+  let visitSeq = 0, aiRecapDone = false, clearAiRecap = null;   // W5-16：這一次登島、AI 回顧換過了沒、通關畫面還沒開時先收著
   let landGoal = null, landingDone0 = 0, clearShown = false, isleCheck = null;
   let rallySkipping = null;                     // 剛送出「先不參戰」的集合；Server 拒絕（例如 RATE_LIMITED）時把小條放回來                   // 文字入口的「換個情境試試」：下一個開啟的實例直接顯示探針
   let effects = new Set(), effectObjs = [];     // 場景成果（SPEC-EXP-SYNC §1 effect_id）
@@ -552,8 +553,8 @@
       head.push(el("div.bigstars", Array.from({ length: 3 }, (_, i) => el("span", { style: { animationDelay: `${i * 0.25}s`, opacity: i < p.stars ? 1 : 0.2 } }, "★"))));
       head.push(el("p.sub", { style: { textAlign: "center" } }, "★ 通關　★ 探索度 ≥ 70%　★ 信心選得準（信心校準平均 ≥ 1.5）"));
     }
-    const recap = APP.expPort && APP.expPort.recapBox(p.recap);       // AC-JNY-08：回顧只有文字，每行是本人的一件事
-    if (recap) head.push(recap);
+    const recap = APP.expPort && APP.expPort.recapBox(opts.clear && clearAiRecap ? clearAiRecap : p.recap);   // AC-JNY-08：回顧只有文字，每行是本人的一件事
+    if (recap) { recap.dataset.visit = String(visitSeq); head.push(recap); }
     head.push(el("div.exp-logstats", [
       el("div", [el("b", `${p.exploration.done}/${p.exploration.total}`), el("small", "探索度")]),
       el("div", [el("b", String(p.lights)), el("small", "燈火")]),
@@ -2102,6 +2103,16 @@
   }
 
   // ================================================================== Server 事件
+  /** W5-16：AI 回顧只換「這一次登島、現在還開著」的那一則回顧；一趟一次。關掉了就不理（不重開）；
+   *  通關動畫還在跑（通關畫面還沒開）就先收著，打開時直接顯示 AI 版。 */
+  function onAiRecap(p) {
+    const recap = APP.expPort && APP.expPort.aiRecap(p);
+    if (!active || aiRecapDone || !recap) return;
+    const box = document.querySelector(`#modal.open .exp-recap[data-visit="${visitSeq}"]`);
+    if (box) { aiRecapDone = APP.expPort.replaceRecap(box, recap); return; }
+    if (clearShown && cutscene && !document.querySelector('#modal.open [data-logbook="clear"]')) { clearAiRecap = recap; aiRecapDone = true; }
+  }
+
   function onExp(ev) {
     const p = ev.payload || {};
     switch (ev.type) {
@@ -2162,6 +2173,9 @@
       case "EXP_RESULT":
         if (!enc || p.encounter_id !== enc.id) return;
         showResult(p);
+        break;
+      case "EXP_RECAP":
+        onAiRecap(p);
         break;
       case "EXP_CLEAR":
         if (clearShown) break;                                             // 遲到的結果不換畫面（AC-JNY-08）
@@ -2269,6 +2283,7 @@
       loadHudFlags();
       prevItems = null; chatWoke = false; walkFrom = null; results = 0; tipQueue = [];
       landGoal = null; clearShown = false;
+      visitSeq++; aiRecapDone = false; clearAiRecap = null;
       render();
       window.addEventListener("keydown", onKey);
       window.addEventListener("keyup", onKey);
@@ -2299,7 +2314,7 @@
       labSnap = { lab: null, priv: null }; sceneLabs = [];
       if (rallyChip) { rallyChip.remove(); rallyChip = null; }
       if (idle) { idle.destroy(); idle = null; }
-      landGoal = null; clearShown = false;
+      landGoal = null; clearShown = false; aiRecapDone = false; clearAiRecap = null;
       if (isleCheck) { isleCheck.destroy(); isleCheck = null; }
       dismissDirector(); directorLog = []; guide = null; guidePending = null; guideLineHidden = null; idleHint = null;
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;

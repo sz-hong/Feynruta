@@ -18,6 +18,7 @@ from shared import protocol as SP
 PORT_CARD = "EXP_PORT_CARD"          # S→C：回港卡（只送本人，PRIVATE_ONLY_TYPES）
 PORT_CHOICE = "EXP_PORT_CHOICE"      # C→S：{card_id, action: accept|decline}，只在港口
 TEACH_CHECK = "EXP_PORT_CHECK"       # C→S：{action?, choice_id?}，房內；登島目標是學徒檢查時的一步
+RECAP_AI = "EXP_RECAP"             # S→C：{visit_id, recap(source ai)}，只送本人；取代同一趟畫面上的規則回顧（W5-16）
 
 PORT_ACTIONS = ("accept", "decline")
 TEACH_ACTIONS = SP.TEACH_CHECK_ACTIONS
@@ -135,6 +136,16 @@ def sanitize_landing_goal(goal: Any) -> dict | None:
 
 def sanitize_recap(recap: Any) -> dict | None:
     return _clean(_Recap, SP.Recap, recap)
+
+
+class _ExpRecap(_Loose):
+    visit_id: Any = None
+    recap: Optional[_Recap] = None
+
+
+def sanitize_exp_recap(payload: Any) -> dict | None:
+    """W5-16：EXP_RECAP 只留 {visit_id, recap}，再以 shared ExpRecapPayload 嚴格驗證（source 必須是 ai）。"""
+    return _clean(_ExpRecap, SP.ExpRecapPayload, payload)
 
 
 def sanitize_teach_check(view: Any) -> dict | None:

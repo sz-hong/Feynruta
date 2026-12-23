@@ -7,6 +7,7 @@
  *   APP.expPort.createIsleCheck()     島上「檢查學徒的做法」面板（登島目標是學徒檢查時；EXP_PORT_CHECK 在房內）
  *   APP.expPort.landing(goal)         登島目標：Server 給的 state（landed／swapped／free，W5-17）＋學徒檢查 teach
  *   APP.expPort.recapBox(recap)       EXP_LOG／EXP_CLEAR 的回顧（只有文字，每行是本人的一件事）
+ *   APP.expPort.aiRecap(p)／replaceRecap(box, recap)  W5-16：EXP_RECAP 就地取代同一則開著的規則回顧
  *
  * 一次只一張私人卡；只有明確按「先不要這個」才算拒絕，按「回大廳」什麼都不送。沒有每日登入、過期、分數之類的催促（SPEC-JOURNEY §3）。
  * 所有 Server 文字一律 textContent（ui.el 的字串子節點）。
@@ -15,7 +16,7 @@
   "use strict";
   const APP = (window.APP = window.APP || {});
 
-  const NAMES = { CARD: "EXP_PORT_CARD", CHOICE: "EXP_PORT_CHOICE", CHECK: "EXP_PORT_CHECK" };
+  const NAMES = { CARD: "EXP_PORT_CARD", CHOICE: "EXP_PORT_CHOICE", CHECK: "EXP_PORT_CHECK", RECAP: "EXP_RECAP" };
   const TC_LABEL = { change_condition: "換個條件", missing_evidence: "指出缺少的證據", finish: "結束" };
 
   let card = null;            // 眼前的卡
@@ -204,6 +205,26 @@
       el("ul", recap.facts.slice(0, 3).map(f => el("li", { "data-fact": f.fact_id }, String(f.text || ""))))]);
   }
 
-  APP.expPort = { NAMES, onCard, attach, detach, onReply, landing, landingText, recapBox, createIsleCheck,
+  /** W5-16：AI 回顧（EXP_RECAP）的形狀；不合就 null（Client 已驗，這裡再守一次）。 */
+  function aiRecap(p) {
+    const r = p && typeof p === "object" && p.recap;
+    if (!r || r.source !== "ai" || typeof p.visit_id !== "string" || !Array.isArray(r.facts) || !r.facts.length || r.facts.length > 3) return null;
+    if (!r.facts.every(f => f && typeof f.text === "string" && f.text && f.text.length <= 200)) return null;
+    return r;
+  }
+
+  /** W5-16：就地換掉開著的回顧框裡的句子（只換 li 的文字；框、視窗、焦點、捲動都不動）。 */
+  function replaceRecap(box, recap) {
+    const ul = box && box.querySelector("ul");
+    if (!ul) return false;
+    const sc = box.closest(".scroll"), top = sc ? sc.scrollTop : 0, focus = document.activeElement;
+    ul.replaceChildren(...recap.facts.map(f => ui().el("li", { "data-fact": String(f.fact_id || "") }, String(f.text))));
+    box.dataset.source = "ai";
+    if (sc) sc.scrollTop = top;
+    if (focus && focus !== document.activeElement && document.contains(focus)) focus.focus({ preventScroll: true });
+    return true;
+  }
+
+  APP.expPort = { NAMES, onCard, attach, detach, onReply, landing, landingText, recapBox, aiRecap, replaceRecap, createIsleCheck,
     debug: () => ({ card, phase, sending }) };
 })();

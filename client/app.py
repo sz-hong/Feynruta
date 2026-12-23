@@ -16,7 +16,7 @@ from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
 from client.rules.lab import (sanitize_director, sanitize_draft, sanitize_effects, sanitize_guide, sanitize_idle_landmark, sanitize_lab, sanitize_pick_reason,
                               sanitize_private, sanitize_scene, sanitize_talk, sanitize_world_encounters)
-from client.rules.port import (PORT_CARD, PORT_CHOICE, TEACH_CHECK, sanitize_landing_goal, sanitize_port_card, sanitize_recap,
+from client.rules.port import (PORT_CARD, PORT_CHOICE, RECAP_AI, TEACH_CHECK, sanitize_exp_recap, sanitize_landing_goal, sanitize_port_card, sanitize_recap,
                                sanitize_teach_check, validate_port_choice, validate_teach_check)
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
@@ -82,6 +82,7 @@ class MainWindow(QMainWindow):
         else:
             self.setCentralWidget(QLabel("此電腦無法顯示 3D 遊戲畫面（需要 QtWebEngine）。"))
         self.exp: dict = {}                     # 島嶼探險：最近一次的 EXP_WORLD／EXP_STATE（畫面重新載入時重送）
+        self._recap_visit: Optional[str] = None  # W5-16：這一次登島已轉過的 AI 回顧（一趟只轉第一則）
         self.features: list[str] = []            # AUTH 回覆的 features（SPEC-EXP-SYNC §5）
         self._lab_inflight: dict[str, dict] = {}  # 已送出、還沒回覆的 EXP_LAB（action_id → payload；SPEC-EXP-SYNC §1）
         self.port_card: Optional[dict] = None   # W5-1：港口裡眼前的回港卡（重新載入時重送）
@@ -280,6 +281,7 @@ class MainWindow(QMainWindow):
 
     def _leave_room(self) -> None:
         self.exp = {}
+        self._recap_visit = None
         self._lab_inflight = {}
         self.naval = {}
         self.ws.send("LEAVE_ROOM", {})
@@ -478,6 +480,13 @@ class MainWindow(QMainWindow):
             pass
 
     def _on_exp_message(self, t: str, payload: dict) -> None:
+        if t == RECAP_AI:                                  # W5-16：AI 回顧只在島上、一趟一則；不快取（之後的 EXP_LOG 回採用後的版本）
+            recap = sanitize_exp_recap(payload)
+            if recap is None or self.screen != "explore" or "EXP_WORLD" not in self.exp or self._recap_visit is not None:
+                return
+            self._recap_visit = recap["visit_id"]
+            self.bridge.emit_event("exp", type=t, payload=recap)
+            return
         if t == "EXP_LAB":                                 # 縱深防禦：只留白名單（SPEC-EXP-LAB §3.1）
             payload = {"lab": sanitize_lab(payload.get("lab"))}
             self._cache_lab(payload)
