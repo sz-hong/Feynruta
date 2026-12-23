@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from shared.protocol import ErrorCode, ProtocolError, server_message
+from shared.protocol import ErrorCode, ProtocolError, server_message, strip_unsafe
 
 from ..base import ALL, Outbound, to_user
 from ..plan import LabPlan
@@ -96,6 +96,9 @@ class LabGroup:
     roles: dict = field(default_factory=dict)            # lab_roles：user → 角色標籤（w4-lab §2.1）
     role_set_id: Optional[str] = None
     role_rotate: int = 0
+    start_roles: dict = field(default_factory=dict)      # 開始時的座位角色（草稿資格；私人副本沿用）
+    drafts: dict = field(default_factory=dict)           # PM-4：user → {role, text}；只在記憶體
+    joint: bool = False                                  # 原組共同揭曉過（L16；個人提前揭曉不算）
     seen: list = field(default_factory=list)             # 這一輪 operate 轉過的值（ActivityLab.reveals 的 seen；w4-content §1.3）
 
 
@@ -440,6 +443,7 @@ class LabMixin:
             pub["role_set_id"] = lab.role_set_id
             for m in pub["members"]:
                 m["role"] = lab.roles.get(m["user"])
+                m["has_draft"] = m["user"] in lab.drafts            # PM-4：只表示存在，不含內容
             pub["controls"][s.control.control_id]["holder_role"] = lab.roles.get(h) if h else None
         if chat:
             pub["chat"] = list(self.chat)
@@ -489,6 +493,9 @@ class LabMixin:
             out["variant"] = s.public_variant(rec["variant_id"])
         if rec.get("demo"):
             out["demo"] = rec["demo"]
+        own = next((g.drafts[p.user] for g in self.labs.values() if p.user in g.drafts and g.item_id == item), None)
+        if own is not None:                                  # PM-4：作者本人的草稿只在本人的 private
+            out["draft"] = {"author": p.user, "role": own["role"], "text": own["text"]}
         if rec.get("probe") and not rec["probe"].get("outcome"):
             out["probe"] = rec["probe"]["public"]
         notices = []
@@ -903,6 +910,7 @@ class LabMixin:
             lab.role_rotate = self._role_rotate.get(key, 0)
             w.assign.append(lambda k=key, n=lab.role_rotate + 1: self._role_rotate.__setitem__(k, n))
             self._roles_refresh(lab, now)
+            lab.start_roles = dict(lab.roles)
 
     # ------------------------------------------------------------------ EXP_LAB
 
@@ -1175,6 +1183,76 @@ class LabMixin:
             return msgs
         return self._plan(w, reply, out)
 
+    # ------------------------------------------------------------------ PM-4 草稿（I-1–I-3）
+
+    DRAFT_ROLES = ("verifier", "explainer")
+    DRAFT_MAX = 200
+
+    def _draft_root(self, g: LabGroup, w: Optional[_Work] = None) -> Optional[LabGroup]:
+        """草稿屬於原組：私人副本的草稿掛在 origin_lab。"""
+        lid = g.origin_lab if g.continues else g.lab_id
+        if lid is None:
+            return None
+        return w.lab(lid) if w is not None else self.labs.get(lid)
+
+    def _draft_role(self, g: LabGroup, user: str) -> Optional[str]:
+        """當值角色：原組用目前角色；私人副本一人用全部工具（座位角色若已含查證／講解就沿用）。"""
+        def ok(label):
+            return any(lab_roles.has_role(label, x) for x in self.DRAFT_ROLES)
+        if g.continues:
+            root = self.labs.get(g.origin_lab)
+            seat = root.start_roles.get(user) if root else None
+            return seat if ok(seat) else "+".join(self._model(g.item_id).roles)
+        label = g.roles.get(user)
+        return label if ok(label) else None
+
+    def _lab_draft(self, p, lab: LabGroup, pl) -> LabPlan:
+        if not self.flags.get("lab_roles"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "roles are not enabled")
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if lab.phase not in ("operate", "revealed") or rec.get("stage") not in (
+                "locked", "evidence", "variant", "done", "retry_later"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "drafts open after operate starts")
+        role = self._draft_role(lab, p.user)
+        root = self._draft_root(lab)
+        if role is None or root is None or root.path != "group_lab":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "only the verifier or explainer writes a draft")
+        if p.user in root.drafts:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "draft already sent")
+        text = strip_unsafe(getattr(pl, "text", None) or "").strip()
+        if not 1 <= len(text) <= self.DRAFT_MAX:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "draft must be 1-200 characters")
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        rg = g if root.lab_id == g.lab_id else w.lab(root.lab_id)
+        rg.drafts = {**rg.drafts, p.user: {"role": role, "text": text}}
+        reply = {"lab": self._lab_public(g), "private": {**(self._w_private(c, g.item_id) or {}),
+                                                         "draft": {"author": p.user, "role": role, "text": text}}}
+        return self._plan(w, reply, lambda: self._members_msgs(self.labs[rg.lab_id], skip=p.user)
+                          if rg.lab_id in self.labs else [])
+
+    def _lab_draft_view(self, p, lab: LabGroup, pl) -> LabPlan:
+        """作者已送出且原組已共同揭曉才回內容；否則 WRONG_STEP，不帶任何內容。展開即標記下一次提交的步驟記 peer。"""
+        if not self.flags.get("lab_roles"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "roles are not enabled")
+        author = getattr(pl, "user", None)
+        root = self._draft_root(lab)
+        d = root.drafts.get(author) if root is not None else None
+        if root is None or not root.joint or author not in root.roster or d is None:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no draft to open")
+        w = _Work(self)
+        c = w.p(p.user)
+        if author != p.user:
+            r = self._rec(c, lab.item_id)
+            if r.get("stage") in ("evidence", "variant"):
+                r["draft_peer"] = True
+                w.save(p.user)
+        reply = {"lab": self._lab_public(lab), "private": {**(self._w_private(c, lab.item_id) or {}),
+                                                           "draft": {"author": author, "role": d["role"],
+                                                                     "text": d["text"]}}}
+        return self._plan(w, reply, lambda: [])
+
     def _lab_take(self, p, lab: LabGroup, pl) -> LabPlan:
         if lab.phase != "operate":
             raise ProtocolError(ErrorCode.WRONG_STEP)
@@ -1267,6 +1345,7 @@ class LabMixin:
         """L16：揭曉。一筆交易結算全部已鎖首答（含 departed）；全島一則 EXP_SHARED。"""
         self._w_settle_group(w, g, reveal=True)
         g.phase, g.holder = "revealed", None
+        g.joint = g.path == "group_lab" and not g.continues
         g.value_id = self._end_value(self._model(g.item_id))
         return self._settlement_plan(w, g, trigger)
 
@@ -1560,13 +1639,14 @@ class LabMixin:
         c = w.p(p.user)
         g = w.lab(lab.lab_id)
         r = self._rec(c, lab.item_id)
+        peer = bool(r.pop("draft_peer", False))                             # I-3：展開草稿後下一次提交的步驟
         r["seq"] = r.get("seq", 0) + 1
         r["ev_tries"] = r.get("ev_tries", 0) + 1
         before = r["stage"]
         result: dict = {"evidence": {"verdict": ev.verdict, "kind": ev.kind}, "line": ev.line}
         if ev.verdict == "ok":
             if r.get("first_verdict") == "ok":                               # P15
-                self._w_done(w, c, r, g, result, first_ok=not demo and self._independent(c, r))
+                self._w_done(w, c, r, g, result, first_ok=not demo and not peer and self._independent(c, r))
             else:                                                            # P16
                 nxt = s.next_variant(r.get("seen_variants", []))
                 r["stage"], r["variant_id"] = "variant", nxt
@@ -1588,7 +1668,8 @@ class LabMixin:
                     item_id=s.evidence_item_id, context_id=s.context_id, origin="pack",
                     attempt_id=r["attempt_id"], root_id=r.get("root_id", r["attempt_id"]), qtype="evidence",
                     modality="operate", stage=before, stage_after=r["stage"], choice_ids=list(pl.choice_ids),
-                    assistance=["answer"] if demo else [], verdict=ev.verdict, judge="rule", **f)
+                    assistance=(["answer"] if demo else []) + (["peer"] if peer else []), verdict=ev.verdict,
+                    judge="rule", **f)
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
         return self._plan(w, reply, lambda: self._done_msgs(p.user, g, result))
 
@@ -1645,6 +1726,7 @@ class LabMixin:
         c = w.p(p.user)
         g = w.lab(lab.lab_id)
         r = self._rec(c, lab.item_id)
+        peer = bool(r.pop("draft_peer", False))                             # I-3
         result: dict = {"transfer": {"verdict": v.verdict}, "line": v.line}
         if v.verdict == "ok":                                                # P19：不給燈火、不修錯題
             self._w_done(w, c, r, g, result, first_ok=False)
@@ -1663,8 +1745,8 @@ class LabMixin:
                     path=r.get("path", "solo_lab"), encounter_id=g.encounter_id, item_id=pl.item_id,
                     context_id=variant.context_id or variant.variant_id, origin="pack", attempt_id=self._new_id("att"),
                     root_id=r.get("root_id") or r.get("attempt_id"), qtype="variant", modality="operate",
-                    stage="variant", stage_after=r["stage"], choice_ids=list(pl.choice_ids), assistance=[],
-                    verdict=v.verdict, judge="rule", **f)
+                    stage="variant", stage_after=r["stage"], choice_ids=list(pl.choice_ids),
+                    assistance=["peer"] if peer else [], verdict=v.verdict, judge="rule", **f)
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
         return self._plan(w, reply, lambda: self._done_msgs(p.user, g, result))
 
