@@ -25,7 +25,7 @@ from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .lab import LabMixin
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
-from . import villagers
+from . import apprentice, villagers
 from .questions import LINES, followup_question, grade, make_question
 from .world import World, build_world, new_seed
 from ...learning.stats import SUMMARY_VERSION, build_stats
@@ -245,7 +245,7 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
                               "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT", "EXP_RALLY_START", "EXP_JIGSAW_PLACE",
-                              "EXP_JIGSAW_AGREE", "EXP_LAB", "EXP_RALLY_SKIP"}}
+                              "EXP_JIGSAW_AGREE", "EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"}}
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
@@ -658,6 +658,104 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         msg = {"user": user, "text": text}
         self.chat = (self.chat + [msg])[-CHAT_KEEP:]
         return {}, [Outbound(ALL, server_message("EXP_CHAT", msg))]
+
+    # ------------------------------------------------------------------ W4：學徒與閒置指路（I-4、lab G-8）
+
+    GUIDE_MODES = ("follow", "hidden", "muted")
+    # 對帳重建時保留的暫態（不在存檔裡；I-5）
+    RUNTIME_FIELDS = ("x", "z", "heading", "current", "talk", "last_move", "visit", "visit_lights", "counts", "talks",
+                      "visit_id", "visit_t0", "event_seq", "event_buf", "events_mem", "first_action_done")
+
+    def _guide_msg(self, p: Player, eai: dict, line: Optional[dict] = None) -> dict:
+        turns = self.__dict__.setdefault("_guide_turn", {})
+        turns[p.user] = turns.get(p.user, 0) + 1
+        return {**apprentice.guide_public(apprentice.load(eai, self.pack), self.pack, turns[p.user]), "line": line}
+
+    def _on_exp_guide(self, user, pl):
+        """EXP_GUIDE（protocol EAI P1-A）：follow／hidden／muted 改本人學徒模式（存檔，走 LabPlan）；
+        help＝H-7 求助：預測中走提示卷（X-5），證據階段立即進 P18 示範（PM-7），已完成免費示範。RESULT {guide}。"""
+        if not self.exp_ai:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        from .lab import _Work
+        p = self.players[user]
+        if pl.action in self.GUIDE_MODES:
+            w = _Work(self)
+            c = w.p(user)
+            apprentice.set_mode(c.eai, pl.action)
+            w.save(user)
+            return self._plan(w, {"guide": self._guide_msg(p, c.eai)}, lambda: [])
+        return self._guide_help(p)
+
+    def _guide_help(self, p: Player):
+        lab = self._lab_of(p.user)
+        if lab is None:                                    # 不在實驗：沒有題目可示範（文字遭遇的提示卷照 EXP_USE_ITEM）
+            return {"guide": self._guide_msg(p, p.eai)}, []
+        f = self._item_fields(lab.item_id)
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        stage = rec.get("stage", "idle")
+        s = self._model(lab.item_id)
+        h = apprentice.on_help(p.eai, self.pack, concept_id=f["concept_id"], point_id=f["point_id"], stage=stage,
+                               hint_text=s.hint("predicting"), fallback_text=HINT_FALLBACK)
+        if h is None:
+            return {"guide": self._guide_msg(p, p.eai)}, []
+        if h.kind == "hint":
+            plan = self.lab_hint(p, source="apprentice" if h.assistance == "apprentice" else None)
+            line = {"intent_id": "help", "template_id": "apprentice_hint" if h.speaker else "hint_card",
+                    "text": h.text[:200], "source": "template"}
+            import dataclasses
+            return dataclasses.replace(plan, reply={"guide": self._guide_msg(p, p.eai, line)})
+        if h.kind == "evidence_demo":
+            return self._guide_evidence_demo(p, lab)
+        line = {"intent_id": "demo", "template_id": "apprentice_demo", "text": h.text[:200], "source": "template"}
+        return {"guide": self._guide_msg(p, p.eai, line)}, []
+
+    def _guide_evidence_demo(self, p: Player, lab):
+        """PM-7：證據階段求助立即進 P18 示範模式，不另確認；示範隨這則 RESULT 送到本人（實際展示）才記 evidence_shown。"""
+        from .lab import _Work
+        w = _Work(self)
+        c = w.p(p.user)
+        r = self._rec(c, lab.item_id)
+        if not r.get("demo"):
+            r["demo"] = self._model(lab.item_id).demo(r.get("kept_pair"))
+            r["assist"] = sorted(set(r.get("assist", [])) | {"evidence_shown"})
+            w.save(p.user)
+        line = {"intent_id": "demo", "template_id": "apprentice_evidence_demo",
+                "text": apprentice.EVIDENCE_HELP_LABEL, "source": "template"}
+        return self._plan(w, {"guide": self._guide_msg(p, c.eai, line)},
+                          lambda: [self._state_msg(self.players[p.user])])
+
+    def _on_exp_idle(self, user, pl) -> tuple[dict, list[Outbound]]:
+        """lab G-8：Client 本機計時，Server 只驗證並限次。作答／集合／實驗中、離線 → WRONG_STEP；
+        同一趟同一區只回一次地標（本區第一個還沒完成的遭遇），之後 null。"""
+        if not self.exp_ai:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        p = self.players.get(user)
+        if p is None or user in self.disconnected or p.current is not None or self._lab_of(user) is not None:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "not idle")
+        zone = self.world.zone_of_z(p.z)
+        given = self.__dict__.setdefault("_idle_given", set())
+        key = (p.visit_id, zone)
+        if key in given:
+            return {"landmark": None}, []
+        given.add(key)
+        enc = next((e for e in sorted(self.world.encounters.values(), key=lambda e: e.encounter_id)
+                    if e.zone == zone and e.encounter_id not in p.done), None)
+        return {"landmark": {"landmark_id": enc.encounter_id, "zone": zone} if enc else None}, []
+
+    def reload_player(self, user: str, save: dict) -> list[Outbound]:
+        """I-5：對帳失敗、房間已變時，Hub 以已提交的存檔重建本人：存檔欄位以存檔為準，位置與這一趟的暫態保留；
+        回傳與重連相同的重建訊息。"""
+        old = self.players.get(user)
+        if old is None:
+            return []
+        p = Player.load(user, save)
+        p.move_to_island(self.world.seed)
+        for k in self.RUNTIME_FIELDS:
+            setattr(p, k, getattr(old, k))
+        self.players[user] = p
+        extra = self.lab_on_reconnect(p) if self.exp_ai else []
+        return (self._welcome(user) + extra + [self._broadcast_pos(p, joined=True)]
+                + self._coop_recheck() + self._states_others(user))
 
     def _on_exp_log(self, user, pl) -> tuple[dict, list[Outbound]]:
         """航海日誌（§9）：到目前為止的每一題、還沒修正的錯題、這一趟與整體的進度。"""

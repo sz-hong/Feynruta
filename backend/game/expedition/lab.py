@@ -38,6 +38,7 @@ LAB_DEFAULTS = {
 }
 P0_VIEW_KEYS = ("shadows", "observations")             # ActivityLab.view 的 P0 頂層欄位（日影）
 LAB_VIEW_KEYS = ("cards",)                                # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
+VISIT_FEATURES = ("cross_pack_recall", "lab_continue_solo", "lab_roles", "strategy_registry_enabled")
 PERSIST_STAGES = ("locked", "observing", "evidence", "variant", "done", "retry_later")   # SYNC §3.1
 ACTIVE_PHASES = ("forming", "predict", "operate")
 PRE_REVEAL = ("predict", "operate")                                   # §3.5：揭曉前隔離的組階段
@@ -1171,6 +1172,8 @@ class LabMixin:
         c = w.p(p.user)
         g = w.lab(lab.lab_id)
         self._w_leave(w, g, c, now, reason="leave")
+        received = self._iso()                               # I-6：同 leave，記離開回應延遲（§7.2）
+        w.assign.append(lambda: self._leave_pairs.append((received, self._iso())))
         solo = self._w_continue_locked(w, c, g.encounter_id, g.item_id, now)
         reply = {"lab": self._lab_public(solo), "private": self._w_private(c, g.item_id)}
 
@@ -1791,7 +1794,7 @@ class LabMixin:
 
     # ------------------------------------------------------------------ 提示卷（P27）
 
-    def lab_hint(self, p) -> LabPlan:
+    def lab_hint(self, p, source: Optional[str] = None) -> LabPlan:
         lab = self._lab_of(p.user)
         rec = self._rec_ro(p, self._pkey(), lab.item_id)
         if rec.get("stage") != "predicting" or rec.get("hint_used"):
@@ -1805,7 +1808,8 @@ class LabMixin:
         r["hint_used"] = True
         r["assist"] = sorted(set(r.get("assist", [])) | {"hint"})
         self._event(w, c, "hint_used", encounter_id=lab.encounter_id, covers_item_ids=[lab.item_id],
-                    lab_id=lab.lab_id, item_id=lab.item_id, **self._ids(lab.item_id))
+                    lab_id=lab.lab_id, item_id=lab.item_id, **self._ids(lab.item_id),
+                    **({"hint_source": source} if source else {}))           # X-5：學徒求助記 apprentice
         hint = self._model(lab.item_id).hint("predicting")                  # 活動的 hint_pre，不是重點 hint
         return self._plan(w, {"hint": hint}, lambda: [self._state_msg(self.players[p.user])])
 
@@ -2177,7 +2181,10 @@ class LabMixin:
         p.first_action_done = False
         p.events_mem = []
         self.lab_on_join(p)
-        self._buffer_event(p, "visit_started", entry_source="self")
+        src = (self.learning_ctx.get(p.user) or {}).get("entry_source")
+        feats = sorted(k for k in VISIT_FEATURES if self.flags.get(k))          # PM-2：本趟房間開啟的 P1 旗標
+        self._buffer_event(p, "visit_started", entry_source=src if src in ("self", "assigned") else "unknown",
+                           features=feats)
 
     def _lab_before_remove(self, p) -> None:
         """離島（remove_player）：visit_ended、把組內的人交給計時器走交易（L15、收尾點 ③）。"""

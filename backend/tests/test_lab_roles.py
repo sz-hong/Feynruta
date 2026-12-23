@@ -165,3 +165,12 @@ def test_ac_ext05a_roles_rotate_first_seat_and_owner():
     assert roles.assign(["a", "b", "c"], ("reader", "organizer")) == {"a": "reader", "b": "organizer", "c": None}
     assert roles.owner("sun", roles.assign(["a", "b"], R, rotate=1)) == "b"
     assert roles.owner("dial", {"a": "operator"}) is None
+
+
+def test_i6_continue_solo_records_a_leave_latency_sample():
+    """I-6（G03 審查）：continue_solo 就是旗標開時的離組續做，和 leave 一樣記一筆離開回應延遲（§7.2 _leave_pairs）。"""
+    b, lab = _group(("amy", "ben"), solo=True, lock=False)
+    b.lab("amy", "predict", choice_id="inside", level=2)
+    n = len(b.g._leave_pairs)
+    b.lab("amy", "continue_solo")
+    assert len(b.g._leave_pairs) == n + 1
