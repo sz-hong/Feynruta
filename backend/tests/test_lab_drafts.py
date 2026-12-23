@@ -124,3 +124,12 @@ def test_pm4_exp_state_never_carries_draft_text_for_any_recipient():
                 assert SECRET not in json.dumps(m, ensure_ascii=False), (u, m["type"])
     again = _act(b, "amy", sid, "draft_view", user="amy")             # 重連後：本人回覆取回自己的草稿
     assert again["private"]["draft"] == {"author": "amy", "role": "verifier", "text": SECRET}
+
+
+def test_i15_draft_and_draft_view_result_private_is_only_the_draft():
+    """I-15：draft／draft_view 的 RESULT.private 只有 {draft: {author, role, text}}，不是完整 private 快照。"""
+    b, lab = _group()
+    sid, r = _amy_private_draft(b, lab)
+    assert r["private"] == {"draft": {"author": "amy", "role": "verifier", "text": SECRET}}
+    v = _act(b, "amy", sid, "draft_view", user="amy")
+    assert v["private"] == {"draft": {"author": "amy", "role": "verifier", "text": SECRET}}

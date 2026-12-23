@@ -1277,8 +1277,8 @@ class LabMixin:
         g = w.lab(lab.lab_id)
         rg = g if root.lab_id == g.lab_id else w.lab(root.lab_id)
         rg.drafts = {**rg.drafts, p.user: {"role": role, "text": text}}
-        reply = {"lab": self._lab_public(g), "private": {**(self._w_private(c, g.item_id) or {}),
-                                                         "draft": {"author": p.user, "role": role, "text": text}}}
+        reply = {"lab": self._lab_public(g),                 # I-15：RESULT.private 只有 {draft}
+                 "private": {"draft": {"author": p.user, "role": role, "text": text}}}
         return self._plan(w, reply, lambda: self._members_msgs(self.labs[rg.lab_id], skip=p.user)
                           if rg.lab_id in self.labs else [])
 
@@ -1299,9 +1299,8 @@ class LabMixin:
             if r.get("stage") in ("evidence", "variant"):
                 r["draft_peer"] = True
                 w.save(p.user)
-        reply = {"lab": self._lab_public(lab), "private": {**(self._w_private(c, lab.item_id) or {}),
-                                                           "draft": {"author": author, "role": d["role"],
-                                                                     "text": d["text"]}}}
+        reply = {"lab": self._lab_public(lab),               # I-15：RESULT.private 只有 {draft}
+                 "private": {"draft": {"author": author, "role": d["role"], "text": d["text"]}}}
         return self._plan(w, reply, lambda: [])
 
     def _lab_take(self, p, lab: LabGroup, pl) -> LabPlan:
