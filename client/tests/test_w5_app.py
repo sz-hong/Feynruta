@@ -278,5 +278,5 @@ def test_ac_jny_08_recap_on_log_reply_whitelisted(win):
 def test_fixtures_match_shared_models():
     sp.PortCard.model_validate(CARD)
     sp.TeachCheckView.model_validate(TC)
-    sp.LandingGoal.model_validate(GOAL)
+    sp.LandingGoal.model_validate({**GOAL, "state": "landed"})
     sp.Recap.model_validate(RECAP)

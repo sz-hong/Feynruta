@@ -421,7 +421,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 | --- | --- | --- |
 | `continue_solo` | 無 | `lab_continue_solo` 開啟時，已 `locked` 的人轉入同一題的私人副本（lab §2.2）；首答仍是原鎖定那一筆 |
 | `role_yield` | 無 | `lab_roles` 開啟時，讓出本人當值角色擁有的全部控制項（同 P0 `yield` 的時序與 `rev` 規則） |
-| `draft` | `text: str`（去頭尾空白後 1–200 字；Server 以 `strip_unsafe` 清掉控制字元與標記） | `lab_roles` 開啟、本組在 `operate` 之後的查證或講解步驟、本人當值角色含查證者或講解者時才可送；其他 → `WRONG_STEP`。每人每組只送一次，第二次回 `ALREADY_SUBMITTED`。草稿未送出前只在本機，Server 不保存；送出後寫入 `exp_lab_actions`（同 P0 工作單元）。成功 `RESULT.private.draft = {author, role, text}`（只回作者本人） |
+| `draft` | `text: str`（去頭尾空白後 1–200 字；Server 以 `strip_unsafe` 清掉控制字元、刪除 HTML 標記；其餘的 `<`、`>` 換成全形 `＜`、`＞`，比較大小的意思不變） | `lab_roles` 開啟、本組在 `operate` 之後的查證或講解步驟、本人當值角色含查證者或講解者時才可送；其他 → `WRONG_STEP`。每人每組只送一次，第二次回 `ALREADY_SUBMITTED`。草稿未送出前只在本機，Server 不保存；送出後寫入 `exp_lab_actions`（同 P0 工作單元）。成功 `RESULT.private.draft = {author, role, text}`（只回作者本人） |
 | `draft_view` | `user: str`（草稿作者） | 作者已送出**且**原組已共同揭曉（`phase = revealed` 由原組產生；個人提前揭曉、私人副本揭曉都不算）才回 `RESULT.private.draft = {author, role, text}`，只給發問者本人；條件不成立、作者不在原組或未送出 → `WRONG_STEP`，不帶任何內容。展開後本人**下一次**提交的查證或講解步驟記 `assistance` 含 `peer`；已鎖定的獨立預測不回寫 |
 | `move`、`take`（擴充） | `control_id` | `control_id` 必須在登錄表的控制項集合內（`shared/protocol.py` 的 `LAB_CONTROL_IDS`，由 `backend/packs/registry.py` 在啟動時登錄；預設 `sun`、`page`、`mark`、`compare`、`reason_draft`）；不在集合內 → `INVALID_MESSAGE` |
 

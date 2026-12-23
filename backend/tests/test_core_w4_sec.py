@@ -17,13 +17,14 @@ def draft(text):
 
 @pytest.mark.parametrize("raw,want", [
     ("<scr<script>ipt>alert(1)</script>", "alert(1)"),
-    ("<img src=x onerror=alert(1)//", "img src=x onerror=alert(1)//"),
-    ("a <<b>> c", "a  c"),
-    ("影子 < 竿子 > 0", "影子  0"),
-    ("3 > 2", "3  2"),
+    ("<img src=x onerror=alert(1)//", "＜img src=x onerror=alert(1)//"),
+    ("a <<b>> c", "a ＜＞ c"),
+    ("影子 < 竿子 > 0", "影子 ＜ 竿子 ＞ 0"),
+    ("3 > 2", "3 ＞ 2"),
+    ("上午<中午，中午>傍晚", "上午＜中午，中午＞傍晚"),
     ("<b>影子</b>變短", "影子變短"),
 ])
-def test_w4_sec_2_markup_is_cleaned_until_stable_then_angle_brackets_go(raw, want):
+def test_w4_sec_2_markup_is_cleaned_until_stable_and_comparisons_keep_their_meaning(raw, want):
     assert clean_draft(raw) == want and "<" not in clean_draft(raw) and ">" not in clean_draft(raw)
 
 

@@ -128,22 +128,9 @@ def sanitize_port_card(payload: Any) -> dict | None:
     return _clean(_PortCard, SP.PortCard, payload)
 
 
-LANDING_STATES = ("landed", "swapped", "free")          # W5-17：Server 依重查結果填，Client 只讀不推
-_GOAL_FIELDS = ("goal_id", "kind", "encounter_id", "zone", "template_id", "text", "from_card")
-
-
 def sanitize_landing_goal(goal: Any) -> dict | None:
-    """W5-17：`state` 必填。`free` 時目標欄位一律 null，轉成 {"state": "free"}；landed／swapped 的其餘欄位照 LandingGoal 驗證。
-    shared 的 LandingGoal 還沒有 state 時，state 在這裡檢查、驗證後補回；有了就一起交給嚴格模型。"""
-    if not isinstance(goal, dict) or goal.get("state") not in LANDING_STATES:
-        return None
-    state = goal["state"]
-    if state == "free":
-        return {"state": "free"} if all(goal.get(k) is None for k in _GOAL_FIELDS) else None
-    if "state" in SP.LandingGoal.model_fields:
-        return _clean(_Goal, SP.LandingGoal, goal)
-    out = _clean(_Goal, SP.LandingGoal, {k: v for k, v in goal.items() if k != "state"})
-    return None if out is None else {**out, "state": state}
+    """W5-17：與 Server 同一個嚴格模型。`state` 必填；`free` 時 encounter_id、zone 為 null、text 仍必填。"""
+    return _clean(_Goal, SP.LandingGoal, goal)
 
 
 def sanitize_recap(recap: Any) -> dict | None:

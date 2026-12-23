@@ -185,19 +185,19 @@ _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {      # action -> (必填
 }
 _LAB_COMMON = frozenset({"lab_id", "action_id", "action"})
 DRAFT_MAX = 200
-_MARKUP = re.compile(r"<[^<>]*>")
+_MARKUP = re.compile(r"<[/!?A-Za-z][^<>]*>")      # 只認標記；「上午<中午」「3 < 5」是玩家的比較，不刪
 
 
 def clean_draft(text: str) -> str:
     """草稿文字（protocol「EAI P1-A」draft）：strip_unsafe 刪控制字元；<…> 標記重複刪到不再變化，
-    再刪殘留的 < 與 >（W4-SEC-2，巢狀或沒關上的標記）；去頭尾空白；保留換行。"""
+    再把殘留的 <、> 換成全形（W4-SEC-2，沒關上的標記失效，比較大小的意思留著）；去頭尾空白；保留換行。"""
     out = strip_unsafe(text)
     while True:
         nxt = _MARKUP.sub("", out)
         if nxt == out:
             break
         out = nxt
-    return out.replace("<", "").replace(">", "").strip()
+    return out.replace("<", "＜").replace(">", "＞").strip()
 
 
 class ExpLabPayload(_Exact):

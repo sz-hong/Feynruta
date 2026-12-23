@@ -162,4 +162,4 @@ G10 設計見 `docs/plans/w5-g10.md`；G08 契約草案見 `docs/plans/w5-g08-co
 | W5-14 | 進港口時每個包各送一張卡 | 違反「只顯示一張私人卡」（AC-JNY-07）。跨包也只送一張：依 SPEC-EXP-LEARN §3.5 的優先序選（與單包相同），同級依包 ID；離島後送剛離開那個包的卡。拒絕後同一次進港不接著推下一張 | backend-core |
 | W5-15 | 訊息名稱 | 定案：`EXP_PORT_CARD`、`EXP_PORT_CHOICE`、`EXP_PORT_CHECK`、`private.landing_goal`、`recap` | 全部 |
 | W5-16 | AI 回顧沒有產生端 | 目標是完整功能，要做：companion 出提示、結構與驗證；backend-core 接 AI 佇列。未採用或逾時維持規則版；採用後只在本人仍開著回顧時替換文字，遲到不換畫面 | companion → backend-core → client |
-| W5-17 | 登島目標沒有狀態欄，Client 用推的，重新整理會遺失「自由探索」 | `private.landing_goal` 加 `state: "landed" \| "swapped" \| "free"`（必填；`free` 時目標欄位為 null），由 lab-engine 依重查結果填，Client 只讀不推 | backend-core（模型）→ lab-engine → client |
+| W5-17 | 登島目標沒有狀態欄，Client 用推的，重新整理會遺失「自由探索」 | `private.landing_goal` 加 `state: "landed" \| "swapped" \| "free"`（必填；`free` 時 `encounter_id`、`zone` 為 null，`text` 仍必填），由 lab-engine 依重查結果填，Client 只讀不推 | backend-core（模型）→ lab-engine → client |

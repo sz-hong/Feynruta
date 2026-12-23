@@ -78,7 +78,7 @@
       if (kind === "swapped_lab" && LAB_VILLAGER) return goal("goal_swapped", LAB_VILLAGER, "swapped");     // 只看 state，不看遭遇有沒有活動
       if (kind === "swapped") { const e = vill.find(v => v.encounter_id !== LAB_VILLAGER); return e ? goal("goal_swapped", e.encounter_id, "swapped") : null; }
       if (kind === "teach") return goal("goal_teach", null, "landed", { kind: "teach_check", template_id: "port.teach_check", text: "學徒想幫村民搭棚，你要檢查牠的做法嗎？" });
-      if (kind === "free") return { state: "free", goal_id: null, kind: null, encounter_id: null, zone: null, template_id: null, text: null, from_card: null };
+      if (kind === "free") return goal("goal_free", null, "free", { zone: null, template_id: "port.free", text: "這座島上沒有找到上次說好的任務，自由探索看看吧。" });
       return null;
     }
     /** 回顧（AC-JNY-08，規則句）：每一行都是本人這一趟真的做過的事；沒有就不給。 */
