@@ -71,10 +71,6 @@ def test_draft_text_is_stored_only_in_the_action_ledger(srv_on, caplog):
     assert hits == set(), hits
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-SEC-4 (lab-engine lab.py private_of with_draft): the author's own draft rides in every "
-                          "EXP_LAB RESULT.private (here leave) and its ledger row; protocol 439/450 says draft content "
-                          "goes only through the draft/draft_view RESULT")
 def test_draft_text_rides_only_on_draft_and_draft_view_results(srv_on, caplog):
     secret = _draft_round(srv_on, caplog)
     rows = {(u, a) for t, u, a in scan_db(srv_on.db_path, secret) if t == "exp_lab_actions"}
