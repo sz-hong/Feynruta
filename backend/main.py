@@ -62,6 +62,8 @@ from .game.plan import LabPlan, payload_hash
 from .learning.aggregate import LearningHistory
 from .learning import service as learning
 from .learning.review import lesson_due
+from .learning.events import row_to_event
+from .learning.metrics import boss_round_report
 from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Conflict, Database, Duplicate, StorageError, port_state
@@ -2322,18 +2324,42 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     @app.get("/debug/stats")
     async def debug_stats(authorization: Optional[str] = Header(default=None)):
         """SPEC-EXP-SYNC §11.4：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對 → 401。"""
-        token = settings.stats_token
-        if not token:
-            raise ApiError(404, ErrorCode.INVALID_MESSAGE, "not found")
-        scheme, _, given = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode()):
-            raise ApiError(401, ErrorCode.UNAUTHORIZED)
+        require_stats_token(authorization)
         running, queued = hub.ai_queue_depth()
         return {"room_lock_wait_ms": _pcts(hub.lock_wait_ms), "tx_ms": _pcts(hub.db.tx_ms),
                 "ai_queue": {"running": running, "queued": queued},
                 "reject_reason": dict(hub.stats.reject_reason), "storage_retry": hub.stats.storage_retry,
                 "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped},
                 "events": _event_stats(hub), "learning_history": _history_stats(hub)}
+
+    def require_stats_token(authorization: Optional[str]) -> None:
+        """營運端（含教材報告）的授權：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對（含玩家的登入 token）→ 401。"""
+        token = settings.stats_token
+        if not token:
+            raise ApiError(404, ErrorCode.INVALID_MESSAGE, "not found")
+        scheme, _, given = (authorization or "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode()):
+            raise ApiError(401, ErrorCode.UNAUTHORIZED)
+
+    @app.get("/sessions/{session_id}/boss_report")
+    async def session_boss_report(session_id: int, authorization: Optional[str] = Header(default=None)):
+        """W5 G08（SPEC-EXP-LEARN §7.8）：教材報告的關主作答方式統計。只有彙總數字，沒有玩家名稱、沒有作答文字。
+        typing_free 取自開局紀錄；形狀不對 → null（未知），報告照常。"""
+        require_stats_token(authorization)
+        start = await hub.db.session_start(session_id)
+        if start is None:
+            raise ApiError(404, ErrorCode.ROOM_NOT_FOUND)
+        try:
+            tf = json.loads(start["settings_json"] or "{}").get("typing_free")
+        except (ValueError, AttributeError):
+            tf = None
+        events = [row_to_event(r) for r in await hub.db.session_evidence(session_id)]
+        try:
+            report = boss_round_report(events, typing_free=tf)
+        except ValueError:
+            log.warning("session %s: typing_free in the start record is malformed; reported as unknown", session_id)
+            report = boss_round_report(events, typing_free=None)
+        return {"session_id": session_id, "pack_id": start["pack_id"], "report": report}
 
     @app.get("/me/history")
     async def me_history(authorization: Optional[str] = Header(default=None)):

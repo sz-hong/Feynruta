@@ -702,6 +702,14 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 寫進場次的開局紀錄 `sessions.settings_json.typing_free`，報告與教材頁由 learning 從這裡讀。**不送給任何玩家**；檢查出錯只記 ERROR，
 開局紀錄不帶這個鍵，遊戲照常。其他模式不檢查。
 
+### 教材報告：關主作答方式統計（REST）
+
+`GET /sessions/{session_id}/boss_report`，授權與 `GET /debug/stats` 相同（營運端的 `FEYNRUTA_STATS_TOKEN`，Bearer）：沒設定 → 404；
+Bearer 不對，**包括任何玩家的登入 token** → 401（目前沒有老師帳號；老師頁由營運端轉交）。場次不存在 → 404。
+回應 `{session_id, pack_id, report}`，`report` 是 learning 的 `metrics.boss_round_report(events, typing_free)`（SPEC-EXP-LEARN §7.8）：
+`events` 是該場次 `expedition_evidence` 全部列，`typing_free` 取自 `sessions.settings_json.typing_free`。只有彙總數字：沒有玩家名稱、
+沒有作答文字。開局紀錄的 `typing_free` 形狀不對或讀不出來 → `report.typing_free = null`（未知，不當作支援），其他欄位照常。
+
 ### 鍵入講解的輸入方式（G11 預留）
 
 `EXP_ANSWER`（`answer` 是文字時）與 `EXP_TALK`（帶 `text` 時）可帶 `input_mode: "text" | "voice"`，預設 `"text"`；其他值、或沒有文字卻帶

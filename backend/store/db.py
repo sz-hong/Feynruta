@@ -975,6 +975,18 @@ class Database:
         return {"lab_id": row["lab_id"], "action": row["action"], "payload_hash": row["payload_hash"],
                 "result": _unpack_json(row["result_json"]), "created_at": row["created_at"]}
 
+    async def session_evidence(self, session_id: int) -> list[dict]:
+        """一個場次所有人的證據列（教材報告的彙總用，例如 boss_round_report；不回傳給玩家）。"""
+        return await self._read(lambda c: [dict(r) for r in c.execute(
+            "SELECT * FROM expedition_evidence WHERE session_id=? ORDER BY occurred_at, event_id",
+            (session_id,)).fetchall()])
+
+    async def session_start(self, session_id: int) -> Optional[dict]:
+        """場次的開局紀錄：{pack_id, settings_json（原文字）}；沒有這個場次 → None。"""
+        row = await self._read(lambda c: c.execute(
+            "SELECT pack_id, settings_json FROM sessions WHERE id=?", (session_id,)).fetchone())
+        return None if row is None else {"pack_id": row["pack_id"], "settings_json": row["settings_json"]}
+
     async def evidence(self, username: str) -> list[dict]:
         return await self._read(_evidence_rows, username)
 
