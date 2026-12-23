@@ -27,14 +27,7 @@ def probe(scenario: str) -> dict:
     return json.loads(lines[-1])
 
 
-def test_t13_speech_recognition_removed_at_document_creation():
-    r = probe("speech")
-    assert r["ok"], r
-
-
-def test_t13_page_audio_video_capture_denied():
-    r = probe("media")
-    assert r["ok"], r
+# 拿掉 Web Speech、拒絕網頁收音的兩個情境在 test_expedition_voice.py 的 T13（同一個探針）。
 
 
 def test_renderer_killed_reloads_and_restores_through_push_all():

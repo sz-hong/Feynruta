@@ -99,20 +99,38 @@ class MainWindow(QMainWindow):
         self.port_card: Optional[dict] = None   # W5-1：港口裡眼前的回港卡（重新載入時重送）
         self._port_done: set[str] = set()        # 已選過（接受／先不要）的 card_id：之後的補送不再出現
         self.naval: dict = {}                   # 海上砲戰：最近一次的 SEA_START／SEA_END（畫面重新載入時重送）
+        from client.voice.controller import VoiceController
+        from client.voice.qt_devices import QtSpeaker
+        # G11（ADR-0002）：預設全關；轉寫器（語音套件）不在這一版，沒有轉寫器時按鈕不出現、一切照舊
+        self.voice = VoiceController(self, speaker_factory=QtSpeaker if self.view is not None else None)
+        if self.page_guard is not None:
+            self.page_guard.renderer_lost.connect(lambda: self.voice.on_renderer_lost())
         self.ws.message.connect(self._on_message)
         self.ws.status_changed.connect(self._on_status)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt)
         if self.page_guard is not None:
             self.page_guard.closing = True             # 關視窗時 renderer 結束不算當掉
+        self.voice.shutdown()                          # 程式結束：麥克風釋放、朗讀停止
         super().closeEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt)
+        from PySide6.QtCore import QEvent
+
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self.voice.cancel("blur")                  # 視窗失焦：收音中等同取消，預覽保留
+        super().changeEvent(event)
 
     # ------------------------------------------------------------------ 推送給 3D 畫面
 
     def set_screen(self, name: str) -> None:
         assert name in SCREENS, name
+        if name != "explore":
+            self.voice.cancel("leave")                 # 離開島嶼（離房、被踢、結束）：麥克風釋放、預覽丟棄
         self.screen = name
         self.push_state({"screen"})
+        if name == "explore":
+            self.voice.push()
 
     def push_state(self, changed: set[str]) -> None:
         self.bridge.emit_event("state", screen=self.screen, changed=sorted(changed), conn=self.conn,
@@ -126,6 +144,7 @@ class MainWindow(QMainWindow):
             for t in ("EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE", "EXP_GUIDE"):   # SPEC-EXP-SYNC §6.1 順序（W4 加 GUIDE）
                 if t in self.exp:
                     self.bridge.emit_event("exp", type=t, payload=self.exp[t])
+            self.voice.push()                          # G11：語音只在島上（講解）
         if self.screen == "lobby" and self.port_card:
             self.bridge.emit_event("port", card=self.port_card)
         if self.screen == "naval":
@@ -296,6 +315,7 @@ class MainWindow(QMainWindow):
             self.set_screen("room")
 
     def _leave_room(self) -> None:
+        self.voice.cancel("leave")
         self.exp = {}
         self._recap_visit = None
         self._lab_inflight = {}
@@ -334,6 +354,8 @@ class MainWindow(QMainWindow):
         """先做合法性檢查（課程 Client 4），合法才送出；回傳 None 或白話錯誤訊息。"""
         if action == PORT_CHOICE:                       # W5-2：港口裡的回港卡（不在島上）
             return self._port_send(payload)
+        if action == "EXP_LEAVE_ENCOUNTER":
+            self.voice.cancel("leave")                 # 離開遭遇：麥克風釋放、預覽丟棄
         if action in EXP_ACTIONS:
             return self._exp_send(action, payload)
         if action in NAVAL_ACTIONS:
@@ -647,6 +669,8 @@ class MainWindow(QMainWindow):
             self.push_state(changed)
 
     def _on_status(self, status: str) -> None:
+        if status != "connected":
+            self.voice.cancel("disconnect")            # 斷線：未確認的音訊與預覽丟棄，重連後不自動送（AC-EAI-09）
         self.state.connected = status == "connected"
         self.conn = status
         self.push_state({"conn"})

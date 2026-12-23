@@ -109,6 +109,36 @@ class GameBridge(QObject):
     def replay(self, session_id: int) -> None:
         self.win._replay(session_id)
 
+    # ------------------------------------------------------------------ 語音（G11，ADR-0002）：網頁只送按鍵與確認，收預覽文字
+
+    @Slot(bool)
+    def voiceEnable(self, on: bool) -> None:  # noqa: N802
+        self.win.voice.enable(bool(on))
+
+    @Slot()
+    def voicePress(self) -> None:  # noqa: N802
+        self.win.voice.press()
+
+    @Slot()
+    def voiceRelease(self) -> None:  # noqa: N802
+        self.win.voice.release()
+
+    @Slot(str)
+    def voiceCancel(self, reason: str) -> None:  # noqa: N802
+        self.win.voice.cancel(reason if reason in ("user", "blur", "leave") else "user")
+
+    @Slot(str, str, result=str)
+    def voiceConfirm(self, action: str, payload: str) -> str:  # noqa: N802
+        return self.win.voice.confirm(action, _load(payload)) or ""
+
+    @Slot(bool)
+    def readAloud(self, on: bool) -> None:  # noqa: N802
+        self.win.voice.set_read_aloud(bool(on))
+
+    @Slot(str)
+    def say(self, text: str) -> None:
+        self.win.voice.say(text)
+
     @Slot(str)
     def expedition(self, payload: str) -> None:
         self.win.start_expedition(_load(payload))
