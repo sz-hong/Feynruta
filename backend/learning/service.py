@@ -1,6 +1,7 @@
 """場次結束後的學習紀錄與查詢（specs/interfaces.md §5.6、§6.8）。"""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import random
 from datetime import datetime, timedelta, timezone
@@ -9,6 +10,7 @@ from typing import Callable, Optional
 from backend.store.db import Conflict, Duplicate
 
 from . import badges as badge_rules
+from . import report_agg
 from .review import INTERVALS, REVIEW_XP, challenge, d1_end_of, lesson_candidates, lesson_due, next_mastery
 from .stages import next_stage
 from .events import order_key, parse_time
@@ -17,6 +19,7 @@ from .metrics import metric_membership, review_outcome
 from .stats import SKILLS, VERDICT_SCORE, report_tallies  # noqa: F401  （SKILLS、VERDICT_SCORE 沿用原名匯出）
 
 LONG_INTERVAL_LEVEL = INTERVALS.index(14)
+REPORT_AGG_PAGE = 64          # 彙總重建：每批解壓的報告數（在執行緒；批與批之間讓出事件迴圈）
 
 
 MAX_DAILY = 5
@@ -80,9 +83,37 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _agg_capable(db) -> bool:
+    return hasattr(db, "report_agg_state") and hasattr(db, "report_page_sync")
+
+
+async def load_report_agg(db, user: str) -> "report_agg.ReportAgg":
+    """本人的報告彙總（QA W5）：彙總列的版本與 session_results 指紋（份數、最大 rowid）都相符就只讀這一列；
+    否則（舊資料庫第一次、規則或版本改變、彙總以外的寫入或刪除）分批重建：每批在執行緒讀出並解壓，
+    批與批之間回到事件迴圈。重建結果不在這裡寫回，由下一次 record_report 的交易一併寫入（put_report_agg）。"""
+    st = await db.report_agg_state(user)
+    row = st["row"]
+    if (row is not None and row["version"] == report_agg.VERSION and row["n_reports"] == st["count"]
+            and row["max_rowid"] == st["max_rowid"]):
+        return report_agg.ReportAgg.loads(row["agg_json"])
+    agg = report_agg.ReportAgg()
+    after = None
+    while True:
+        page = await asyncio.to_thread(db.report_page_sync, user, after, REPORT_AGG_PAGE)
+        if not page:
+            return agg
+        after = page[-1]["_key"]
+        report_agg.rebuild_chunk(agg, page)
+        if len(page) < REPORT_AGG_PAGE:
+            return agg
+
+
 async def _read_state(db, pack_id: str, user: str, chapters: list[str], with_history: bool = False) -> dict:
-    """交易前讀好 record_report 需要的一切（SPEC-EXP-SYNC §2.3「讀取」）。交易區塊內不能讀。"""
-    lessons = await db.lessons(user)
+    """交易前讀好 record_report 需要的一切（SPEC-EXP-SYNC §2.3「讀取」）。交易區塊內不能讀。
+    報告：可用彙總的資料庫只讀 report_agg（一列）；否則（測試用的記憶體資料庫）照舊讀全部報告。
+    錯題本：可用時只讀未結案的列，已結案的只取筆數（resolved_lessons，獎章的 flips 用）。"""
+    split = hasattr(db, "unresolved_lessons") and hasattr(db, "resolved_lesson_count")
+    lessons = await db.unresolved_lessons(user) if split else await db.lessons(user)
     attempts = {e["id"]: await db.lesson_attempts(e["id"]) for e in lessons if e["resolved_at"] is None}
     stages = {}
     recent = {}
@@ -90,7 +121,10 @@ async def _read_state(db, pack_id: str, user: str, chapters: list[str], with_his
         stages[ch] = (await db.get_stage(user, pack_id, ch))[0]
         recent[ch] = await db.recent_concept_results(user, pack_id, ch, 3)
     return {"lessons": lessons, "attempts": attempts, "mastery_list": await db.mastery_list(user),
-            "stages": stages, "recent": recent, "badges": await db.badges(user), "reports": await db.reports(user),
+            "stages": stages, "recent": recent, "badges": await db.badges(user),
+            **({"resolved_lessons": await db.resolved_lesson_count(user)} if split else {}),
+            **({"report_agg": await load_report_agg(db, user)} if _agg_capable(db)
+               else {"reports": await db.reports(user)}),
             "history": await load_history(db, user) if with_history else []}
 
 
@@ -125,6 +159,12 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
         report = {**report, "expedition": {**(report.get("expedition") or {}), "analysis": analysis}}
     ops.append(lambda tx: tx.save_session_result(session_id, user, report["mode"], report, report["stars"],
                                                  report["xp"], now, visit_id))
+    current = {**report, "session_id": session_id, "ended_at": _iso(now)}
+    new_agg = None
+    if st.get("report_agg") is not None:                # 緊接在插入之後（put_report_agg 依 last_insert_rowid）
+        new_agg = st["report_agg"].copy().add(current)
+        agg_json = new_agg.dumps()
+        ops.append(lambda tx: tx.put_report_agg(user, report_agg.VERSION, new_agg.n, agg_json))
     if report.get("kind") == "participation":          # §5.2：參與摘要只寫報告本身
         return ops, update
     lessons = {e["id"]: dict(e) for e in st["lessons"]}
@@ -258,8 +298,10 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
         ops.append(lambda tx, ch=ch, new=new: tx.execute("INSERT OR REPLACE INTO chapter_stage VALUES (?,?,?,?,?)",
                                                          (user, pid_pack, ch, new, 0)))
     # 獎章：以「寫入後」的狀態計算（在記憶體模擬）
-    current = {**report, "session_id": session_id, "ended_at": _iso(now)}
-    stats = _stats_from(st["reports"] + [current], list(mastery.values()), list(lessons.values()))
+    if new_agg is not None:
+        stats = _stats_with(new_agg, list(mastery.values()), list(lessons.values()), st.get("resolved_lessons", 0))
+    else:
+        stats = _stats_from(st["reports"] + [current], list(mastery.values()), list(lessons.values()))
     for code, tier in badge_rules.evaluate(stats).items():
         if _rank(tier) > _rank(st["badges"].get(code)):
             ops.append(lambda tx, code=code, tier=tier: tx.execute(
@@ -330,7 +372,18 @@ def _stats_from(reports: list[dict], mastery_list: list[dict], lessons: list[dic
     return stats
 
 
+def _stats_with(agg: "report_agg.ReportAgg", mastery_list: list[dict], lessons: list[dict],
+                resolved_base: int = 0) -> dict:
+    """同 _stats_from，報告的部分取自彙總。lessons 只含未結案（或全部）時，resolved_base 是未列入的已結案筆數。"""
+    stats = agg.report_stats()
+    stats["long_intervals"] = sum(1 for m in mastery_list if m["interval_level"] >= LONG_INTERVAL_LEVEL)
+    stats["flips"] = resolved_base + sum(1 for e in lessons if e["resolved_at"] is not None)
+    return stats
+
+
 async def user_stats(db, user: str) -> dict:
+    if _agg_capable(db):
+        return _stats_with(await load_report_agg(db, user), await db.mastery_list(user), await db.lessons(user))
     return _stats_from(await db.reports(user), await db.mastery_list(user), await db.lessons(user))
 
 
