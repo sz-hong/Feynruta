@@ -1,4 +1,4 @@
-"""裝置端語音的介面（ADR-0002 §6）。真正的轉寫引擎（whisper.cpp＋OpenCC）不在這一版：預設的 NullTranscriber 一律不可用，
+"""裝置端語音的介面（ADR-0002 §6）。真正的轉寫引擎與繁簡轉換（ADR-0002 §4）不在這一版：預設的 NullTranscriber 一律不可用，
 語音按鈕就不出現、其他一切照舊。"""
 from __future__ import annotations
 

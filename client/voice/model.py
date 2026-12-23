@@ -1,6 +1,6 @@
 """語音套件的模型檔（ADR-0002 §4 第 4 點）：載入前比對內建的 SHA-256；缺少或不符就不可用。
 
-真正的 whisper.cpp／OpenCC 轉接不在這一版：engine_factory 由之後的轉接提供（傳入已驗證的路徑，回傳 transcribe(pcm, lang)）。
+真正的轉寫引擎與繁簡轉換轉接（ADR-0002 §4）不在這一版：engine_factory 由之後的轉接提供（傳入已驗證的路徑，回傳 transcribe(pcm, lang)）。
 available() 只驗檔、不載模型；第一次 transcribe() 才載入，而且載入前再驗一次。"""
 from __future__ import annotations
 
