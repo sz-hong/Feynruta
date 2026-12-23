@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.game.expedition import port
+from backend.game.expedition import apprentice, port
 from backend.game.expedition.game import ExpeditionGame
 from backend.tests.test_lab_kit import PACK, Box
 from shared.protocol import ErrorCode, ProtocolError
@@ -149,7 +149,7 @@ def test_ac_jny_07_flag_off_and_general_room_write_no_port_field():
 def test_ac_jny_07_old_save_without_port_defaults():
     """舊存檔缺 port → 預設值；Hub 查卡回 None。"""
     st = port.port_state({})
-    assert st == {"card": None, "declined": [], "last_context": {}, "recap_used": []}
+    assert st == {"card": None, "declined": [], "last_context": {}, "recap_used": [], "seen_variants": []}
     b = _box({})
     assert b.g.port_card_of("amy", {"eai_v1": {"npc": {}}}) is None
     assert b.g.port_card_of("amy", {}) is None
@@ -165,23 +165,70 @@ def test_ac_jny_07_declined_memory_is_capped_fifo():
     assert len(d) == port.DECLINED_MAX and d[0][2] == "q3" and d[-1][2] == f"q{port.DECLINED_MAX + 2}"
 
 
-def test_w5_5_transfer_needs_an_unseen_second_context_seam():
-    """W5-5：content-model 確認有未見第二情境前不出遷移卡；接縫回情境時才出（帶 context_id）。"""
+BAMBOO = "sa-p2-bamboo"
+
+
+def _ready_apprentice(b, user, point="p2"):
+    """companion 測試同款：本人學徒在 SA 該重點已可示範（W5-4）。"""
+    apprentice.on_settled(b.p(user).eai, b.g.pack, apprentice.Fact(kind="talk_answered", concept_id=SA,
+                                                                   point_id=point, event_id="att_a:answered:1",
+                                                                   verdict="ok"))
+
+
+def test_w5_11_transfer_card_uses_the_unseen_reverse_context_prompt():
+    """W5-11：遷移卡＝範本＋所選 transfer_contexts 情境的 prompt；只取 reverse（今天只有 SA p2 的 sa-p2-bamboo）。"""
     b = _box({SA: ("next.transfer", "p2")})
-    assert _card(_leave(b, "amy"))["kind"] == "none"
+    c = _card(_leave(b, "amy"))
+    ctx = b.g.pack.transfer_contexts(SA, "p2")[0]
+    assert ctx.variant_id == BAMBOO and "reverse" in ctx.variant_kind
+    assert c["kind"] == "transfer"
+    assert c["target"] == {"concept_id": SA, "point_id": "p2", "context_id": ctx.context_key, "variant_id": BAMBOO}
+    assert c["text"].endswith(ctx.prompt)
+    probes = [v for v in b.g.pack.variants if v.probe]
+    assert all(v.prompt not in c["text"] for v in probes)          # 不描述試玩探針
+
+
+def test_w5_11_no_reverse_context_falls_back_to_next_priority():
+    """W5-11：其他重點沒有反推情境 → 不出遷移卡，退到下一優先；都沒有 → none。"""
+    b = _box({"day-length": ("next.transfer", "p1"), "seasons-cause": ("next.try_yourself", "p2")})
+    c = _card(_leave(b, "amy"))
+    assert (c["kind"], c["target"]["concept_id"]) == ("try_yourself", "seasons-cause")
+    assert _card(_leave(_box({"day-length": ("next.transfer", "p1")}), "amy"))["kind"] == "none"
+
+
+def test_w5_11_shown_correction_variant_counts_as_seen():
+    """W5-11：本人已被展示過的更正變式算已見（sa-p2-bamboo 看過 → 剩下 two-poles 是 control，不出遷移卡）；
+    沒被展示過的算未見。"""
+    b = _box({SA: ("next.transfer", "p2"), "seasons-cause": ("next.supported", "p1")})
+    b.p("amy").eai.setdefault("pending", {})["k-old"] = {"x": {"stage": "done", "seen_variants": [BAMBOO]}}
+    save = _leave(b, "amy")
+    assert BAMBOO in save["eai_v1"]["port"]["seen_variants"]
+    assert _card(save)["kind"] == "supported_retry"
     b2 = _box({SA: ("next.transfer", "p2")})
-    b2.g._port_transfer_seam = lambda pack, cid, pid, seen: "ctx-photo"
-    c = _card(_leave(b2, "amy"))
-    assert c["kind"] == "transfer" and c["target"] == {"concept_id": SA, "point_id": "p2", "context_id": "ctx-photo"}
+    b2.p("amy").eai["port"] = {"last_context": {f"{SA}:p2": BAMBOO}}
+    assert _card(_leave(b2, "amy"))["kind"] == "none"
 
 
-def test_w5_4_teach_check_card_waits_for_companion_seam():
-    """W5-4：companion 補規則 API 前不出教學徒卡；接縫為真且沒有 §3.5 可行項時才出。"""
+def test_w5_4_teach_check_card_from_companion_api_when_no_next_step():
+    """W5-4：沒有 §3.5 可行項、學徒有可玩的檢查互動 → 教學徒卡；未見場景用完 → 沒有卡。"""
     b = _box({})
-    b.g._port_teach_seam = lambda eai, pack, cid, pid: (cid, pid) == (SA, "p2")
+    _ready_apprentice(b, "amy")
     c = _card(_leave(b, "amy"))
     assert (c["kind"], c["template_id"], c["target"]) == ("teach_check", "port.teach_check",
                                                           {"concept_id": SA, "point_id": "p2"})
+    b2 = _box({})
+    _ready_apprentice(b2, "amy")
+    b2.p("amy").eai["port"] = {"seen_variants": [BAMBOO, "sa-p2-two-poles"]}
+    assert _card(_leave(b2, "amy"))["kind"] == "none"
+
+
+def test_w5_12_one_card_only_by_priority_transfer_before_teach_check():
+    """W5-12：一次只一張，依 §3.5 優先序；教學徒卡不搶 §3.5 的下一步。"""
+    b = _box({SA: ("next.transfer", "p2")})
+    _ready_apprentice(b, "amy")
+    c = _card(_leave(b, "amy"))
+    assert c["kind"] == "transfer"
+    assert isinstance(c, dict) and "cards" not in c
 
 
 def test_w5_6_cross_pack_recall_does_not_change_the_card():

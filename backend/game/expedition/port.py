@@ -9,14 +9,16 @@
 - 回顧（AC-JNY-08）：規則句先上；``exp_recap`` 生成結果只有「合法且在本人畫面關閉前到達並展示」才採用。
 - 旗標 ``port_cards``（W5-9，預設關）；一般房什麼都不做（W5-8）；``cross_pack_recall`` 不影響（W5-6）。
 
-兩張依賴別組的卡留接縫（W5-4、W5-5）：``transfer_seam``（content-model：未見的第二情境）與 ``teach_seam``
-（companion：學徒示範、玩家檢查）。預設都回「沒有」，所以不出遷移卡與教學徒卡。
+遷移卡用 G02 的 ``Pack.transfer_contexts``（只取 reverse，W5-11）；教學徒卡用 companion 的 teach_check API（W5-4）。
+兩者共用「已見」：``port.last_context`` 的情境＋本人實際被展示過的變式（W5-12）。
 """
 from __future__ import annotations
 
 import hashlib
 import logging
 from typing import Callable, Iterable, Mapping, Optional, Sequence
+
+from shared.protocol import ErrorCode, ProtocolError
 
 log = logging.getLogger(__name__)
 
@@ -35,20 +37,32 @@ CARD_TEXT = {
     "sure_wrong": "上次你很有把握的「{name}」結果和預想不同，下次換個情境驗證看看？",
     "supported_retry": "上次你在提示後完成了「{name}」，這次能自己選出公平的比較嗎？",
     "try_yourself": "這次你看了大家怎麼做「{name}」，下次要自己試一次嗎？",
-    "transfer": "你已經能用「{name}」答對了，下次換一個新的情境試試？",
+    "transfer": "你已經能用「{name}」答對了，下次換一個新的情境試試：",
     TEACH_KIND: "學徒想用「{name}」幫村民的忙，你要檢查牠的做法嗎？",
 }
 NO_TYPING_KINDS = ("villager",)        # 再登島：教具（world.activities）優先；文字村民其次
 
 
-def _no_transfer(pack, concept_id: str, point_id: str, seen_contexts: Iterable[str]) -> Optional[str]:
-    """W5-5 接縫：content-model 確認有未見的第二情境前，一律沒有（不出遷移卡）。"""
-    return None
+def transfer_context(pack, concept_id: str, point_id: str, seen: Iterable[str]):
+    """W5-5、W5-11：G02 的 ``Pack.transfer_contexts``（永不回探針；待審包回空）只取 variant_kind 含 reverse 者，
+    第一個；沒有 → None（不出遷移卡，退到下一優先）。"""
+    try:
+        ctxs = pack.transfer_contexts(concept_id, point_id, seen=tuple(seen))
+    except Exception:
+        log.exception("port: transfer_contexts failed")
+        return None
+    return next((t for t in ctxs if "reverse" in t.variant_kind), None)
 
 
-def _no_teach(eai: Mapping, pack, concept_id: str, point_id: str) -> bool:
-    """W5-4 接縫：companion 補「學徒示範、玩家檢查」的規則 API 前，一律沒有（不出教學徒卡）。"""
-    return False
+def teach_point(eai: Mapping, pack, concept_id: str, seen: Iterable[str]) -> Optional[str]:
+    """W5-4：companion 的 teach_check_start（純讀取）有可玩互動 → 示範的重點；否則 None。"""
+    from . import apprentice
+    try:
+        tc = apprentice.teach_check_start(eai, pack, concept_id=concept_id, seen_variant_ids=tuple(seen))
+    except Exception:
+        log.exception("port: teach_check_start failed")
+        return None
+    return tc.state["point_id"] if tc is not None else None
 
 
 def port_state(eai: dict) -> dict:
@@ -59,7 +73,16 @@ def port_state(eai: dict) -> dict:
     st.setdefault("declined", [])
     st.setdefault("last_context", {})
     st.setdefault("recap_used", [])
+    st.setdefault("seen_variants", [])
     return st
+
+
+SEEN_MAX = 64
+
+
+def seen_of(st: Mapping) -> list:
+    """W5-11、W5-12：已見＝上一趟看過的情境＋本人實際被展示過的變式（更正變式、學徒新場景）。"""
+    return list(dict.fromkeys(list((st.get("last_context") or {}).values()) + list(st.get("seen_variants") or [])))
 
 
 def _key(kind: str, concept_id: str, point_id: Optional[str]) -> list:
@@ -71,8 +94,8 @@ def card_id_for(visit_id: str) -> str:
 
 
 def choose_card(analysis: Optional[Mapping], pack, *, eai: Mapping, declined: Sequence, visit_id: str,
-                created_at, transfer_seam: Callable = _no_transfer, teach_seam: Callable = _no_teach,
-                seen_contexts: Optional[Mapping] = None) -> dict:
+                created_at, seen: Iterable[str] = (), transfer_seam: Callable = transfer_context,
+                teach_seam: Callable = teach_point) -> dict:
     """一張回港卡。候選：每個概念的 analysis.next（§3.5），依 NEXT_ORDER、概念與重點的主題包順序排序；
     排除已拒絕的 (kind, concept, point)；遷移卡要有未見情境（接縫）。都沒有時看教學徒卡（接縫），
     再沒有就是 kind none（只顯示回大廳）。純函式。"""
@@ -91,25 +114,29 @@ def choose_card(analysis: Optional[Mapping], pack, *, eai: Mapping, declined: Se
             continue
         ctx = None
         if kind == "transfer":
-            ctx = transfer_seam(pack, cid, pid, (seen_contexts or {}).get(f"{cid}:{pid}", ()))
+            ctx = transfer_seam(pack, cid, pid, seen)
             if ctx is None:
-                continue                                  # W5-5：沒有未見的第二情境 → 不出遷移卡
+                continue                                  # W5-5、W5-11：沒有未見的反推情境 → 不出遷移卡
         cands.append((NEXT_ORDER.index(n["template_id"]), order[cid], point_rank.get((cid, pid), 999),
                       kind, n["template_id"], cid, pid, list(n.get("basis") or [])[-10:], ctx))
     base = {"card_id": card_id_for(visit_id), "visit_id": visit_id, "created_at": created_at, "state": "offered"}
+    seen = list(seen)
     if cands:
-        _, _, _, kind, tid, cid, pid, basis, ctx = min(cands)
+        _, _, _, kind, tid, cid, pid, basis, ctx = min(cands, key=lambda c: c[:7])
+        target = {"concept_id": cid, "point_id": pid}
+        text = _text(pack, kind, cid, pid)
+        if ctx is not None:                               # W5-11：範本＋所選情境的 prompt（不描述探針）
+            target.update(context_id=ctx.context_key, variant_id=ctx.variant_id)
+            text = (text + ctx.prompt)[:200]
         return {**base, "kind": kind, "template_id": tid, "reason_key": tid, "basis": basis,
-                "target": {"concept_id": cid, "point_id": pid, **({"context_id": ctx} if ctx else {})},
-                "text": _text(pack, kind, cid, pid)}
-    for c in pack.concepts:                                # 教學徒卡：§3.5 沒有可行項時（W5-4 接縫）
-        for p in c.points:
-            if tuple(_key(TEACH_KIND, c.concept_id, p.point_id)) in declined_set:
-                continue
-            if teach_seam(eai, pack, c.concept_id, p.point_id):
-                return {**base, "kind": TEACH_KIND, "template_id": TEACH_TEMPLATE, "reason_key": TEACH_TEMPLATE,
-                        "basis": [], "target": {"concept_id": c.concept_id, "point_id": p.point_id},
-                        "text": _text(pack, TEACH_KIND, c.concept_id, p.point_id)}
+                "target": target, "text": text}
+    for c in pack.concepts:                                # 教學徒卡：§3.5 沒有可行項時（W5-4、W5-12）
+        pid = teach_seam(eai, pack, c.concept_id, seen)
+        if pid is None or tuple(_key(TEACH_KIND, c.concept_id, pid)) in declined_set:
+            continue
+        return {**base, "kind": TEACH_KIND, "template_id": TEACH_TEMPLATE, "reason_key": TEACH_TEMPLATE,
+                "basis": [], "target": {"concept_id": c.concept_id, "point_id": pid},
+                "text": _text(pack, TEACH_KIND, c.concept_id, pid)}
     return {**base, "kind": "none", "template_id": "port.none", "reason_key": "port.none", "basis": [],
             "target": None, "text": ""}
 
@@ -231,21 +258,23 @@ class PortMixin:
         try:
             st = port_state(p.eai)
             st["last_context"] = {**st["last_context"], **contexts_seen(p.events_mem)}
+            shown = [v for recs in (p.eai.get("pending") or {}).values() for r in recs.values()
+                     for v in (r.get("seen_variants") or [])]
+            st["seen_variants"] = list(dict.fromkeys(st["seen_variants"] + shown))[-SEEN_MAX:]
             card = choose_card(self.analysis_for(p), self.pack, eai=p.eai, declined=st["declined"],
-                               visit_id=p.visit_id or "", created_at=round(self.clock(), 3),
-                               transfer_seam=self._port_transfer_seam, teach_seam=self._port_teach_seam,
-                               seen_contexts={k: (v,) for k, v in st["last_context"].items()})
+                               visit_id=p.visit_id or "", created_at=round(self.clock(), 3), seen=seen_of(st),
+                               transfer_seam=self._port_transfer_seam, teach_seam=self._port_teach_seam)
             st["card"] = card
             p.eai[PORT_KEY] = st
         except Exception:                                   # 算卡失敗不影響離島與存檔（不記作答文字）
             log.exception("port: card failed")
 
-    # 接縫（W5-4、W5-5）：別組交付後以子類別／指派覆寫
+    # 接縫（W5-4 companion、W5-5 G02）；測試可覆寫
     def _port_transfer_seam(self, pack, concept_id, point_id, seen):
-        return _no_transfer(pack, concept_id, point_id, seen)
+        return transfer_context(pack, concept_id, point_id, seen)
 
-    def _port_teach_seam(self, eai, pack, concept_id, point_id):
-        return _no_teach(eai, pack, concept_id, point_id)
+    def _port_teach_seam(self, eai, pack, concept_id, seen):
+        return teach_point(eai, pack, concept_id, seen)
 
     def port_card_of(self, user: str, save: Optional[Mapping]) -> Optional[dict]:
         """給 Hub：存檔中 offered 的卡（EXP_PORT_CARD 的內容）；沒有或已處理 → None。"""
@@ -262,6 +291,13 @@ class PortMixin:
         st = port_state(p.eai) if isinstance(p.eai.get(PORT_KEY), dict) else None
         card = (st or {}).get("card")
         if not card or card.get("state") != "chosen" or not card.get("target"):
+            return
+        if card["kind"] == TEACH_KIND:                     # W5-4：學徒在新場景示範，不綁遭遇
+            zone = next((z.index for z in self.world.zones if z.concept_id == card["target"]["concept_id"]), None)
+            card["state"], card["landed_visit"] = "landed", p.visit_id
+            p.landing_goal = {"goal_id": goal_id_for(p.visit_id or "", f"teach:{card['card_id']}"),
+                              "kind": TEACH_KIND, "encounter_id": None, "zone": zone,
+                              "template_id": card["template_id"], "text": card["text"], "from_card": True}
             return
         enc, swapped = self._port_find(p, card)
         card["state"] = "free" if enc is None else ("swapped" if swapped else "landed")
@@ -296,6 +332,46 @@ class PortMixin:
                     and (e.ref or {}).get("point_id") == pid:
                 return e, True
         return None, False
+
+    def port_teach_check(self, user: str, action: Optional[str] = None, choice_id: Optional[str] = None):
+        """W5-4 檢查學徒（訊息名待 G01 定案）：action None＝開始（已開始就重送同一畫面，不再寫事件）；
+        其餘交給 companion 的 teach_check_act，TeachCheckError → WRONG_STEP。回覆只給本人；
+        display_events 只在畫面實際送出時寫（PM-7），exposed_variant_ids 記為已見；不加分、不加掌握。"""
+        from . import apprentice
+        p = self.players.get(user)
+        goal = self.landing_goal_of(p) if p is not None else None
+        if goal is None or goal.get("kind") != TEACH_KIND:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no apprentice check on this visit")
+        st = port_state(p.eai)
+        card = st.get("card") or {}
+        t = card.get("target") or {}
+        cur = getattr(p, "teach_check", None)
+        try:
+            if action is None:
+                if cur is not None:
+                    return {"teach_check": cur["view"]}, []
+                tc = apprentice.teach_check_start(p.eai, self.pack, concept_id=t.get("concept_id"),
+                                                  point_id=t.get("point_id"), seen_variant_ids=tuple(seen_of(st)))
+                if tc is None:                                # 新島上已無可示範的新場景：不假裝有新內容
+                    return {"teach_check": None}, []
+            else:
+                if cur is None:
+                    raise ProtocolError(ErrorCode.WRONG_STEP, "apprentice check not started")
+                tc = apprentice.teach_check_act(self.pack, cur["state"], action, choice_id=choice_id)
+        except apprentice.TeachCheckError as exc:
+            raise ProtocolError(ErrorCode.WRONG_STEP, str(exc)[:80]) from None
+        view = tc.public()
+        p.teach_check = {"state": tc.state, "view": view}        # state 原樣保存、原樣傳回
+        host = next((e for e, item in sorted(self.world.activities.items()) if item == tc.state.get("item_id")), None)
+        for ev in tc.display_events:                           # 畫面就在這則回覆送出（PM-7）
+            if host is None:                                   # SPEC-EVENT 要 encounter_id；本島沒掛這個活動就不寫
+                log.warning("port: teach-check exposure without host encounter")
+                continue
+            self._buffer_event(p, ev.verb, encounter_id=host, **ev.fields)
+        if tc.exposed_variant_ids:
+            st["seen_variants"] = list(dict.fromkeys(st["seen_variants"] + list(tc.exposed_variant_ids)))[-SEEN_MAX:]
+            p.eai[PORT_KEY] = st
+        return {"teach_check": view}, []
 
     def landing_goal_of(self, p) -> Optional[dict]:
         return getattr(p, "landing_goal", None) if self._port_on() else None
