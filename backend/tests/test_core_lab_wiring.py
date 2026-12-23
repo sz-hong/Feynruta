@@ -222,7 +222,7 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
     assert seen["bob"] == {"holds_lock": False, "in_game": False}
     assert seen["other_held"]                           # 前提：乙讀資料時房鎖確實被別的 task 拿著
     ctx = g.learning_ctx["alice"]
-    assert set(ctx) == {"history_view", "due_points", "lessons", "attempts_by_lesson"}
+    assert set(ctx) == {"history_view", "due_points", "lessons", "attempts_by_lesson", "ai_group"}   # W5-7 分組
     from backend.learning.aggregate import UserHistory
     assert isinstance(ctx["history_view"], UserHistory)
     assert ctx["due_points"] == {(c.concept_id, pid)}

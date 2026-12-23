@@ -225,6 +225,13 @@ class MemoryDatabase:
     async def add_session_member(self, session_id: int, username: str, team: str = "A") -> None:
         self._write(lambda s: s.members.setdefault(session_id, {}).setdefault(username, team))
 
+    async def set_session_trial(self, session_id: int, trial: dict) -> None:
+        self._write(lambda s: s.__dict__.setdefault("trials", {}).__setitem__(session_id, dict(trial)))
+
+    async def get_session_trial(self, session_id: int):
+        t = self._s.__dict__.get("trials", {}).get(session_id)
+        return dict(t) if t is not None else None
+
     async def session_members(self, session_id: int) -> dict[str, str]:
         return dict(self._s.members.get(session_id, {}))
 

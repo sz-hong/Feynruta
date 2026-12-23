@@ -247,6 +247,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | `locked_visit` | 鎖定當下本人的 `visit_id`；已鎖首答的結算列（`predicted`、`skipped {restart_closed}`）取這個值（§7.3 第 4 步）。選填：舊存檔沒有這個欄位時，結算列沿用寫入當下的 `visit_id` |
 | `settled`、`awarded` | 結算交易設 `settled = true`；`awarded` 記已給過的獎勵標籤（`lights`、`hp`、`done`、`item:hint`），重試時不重給 |
 | 大小 | 每個鍵最多 32 題；超過時拒絕建立新組（`BUSY`） |
+| `port`（W5 G10） | `{card, declined, last_context, recap_used, seen_variants}`，只本人、本包；內容由 lab-engine（`port.py`）寫。Hub 讀取經 `backend/store/db.py` 的 `port_state(save)`：缺欄位或壞資料 → 預設 `{card: null, declined: [], last_context: {}, recap_used: [], seen_variants: []}`（與 lab-engine 的 `port.port_state` 相同），`save_version` 不升。`card` 必須是物件且 `card_id` 是 ID 格式、`state ∈ {offered, chosen, declined, landed, swapped, free}`，否則視為 null；`declined` 是 `[kind, concept_id, point_id]` 三個字串，最多 16 筆（留最新的）；`last_context` 是 `{"concept_id:point_id": context_id}`（字串對字串）；`recap_used` 是 `fact_id` 字串，最多 64 筆；`seen_variants` 是本人實際被展示過的變式 ID，最多 64 筆（W5-12、W5-13）。寫回用 `with_port(save, port)`：預設值就不留 `port` 鍵。港口的選擇用 lab-engine 的 `port.apply_choice`。隊友記憶、開門、XP、`done` 不由這裡改 |
 
 ### 3.2 寫回與相容
 
@@ -651,6 +652,8 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `lab_roles` | `false` | W4 P1-A：實驗角色（`role_set_id`、`members[].role`、`role_yield`） |
 | `lab_continue_solo` | `false` | W4 P1-A：組員離開後一人續做（`continue_solo`） |
 | `strategy_registry_enabled` | `false` | W4 P1-A：導演／學徒改走策略登錄器（`EXP_DIRECTOR`、`EXP_GUIDE`） |
+| `port_cards` | `false` | W5 G10：回港卡、登島目標與回顧（protocol「EAI W5（G10）」）；放進 `game.flags`。關閉時不出卡、不送 `EXP_PORT_CARD`，`EXP_PORT_CHOICE` 回 `WRONG_STEP` |
+| `trial_teams_path` | 未設定 | W5-7：試玩隊伍登錄表（protocol「固定分組」）；未設定時所有場次都是未登錄 |
 
 **跨包回想的讀取（W4 P1-A，`cross_pack_recall`）。** 只讀不寫。登島前（房鎖外，同 §2.6）Hub 依內容包的跨包映射
 `active_travels(packs) -> {(pack_id, npc_id): TravelLink}`（w4-content §4.2，雙方宣告才啟用）找出目的包的每條映射，
