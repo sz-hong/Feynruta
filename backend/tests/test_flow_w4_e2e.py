@@ -199,11 +199,6 @@ def harbor_packs(tmp_path, monkeypatch):
     return d
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-E2E-1 (apprentice.py _choice_followup, lab-engine/learning): the harbor evidence step "
-                          "raises AttributeError (evidence_cards activities have evidence.card_ids, not "
-                          "evidence.cards); the Hub answers WRONG_STEP 'server could not complete the request' "
-                          "every time, so nobody can finish the harbor lab (stuck at evidence), flags off and on")
 @pytest.mark.parametrize("n", [1, 2, 3, 4])
 @pytest.mark.parametrize("side", SIDE_IDS)
 def test_w4_harbor_evidence_cards_lab(tmp_path, harbor_packs, side, n):
