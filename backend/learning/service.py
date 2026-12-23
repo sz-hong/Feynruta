@@ -101,15 +101,17 @@ async def load_report_agg(db, user: str, *, persist: bool = False) -> "report_ag
         return agg
     agg = report_agg.ReportAgg()
     after = None
+    max_rowid = 0                                       # 指紋用所有列的最大 rowid（排序最後一列不一定最大）
     while True:
         page = await asyncio.to_thread(db.report_page_sync, user, after, REPORT_AGG_PAGE)
         if page:
             after = page[-1]["_key"]
+            max_rowid = max(max_rowid, max(r["_key"][2] for r in page))
             report_agg.rebuild_chunk(agg, page)
         if len(page) < REPORT_AGG_PAGE:
             break
     if persist:
-        await _persist_report_agg(db, user, agg, after[2] if after else 0)
+        await _persist_report_agg(db, user, agg, max_rowid)
     return agg
 
 
@@ -560,7 +562,8 @@ async def _profile_paged(db, user: str, now: datetime, packs: Optional[dict]) ->
             tallies.append((pid, report_tallies(r, by_visit.get(r.get("visit_id") or ""), first_ids)))
         if rebuild is not None:
             report_agg.rebuild_chunk(rebuild, page)
-        return (page[-1]["_key"] if page else None), len(page), curve, tallies
+        top = max((r["_key"][2] for r in page), default=0)
+        return (page[-1]["_key"] if page else None), len(page), curve, tallies, top
 
     curve: list[dict] = []
     concepts: dict[tuple[str, str], dict] = {}
@@ -568,8 +571,10 @@ async def _profile_paged(db, user: str, now: datetime, packs: Optional[dict]) ->
     legacy_keys: set[tuple[str, str]] = set()
     capped = False
     after = None
+    max_rowid = 0                                       # 指紋用所有列的最大 rowid（排序最後一列不一定最大）
     while True:
-        last, n, cpts, tallies = await asyncio.to_thread(page_work, after)
+        last, n, cpts, tallies, top = await asyncio.to_thread(page_work, after)
+        max_rowid = max(max_rowid, top)
         curve += cpts
         for pack_id, t in tallies:                     # 與 learner_model 相同的加總順序
             capped = capped or t["capped"]
@@ -588,7 +593,7 @@ async def _profile_paged(db, user: str, now: datetime, packs: Optional[dict]) ->
             break
     if rebuild is not None:
         agg = rebuild
-        await _persist_report_agg(db, user, agg, after[2] if after else 0)
+        await _persist_report_agg(db, user, agg, max_rowid)
     mastery_list = await db.mastery_list(user)
     lessons = await db.unresolved_lessons(user)          # 已結案的列在這裡都用不到（同 review）
     stats = _stats_with(agg, mastery_list, [], await db.resolved_lesson_count(user))

@@ -234,3 +234,28 @@ async def test_profile_identical_with_pack_order_and_due_lessons(db, seed, monke
         m.setattr(service, "_agg_capable", lambda d: False)
         want = await service._profile_full(db, "jia", now, packs=packs)
     assert got == want
+
+
+@pytest.mark.parametrize("entry", ["profile", "user_stats"])
+async def test_rebuilt_aggregate_persists_when_ended_at_order_differs_from_insertion(db, unpacks, monkeypatch, entry):
+    """指紋的 max_rowid 是所有列的最大 rowid，不是排序最後一列的 rowid（時鐘調整、匯入資料）。"""
+    monkeypatch.setattr(service, "PROFILE_PAGE", 2)
+    monkeypatch.setattr(service, "REPORT_AGG_PAGE", 2)
+    for k in range(5):                                   # 越晚寫入的 ended_at 越早
+        sid = await _session(db, "jia")
+        rep = {"mode": "solo", "stars": 3, "xp": 0, "concepts": [], "calibration": [k % 4]}
+        await db.save_session_result(sid, "jia", "solo", rep, 3, 0, T0 - timedelta(hours=k))
+    rebuilds = {"n": 0}
+    real = service.report_agg.rebuild_chunk
+
+    def counting(agg, rows):
+        rebuilds["n"] += 1
+        return real(agg, rows)
+    monkeypatch.setattr(service.report_agg, "rebuild_chunk", counting)
+    call = (lambda: service.profile(db, "jia", NOW)) if entry == "profile" else (lambda: service.user_stats(db, "jia"))
+    await call()
+    st = await db.report_agg_state("jia")
+    assert st["row"] is not None and st["row"]["max_rowid"] == st["max_rowid"]
+    rebuilds["n"] = 0
+    await call()
+    assert rebuilds["n"] == 0
