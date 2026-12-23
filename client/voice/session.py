@@ -17,11 +17,13 @@ log = logging.getLogger("feynruta.client.voice")
 
 SAMPLE_RATE = 16000
 BYTES_PER_SEC = SAMPLE_RATE * 2                      # PCM16 單聲道
+TRANSCRIBE_TIMEOUT_S = 10.0                          # PM-17：放開到預覽的目標 p90 ≤ 3 秒；超過這個當逾時，之後才到的結果丟棄
 PREVIEW_MAX = 400                                    # 預覽的長度上限（送出時另照鍵入的上限檢查）
 ERROR_TEXT = {
     "denied": "沒有麥克風權限，請改用打字。",
     "missing": "找不到麥克風，請改用打字。",
     "unclear": "沒聽清楚，請改用打字或再試一次。",
+    "timeout": "辨識太久了，請改用打字或再試一次。",
 }
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 
@@ -55,6 +57,7 @@ class VoiceSession:
         self._buf = bytearray()
         self._mic_open = False
         self._started = 0.0
+        self._released = 0.0
         self._gen = 0
 
     # ---------------------------------------------------------------- 狀態
@@ -81,7 +84,14 @@ class VoiceSession:
     def _drain(self) -> None:
         cap = int(self.max_s * BYTES_PER_SEC)
         while self._mic_open:
-            chunk = self.mic.read()
+            try:
+                chunk = self.mic.read()
+            except MicDenied:                             # PM-18：收音中撤回權限 → 停止、清掉、改用打字
+                self._abort("denied")
+                return
+            except (MicUnavailable, OSError, RuntimeError):   # 收音中拔掉裝置
+                self._abort("missing")
+                return
             if not chunk:
                 return
             room = cap - len(self._buf)
@@ -89,6 +99,13 @@ class VoiceSession:
                 self._buf += chunk[:room]
             if len(self._buf) >= cap:
                 return
+
+    def _abort(self, code: str) -> None:
+        self._close_mic()
+        self._wipe()
+        self._gen += 1
+        log.info("voice_error code=%s ms=%d", code, self._ms())
+        self._set("idle", code)
 
     # ---------------------------------------------------------------- 操作
     def press(self) -> None:
@@ -113,9 +130,16 @@ class VoiceSession:
         self._set("listening")
 
     def tick(self) -> None:
+        if self.state == "transcribing" and self.clock() - self._released >= TRANSCRIBE_TIMEOUT_S:
+            self._gen += 1                                # PM-17：逾時；之後才到的結果丟棄
+            log.info("voice_error code=timeout ms=%d", self._ms())
+            self._set("idle", "timeout")
+            return
         if self.state != "listening":
             return
         self._drain()
+        if self.state != "listening":
+            return
         if self.clock() - self._started >= self.max_s:
             log.info("voice_capped ms=%d", self._ms())
             self.release()
@@ -124,11 +148,14 @@ class VoiceSession:
         if self.state != "listening":
             return
         self._drain()
+        if self.state != "listening":                     # 收音中權限被撤回或裝置消失
+            return
         self._close_mic()                                 # 放開即停止收音：關在轉寫之前（T8）
         pcm = bytes(self._buf)
         self._wipe()
         self._gen += 1
         gen = self._gen
+        self._released = self.clock()
         self._set("transcribing")
         self.run(lambda: self.stt.transcribe(pcm, "zh-TW"), lambda res: self._done(gen, res))
 

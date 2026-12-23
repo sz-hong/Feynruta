@@ -10,6 +10,7 @@ class FakeMic:
     def __init__(self, chunks: Optional[list[bytes]] = None, denied: bool = False, missing: bool = False) -> None:
         self.chunks = list(chunks if chunks is not None else [b"\x01\x02" * 160])
         self.denied, self.missing = denied, missing
+        self.revoked = False                              # 收音中撤回權限（PM-18）
         self.opens = self.closes = 0
         self.is_open = False
         self.log: list[str] = []
@@ -27,6 +28,8 @@ class FakeMic:
         if not self.is_open:
             return b""
         self.log.append("read")
+        if self.revoked:
+            raise MicDenied("revoked")
         return self.chunks.pop(0) if self.chunks else b""
 
     def close(self) -> None:

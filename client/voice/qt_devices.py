@@ -45,6 +45,16 @@ class QtMic:
     def read(self) -> bytes:
         if self._io is None:
             return b""
+        try:                                              # PM-18：收音中撤回權限或拔掉裝置
+            from PySide6.QtCore import QCoreApplication, QMicrophonePermission, Qt
+            from PySide6.QtMultimedia import QAudio
+            app = QCoreApplication.instance()
+            if app is not None and app.checkPermission(QMicrophonePermission()) == Qt.PermissionStatus.Denied:
+                raise MicDenied("microphone permission withdrawn")
+            if self._src is not None and self._src.error() != QAudio.Error.NoError:
+                raise MicUnavailable("input stopped")
+        except ImportError:
+            pass
         return bytes(self._io.readAll().data())
 
     def close(self) -> None:

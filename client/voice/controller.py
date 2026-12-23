@@ -60,6 +60,7 @@ class VoiceController(QObject):
         self._target: tuple = ("", {}, "")
         self._result: dict = {}
         self._speaker: Optional[Speaker] = None
+        self._turn: Optional[str] = None               # 網頁目前顯示的題目（換題時舊的語音作廢，PM-17）
         if run is None:
             self._relay = _Done(self)
             self._relay.finished.connect(lambda done, res: done(res))
@@ -99,7 +100,9 @@ class VoiceController(QObject):
                                    error_text=ERROR_TEXT.get(s.error or "", ""))
 
     def _changed(self, s: VoiceSession) -> None:
-        if s.state == "listening":
+        if s.state == "listening" and self._speaker is not None:
+            self._speaker.stop()                       # PM-18：收音時暫停朗讀
+        if s.state in ("listening", "transcribing"):   # 轉寫中也要 tick：逾時（PM-17）
             self._timer.start()
         else:
             self._timer.stop()
@@ -128,6 +131,13 @@ class VoiceController(QObject):
 
     def cancel(self, reason: str = "user") -> None:
         self.session.cancel(reason)
+
+    def set_turn(self, key: str) -> None:
+        """網頁每次畫出語音列時告知目前的題目；換題時進行中的收音、轉寫或預覽作廢，舊結果不進新回合（PM-17）。"""
+        key = str(key or "")[:200]
+        if self._turn is not None and key != self._turn:
+            self.cancel("question")
+        self._turn = key
 
     def on_renderer_lost(self) -> None:
         self.cancel("renderer")
@@ -162,6 +172,8 @@ class VoiceController(QObject):
         self.push()
 
     def say(self, text: str) -> None:
+        if self.session.state == "listening":          # PM-18：收音中不念
+            return
         if self.read_aloud and isinstance(text, str) and text.strip():
             self.speaker().say(text[:300])
 

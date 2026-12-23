@@ -127,6 +127,10 @@ class GameBridge(QObject):
     def voiceCancel(self, reason: str) -> None:  # noqa: N802
         self.win.voice.cancel(reason if reason in ("user", "blur", "leave") else "user")
 
+    @Slot(str)
+    def voiceTurn(self, key: str) -> None:  # noqa: N802
+        self.win.voice.set_turn(key)
+
     @Slot(str, str, result=str)
     def voiceConfirm(self, action: str, payload: str) -> str:  # noqa: N802
         return self.win.voice.confirm(action, _load(payload)) or ""

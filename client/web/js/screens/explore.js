@@ -913,6 +913,12 @@
   }
 
   function renderPanel() {
+    renderPanelCard();
+    // 這次畫面沒有語音列（換到結果、下一題等）：舊的語音作廢（PM-17）。「判定中」不算：同一題的答案正在送出，
+    // 被拒時回到同一題，預覽要留著（ADR §6 T3）
+    if (APP.expVoice && !(enc && (enc.phase === "wait" || enc.phase === "talkwait"))) APP.expVoice.settle();
+  }
+  function renderPanelCard() {
     const { el, button } = ui;
     if (!enc) return;
     if (!hud.panel) hud.panel = ui.mount(el("div.deckpanel.exp-panel"));
@@ -1040,7 +1046,8 @@
         oninput: ev => { enc.talkDraft = ev.target.value; },
         onkeydown: ev => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); skipTalk(); } } });
       card.append(el("label", "你的回答"), input);
-      const vb = APP.expVoice && APP.expVoice.bar(text => { enc.talkDraft = text; input.value = text; return send(APP.api.voiceConfirm); });
+      const vb = APP.expVoice && APP.expVoice.bar(text => { enc.talkDraft = text; input.value = text; return send(APP.api.voiceConfirm); },
+        `${enc.id}:followup:${f.question || ""}`);
       if (vb) card.append(vb);
       setTimeout(() => input.focus(), 50);
     }
@@ -1080,7 +1087,8 @@
       value: enc.talkDraft || "", oninput: ev => { enc.talkDraft = ev.target.value; },
       onkeydown: ev => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); skipTalk(); } } });      // Esc：先不回答（R13）
     card.append(el("label", retell ? "你現在說的" : "你的回答"), ta);
-    const vb = APP.expVoice && APP.expVoice.bar(text => { enc.talkDraft = text; ta.value = text; return send(APP.api.voiceConfirm); });
+    const vb = APP.expVoice && APP.expVoice.bar(text => { enc.talkDraft = text; ta.value = text; return send(APP.api.voiceConfirm); },
+      `${enc.id}:talk:${t.stage}:${t.question || t.point_name || ""}`);
     if (vb) card.append(vb);
     if (!retell && APP.expVoice) APP.expVoice.say(t.question);     // 朗讀開著才唸；字幕（上面的文字）永遠都在
     setTimeout(() => ta.focus(), 50);
@@ -1214,7 +1222,8 @@
       };
       meter();
       // G11：語音列（有轉寫器才出現）；確認後走同一個 submitAnswer，只是改由 Python 送一次
-      const vb = APP.expVoice && APP.expVoice.bar(text => { enc.answer = text; ta.value = text; meter(); return submitAnswer(problem, APP.api.voiceConfirm); });
+      const vb = APP.expVoice && APP.expVoice.bar(text => { enc.answer = text; ta.value = text; meter(); return submitAnswer(problem, APP.api.voiceConfirm); },
+        `${enc.id}:question:${(enc.q && (enc.q.id || enc.q.question_id || enc.q.prompt)) || ""}`);
       body = el("div.cardbody", vb ? [ta, m, vb] : [ta, m]);
       setTimeout(() => ta.focus(), 50);
     } else if (kind === "fog") {

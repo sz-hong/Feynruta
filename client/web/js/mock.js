@@ -263,7 +263,7 @@
     // 與 client/voice/controller.py 同樣的狀態；轉寫結果可用 &voicetext= 指定（測試純文字顯示）
     const voice = (() => {
       const fake = params.get("voice") === "fake";
-      const caps = { stt: fake, tts: fake && params.get("tts") !== "none" };
+      const caps = { stt: fake && params.get("stt") !== "none", tts: fake && params.get("tts") !== "none" };
       const v = { on: false, read: false, state: "idle", text: "", error: null, sent: 0, said: [], presses: 0 };
       const ERR = { unclear: "沒聽清楚，請改用打字或再試一次。" };
       const out = () => emit({ kind: "voice", caps, on: v.on, read_aloud: v.read, state: v.state, text: v.state === "preview" ? v.text : "",
@@ -284,6 +284,10 @@
             out();
           });
         },
+        voiceTurn(key) {                                  // 換題：進行中的語音作廢（PM-17，同 controller.set_turn）
+          if (v.turn !== undefined && key !== v.turn) this.voiceCancel("question");
+          v.turn = key; v.turns = (v.turns || 0) + 1;
+        },
         voiceCancel(reason) {
           if (v.state === "preview" && reason === "blur") return;
           if (["listening", "transcribing", "preview"].includes(v.state)) { v.state = "cancelled"; v.text = ""; out(); }
@@ -296,7 +300,7 @@
           return "";
         },
         readAloud(on) { v.read = !!on && caps.tts; out(); },
-        say(text) { if (v.read) v.said.push(String(text)); },
+        say(text) { if (v.read && v.state !== "listening") v.said.push(String(text)); },   // 收音中不念（PM-18）
       };
     })();
     APP.mockVoice = voice.v;
@@ -371,7 +375,7 @@
       startGame() { if (st.lobby && st.lobby.mode === "naval") startNaval(); else startFib(st.lobby); },
       leaveRoom() { if (exp) { exp.leave(); exp = null; if (port) port.leave(); } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
       send,
-      voiceEnable: voice.voiceEnable, voicePress: voice.voicePress, voiceRelease: voice.voiceRelease, voiceCancel: voice.voiceCancel,
+      voiceEnable: voice.voiceEnable, voicePress: voice.voicePress, voiceRelease: voice.voiceRelease, voiceTurn: k => voice.voiceTurn(k), voiceCancel: voice.voiceCancel,
       voiceConfirm: voice.voiceConfirm, readAloud: voice.readAloud, say: voice.say,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },
       loadLearning: learning,

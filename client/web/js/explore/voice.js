@@ -1,7 +1,7 @@
 /* 裝置端選用語音（G11，ADR-0002；client-ui §7「語音選用」）。
  *
  *   APP.expVoice.onEvent(ev)      main.js 的 kind: "voice"：{caps:{stt,tts}, on, read_aloud, state, text, error, error_text}
- *   APP.expVoice.bar(confirm)     講解文字欄位下方的語音列（同一個元素，換卡片時搬過去）；confirm(text) 回 Promise<錯誤字串>
+ *   APP.expVoice.bar(confirm, turn) 講解文字欄位下方的語音列（同一個元素，換卡片時搬過去）；confirm(text) 回 Promise<錯誤字串>
  *                                 ＝與鍵入同一個送出函式，只是改走 APP.api.voiceConfirm（Python 只送一次）
  *   APP.expVoice.say(text)        朗讀開著時唸 NPC 的話；字幕（卡片上的文字）永遠都在
  *
@@ -121,15 +121,23 @@
   }
 
   /** confirm(text)：把 text 放進講解欄位，照鍵入的送出流程檢查，最後經 APP.api.voiceConfirm 送出；回 Promise<錯誤字串|空>。 */
-  function bar(confirm) {
+  function bar(confirm, turn) {
     if (!st.caps.stt && !st.caps.tts) return null;          // 沒有語音能力：畫面完全照舊
+    if (typeof turn === "string" && turn !== lastTurn) {     // 換題：Python 讓進行中的語音作廢（PM-17）
+      lastTurn = turn;
+      if (APP.api.voiceTurn) APP.api.voiceTurn(turn);
+    }
     if (!root) build();
     confirmFn = typeof confirm === "function" ? confirm : null;
     paint();
     return root;
   }
 
-  let lastSaid = "";
+  let lastSaid = "", lastTurn = null;
+  function settle() {                                       // 畫面重畫後：語音列不在畫面上 → 告訴 Python 沒有題目
+    if (root && document.contains(root)) return;
+    if (lastTurn !== null && lastTurn !== "") { lastTurn = ""; if (APP.api.voiceTurn) APP.api.voiceTurn(""); }
+  }
   function say(text) {                                      // 同一句不重唸（畫面重畫時）
     if (!st.read || typeof text !== "string" || !text.trim() || text === lastSaid) return;
     lastSaid = text;
@@ -138,5 +146,5 @@
 
   window.addEventListener("blur", () => { if (st.state === "listening" || holding) { holding = false; APP.api.voiceCancel("blur"); } });
 
-  APP.expVoice = { onEvent, bar, say, debug: () => ({ ...st, holding, mounted: !!(root && document.contains(root)) }) };
+  APP.expVoice = { onEvent, bar, say, settle, debug: () => ({ ...st, holding, mounted: !!(root && document.contains(root)) }) };
 })();

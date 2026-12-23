@@ -34,6 +34,7 @@
     voiceEnable: on => call("voiceEnable", !!on),
     voicePress: () => call("voicePress"),
     voiceRelease: () => call("voiceRelease"),
+    voiceTurn: key => call("voiceTurn", String(key || "")),
     voiceCancel: reason => call("voiceCancel", reason || "user"),
     /** 與 send 相同的回傳；只在語音預覽時送一次。 */
     voiceConfirm: (action, payload) => call("voiceConfirm", action, JSON.stringify(payload || {})),

@@ -138,6 +138,76 @@ const CASES = {
     return [v0.said.length === 0 && v1.read === true && v1.on === false && v2.said.includes("村民：為什麼呢？") && cap.length > 0
       && JSON.stringify(cap2) === JSON.stringify(cap) && !readShown, { said0: v0.said, said: v2.said, cap, cap2, readShown, on: v1.on }];
   },
+  async pm18_four_switch_combinations_on_the_page(page) {                // 語音輸入與朗讀各自切換，字幕常駐
+    await talkCard(page, "&voice=fake");
+    const st = () => page.evaluate(() => ({ on: APP.mockVoice.on, read: APP.mockVoice.read,
+      mic: document.querySelector(".voicebar [data-voice=toggle]").getAttribute("aria-pressed"),
+      rd: document.querySelector(".voicebar [data-voice=read]").getAttribute("aria-pressed"),
+      hold: (() => { const n = document.querySelector(".voicebar [data-voice=hold]"); return !!n && n.getBoundingClientRect().width > 0; })(),
+      cap: document.querySelectorAll(".exp-panel .exp-say").length }));
+    const seen = [await st()];
+    for (const sel of ["read", "toggle", "read", "toggle"]) { await page.click(`.voicebar [data-voice=${sel}]`); await page.clock.runFor(50); seen.push(await st()); }
+    const want = [[false, false], [false, true], [true, true], [true, false], [false, false]];
+    const ok = seen.every((s, i) => s.on === want[i][0] && s.read === want[i][1] && s.mic === String(want[i][0]) && s.rd === String(want[i][1])
+      && s.hold === want[i][0] && s.cap > 0);
+    return [ok, seen];
+  },
+  async pm18_read_aloud_only_without_transcriber(page) {                  // 沒有語音套件：只有朗讀開關，沒有麥克風按鈕
+    await talkCard(page, "&voice=fake&stt=none");
+    const r = await page.evaluate(() => ({ toggle: !!document.querySelector(".voicebar [data-voice=toggle]:not([hidden])"),
+      hold: !!document.querySelector(".voicebar [data-voice=hold]:not([hidden])"),
+      read: !!document.querySelector(".voicebar [data-voice=read]:not([hidden])") }));
+    const vis2 = { toggle: await vis(page, ".voicebar [data-voice=toggle]"), hold: await vis(page, ".voicebar [data-voice=hold]"), read: await vis(page, ".voicebar [data-voice=read]") };
+    await page.click(".voicebar [data-voice=read]");
+    const v = await V(page);
+    return [!vis2.toggle && !vis2.hold && vis2.read && v.read === true && v.presses === 0, { r, vis2, read: v.read }];
+  },
+  async pm18_read_aloud_paused_while_holding(page) {
+    await talkCard(page, "&voice=fake");
+    await page.click(".voicebar [data-voice=read]");
+    await page.click(".voicebar [data-voice=toggle]");
+    await page.evaluate(() => APP.api.voicePress());
+    await page.evaluate(() => APP.expVoice.say("收音時的村民台詞"));
+    const during = (await V(page)).said.slice();
+    await page.evaluate(() => APP.api.voiceRelease());
+    await page.evaluate(() => APP.expVoice.say("放開後的村民台詞"));
+    const after = (await V(page)).said.slice();
+    return [!during.includes("收音時的村民台詞") && after.includes("放開後的村民台詞"), { during, after }];
+  },
+  async pm17_new_question_drops_old_preview(page) {                     // 預覽還在時改用打字送出 → 下一題出現，舊預覽作廢
+    await talkCard(page, "&voice=fake");
+    await page.click(".voicebar [data-voice=toggle]");
+    await hold(page);
+    await page.fill(".exp-panel textarea:not(.voice-preview)", "太陽越高影子越短，正午太陽最高所以影子最短");
+    await page.click(".exp-panel >> text=大概懂");
+    await page.click(".exp-panel >> text=\"送出 ▸\"");
+    await page.waitForFunction(() => !["question", "wait"].includes(APP.screens.explore.debug().enc.phase), null, { timeout: 30000 });
+    await page.clock.runFor(200);
+    const v = await V(page);
+    const shown = await vis(page, ".voice-preview");
+    return [v.state === "cancelled" && v.sent === 0 && !shown && v.turns >= 2, { state: v.state, sent: v.sent, shown, turns: v.turns, turn: v.turn }];
+  },
+  async t3_followup_choice_has_no_voice_bar_text_followup_sends_exp_talk_once(page) {   // 追問（EXP_TALK）也走同一條路，送出時不被「換題」作廢
+    await talkCard(page, "&voice=fake");
+    await page.fill(".exp-panel textarea", "太陽越高影子越短，正午太陽最高所以影子最短");
+    await page.click(".exp-panel >> text=大概懂");
+    await page.click(".exp-panel >> text=\"送出 ▸\"");
+    await page.waitForSelector(".exp-panel [data-talk-open]", { timeout: 30000 });
+    await page.click(".exp-panel [data-talk-open]");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "talk");
+    const choice = await page.evaluate(() => !!document.querySelector(".exp-panel [data-fchoice]"));
+    if (choice) {                                                       // 選項式追問：只能點選，沒有語音列
+      const bar = await vis(page, ".voicebar");
+      return [!bar, { choice, bar }];
+    }
+    if (!(await vis(page, ".voicebar [data-voice=toggle]"))) return [false, "no voice bar on the text follow-up"];
+    if ((await page.getAttribute(".voicebar [data-voice=toggle]", "aria-pressed")) !== "true") await page.click(".voicebar [data-voice=toggle]");
+    await hold(page);
+    await page.click(".voicebar [data-voice=confirm]");
+    await page.clock.runFor(300);
+    const v = await V(page);
+    return [v.sent === 1 && v.last.action === "EXP_TALK" && v.last.payload.text === "影子在中午最短，因為太陽最高。" && v.state === "sent", { last: v.last, state: v.state, sent: v.sent }];
+  },
   async layout_voicebar_fits_960_and_narrow(page) {
     const out = {};
     for (const w of [960, 600]) {
