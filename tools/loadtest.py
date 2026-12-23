@@ -520,7 +520,7 @@ class Room:
                 await asyncio.sleep(1 / self.args.rate)
         await asyncio.gather(*(one(c, k) for k, c in enumerate(self.clients[2:])))
 
-    async def _probe(self, c: LabClient, t: str, payload: dict) -> None:
+    async def _probe(self, c: LabClient, t: str, payload: dict, expect: tuple[str, ...] = ()) -> None:
         mark = c.injected_closes
         if c.expect_close or not c.alive:
             # 已宣告注入關閉（被踢：REST 重新登入還在路上）而尚未重連，或連線已斷：不送。否則 Server 的 4000
@@ -529,7 +529,9 @@ class Room:
             return
         try:
             m = await c.req(t, payload, "other")
-            if m["type"] == "ERROR":
+            if m["type"] == "ERROR" and m["payload"].get("code") in expect:      # 規格內的拒絕（呼叫端註明出處）
+                self.st.w4_count(f"{t}:{m['payload'].get('code')} (expected)")
+            elif m["type"] == "ERROR":
                 self.st.err(f"{t}:{m['payload'].get('code')}")
         except (ConnectionError, asyncio.TimeoutError, websockets.ConnectionClosed) as exc:
             if not is_injected_close(exc, [c], [mark], raiser=c):
@@ -588,7 +590,8 @@ class Room:
                 roles[c.name] = "predict"
                 if st.w4 and random.random() < 0.1:                   # W4：預測中求助（EXP_GUIDE help，H-7）
                     st.w4_count("EXP_GUIDE help")
-                    await self._probe(c, "EXP_GUIDE", {"action": "help"})
+                    # w4-companion §3：沒有提示卷時照現行回錯誤（lab_hint：INVALID_MESSAGE）
+                    await self._probe(c, "EXP_GUIDE", {"action": "help"}, expect=("INVALID_MESSAGE",))
                 await c.lab(lab_id, "predict", choice_id=random.choice(["inside", "outside"]), level=2)
                 if st.w4 and delay == 0 and random.random() < 0.15:   # W4：已鎖定、提早轉入私人副本（continue_solo）
                     m = await c.lab(lab_id, "continue_solo", dup=False)

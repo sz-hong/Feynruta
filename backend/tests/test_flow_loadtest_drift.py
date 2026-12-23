@@ -122,3 +122,24 @@ def test_summary_reports_w4_coverage():
     st.w4_count("draft")
     st.w4_count("draft")
     assert st.w4_sent == {"draft": 2}
+
+
+class _ErrClient(FakeLabClient):
+    alive = True                                               # 連線在（_probe 只對在線連線送）
+
+    async def req(self, t, payload, kind=None, timeout=30):
+        self.sent.append(payload)
+        return {"type": "ERROR", "payload": {"code": "INVALID_MESSAGE", "message": "no such item left"}}
+
+
+def test_help_without_hint_card_is_expected_not_an_error():
+    """w4-companion §3「作答前求助」：沒有提示卷時照現行回錯誤（lab_hint：INVALID_MESSAGE no such item left）。
+    負載用戶的提示卷會用完：這是規格內的回覆，記在覆蓋率裡，不算錯誤；其他錯誤照記。"""
+    st = loadtest.LabStats(w4=True)
+    c = _ErrClient("a", st)
+    room = _room(st, c)
+    asyncio.run(room._probe(c, "EXP_GUIDE", {"action": "help"}, expect=("INVALID_MESSAGE",)))
+    assert st.errors == {}
+    assert st.w4_sent == {"EXP_GUIDE:INVALID_MESSAGE (expected)": 1}
+    asyncio.run(room._probe(c, "EXP_GUIDE", {"action": "follow"}))
+    assert st.errors == {"EXP_GUIDE:INVALID_MESSAGE": 1}
