@@ -4,8 +4,10 @@ Reviewer role: qa-security (W3). I changed no product code. Spec: `specs/expedit
 `tools/loadtest.py --scenario lab` (client), `tools/loadserver.py` (test-only launcher seam). Seam guard test:
 `backend/tests/test_flow_loadseam.py`. Error-classification tests: `backend/tests/test_flow_loadtest_classify.py`.
 
-There are two rounds in this document:
+There are three rounds in this document:
 
+- **W4 round (current): integration `4e6c541`, all four W4 flags on**, branch `qa-w4-accept`.
+  **AC-SYNC-40 PASS, AC-SYNC-41 PASS, 30-minute soak PASS.** See §W4 at the end.
 - **Round 2 (formal, current): integration `292f22b`** plus the probe fix `7f8ce83`, branch `qa-w3-probe`.
   **AC-SYNC-40 PASS, AC-SYNC-41 PASS, 30-minute soak PASS**, with every §11.3 row met. See §0.
 - Round 1 (history): integration `de5908e`, branch `qa-load`. Both checks failed. §1–§6 keep that record, together
@@ -464,3 +466,81 @@ them: a deterministic unit test cannot measure p95 at 0.5 vCPU. The acceptance c
   and max of those windows, not one percentile over the whole run.
 - The storage A/B runs (§4.2) are 150 s each and a single run per configuration. They show direction, not exact
   values.
+
+## W4. Flags-on formal round at 4e6c541
+
+### W4.1 Setup
+
+The setup is the same §11.1 setup as round 2 (§0.2 and §1).
+
+- **Image.** Built from the `4e6c541` Dockerfile and tagged `feynruta-server:qa-4e6c541`. As before, the CA bundle is
+  used only for pip.
+- **Container.** Docker `--cpus 0.5 --memory 512m`. `docker inspect` showed `NanoCpus=500000000` and
+  `Memory=536870912` for all three runs.
+- **Launcher.** `tools/loadserver.py`, unchanged since W3, with the product flags `--ws-max-size 65536
+  --ws-per-message-deflate false`.
+- **Flags.** The server env sets `FEYNRUTA_LAB_ROLES=1`, `FEYNRUTA_LAB_CONTINUE_SOLO=1`,
+  `FEYNRUTA_STRATEGY_REGISTRY_ENABLED=1` and `FEYNRUTA_CROSS_PACK_RECALL=1`. They were confirmed in the DB:
+  `visit_started.detail.features` lists all four.
+- **Load.** 50 rooms × 4, with every §11.2 fault on and `--check-db` on.
+- **Runs.**
+  - AC-40: AI off, 60 s warm-up + 600 s.
+  - AC-41: `FEYNRUTA_FAKE_AI=saturate`, 60 s + 600 s.
+  - Soak: AI off, 60 s + 1800 s.
+- **Timing.** The three runs went one after another, from 05:33 to 06:29 UTC on 2026-12-23. The client was a separate
+  host process.
+- **Coverage note.** The `lab` scenario drives the P0 action set, so the flags change how groups behave but no draft
+  or `continue_solo` traffic is generated. With `lab_roles` on, a holder disconnect hands `sun` to the new operator
+  automatically. That is why `take` no longer appears in the per-action table.
+
+### W4.2 Verdict per §11.3 row
+
+| §11.3 row | Threshold | AC-40 (AI off, 600 s) | AC-41 (saturate, 600 s) | Soak (AI off, 1800 s) |
+| --- | --- | --- | --- | --- |
+| Other messages RTT p95 | < 300 ms | **PASS** 44.1 ms (p50 3.4, p99 67.3; n 57 633) | **PASS** 45.3 ms (p50 3.2, p99 67.1; n 57 478) | **PASS** 74.1 ms (p50 4.2, p99 125.9; n 168 883) |
+| `EXP_LAB` RESULT p95 / p99 | < 500 ms / < 1 s | **PASS** 39.4 / 67.4 ms (p50 3.0; n 28 558) | **PASS** 40.3 / 67.6 ms (p50 2.9; n 28 203) | **PASS** 73.5 / 104.7 ms (p50 3.7; n 82 467) |
+| Transaction p95 (median / max of 10 s windows) | < 50 ms | **PASS** 0.43 / 0.69 ms | **PASS** 0.41 / 0.56 ms | **PASS** 0.53 / 1.52 ms |
+| Room-lock wait p95 (median / max) | < 100 ms | **PASS** < 0.01 / < 0.01 ms | **PASS** < 0.01 / < 0.01 ms | **PASS** < 0.01 / < 0.01 ms |
+| Non-injected errors and disconnects | 0 | **PASS** 0 | **PASS** 0 | **PASS** 0 |
+| Duplicate settlements | 0 | **PASS** 0 | **PASS** 0 | **PASS** 0 |
+| Missing settlements | 0 | **PASS** 0 (3675 locked = 3675 `predicted`) | **PASS** 0 (3622 = 3622) | **PASS** 0 (10 043 = 10 043) |
+| RSS | < 400 MB | **PASS** 73 → 98 MB (max 98) | **PASS** 73 → 106 MB (max 106) | **PASS** 73 → 103 MB (max 103) |
+| 30-min RSS: whole run < 400 MB, last 10 min < 1 MB/min | | n/a | n/a | **PASS**: max 103 MB; last 10 min +2.6 MB, fitted slope 0.18 MB/min |
+| FakeAI saturated: other rooms' `EXP_LAB` p95 | < 500 ms | n/a | **PASS** 40.3 ms | n/a |
+| `queue_full > 0` (AC-SYNC-41) | > 0 | n/a | **PASS** 2637 | n/a |
+| Reported without threshold | | DB 213.6 MB for 1931 groups; `reject_reason` none | DB 211.2 MB for 1911 groups; `reject_reason` `queue_full` 2637, `stale` 901; AI queue max 8 running / 24 queued; 608 AI calls | DB 583.1 MB for 5280 groups; `reject_reason` none |
+
+Other numbers from the same runs:
+
+| Item | AC-40 | AC-41 | Soak |
+| --- | --- | --- | --- |
+| Groups run / finished by clients / stuck at end | 1931 / 1931 / 0 | 1911 / 1911 / 0 | 5280 / 5280 / 0 |
+| `reports.dropped` / `storage_retry` / events dropped | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Injected: same-payload dup / changed payload / stale rev / disconnect / kick (close 4000) | 1157 / 87 / 284 / 254 / 2 (2) | 1170 / 71 / 255 / 254 / 2 (2) | 3275 / 204 / 667 / 712 / 6 (6) |
+| `EXP_LAB` p95 by action (ms) | leave 45.5, observe 40.6, predict 40.0, evidence 38.0, move 33.9, transfer 33.2, start 31.3, join 22.8 | leave 48.5, observe 43.9, evidence 39.6, predict 38.5, move 34.8, transfer 31.0, start 28.1, join 23.8 | move 77.6, join 75.8, start 74.7, predict 72.6, observe 71.1, evidence 70.4, leave 69.6, transfer 69.0 |
+| Server ERROR / CRITICAL / Traceback lines | 0 | 0 | 0 |
+| Client CPU | 129.6 s | 126.4 s | 353.7 s |
+
+In the soak, server CPU in `docker stats` averaged 38.7 % against the 50 % quota, and was at the quota in 16 % of
+samples. Container memory at the end was 304 MiB of 512 MiB, which includes the page cache of the SQLite file.
+
+### W4.3 Latency drift (watch item from round 2)
+
+| Soak minute | 1–5 | 6–10 | 11–15 | 16–20 | 21–25 | 26–30 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `EXP_LAB` p95, mean of the minutes (ms) | 26.0 | 42.6 | 60.5 | 70.2 | 88.2 | 93.9 |
+| Other p95, mean of the minutes (ms) | 31.5 | 47.5 | 60.6 | 71.0 | 89.4 | 98.3 |
+| tx p95 at minute end (ms) | 0.38–0.42 | 0.41–0.51 | 0.45–0.70 | 0.47–1.34 | 0.53–0.97 | 0.64–1.06 |
+| RSS (MB) | 94.6–97.2 | 98.0–98.1 | 98.2–98.7 | 98.9–100.5 | 100.6–101.6 | 101.7–103.1 |
+
+- **The drift is still there.** It has the same shape as round 2: from about 20 ms to about 100 ms over 30 minutes,
+  nearly linear. The final p95 is lower than round 2's (73.5 ms against 85.3 ms).
+- **It is not the transaction or the room lock.** tx p95 stays below 1.6 ms and lock wait below 0.01 ms throughout.
+  RSS rises only 9 MB.
+- **What does grow is the database.** It reaches 583 MB, which is 10.4 MB per 100 groups. The most likely cause is
+  per-request work that scales with stored history outside the transaction timer: report or learning reads, or the
+  event writer's batches. I did not profile it this round.
+- **Headroom.** The drift is about 2.6 ms per minute against a 500 ms threshold, so it would reach the threshold only
+  after roughly 3 hours of continuous 50 × 4 load on one DB file.
+- **Status: still a watch item.** No threshold was broken. Recommendation: a 2-hour soak with per-request profiling
+  before any capacity claim beyond 30 minutes.
