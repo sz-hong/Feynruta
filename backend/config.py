@@ -33,6 +33,8 @@ class Settings:
     lab_roles: bool = False              # 實驗角色與 role_yield
     lab_continue_solo: bool = False      # 一人續做 continue_solo
     strategy_registry_enabled: bool = False   # 導演／學徒走策略登錄器
+    port_cards: bool = False             # W5 G10：回港卡、登島目標與回顧（SYNC §12）
+    trial_teams_path: str = ""           # W5-7：試玩隊伍登錄表（protocol「固定分組」）；空字串＝沒有登錄表
     # §11.4：有設定才提供 GET /debug/stats（Bearer）。直接讀環境變數，測試與正式啟動都一樣
     report_queue_max: int = 1000         # SYNC §2.3：報告重試佇列上限，滿了丟最舊的
     session_actions_per_sec: int = 20    # SYNC §4.3：每位玩家每場次每秒的探險動作（最多累積同數）；0 表示不限
@@ -103,6 +105,9 @@ def get_settings() -> Settings:
                  "ai_queue_wait_s", "lab_move_coalesce_ms"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
-    for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled"):
+    if os.environ.get("FEYNRUTA_TRIAL_TEAMS_PATH"):
+        s.trial_teams_path = os.environ["FEYNRUTA_TRIAL_TEAMS_PATH"]
+    for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
+                 "port_cards"):
         setattr(s, name, os.environ.get("FEYNRUTA_" + name.upper(), "").strip().lower() in ("1", "true", "yes", "on"))
     return s

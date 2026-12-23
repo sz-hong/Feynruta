@@ -12,6 +12,8 @@ import asyncio
 import collections
 import contextlib
 import contextvars
+import copy as _copy
+import re as _re
 import json
 import zlib
 import logging
@@ -359,6 +361,71 @@ def npc_partition(state: dict | None, pack_id: str) -> dict | None:
     npc = eai.get("npc") if isinstance(eai, dict) else None
     part = npc.get(pack_id) if isinstance(npc, dict) else None
     return part if isinstance(part, dict) else {}
+
+
+# ---------------------------------------------------------------- W5（G10）：eai_v1.port（SYNC §3.1「port」列）
+
+_PORT_ID = _re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+PORT_DEFAULT: dict = {"card": None, "declined": [], "last_context": {}, "recap_used": []}
+PORT_DECLINED_MAX = 16
+PORT_RECAP_MAX = 64
+PORT_CARD_STATES = ("offered", "chosen", "declined")
+
+
+def port_state(save: dict | None) -> dict:
+    """讀 eai_v1.port：缺欄位或壞資料一律當預設值（舊存檔照常載入，save_version 不升）。回傳新的副本。"""
+    eai = save.get("eai_v1") if isinstance(save, dict) else None
+    raw = eai.get("port") if isinstance(eai, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+    card = raw.get("card")
+    if not (isinstance(card, dict) and isinstance(card.get("card_id"), str) and _PORT_ID.match(card["card_id"])
+            and card.get("state") in PORT_CARD_STATES):
+        card = None
+    declined = [list(d) for d in raw.get("declined") or [] if isinstance(raw.get("declined"), list)
+                and isinstance(d, (list, tuple)) and len(d) == 3 and all(isinstance(x, str) for x in d)]
+    ctx = raw.get("last_context")
+    ctx = {k: v for k, v in ctx.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(ctx, dict) else {}
+    used = raw.get("recap_used")
+    used = [u for u in used if isinstance(u, str)] if isinstance(used, list) else []
+    return {"card": _copy.deepcopy(card), "declined": declined[-PORT_DECLINED_MAX:], "last_context": ctx,
+            "recap_used": used[-PORT_RECAP_MAX:]}
+
+
+def with_port(save: dict | None, port: dict) -> dict:
+    """寫回 eai_v1.port（不改傳入的存檔）；預設值就不留 port 鍵，沒用過的存檔與舊版相同。"""
+    out = _copy.deepcopy(save) if isinstance(save, dict) else {}
+    eai = out.get("eai_v1") if isinstance(out.get("eai_v1"), dict) else None
+    norm = port_state({"eai_v1": {"port": port}})
+    if norm == PORT_DEFAULT:
+        if eai is not None:
+            eai.pop("port", None)
+        return out
+    if eai is None:
+        eai = out["eai_v1"] = {"v": 1}
+    eai["port"] = norm
+    return out
+
+
+def apply_port_choice(save: dict | None, card_id: str, action: str) -> tuple[dict, str, bool]:
+    """EXP_PORT_CHOICE（protocol「EAI W5（G10）」）：回 (新存檔, 卡的 state, 是否改了存檔)。
+    不是目前的卡 → LookupError；已選另一邊 → ValueError。重送同一個選擇不改存檔（冪等）。"""
+    port = port_state(save)
+    card = port["card"]
+    if card is None or card.get("card_id") != card_id:
+        raise LookupError("no such port card")
+    want = {"accept": "chosen", "decline": "declined"}[action]
+    if card["state"] == want:
+        return (_copy.deepcopy(save) if isinstance(save, dict) else {}), want, False
+    if card["state"] != "offered":
+        raise ValueError(f"card already {card['state']}")
+    card["state"] = want
+    if want == "declined":
+        t = card.get("target")
+        if isinstance(t, dict) and isinstance(t.get("concept_id"), str) and isinstance(t.get("point_id"), str):
+            entry = [str(card.get("kind")), t["concept_id"], t["point_id"]]
+            if entry not in port["declined"]:
+                port["declined"] = (port["declined"] + [entry])[-PORT_DECLINED_MAX:]
+    return with_port(save, port), want, True
 
 
 class UnitOfWork:

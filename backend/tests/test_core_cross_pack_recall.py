@@ -154,7 +154,7 @@ async def test_real_active_travels_is_off_by_default(hub_for):
 
 # ---------------------------------------------------------------- game.flags（§12）
 
-FLAG_KEYS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled")
+FLAG_KEYS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled", "port_cards")   # W5：port_cards
 
 
 @pytest.mark.parametrize("on", [False, True])

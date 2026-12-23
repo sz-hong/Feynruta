@@ -36,6 +36,7 @@ from shared.protocol import (
     check_lab_members,
     check_lab_result,
     check_talk_result,
+    check_log_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -61,7 +62,7 @@ from .learning import service as learning
 from .learning.review import lesson_due
 from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
-from .store.db import Conflict, Database, Duplicate, StorageError
+from .store.db import Conflict, Database, Duplicate, StorageError, apply_port_choice, port_state
 
 log = logging.getLogger("feynruta.hub")
 EXP_AI_FEATURE = "exp_ai_v1"
@@ -211,6 +212,7 @@ class Connection:
         self._drops: collections.deque = collections.deque()   # 最近 WS_DROP_WINDOW_S 秒內每次丟棄的時刻
         self.flooding = False                              # 已達斷線門檻（pump 看到就以 1008 關閉）
         self.replied = None                                # 最近一則已回覆（RESULT／ERROR）的 req_id
+        self.port_cards_sent: set[str] = set()             # W5：這條連線已送過的回港卡 card_id
 
     def drop(self) -> bool:
         """丟掉一則訊息（protocol §2「訊息頻率」）；回傳 True 表示 60 秒內已丟 WS_DROP_LIMIT 則以上，該以 1008 斷線。"""
@@ -237,7 +239,8 @@ class Connection:
                 await self.ws.send_text(text)
 
 
-W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled")   # SYNC §12
+W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
+            "port_cards")                                                                             # SYNC §12（W5：port_cards）
 
 
 def _active_travels(packs, settings) -> dict:
@@ -340,8 +343,10 @@ SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_
 EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
 IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
 RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
-                 "EXP_TALK": check_talk_result}                                 # I-12：talk_result.correction
-RESULT_CHECKS = frozenset({"EXP_TALK"})                                         # 上表中是函式而非模型的
+                 "EXP_TALK": check_talk_result,                                 # I-12：talk_result.correction
+                 "EXP_LOG": check_log_result}                                   # W5：recap
+PORT_CARD_FIELDS = ("card_id", "kind", "template_id", "text", "target", "reason_key")   # 存檔裡的卡 → EXP_PORT_CARD
+RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)
@@ -1439,6 +1444,9 @@ class Hub:
             if msg.type in HARBOR_TYPES:
                 await self._harbor(conn, msg)
                 return
+            if msg.type == "EXP_PORT_CHOICE":
+                await self._port_choice(conn, msg)
+                return
             room = self.lobby.room_of(user)
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
@@ -1660,6 +1668,55 @@ class Hub:
             if batch is not None:
                 await self.broadcast(*batch)
 
+    # ------------------------------------------------------------ W5（G10）：回港卡（protocol「EAI W5（G10）」）
+
+    async def _send_port_cards(self, conn: Connection, pack_ids: Optional[list[str]] = None) -> None:
+        """讀本人存檔裡 state = offered 的卡，各送一次 EXP_PORT_CARD（同一條連線每個 card_id 最多一次）。
+        卡不合 PortCard → 記 ERROR（不記內容）、不送。旗標關閉時什麼都不做。"""
+        if not self.settings.port_cards:
+            return
+        user = conn.user
+        if pack_ids is None:
+            saves = [(s["pack_id"], s["state"]) for s in await self.db.list_expedition_saves(user)]
+        else:
+            saves = [(pid, await self.db.get_expedition_save(user, pid)) for pid in pack_ids]
+        sent = conn.port_cards_sent
+        for pack_id, state in sorted(saves, key=lambda x: x[0]):
+            c = port_state(state)["card"]
+            if c is None or c["state"] != "offered" or c["card_id"] in sent:
+                continue
+            payload = {k: c.get(k) for k in PORT_CARD_FIELDS} | {"pack_id": pack_id}
+            try:
+                msg = server_message("EXP_PORT_CARD", payload)
+            except ValueError as exc:
+                log.error("port card of %s in %s is invalid; not sent: %s", user, pack_id,
+                          type(exc.__cause__ or exc).__name__)
+                continue
+            sent.add(c["card_id"])
+            await conn.send(msg)
+
+    async def _port_choice(self, conn: Connection, msg) -> None:
+        """EXP_PORT_CHOICE：只在港口；改本人存檔的卡（accept → chosen、decline → declined＋記拒絕）。冪等。"""
+        user, pl = conn.user, msg.payload
+        if not self.settings.port_cards:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "port cards are off")
+        if self.lobby.room_of(user) is not None:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "port choices are made in the harbor")
+        async with self.user_lock(user):
+            for s in await self.db.list_expedition_saves(user):
+                c = port_state(s["state"])["card"]
+                if c is None or c["card_id"] != pl.card_id:
+                    continue
+                try:
+                    new, state, changed = apply_port_choice(s["state"], pl.card_id, pl.action)
+                except ValueError:
+                    raise ProtocolError(ErrorCode.WRONG_STEP, "card already decided") from None
+                if changed:
+                    await self.db.save_expedition(user, s["pack_id"], new)
+                await conn.send(result(msg.req_id, {"card_id": pl.card_id, "state": state}))
+                return
+        raise ProtocolError(ErrorCode.WRONG_STEP, "no such port card")
+
     async def _harbor(self, conn: Connection, msg) -> None:
         """港口裡的船（protocol §4.4）：在場次中的人沒有船；BOAT_MOVE 不回覆，避免來回流量。"""
         user = conn.user
@@ -1669,6 +1726,7 @@ class Hub:
             snapshot, out = self.harbor.enter(user)
             await conn.send(result(msg.req_id, snapshot))
             await self._harbor_out(out)
+            await self._send_port_cards(conn)                          # W5-1：寬限期滿離島的卡由存檔補送
         elif msg.type == "HARBOR_LEAVE":
             await self._harbor_out(self.harbor.leave(user))
             if msg.req_id is not None:
@@ -1733,8 +1791,11 @@ class Hub:
             if room.mode == "expedition":
                 await self._expedition_join(room, user, msg.payload.fresh)
         elif msg.type == "LEAVE_ROOM":
+            left = self.lobby.room_of(user)
             await self.leave(user)
             await conn.send(result(msg.req_id, {}))
+            if left is not None and left.mode == "expedition":
+                await self._send_port_cards(conn, [left.pack_id])      # W5-1：卡在存檔裡，離房後由 Hub 送
         elif msg.type == "START_GAME":
             room = self.lobby.room_of(user)
             out = self.lobby.start_game(user)
