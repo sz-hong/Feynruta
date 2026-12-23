@@ -585,7 +585,11 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         if item is not None:                            # P25：活動村民的文字入口，不寫 busy（§3.6），首答 attempt_id 在出題時核發
             self._freeze_ctx(p, enc.encounter_id, item)  # G-2：舊路徑直接改正式玩家（與 lab_text_settled 相同）
             cur.update(lab_text=item, attempt_id=self._new_id("att"), asked_at=self._iso(), asked_t_ms=self._t_ms(p))
-            return {"encounter": public}, []
+            reply = {"encounter": public}
+            line = self._npc_line(p, item)
+            if line is not None:
+                reply["npc"] = line                     # 私人回憶：只在本人的回覆（同操作入口）
+            return reply, []
         self.busy[enc.encounter_id] = user
         return {"encounter": public}, [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {
             "encounter_id": enc.encounter_id, "busy_by": user}))]
