@@ -1,164 +1,143 @@
 """W5（G10）回港與再登島：回港卡、登島目標、檢查學徒的做法、回顧（docs/plans/w5-g10.md、
 protocol「EAI W5（G10）」、w4-rulings W5-1..W5-13、SPEC-JOURNEY §3）。
 
-訊息名稱是暫定的（G01 在 g01-w5 定案中）：Python 端只在這裡改，網頁端只在 web/js/explore/port.js 的 NAMES 改。
+訊息名稱（G01 g01-w5 af16cdc 定案）：Python 端只在這裡改，網頁端只在 web/js/explore/port.js 的 NAMES 改。
 
-這裡的模型是 Client 自己的白名單（縱深防禦）：只留協定宣告的欄位、嚴格型別；不合格的回 None，不轉、不快取。
-形狀對照 g01-w5 的 shared/protocol.py（PortCard、LandingGoal、Recap）與 companion 的 TeachCheck.public()。
+白名單分兩步（縱深防禦）：先用這裡的「寬鬆鏡像」把協定沒宣告的欄位（任何層級）丟掉，再用 shared/protocol.py 的
+嚴格模型驗證；不合格回 None，不轉、不快取。
 """
 from __future__ import annotations
 
-import re
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError
 
-# ---------------------------------------------------------------------- 訊息名稱（暫定，集中在這裡）
+from shared import protocol as SP
+
+# ---------------------------------------------------------------------- 訊息名稱（集中在這裡）
 PORT_CARD = "EXP_PORT_CARD"          # S→C：回港卡（只送本人，PRIVATE_ONLY_TYPES）
 PORT_CHOICE = "EXP_PORT_CHOICE"      # C→S：{card_id, action: accept|decline}，只在港口
-TEACH_CHECK = "EXP_PORT_CHECK"       # C→S：學徒檢查卡上的一步 {card_id, action_id, action, choice_id?}，只在港口（g01-w5 25d0b49）
+TEACH_CHECK = "EXP_PORT_CHECK"       # C→S：{action?, choice_id?}，房內；登島目標是學徒檢查時的一步
 
 PORT_ACTIONS = ("accept", "decline")
-TEACH_ACTIONS = ("change_condition", "missing_evidence", "finish")   # apprentice.TEACH_CHECK_ACTIONS
-PORT_KINDS = ("try_yourself", "supported_retry", "transfer", "teach_check", "lesson_due", "none")
-_ID = r"^[A-Za-z0-9_-]{1,64}$"
-_ID_RE = re.compile(_ID)
-
-Kind = Literal["try_yourself", "supported_retry", "transfer", "teach_check", "lesson_due", "none"]
+TEACH_ACTIONS = SP.TEACH_CHECK_ACTIONS
 
 
-class _M(BaseModel):
-    model_config = ConfigDict(extra="ignore", strict=True)   # 多送的欄位直接丟掉（basis、visit_id、state、分數……）
+class _Loose(BaseModel):
+    """只用來剝掉多餘欄位（型別不在這裡檢查，交給 shared 的嚴格模型）。"""
+    model_config = ConfigDict(extra="ignore")
 
 
-class PortTarget(_M):
-    concept_id: str = Field(pattern=_ID)
-    point_id: str = Field(pattern=_ID)
-    zone: Optional[StrictInt] = Field(None, ge=0)
+class _Target(_Loose):
+    concept_id: Any = None
+    point_id: Any = None
+    zone: Any = None
+    context_id: Any = None
+    variant_id: Any = None
 
 
-class LandingGoal(_M):
-    goal_id: str = Field(pattern=_ID)
-    kind: Kind
-    encounter_id: Optional[str] = Field(pattern=_ID)
-    zone: Optional[StrictInt] = Field(ge=0)          # 學徒檢查卡的概念不在本島時 Server 給 None（port.py _port_on_add）
-    template_id: str = Field(pattern=_ID)
-    text: str = Field(min_length=1, max_length=200)
-    from_card: StrictBool
+class _PortCard(_Loose):
+    pack_id: Any = None
+    card_id: Any = None
+    kind: Any = None
+    template_id: Any = None
+    text: Any = None
+    target: Optional[_Target] = None
+    reason_key: Any = None
 
 
-class RecapFact(_M):
-    fact_id: str = Field(pattern=_ID)
-    text: str = Field(min_length=1, max_length=120)
+class _Card(_Loose):
+    card_id: Any = None
+    text: Any = None
 
 
-class Recap(_M):
-    facts: list[RecapFact] = Field(min_length=1, max_length=3)
-    source: Literal["rule", "ai"]
+class _Rule(_Loose):
+    name: Any = None
+    content: Any = None
+    source: Any = None
 
 
-class _Card(_M):
-    card_id: str = Field(pattern=_ID)
-    text: str = Field(min_length=1, max_length=200)
+class _Scene(_Loose):
+    variant_id: Any = None
+    prompt: Any = None
 
 
-class _Rule(_M):
-    name: str = Field(min_length=1, max_length=80)
-    content: str = Field(min_length=1, max_length=600)
-    source: str = Field(max_length=120)
+class _Claim(_Loose):
+    choice_id: Any = None
+    text: Any = None
 
 
-class _Scene(_M):
-    variant_id: str = Field(pattern=_ID)
-    prompt: str = Field(min_length=1, max_length=300)
+class _TcResult(_Loose):
+    verdict: Any = None
+    picked: Any = None
+    missing: Optional[_Card] = None
+    correction: Any = None
+    source: Any = None
 
 
-class _Claim(_M):
-    choice_id: str = Field(pattern=_ID)
-    text: str = Field(min_length=1, max_length=200)
+class _TeachCheck(_Loose):
+    concept_id: Any = None
+    point_id: Any = None
+    speaker: Any = None
+    rule: Optional[_Rule] = None
+    scene: Optional[_Scene] = None
+    claim: Optional[_Claim] = None
+    shown: Optional[list[_Card]] = None
+    evidence_choices: Optional[list[_Card]] = None
+    actions: Any = None
+    result: Optional[_TcResult] = None
+    no_more_conditions: Any = None
+    done: Any = None
 
 
-class _TcResult(_M):
-    verdict: Literal["ok", "wrong"]
-    picked: str = Field(pattern=_ID)
-    missing: _Card
-    correction: str = Field(min_length=1, max_length=600)
-    source: str = Field(max_length=120)
+class _Goal(_Loose):
+    goal_id: Any = None
+    kind: Any = None
+    encounter_id: Any = None
+    zone: Any = None
+    template_id: Any = None
+    text: Any = None
+    from_card: Any = None
 
 
-class TeachCheckView(_M):
-    """companion apprentice.TeachCheck.public()（學徒示範、玩家檢查）。不帶分數、掌握、獎勵（W5-4）。"""
-    concept_id: str = Field(pattern=_ID)
-    point_id: str = Field(pattern=_ID)
-    speaker: Literal["apprentice"]
-    rule: _Rule
-    scene: _Scene
-    claim: _Claim
-    shown: list[_Card] = Field(min_length=1, max_length=8)
-    evidence_choices: list[_Card] = Field(min_length=2, max_length=8)
-    actions: list[Literal["change_condition", "missing_evidence", "finish"]] = Field(max_length=3)
-    result: Optional[_TcResult]
-    no_more_conditions: StrictBool
-    done: StrictBool
-
-    @model_validator(mode="after")
-    def _consistent(self):                       # 與 shared TeachCheckView 相同的一致性：畫面不會出現矛盾的按鈕
-        if len(set(self.actions)) != len(self.actions):
-            raise ValueError("repeated action")
-        if self.result is not None and ("missing_evidence" in self.actions
-                                        or self.result.picked not in {c.card_id for c in self.evidence_choices}):
-            raise ValueError("result before the pick")
-        if self.done and self.actions:
-            raise ValueError("a finished check offers no actions")
-        if not self.done and "finish" not in self.actions:
-            raise ValueError("an open check can always finish")
-        if self.no_more_conditions and "change_condition" in self.actions:
-            raise ValueError("no condition left")
-        return self
+class _Fact(_Loose):
+    fact_id: Any = None
+    kind: Any = None
+    text: Any = None
 
 
-class PortCard(_M):
-    pack_id: str = Field(pattern=_ID)
-    card_id: str = Field(pattern=_ID)
-    kind: Kind
-    template_id: str = Field(pattern=_ID)
-    text: str = Field(min_length=1, max_length=200)
-    target: Optional[PortTarget]
-    reason_key: str = Field(pattern=_ID)
-    teach_check: Optional[TeachCheckView] = None          # W5-4：只有 kind = teach_check 才有
+class _Recap(_Loose):
+    facts: Optional[list[_Fact]] = None
+    source: Any = None
 
 
-def _whitelist(model, payload: Any) -> dict | None:
+def _clean(loose, strict, payload: Any) -> dict | None:
+    """剝掉沒宣告的欄位（只留 Server 真的送來的鍵），再以 shared 的嚴格模型驗證。"""
     if not isinstance(payload, dict):
         return None
     try:
-        return model.model_validate(payload).model_dump()
-    except ValidationError:
+        stripped = loose.model_validate(payload).model_dump(exclude_unset=True)
+        return strict.model_validate(stripped).model_dump(exclude_unset=True)
+    except (ValidationError, ValueError, TypeError):
         return None
 
 
 def sanitize_port_card(payload: Any) -> dict | None:
-    """回港卡：只留 PortCard 欄位；`kind: none` 時 target 必為 null（反之亦然），不合就整張不轉。"""
-    card = _whitelist(PortCard, payload)
-    if card is None or (card["kind"] == "none") != (card["target"] is None):
-        return None
-    if card["teach_check"] is not None and card["kind"] != "teach_check":
-        return None
-    if card["teach_check"] is None:
-        del card["teach_check"]
-    return card
+    """回港卡：只留 PortCard 欄位（basis、visit_id、state、分數……都丟掉）。"""
+    return _clean(_PortCard, SP.PortCard, payload)
 
 
 def sanitize_landing_goal(goal: Any) -> dict | None:
-    return _whitelist(LandingGoal, goal)
+    return _clean(_Goal, SP.LandingGoal, goal)
 
 
 def sanitize_recap(recap: Any) -> dict | None:
-    return _whitelist(Recap, recap)
+    return _clean(_Recap, SP.Recap, recap)
 
 
 def sanitize_teach_check(view: Any) -> dict | None:
-    return _whitelist(TeachCheckView, view)
+    """TeachCheck.public()：companion 的 state、分數、掌握、獎勵一律不轉（W5-4）。"""
+    return _clean(_TeachCheck, SP.TeachCheckView, view)
 
 
 # ---------------------------------------------------------------------- 送出前的合法性檢查
@@ -174,38 +153,26 @@ def validate_port_choice(payload: Any, on_island: bool, card: Optional[dict]) ->
     return None
 
 
-def validate_teach_check(payload: Any, on_island: bool, card: Optional[dict]) -> Optional[str]:
-    """EXP_PORT_CHECK：只在港口、只對眼前這張學徒檢查卡；指出缺少的證據要帶一張列出的卡，其他動作不帶。
-    action_id 由 app 補上（同一步重送用同一個）。"""
-    if on_island:
-        return "回到港口才能檢查學徒的做法。"
-    if not isinstance(payload, dict) or not {"card_id", "action"} <= set(payload) <= {"card_id", "action", "choice_id"}:
+def validate_teach_check(payload: Any, view: Optional[dict]) -> Optional[str]:
+    """EXP_PORT_CHECK（房內）：空 payload＝開始或重送同一畫面；其他動作要是目前畫面提供的，
+    指出缺少的證據要帶畫面列出的一張卡，其他動作不帶。"""
+    if not isinstance(payload, dict) or not set(payload) <= {"action", "choice_id"}:
         return "沒有這個動作。"
-    view = (card or {}).get("teach_check")
-    if not view or payload["card_id"] != card.get("card_id"):
-        return "這張回港卡已經不在了。"
-    action = payload["action"]
-    if action not in TEACH_ACTIONS or action not in view.get("actions", ()):
+    if not payload:
+        return None
+    action = payload.get("action")
+    if action not in TEACH_ACTIONS:
+        return "沒有這個動作。"
+    if view is not None and action not in view.get("actions", ()):
         return "現在不能這樣做。"
     if action == "missing_evidence":
-        if payload.get("choice_id") not in {c["card_id"] for c in view.get("evidence_choices", ())}:
+        cards = {c["card_id"] for c in (view or {}).get("evidence_choices", ())}
+        if not isinstance(payload.get("choice_id"), str) or (view is not None and payload["choice_id"] not in cards):
             return "請先選一張證據卡。"
     elif "choice_id" in payload:
         return "沒有這個動作。"
+    try:
+        SP.ExpPortCheckPayload.model_validate(payload)
+    except ValidationError:
+        return "沒有這個動作。"
     return None
-
-
-# ---------------------------------------------------------------------- 本機送出用的模型（g01-w5 合併前 shared 沒有）
-
-class PortChoicePayload(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    card_id: str = Field(pattern=_ID)
-    action: Literal["accept", "decline"]
-
-
-class TeachCheckPayload(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    card_id: str = Field(pattern=_ID)
-    action_id: str = Field(pattern=_ID)
-    action: Literal["change_condition", "missing_evidence", "finish"]
-    choice_id: Optional[str] = Field(None, pattern=_ID)
