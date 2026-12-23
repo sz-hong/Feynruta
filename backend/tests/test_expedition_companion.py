@@ -622,7 +622,7 @@ def test_pm8_absent_or_ambiguous_cause_is_observation_only(seasons, cands):
         assert m.wrong not in f.prompt and m.correct not in f.prompt
     assert f.correction()["correction"] and f.correction()["source"]
     ev = ap.close_followup({}, f, "skipped")
-    assert ev.fields["followup_kind"] == "new_condition"                   # SPEC-EVENT 列舉內
+    assert ev.fields["followup_kind"] == "observe"                         # I-8：觀察專用 followup_kind
 
 
 def test_pm8_observation_without_activity_uses_point_template(seasons):
