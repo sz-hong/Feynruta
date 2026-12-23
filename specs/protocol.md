@@ -440,7 +440,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 - `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
 - `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
 - `view.notice: {label, text} | null`（PM-3 虛構練習標示；`label` 1–20 字、`text` 1–80 字；I-16）：主題包帶 `practice_notice` 時出現，Client 在進場、卡片與回顧顯示。
-- `members[]` 白名單（`LabMember`）：只有 `{user, status, online, role?, has_draft?}`。`server_message` 建立 `EXP_LAB`、`EXP_STATE`、`EXP_WORLD`、`EXP_SCENE` 時，payload 任何層級出現名稱含 `draft` 的鍵（`has_draft` 除外）一律拋例外不送；草稿內容只能走 `RESULT`。
+- `members[]` 白名單（`LabMember`）：只有 `{user, status, online, role?, has_draft?}`。`server_message` 建立 `EXP_LAB`、`EXP_STATE`、`EXP_WORLD`、`EXP_SCENE` 時，payload 任何層級出現草稿內容鍵（`draft`、`drafts`、`draft_text`，精確比對；`shared/protocol.py` 的 `DRAFT_CONTENT_KEYS`）一律拋例外不送；`has_draft`、`draft_peer` 這類只是名稱相近的鍵不算，`controls` 對照表裡登錄過的控制項 id（如 `reason_draft`）明確放行（值照樣檢查）。`register_lab_control_ids` 拒絕登錄草稿內容鍵當控制項 id。草稿內容只能走 `RESULT`。（W4d）
 
 ### 追問、示範與私人欄位（W4 整合裁定 I-12～I-16）
 

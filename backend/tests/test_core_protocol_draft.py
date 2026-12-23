@@ -145,3 +145,38 @@ def test_notice_is_strict(bad):
     view = {"model": "evidence_cards", "notice": bad}
     with pytest.raises(ValueError):
         server_message("EXP_LAB", {"lab": {"lab_id": "lab_1", "view": view}})
+
+
+# ---------------------------------------------------------------- W4d：精確比對草稿內容鍵
+
+CONTROL = {"holder": "alice", "value_id": "v1", "rev": 1, "idle_ms": 0, "idle_limit_ms": 15000}
+
+
+@pytest.mark.parametrize("msg_type", ["EXP_LAB", "EXP_STATE", "EXP_WORLD", "EXP_SCENE"])
+def test_registered_control_ids_and_lookalike_keys_are_not_draft_content(msg_type):
+    assert "reason_draft" in P.LAB_CONTROL_IDS
+    assert server_message(msg_type, {"lab": {"lab_id": "lab_1", "controls": {"reason_draft": CONTROL}}})
+    assert server_message(msg_type, {"lab": {"lab_id": "lab_1", "members": [{**MEMBERS[0], "has_draft": True}]}})
+    assert server_message(msg_type, {"private": {"draft_peer": True, "redraft_count": 2}})
+
+
+@pytest.mark.parametrize("payload", [
+    {"private": {"draft": DRAFT}},
+    {"x": {"draft": CANARY}},
+    {"lab": {"controls": {"reason_draft": {**CONTROL, "draft": CANARY}}}},    # 控制項的值照樣檢查
+    {"lab": {"controls": {"draft": CONTROL}}},                               # 沒登錄的 draft 不是控制項
+    {"labs": [{"drafts": {"alice": CANARY}}]},
+    {"members": [{"user": "alice", "draft_text": CANARY}]},
+])
+@pytest.mark.parametrize("msg_type", ["EXP_LAB", "EXP_STATE", "EXP_WORLD", "EXP_SCENE"])
+def test_draft_content_keys_still_raise(msg_type, payload):
+    with pytest.raises(ValueError, match="draft"):
+        server_message(msg_type, payload)
+
+
+@pytest.mark.parametrize("bad", ["draft", "drafts", "draft_text"])
+def test_a_draft_content_key_cannot_be_registered_as_a_control_id(bad):
+    before = set(P.LAB_CONTROL_IDS)
+    with pytest.raises(ValueError):
+        P.register_lab_control_ids(["ok_one", bad])
+    assert P.LAB_CONTROL_IDS == before

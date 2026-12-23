@@ -153,12 +153,14 @@ _ROLE = r"^[A-Za-z0-9_+-]{1,64}$"          # 角色（可組合，如 operator+o
 # move/take 的 control_id 只接受登錄過的控制項（protocol「EAI P1-A」）。
 # 預設是 P0 日影的 sun 加上 W4 證據卡實驗的四個；內容包登錄器在啟動時用 register_lab_control_ids 擴充。
 LAB_CONTROL_IDS: set[str] = {"sun", "page", "mark", "compare", "reason_draft"}
+# 草稿內容的鍵（protocol line 439）：推播與快照裡任何層級都不得出現。has_draft、draft_peer、reason_draft 之類不是。
+DRAFT_CONTENT_KEYS = frozenset({"draft", "drafts", "draft_text"})
 
 
 def register_lab_control_ids(ids) -> None:
     """登錄實驗控制項（啟動時由內容包登錄器呼叫）；id 不合 _ID 格式就拋 ValueError，整批不登錄。"""
     ids = list(ids)
-    bad = [i for i in ids if not isinstance(i, str) or not _ID_RE.match(i)]
+    bad = [i for i in ids if not isinstance(i, str) or not _ID_RE.match(i) or i in DRAFT_CONTENT_KEYS]
     if bad:
         raise ValueError(f"invalid control ids: {bad!r}")
     LAB_CONTROL_IDS.update(ids)
@@ -545,15 +547,16 @@ def check_lab_result(payload: dict, action: Optional[str] = None) -> None:
 _DRAFT_FREE_TYPES = frozenset({"EXP_LAB", "EXP_STATE", "EXP_WORLD", "EXP_SCENE"})   # 推播與重連快照
 
 
-def _draft_key(obj, depth: int = 0) -> Optional[str]:
-    """payload 裡名稱含 draft 的鍵（has_draft 除外）；沒有回 None。"""
+def _draft_key(obj, depth: int = 0, controls: bool = False) -> Optional[str]:
+    """payload 裡的草稿內容鍵（DRAFT_CONTENT_KEYS，精確比對；has_draft 等只是名稱相近的鍵不算）；沒有回 None。
+    controls 對照表的鍵若是登錄過的控制項 id 一律放行（值照樣檢查）。"""
     if depth > 12:
         return None
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if isinstance(k, str) and "draft" in k and k != "has_draft":
+            if k in DRAFT_CONTENT_KEYS and not (controls and k in LAB_CONTROL_IDS):
                 return k
-            hit = _draft_key(v, depth + 1)
+            hit = _draft_key(v, depth + 1, controls=(k == "controls" and isinstance(v, dict)))
             if hit:
                 return hit
     elif isinstance(obj, list):
