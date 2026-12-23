@@ -24,7 +24,7 @@ DEV = PROD / "dev"
 
 def make_hub(tmp_path, packs_dir):
     clock = FakeClock()
-    return main.Hub(settings(tmp_path, packs_dir), mono_clock=clock, sleep_until=clock.sleep_until)
+    return main.Hub(settings(tmp_path, packs_dir, allow_pending_packs=True), mono_clock=clock, sleep_until=clock.sleep_until)
 
 
 def test_pack_control_ids_come_from_the_registry():

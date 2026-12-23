@@ -62,11 +62,13 @@ class Step(str, Enum):
     NAVAL = "NAVAL"              # 海上砲戰（specs/naval.md）
 
 
-_UNSAFE = frozenset([*range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0x00, 0x20), *range(0x7F, 0xA0)])
+_UNSAFE = frozenset([*range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0x00, 0x20), *range(0x7F, 0xA0),
+                     *range(0x200B, 0x2010), 0x2060, 0xFEFF, 0x061C])   # W4-SEC-5：零寬與方向標記也算控制字元
 
 
 def strip_unsafe(text: str, keep_newline: bool = True) -> str:
-    """刪除雙向文字控制字元（U+202A–202E、U+2066–2069）與 C0／C1 控制字元（deployment.md 登入與註冊）。
+    """刪除雙向文字控制字元（U+202A–202E、U+2066–2069）、零寬與方向標記（U+200B–200F、U+2060、U+FEFF、U+061C，
+    W4-SEC-5）與 C0／C1 控制字元（deployment.md 登入與註冊）。
     keep_newline：聊天文字保留 \n；帳號不保留。"""
     return "".join(ch for ch in text if ord(ch) not in _UNSAFE or (keep_newline and ch == "\n"))
 
@@ -183,12 +185,19 @@ _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {      # action -> (必填
 }
 _LAB_COMMON = frozenset({"lab_id", "action_id", "action"})
 DRAFT_MAX = 200
-_MARKUP = re.compile(r"<[^<>]*>")
+_MARKUP = re.compile(r"<[/!?A-Za-z][^<>]*>")      # 只認標記；「上午<中午」「3 < 5」是玩家的比較，不刪
 
 
 def clean_draft(text: str) -> str:
-    """草稿文字（protocol「EAI P1-A」draft）：strip_unsafe 刪控制字元、刪 <…> 標記、去頭尾空白；保留換行。"""
-    return _MARKUP.sub("", strip_unsafe(text)).strip()
+    """草稿文字（protocol「EAI P1-A」draft）：strip_unsafe 刪控制字元；<…> 標記重複刪到不再變化，
+    再把殘留的 <、> 換成全形（W4-SEC-2，沒關上的標記失效，比較大小的意思留著）；去頭尾空白；保留換行。"""
+    out = strip_unsafe(text)
+    while True:
+        nxt = _MARKUP.sub("", out)
+        if nxt == out:
+            break
+        out = nxt
+    return out.replace("<", "＜").replace(">", "＞").strip()
 
 
 class ExpLabPayload(_Exact):
@@ -567,6 +576,197 @@ def _draft_key(obj, depth: int = 0, controls: bool = False) -> Optional[str]:
     return None
 
 
+# ---------- EAI W5（G10）：回港卡、登島目標、回顧（protocol「EAI W5（G10）」） ----------
+
+PORT_KINDS = ("try_yourself", "supported_retry", "transfer", "teach_check", "lesson_due", "sure_wrong", "none")
+PortKind = Literal["try_yourself", "supported_retry", "transfer", "teach_check", "lesson_due", "sure_wrong", "none"]
+_KEY = r"^[A-Za-z0-9_.-]{1,64}$"          # 句框／理由鍵（lab-engine 用 next.try_yourself、port.none 這種帶點的鍵）
+_FACT_ID = r"^[A-Za-z0-9_.:-]{1,128}$"    # 回顧事實＝本人本趟的事件 ID（帶冒號）
+
+
+class PortTarget(_Exact):
+    """卡片目標只帶概念／重點與區域提示；不帶 encounter_id（再登島是新島）。"""
+    concept_id: str = Field(pattern=_ID)
+    point_id: str = Field(pattern=_ID)
+    zone: Optional[int] = Field(None, ge=0)
+    context_id: Optional[str] = Field(None, pattern=_ID)     # 遷移卡（W5-11）：所選的反推情境
+    variant_id: Optional[str] = Field(None, pattern=_ID)
+
+
+TEACH_CHECK_ACTIONS = ("change_condition", "missing_evidence", "finish")
+
+
+class TeachCheckRule(_Exact):
+    name: str = Field(min_length=1, max_length=80)
+    content: str = Field(min_length=1, max_length=600)
+    source: str = Field(max_length=120)
+
+
+class TeachCheckScene(_Exact):
+    variant_id: str = Field(pattern=_ID)
+    prompt: str = Field(min_length=1, max_length=300)
+
+
+class TeachCheckChoice(_Exact):
+    choice_id: str = Field(pattern=_ID)
+    text: str = Field(min_length=1, max_length=200)
+
+
+class TeachCheckCard(_Exact):
+    card_id: str = Field(pattern=_ID)
+    text: str = Field(min_length=1, max_length=200)
+
+
+class TeachCheckResult(_Exact):
+    verdict: Literal["ok", "wrong"]
+    picked: str = Field(pattern=_ID)
+    missing: TeachCheckCard
+    correction: str = Field(min_length=1, max_length=600)
+    source: str = Field(max_length=120)
+
+
+class TeachCheckView(_Exact):
+    """W5-4：companion apprentice.TeachCheck.public()（學徒示範、玩家檢查）。result 只在玩家指出證據之後才有。"""
+    concept_id: str = Field(pattern=_ID)
+    point_id: str = Field(pattern=_ID)
+    speaker: Literal["apprentice"]
+    rule: TeachCheckRule
+    scene: TeachCheckScene
+    claim: TeachCheckChoice
+    shown: list[TeachCheckCard] = Field(min_length=1, max_length=8)
+    evidence_choices: list[TeachCheckCard] = Field(min_length=2, max_length=8)
+    actions: list[Literal["change_condition", "missing_evidence", "finish"]] = Field(max_length=3)
+    result: Optional[TeachCheckResult]
+    no_more_conditions: bool
+    done: bool
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if len(set(self.actions)) != len(self.actions):
+            raise ValueError("actions must not repeat")
+        if self.result is not None and "missing_evidence" in self.actions:
+            raise ValueError("result appears only after the player has picked the evidence")
+        if self.result is not None and self.result.picked not in {c.card_id for c in self.evidence_choices}:
+            raise ValueError("result.picked must be one of evidence_choices")
+        if self.done and self.actions:
+            raise ValueError("a finished check offers no actions")
+        if not self.done and "finish" not in self.actions:
+            raise ValueError("an open check can always finish")
+        if self.no_more_conditions and "change_condition" in self.actions:
+            raise ValueError("no condition left to change")
+        return self
+
+
+class PortCard(_Exact):
+    """S→C EXP_PORT_CARD（只送本人）。"""
+    pack_id: str = Field(pattern=_ID)
+    card_id: str = Field(pattern=_ID)
+    kind: PortKind
+    template_id: str = Field(pattern=_KEY)
+    text: str = Field(max_length=200)
+    target: Optional[PortTarget]
+    reason_key: str = Field(pattern=_KEY)
+
+    @model_validator(mode="after")
+    def _target_iff_kind(self):
+        if (self.kind == "none") != (self.target is None):
+            raise ValueError("target is null exactly when kind is 'none'")
+        if self.kind != "none" and not self.text:
+            raise ValueError("only a 'none' card may have no text")
+        return self
+
+
+class ExpPortChoicePayload(_Exact):
+    """C→S EXP_PORT_CHOICE：只在港口有效。"""
+    card_id: str = Field(pattern=_ID)
+    action: Literal["accept", "decline"]
+
+
+class ExpPortCheckPayload(_Exact):
+    """C→S EXP_PORT_CHECK（房內，W5-4）：登島目標是學徒檢查時的一步。action 省略＝開始（已開始就重送同一畫面）；
+    choice_id 只有 missing_evidence 帶、而且必帶。"""
+    action: Optional[Literal["change_condition", "missing_evidence", "finish"]] = None
+    choice_id: Optional[str] = Field(None, pattern=_ID)
+
+    @model_validator(mode="after")
+    def _choice_iff_evidence(self):
+        if (self.action == "missing_evidence") != (self.choice_id is not None):
+            raise ValueError("choice_id goes with missing_evidence only")
+        return self
+
+
+class LandingGoal(_Exact):
+    """EXP_STATE.private.landing_goal：每趟算一次後凍結。"""
+    goal_id: str = Field(pattern=_ID)
+    kind: PortKind
+    state: Literal["landed", "swapped", "free"]       # W5-17：lab-engine 填，Client 不推斷
+    encounter_id: Optional[str] = Field(pattern=_ID)
+    zone: Optional[int] = Field(ge=0)
+    template_id: str = Field(pattern=_KEY)
+    text: str = Field(min_length=1, max_length=200)
+    from_card: bool
+
+    @model_validator(mode="after")
+    def _zone_with_encounter(self):
+        if self.state == "free":
+            if self.encounter_id is not None or self.zone is not None:
+                raise ValueError("a free-explore goal has no encounter and no zone")
+        elif self.encounter_id is not None and self.zone is None:
+            raise ValueError("a goal tied to an encounter has a zone")
+        return self
+
+
+class RecapFact(_Exact):
+    fact_id: str = Field(pattern=_FACT_ID)
+    kind: Optional[Literal["success", "repair", "next"]] = None
+    text: str = Field(min_length=1, max_length=200)
+
+
+class Recap(_Exact):
+    """EXP_CLEAR 與 EXP_LOG RESULT 的 recap（只本人）。本趟沒有可說的事實時 facts 為空（不創造沒做過的事）。"""
+    facts: list[RecapFact] = Field(max_length=3)
+    source: Literal["rule", "ai"]
+
+
+class PortCheckResult(_Exact):
+    teach_check: Optional[TeachCheckView]
+
+
+def check_port_check_result(payload: dict) -> None:
+    """EXP_PORT_CHECK 的 RESULT：恰好 {teach_check: TeachCheckView | null}（不帶 companion 的 state）。"""
+    PortCheckResult.model_validate(payload)
+
+
+def check_log_result(payload: dict) -> None:
+    """EXP_LOG 的 RESULT：帶 recap（非 null）時以 Recap 驗證。"""
+    if isinstance(payload, dict) and payload.get("recap") is not None:
+        Recap.model_validate(payload["recap"])
+
+
+# W5：只屬本人的回港欄位。房間共用的推播（EXP_LAB、EXP_WORLD、EXP_SCENE）任何層級都不得出現。
+PORT_PRIVATE_KEYS = frozenset({"port", "port_card", "landing_goal", "recap", "declined", "last_context", "recap_used",
+                               "seen_variants", "teach_check"})
+_PORT_FREE_TYPES = frozenset({"EXP_LAB", "EXP_WORLD", "EXP_SCENE"})
+
+
+def _key_in(obj, keys, depth: int = 0) -> Optional[str]:
+    if depth > 12:
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in keys:
+                return k
+            hit = _key_in(v, keys, depth + 1)
+            if hit:
+                return hit
+    elif isinstance(obj, list):
+        for v in obj:
+            hit = _key_in(v, keys, depth + 1)
+            if hit:
+                return hit
+    return None
+
+
 # I-12：追問的答案欄位。推播與快照（_DRAFT_FREE_TYPES）任何層級都不得出現。
 FOLLOWUP_SECRET_KEYS = frozenset({"answer_card", "answer_choice", "wrongs", "misconception_id", "misconception_ids",
                                   "misconception_candidates"})
@@ -613,7 +813,7 @@ def _check_talk_state(talk) -> None:
                 raise ValueError(f"EXP_STATE.talk must not carry {k} before the followup is answered")
 
 
-PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE"})
+PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD"})
 
 
 def is_private_only(message: dict) -> bool:
@@ -626,6 +826,19 @@ def is_private_only(message: dict) -> bool:
 
 def _check_server_payload(msg_type: str, payload: dict) -> None:
     """新增的 S→C 訊息在送出前驗證（錯了拋 ValueError，是伺服器程式錯誤）。"""
+    if msg_type in _PORT_FREE_TYPES:
+        hit = _key_in(payload, PORT_PRIVATE_KEYS)
+        if hit:
+            raise ValueError(f"{msg_type} must not carry the player's port fields (key {hit!r})")
+    if msg_type == "EXP_PORT_CARD":
+        PortCard.model_validate(payload)
+    elif msg_type == "EXP_STATE":
+        private = payload.get("private")
+        if isinstance(private, dict) and private.get("landing_goal") is not None:
+            LandingGoal.model_validate(private["landing_goal"])
+    elif msg_type == "EXP_CLEAR":
+        if payload.get("recap") is not None:
+            Recap.model_validate(payload["recap"])
     if msg_type == "EXP_DIRECTOR":
         ExpDirectorMsg.model_validate(payload)
     elif msg_type == "EXP_GUIDE":
@@ -690,6 +903,8 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "SEA_ANSWER": SeaAnswerPayload,
     "SEA_CANCEL": SeaQidPayload,
     "HARBOR_ENTER": EmptyPayload,
+    "EXP_PORT_CHOICE": ExpPortChoicePayload,      # W5：回港卡的選擇（只在港口）
+    "EXP_PORT_CHECK": ExpPortCheckPayload,        # W5-4：學徒檢查卡的一步（只在港口）
     "HARBOR_LEAVE": EmptyPayload,
     "BOAT_MOVE": BoatMovePayload,
 }
@@ -703,7 +918,7 @@ SERVER_TYPES = {
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW", "EXP_LAB", "EXP_SCENE",
-    "EXP_DIRECTOR", "EXP_GUIDE",
+    "EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD",
     "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",

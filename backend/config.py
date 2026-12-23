@@ -1,7 +1,9 @@
 """集中管理可調參數（specs/interfaces.md §2.1、§4.1）。"""
 from __future__ import annotations
 
+import json
 import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -13,6 +15,7 @@ class Settings:
     grace_sec: float = 60
     discuss_sec: float = 60
     ai: str = "off"                      # "off" / "fake" / "claude"
+    allow_pending_packs: bool = False    # W4-SEC-1：只有開發／測試島才載入 status: pending 的包（PM-3）
     ai_model: str = "claude-opus-5-5"
     # 防濫用（specs/deployment.md「資安」）：0 表示不限。這裡的預設是「不限」，給測試直接建 Settings 用；
     # 正式啟動走 get_settings()，套用 PRODUCTION_LIMITS，可用環境變數 FEYNRUTA_<名稱大寫> 覆寫。
@@ -33,6 +36,8 @@ class Settings:
     lab_roles: bool = False              # 實驗角色與 role_yield
     lab_continue_solo: bool = False      # 一人續做 continue_solo
     strategy_registry_enabled: bool = False   # 導演／學徒走策略登錄器
+    port_cards: bool = False             # W5 G10：回港卡、登島目標與回顧（SYNC §12）
+    trial_teams_path: str = ""           # W5-7：試玩隊伍登錄表（protocol「固定分組」）；空字串＝沒有登錄表
     # §11.4：有設定才提供 GET /debug/stats（Bearer）。直接讀環境變數，測試與正式啟動都一樣
     report_queue_max: int = 1000         # SYNC §2.3：報告重試佇列上限，滿了丟最舊的
     session_actions_per_sec: int = 20    # SYNC §4.3：每位玩家每場次每秒的探險動作（最多累積同數）；0 表示不限
@@ -103,6 +108,55 @@ def get_settings() -> Settings:
                  "ai_queue_wait_s", "lab_move_coalesce_ms"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
-    for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled"):
+    if os.environ.get("FEYNRUTA_TRIAL_TEAMS_PATH"):
+        s.trial_teams_path = os.environ["FEYNRUTA_TRIAL_TEAMS_PATH"]
+    for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
+                 "port_cards", "allow_pending_packs"):
         setattr(s, name, os.environ.get("FEYNRUTA_" + name.upper(), "").strip().lower() in ("1", "true", "yes", "on"))
     return s
+
+
+# ---------------------------------------------------------------- W5-7：試玩隊伍登錄表（protocol「固定分組」）
+
+_TEAM_KEY = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+TRIAL_TEAM_MAX = 4
+
+
+@dataclass(frozen=True)
+class TrialTeam:
+    team_key: str
+    dialogue_arm: str                    # "ai" | "template"
+    team_size: int
+
+
+def load_trial_teams(path: str) -> dict[str, TrialTeam]:
+    """讀登錄表 → {username: TrialTeam}。空字串 → {}（沒有登錄表）。格式不對一律 ValueError（Hub 不啟動）。"""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"trial teams file unreadable: {type(exc).__name__}") from None
+    if not isinstance(data, dict) or set(data) != {"teams"} or not isinstance(data["teams"], list):
+        raise ValueError("trial teams file must be {\"teams\": [...]}")
+    out: dict[str, TrialTeam] = {}
+    keys: set[str] = set()
+    for t in data["teams"]:
+        if not isinstance(t, dict) or set(t) != {"team_key", "members", "dialogue_arm"}:
+            raise ValueError("each team is exactly {team_key, members, dialogue_arm}")
+        key, members, arm = t["team_key"], t["members"], t["dialogue_arm"]
+        if not isinstance(key, str) or not _TEAM_KEY.match(key) or key in keys:
+            raise ValueError(f"bad or repeated team_key {key!r}")
+        if arm not in ("ai", "template"):
+            raise ValueError(f"team {key}: dialogue_arm must be 'ai' or 'template'")
+        if not isinstance(members, list) or not 1 <= len(members) <= TRIAL_TEAM_MAX or \
+                not all(isinstance(m, str) and m for m in members) or len(set(members)) != len(members):
+            raise ValueError(f"team {key}: members must be 1-{TRIAL_TEAM_MAX} distinct usernames")
+        keys.add(key)
+        team = TrialTeam(key, arm, len(members))
+        for m in members:
+            if m in out:
+                raise ValueError(f"{m!r} is registered in two teams")
+            out[m] = team
+    return out

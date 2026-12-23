@@ -443,6 +443,28 @@
   .exp-fchoices [aria-checked="true"] { box-shadow: 0 0 0 2px var(--gold-2); }
   body.exp-focus .exp-director, body.exp-focus .exp-idlehint { display: none; }
   @media (max-height: 600px) { .exp-guide { font-size: 12px; } .exp-director, .exp-idlehint { font-size: 13px; } }
+  /* W5（G10）：回港卡與檢查學徒的做法（js/explore/port.js）；港口左側、不蓋住看板與右下角海圖；矮視窗可捲動 */
+  .port-card { position: fixed; left: 12px; bottom: 12px; z-index: 7; width: min(340px, calc(100vw - 24px)); max-height: calc(100vh - 140px); overflow-y: auto;
+               padding: 10px 12px; border-radius: 12px; background: rgba(20,24,40,.9); color: var(--text); font-size: 14px; line-height: 1.5;
+               box-shadow: 0 4px 14px rgba(0,0,0,.35); display: flex; flex-direction: column; gap: 6px; }
+  .port-card .port-title { color: var(--gold-2); }
+  .port-card p { margin: 0; }
+  .port-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .port-card small { opacity: .8; }
+  .tc-card { padding: 4px 8px; border-radius: 8px; background: rgba(255,255,255,.08); }
+  .tc-choices { display: flex; flex-direction: column; gap: 4px; }
+  .tc-choice { text-align: left; padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: transparent; color: inherit; cursor: pointer; }
+  .tc-choice[aria-checked="true"] { box-shadow: 0 0 0 2px var(--gold-2); }
+  .tc-result { padding: 6px 8px; border-radius: 8px; background: rgba(120,80,20,.25); }
+  .tc-note { opacity: .8; }
+  .port-card.port-check { bottom: 56px; max-height: calc(100vh - 200px); }     /* 島上：在「島上聊天」上方 */
+  .port-card.port-check { width: min(320px, calc(100vw - 24px)); }
+  .port-card.port-check.invite { max-height: 126px; }      /* 邀請：停在對話框（.bubble bottom 190px）下方，不重疊 */
+  /* 窄視窗（按鍵提示 .keyhint 會碰到面板）：邀請只留按鈕，目標文字已在「下一步」 */
+  @media (max-width: 920px) { .port-check.invite { width: auto; }
+    .port-check.invite .port-title, .port-check.invite .port-text { display: none; } }
+  body.tc-open .bubble, body.tc-open .keyhint { display: none; }   /* 檢查中：對話框與按鍵提示先收起，檢查完再顯示 */
+  body.exp-focus .port-check { display: none; }
   /* W4 P1-A：史料卡片（evidence_cards view）；矮視窗只捲卡片清單，不把按鈕推出畫面 */
   .lab-cardlist { display: grid; gap: 6px; margin: 6px 0; max-height: 40vh; overflow-y: auto; }
   @media (max-height: 720px) { .lab-cardlist { max-height: 28vh; } }
@@ -729,9 +751,11 @@
 <script src="js/explore/lab.js"></script>
 <script src="js/explore/analysis.js"></script>
 <script src="js/explore/assist.js"></script>
+<script src="js/explore/port.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
 <script src="js/mock_naval.js"></script>
+<script src="js/mock_port.js"></script>
 <script src="js/mock.js"></script>
 <script src="js/bridge.js"></script>
 <script src="js/screens/login.js"></script>

@@ -62,19 +62,12 @@ def test_draft_text_reaches_only_its_author_and_the_post_reveal_viewer(srv_on, c
     assert secret not in caplog.text
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-SEC-3 (backend-core main.py): the Hub's EXP_LAB event log row keeps the full draft "
-                          "payload text in `events` (30-day retention); protocol 424 names exp_lab_actions only")
 def test_draft_text_is_stored_only_in_the_action_ledger(srv_on, caplog):
     secret = _draft_round(srv_on, caplog)
     hits = {h for h in scan_db(srv_on.db_path, secret) if h[0] != "exp_lab_actions"}
     assert hits == set(), hits
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-SEC-4 (lab-engine lab.py private_of with_draft): the author's own draft rides in every "
-                          "EXP_LAB RESULT.private (here leave) and its ledger row; protocol 439/450 says draft content "
-                          "goes only through the draft/draft_view RESULT")
 def test_draft_text_rides_only_on_draft_and_draft_view_results(srv_on, caplog):
     secret = _draft_round(srv_on, caplog)
     rows = {(u, a) for t, u, a in scan_db(srv_on.db_path, secret) if t == "exp_lab_actions"}
@@ -111,9 +104,6 @@ def _draft(text):
         "lab_id": "lab_1", "action_id": "a1", "action": "draft", "text": text}}).payload.text
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-SEC-2 (backend-core, shared/protocol.py clean_draft): one-pass <[^<>]*> strip leaves "
-                          "markup when tags are nested or unclosed; protocol 424 says markup is removed")
 @pytest.mark.parametrize("raw", ["<scr<script>ipt>alert(1)</script>", "<img src=x onerror=alert(1)//"])
 def test_draft_markup_never_survives_cleaning(raw):
     assert "<" not in _draft(raw)
@@ -196,9 +186,6 @@ def test_registered_control_id_of_another_activity_cannot_move_this_lab(srv_on):
 
 # ============================================================ pending packs (PM-3, content-pack §1.8)
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-SEC-1 (backend-core main.py/packs loader): production get_settings() loads and lists a "
-                          "status:pending pack placed in packs_dir; PM-3 says pending packs load only on test/dev islands")
 def test_pending_pack_is_not_served_by_a_production_server(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from backend import main

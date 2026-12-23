@@ -22,7 +22,7 @@ NOTICE = {"label": "虛構練習"}
 async def harbor(tmp_path, monkeypatch):
     monkeypatch.setattr(lab_mod, "LAB_VIEW_KEYS", tuple(lab_mod.LAB_VIEW_KEYS) + ("notice",))
     clock = FakeClock()
-    hub = main.Hub(settings(tmp_path, DEV, exp_ai_enabled=True), mono_clock=clock, sleep_until=clock.sleep_until)
+    hub = main.Hub(settings(tmp_path, DEV, exp_ai_enabled=True, allow_pending_packs=True), mono_clock=clock, sleep_until=clock.sleep_until)
     await hub.db.init()
     h = Harness(hub, clock)
     await h.connect("alice")

@@ -8,6 +8,7 @@ import asyncio
 import collections
 import hmac
 import contextlib
+import copy
 import contextvars
 import json
 import logging
@@ -36,6 +37,8 @@ from shared.protocol import (
     check_lab_members,
     check_lab_result,
     check_talk_result,
+    check_log_result,
+    check_port_check_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -48,7 +51,7 @@ from .packs.registry import default_registry
 from .ai.client import AIBackend, AIRunner, AIUnavailable
 from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
-from .config import Settings, get_settings
+from .config import Settings, get_settings, load_trial_teams
 from .game.expedition import ExpeditionGame
 from .game.expedition.lab import LAB_DEFAULTS
 from .game.harbor import Harbor
@@ -61,7 +64,9 @@ from .learning import service as learning
 from .learning.review import lesson_due
 from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
-from .store.db import Conflict, Database, Duplicate, StorageError
+from .store.db import Conflict, Database, Duplicate, StorageError, port_state
+from .game.expedition import port as port_mod
+from .game.expedition.lab import event_log_payload
 
 log = logging.getLogger("feynruta.hub")
 EXP_AI_FEATURE = "exp_ai_v1"
@@ -211,6 +216,7 @@ class Connection:
         self._drops: collections.deque = collections.deque()   # 最近 WS_DROP_WINDOW_S 秒內每次丟棄的時刻
         self.flooding = False                              # 已達斷線門檻（pump 看到就以 1008 關閉）
         self.replied = None                                # 最近一則已回覆（RESULT／ERROR）的 req_id
+        self.port_cards_sent: set[str] = set()             # W5：這條連線已送過的回港卡 card_id
 
     def drop(self) -> bool:
         """丟掉一則訊息（protocol §2「訊息頻率」）；回傳 True 表示 60 秒內已丟 WS_DROP_LIMIT 則以上，該以 1008 斷線。"""
@@ -237,7 +243,8 @@ class Connection:
                 await self.ws.send_text(text)
 
 
-W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled")   # SYNC §12
+W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
+            "port_cards")                                                                             # SYNC §12（W5：port_cards）
 
 
 def _active_travels(packs, settings) -> dict:
@@ -286,14 +293,52 @@ def _epoch(room) -> int:
     return getattr(room, "_epoch", 0)
 
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _port_card_rank(card: dict) -> int:
+    """W5-14：跨包挑卡的順序＝lab-engine 包內用的 SPEC-EXP-LEARN §3.5 順序。lab-engine 提供 port.card_rank 就用它；
+    否則直接讀 port 模組的 NEXT_ORDER（不另抄一份表），學徒檢查卡排在其後（W5-13），none 最後。"""
+    rank = getattr(port_mod, "card_rank", None)
+    if rank is not None:
+        return rank(card)
+    order = tuple(port_mod.NEXT_ORDER) + (port_mod.TEACH_TEMPLATE,)
+    tid = card.get("template_id")
+    return order.index(tid) if tid in order else len(order)
+
+
+def _servable_packs(packs: dict, settings: Settings) -> dict:
+    """W4-SEC-1（PM-3、content-pack §1.8）：status 不是 reviewed 的包只在 allow_pending_packs 時載入；
+    否則記 ERROR、不列出、不能開房。"""
+    if settings.allow_pending_packs:
+        return packs
+    out = {}
+    for pid, pack in packs.items():
+        status = getattr(pack, "status", "reviewed")
+        if status != "reviewed":
+            log.error("pack %s is %s; not served (set FEYNRUTA_ALLOW_PENDING_PACKS=1 only on dev/test islands)",
+                      pid, status)
+            continue
+        out[pid] = pack
+    return out
+
+
 def _where(exc: BaseException) -> str:
-    """例外最內層的程式位置（檔名:行號）；不含例外訊息，以免把 payload 寫進記錄。"""
-    tb = exc.__traceback__
-    while tb is not None and tb.tb_next is not None:
+    """例外在本專案內最深一層的程式位置（相對於專案根目錄的路徑:行號，W4-SEC-9）；整條都在專案外才用最內層。
+    不含例外訊息，以免把 payload 寫進記錄。"""
+    tb, ours, last = exc.__traceback__, None, None
+    while tb is not None:
+        path = os.path.abspath(tb.tb_frame.f_code.co_filename)
+        last = (path, tb.tb_lineno)
+        if path.startswith(_REPO_ROOT + os.sep) and f"{os.sep}site-packages{os.sep}" not in path:
+            ours = last
         tb = tb.tb_next
-    if tb is None:
+    pick = ours or last
+    if pick is None:
         return "?"
-    return f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
+    path, line = pick
+    rel = os.path.relpath(path, _REPO_ROOT) if ours else os.path.basename(path)
+    return f"{rel.replace(os.sep, '/')}:{line}"
 
 
 def _stale_members(room) -> set:
@@ -340,8 +385,10 @@ SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_
 EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
 IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
 RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
-                 "EXP_TALK": check_talk_result}                                 # I-12：talk_result.correction
-RESULT_CHECKS = frozenset({"EXP_TALK"})                                         # 上表中是函式而非模型的
+                 "EXP_TALK": check_talk_result,                                 # I-12：talk_result.correction
+                 "EXP_LOG": check_log_result,                                   # W5：recap
+                 "EXP_PORT_CHECK": check_port_check_result}                     # W5-4：學徒檢查的畫面
+RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)
@@ -390,6 +437,7 @@ class Hub:
                  sleep_until: Optional[Callable[[float], Awaitable[None]]] = None,
                  db: Optional[Database] = None):
         self.settings = settings
+        self.trial_teams = load_trial_teams(settings.trial_teams_path)   # W5-7：格式不對就不啟動
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.mono_clock = mono_clock or time.monotonic
         self.sleep_until = sleep_until or self._real_sleep_until
@@ -420,7 +468,7 @@ class Hub:
         self.register_all = RateLimiter.per(settings.register_global_hour, 3600)
         n = settings.session_actions_per_sec                  # SYNC §4.3：每位玩家每場次的動作上限
         self.session_actions = RateLimiter(n, n, clock=lambda: self.mono_clock()) if n > 0 else None
-        self.packs = load_packs(settings.packs_dir)
+        self.packs = _servable_packs(load_packs(settings.packs_dir), settings)
         self.learning_history = LearningHistory(self.packs)   # DEFECT-6：每位玩家的證據增量彙總（ADR-0001 §10）
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
         self.travel_links: dict = _active_travels(self.packs, settings)
@@ -449,8 +497,12 @@ class Hub:
             game.wall_clock = self.clock                                        # 事件的 occurred_at（SYNC §1）
             game.lab_cfg = {k: getattr(self.settings, k) for k in LAB_DEFAULTS}   # SYNC §13
             game.flags = {k: bool(getattr(self.settings, k)) for k in W4_FLAGS}   # SYNC §12 W4 開關
+            game.trial = dict(TRIAL_DEFAULT)                 # W5-7：有人登島時由 _assign_trial 改寫
             pack_id = room.pack_id
-            game.learning_loader = lambda user: self._load_learning_ctx(user, pack_id)
+
+            async def loader(user: str, game=game) -> dict:           # reload_learning 也走這裡：分組不會掉
+                return self._with_group(game, await self._load_learning_ctx(user, pack_id))
+            game.learning_loader = loader
         return game
 
     def _set_session(self, room: Room, session_id: int) -> None:
@@ -750,10 +802,31 @@ class Hub:
         save = None if fresh else await self.db.get_expedition_save(user, room.pack_id)
         if room.session_id is not None:
             await self.db.add_session_member(room.session_id, user)
+        await self._assign_trial(room, user)           # W5-7：add_player 之前指派固定分組
         if self.exp_ai_of(room):                       # 房鎖外讀好，add_player 之前放進去（SYNC §2.6）
-            room.game.learning_ctx[user] = await self._load_learning_ctx(user, room.pack_id)
+            room.game.learning_ctx[user] = self._with_group(room.game, await self._load_learning_ctx(user, room.pack_id))
         async with self._room_lock(room):
             await self.dispatch(room, room.game.add_player(user, save))
+
+    async def _assign_trial(self, room: Room, user: str) -> None:
+        """protocol「固定分組」：本場次登島過的人（只增不減）→ assign_trial → game.trial 與 session_trial。"""
+        seen = getattr(room, "_trial_users", None)
+        if seen is None:
+            seen = room._trial_users = []
+        if user not in seen:
+            seen.append(user)
+        trial = assign_trial(self.trial_teams, seen)
+        room.game.trial = trial
+        for ctx in (getattr(room.game, "learning_ctx", None) or {}).values():   # 混隊時全隊一起改
+            if isinstance(ctx, dict):
+                ctx["ai_group"] = ai_group(trial, bool(self.trial_teams))
+        if room.session_id is not None:
+            await self.db.set_session_trial(room.session_id, trial)
+
+    def _with_group(self, game, ctx: dict) -> dict:
+        """learning_ctx[user]["ai_group"]：lab-engine 讀的對照組鍵（port.recap_group）。"""
+        ctx["ai_group"] = ai_group(getattr(game, "trial", TRIAL_DEFAULT), bool(self.trial_teams))
+        return ctx
 
     async def _record_learning(self, room: Room, game: BaseGame) -> None:
         """遊戲結束時（每日一橋、砲戰、虛張聲勢…）：重播存檔，每人一份報告走同一條佇列。"""
@@ -1439,6 +1512,9 @@ class Hub:
             if msg.type in HARBOR_TYPES:
                 await self._harbor(conn, msg)
                 return
+            if msg.type == "EXP_PORT_CHOICE":
+                await self._port_choice(conn, msg)
+                return
             room = self.lobby.room_of(user)
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
@@ -1451,7 +1527,10 @@ class Hub:
                 if msg.type == "EXP_LAB":
                     await self._handle_lab(conn, room, msg)
                     return
-                handled = room.game.handle(user, msg.type, msg.payload)
+                if msg.type == "EXP_PORT_CHECK":            # W5-4：登島目標是學徒檢查時，交給 lab-engine
+                    handled = self._port_teach_check(room, user, msg.payload)
+                else:
+                    handled = room.game.handle(user, msg.type, msg.payload)
                 if isinstance(handled, LabPlan):
                     await self._run_action_plan(conn, room, msg, handled)
                     return
@@ -1474,7 +1553,8 @@ class Hub:
                         raise ProtocolError(ErrorCode.WRONG_STEP, f"{msg.type} not available") from None
                 await conn.send(result(msg.req_id, data))
                 if room.session_id is not None:
-                    self.db.submit_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
+                    self.db.submit_event(room.session_id, user, msg.type,      # W4-SEC-3：不存草稿文字
+                                         event_log_payload(msg.type, msg.payload.model_dump(mode="json")))
                 await self.dispatch(room, out)
         except ProtocolError as exc:
             await conn.send(error(req_id if isinstance(req_id, int) else None, exc.code, exc.message, exc.detail))
@@ -1553,7 +1633,7 @@ class Hub:
         if reload is not None:
             await reload(user)
         elif self.exp_ai_of(room) and isinstance(getattr(game, "learning_ctx", None), dict):
-            game.learning_ctx[user] = await self._load_learning_ctx(user, room.pack_id)
+            game.learning_ctx[user] = self._with_group(game, await self._load_learning_ctx(user, room.pack_id))
 
     async def _send_duplicate(self, conn: Connection, room: Room, req_id, previous: dict) -> None:
         """§4.2：同 action_id、同雜湊 → 原 RESULT 加 duplicate: true，再推本人 EXP_LAB → EXP_STATE；不重演副作用。"""
@@ -1574,7 +1654,7 @@ class Hub:
                 return
             if msg.type == "EXP_LAB":
                 tx.record_lab_action(sid, user, pl.action_id, pl.lab_id, pl.action, digest, plan.reply)
-            tx.log_event(sid, user, msg.type, pl.model_dump(mode="json"))
+            tx.log_event(sid, user, msg.type, event_log_payload(msg.type, pl.model_dump(mode="json")))   # W4-SEC-3
 
         key = LedgerKey(sid, user, action_id, digest) if msg.type == "EXP_LAB" and sid is not None else None
         try:
@@ -1660,6 +1740,82 @@ class Hub:
             if batch is not None:
                 await self.broadcast(*batch)
 
+    # ------------------------------------------------------------ W5（G10）：回港卡（protocol「EAI W5（G10）」）
+
+    async def _send_port_cards(self, conn: Connection, pack_ids: Optional[list[str]] = None, game=None) -> None:
+        """W5-1、W5-14：一次只送一張邀請（SPEC-JOURNEY §3、AC-JNY-07）。
+        離房後（pack_ids）：只看剛離開的包，用剛離開的那局的 port_card_of。
+        進港（pack_ids None）：讀本人所有存檔，以 port 模組的同一個 port_card_of（只讀存檔）取 offered 的卡，
+        依 lab-engine 的 §3.5 順序（_port_card_rank）取最前一張、同級取 pack_id 小的；那張這條連線已送過就什麼都不送
+        （還沒決定前不換卡）。卡不合 PortCard → 記 ERROR（不記內容）、不送。旗標關閉時什麼都不做。"""
+        if not self.settings.port_cards:
+            return
+        user = conn.user
+        if pack_ids is None:
+            saves = [(s["pack_id"], s["state"]) for s in await self.db.list_expedition_saves(user)]
+        else:
+            saves = [(pid, await self.db.get_expedition_save(user, pid)) for pid in pack_ids]
+        card_of = getattr(game, "port_card_of", None)
+        offered = []
+        for pack_id, state in saves:
+            # port_card_of 只讀存檔、不用局的狀態：港口沒有局時直接呼叫同一個函式
+            c = card_of(user, state) if card_of is not None else port_mod.PortMixin.port_card_of(None, user, state)
+            if c is not None:
+                offered.append((_port_card_rank(c), pack_id, c))
+        if not offered:
+            return
+        _, pack_id, c = min(offered, key=lambda x: (x[0], x[1]))
+        if c.get("card_id") in conn.port_cards_sent:
+            return
+        try:
+            msg = server_message("EXP_PORT_CARD", {**c, "pack_id": pack_id})
+        except ValueError as exc:
+            log.error("port card of %s in %s is invalid; not sent: %s", user, pack_id,
+                      type(exc.__cause__ or exc).__name__)
+            return
+        conn.port_cards_sent.add(c["card_id"])
+        await conn.send(msg)
+
+    async def on_recap_result(self, room_code: str, user: str, result: Optional[dict],
+                              templates: dict) -> Optional[dict]:
+        """AI 佇列的 exp_recap 結果回呼（AC-JNY-08）：房鎖內交給 lab-engine 的 port_recap_result
+        （它檢查已展示、未遲到、合法、分組不是 control、每趟一次）。房間或本人已不在 → None（丟棄）。"""
+        room = self.lobby.rooms.get(room_code)
+        game = getattr(room, "game", None)
+        fn = getattr(game, "port_recap_result", None)
+        if fn is None or self.lobby.room_of(user) is not room:
+            return None
+        async with self._room_lock(room):
+            return fn(user, result, templates)
+
+    @staticmethod
+    def _port_teach_check(room: Room, user: str, pl):
+        fn = getattr(room.game, "port_teach_check", None)
+        if fn is None:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no apprentice check here")
+        return fn(user, pl.action, pl.choice_id)
+
+    async def _port_choice(self, conn: Connection, msg) -> None:
+        """EXP_PORT_CHOICE：只在港口；改本人存檔的卡（accept → chosen、decline → declined＋記拒絕）。冪等。"""
+        user, pl = conn.user, msg.payload
+        if not self.settings.port_cards:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "port cards are off")
+        if self.lobby.room_of(user) is not None:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "port choices are made in the harbor")
+        async with self.user_lock(user):
+            for s in await self.db.list_expedition_saves(user):
+                c = port_state(s["state"])["card"]
+                if c is None or c["card_id"] != pl.card_id:
+                    continue
+                new = copy.deepcopy(s["state"])
+                eai = new.setdefault("eai_v1", {"v": 1})
+                if port_mod.apply_choice(eai, pl.card_id, pl.action):      # lab-engine 的純函式：不是 offered 就不改
+                    await self.db.save_expedition(user, s["pack_id"], new)
+                state = port_state(new)["card"]["state"]
+                await conn.send(result(msg.req_id, {"card_id": pl.card_id, "state": state}))
+                return
+        raise ProtocolError(ErrorCode.WRONG_STEP, "no such port card")
+
     async def _harbor(self, conn: Connection, msg) -> None:
         """港口裡的船（protocol §4.4）：在場次中的人沒有船；BOAT_MOVE 不回覆，避免來回流量。"""
         user = conn.user
@@ -1669,6 +1825,7 @@ class Hub:
             snapshot, out = self.harbor.enter(user)
             await conn.send(result(msg.req_id, snapshot))
             await self._harbor_out(out)
+            await self._send_port_cards(conn)                          # W5-1：寬限期滿離島的卡由存檔補送
         elif msg.type == "HARBOR_LEAVE":
             await self._harbor_out(self.harbor.leave(user))
             if msg.req_id is not None:
@@ -1733,8 +1890,11 @@ class Hub:
             if room.mode == "expedition":
                 await self._expedition_join(room, user, msg.payload.fresh)
         elif msg.type == "LEAVE_ROOM":
+            left = self.lobby.room_of(user)
             await self.leave(user)
             await conn.send(result(msg.req_id, {}))
+            if left is not None and left.mode == "expedition":
+                await self._send_port_cards(conn, [left.pack_id], left.game)      # W5-1：卡在存檔裡，離房後由 Hub 送
         elif msg.type == "START_GAME":
             room = self.lobby.room_of(user)
             out = self.lobby.start_game(user)
@@ -1744,6 +1904,33 @@ class Hub:
             await conn.send(result(msg.req_id, {}))
             await self.dispatch(room, out)
             self._start_ticker(room)
+
+
+def assign_trial(registry: dict, users) -> dict:
+    """W5-7 分組規則（protocol「固定分組」）。users：本場次依序登島過的人。
+    全部屬於同一支登錄隊伍 → 該隊；有人未登錄 → registered false；有人屬於不同隊伍 → mixed true。
+    未登錄或混隊一律 template；team_key／team_size 取第一位登錄者的隊伍（沒有就 null）。"""
+    teams = [registry.get(u) for u in users]
+    known = [t for t in teams if t is not None]
+    if not known:
+        return dict(TRIAL_DEFAULT)
+    first = known[0]
+    mixed = any(t.team_key != first.team_key for t in known)
+    registered = all(t is not None for t in teams)
+    arm = first.dialogue_arm if registered and not mixed else "template"
+    return {"team_key": first.team_key, "dialogue_arm": arm, "registered": registered, "mixed": mixed,
+            "team_size": first.team_size}
+
+
+def ai_group(trial: dict, registry: bool) -> Optional[str]:
+    """lab-engine 讀的 learning_ctx[user]["ai_group"]：有試玩登錄表時 dialogue_arm ai → "ai"、template → "control"
+    （未登錄、混隊都是 control）；沒有登錄表（不是試玩）→ None，不分組、不擋 AI。"""
+    if not registry:
+        return None
+    return "ai" if trial.get("dialogue_arm") == "ai" else "control"
+
+
+TRIAL_DEFAULT = {"team_key": None, "dialogue_arm": "template", "registered": False, "mixed": False, "team_size": None}
 
 
 COALESCED_INBOUND = frozenset({"EXP_MOVE"})     # protocol §3：只看最新位置的訊息，排隊中連續多則只處理最後一則

@@ -554,8 +554,10 @@
       timer = setInterval(() => APP.api.listRooms(), 5000);
       // 每個在大廳的玩家一艘船，可以開船到島邊登島；靠近哪座島，那座島的看板才多一行說明（G4）
       APP.harbor.start({ obstacles, onNear: n => { nearName = n ? n.name : null; paintSigns(); } });
+      if (APP.expPort) APP.expPort.attach();          // W5-1：回港卡只在港口顯示
     },
     exit() {
+      if (APP.expPort) APP.expPort.detach();
       APP.harbor.stop();
       clearInterval(timer);
       clearIsles();

@@ -22,7 +22,7 @@ def chat(text):
 def test_strip_unsafe_removes_every_listed_code_point():
     assert strip_unsafe("a" + BIDI + C0 + C1 + "b\nc") == "ab\nc"
     assert strip_unsafe("a\nb", keep_newline=False) == "ab"
-    assert strip_unsafe("一般的中文，emoji 🙂 與 zero-width​不在清單內") == "一般的中文，emoji 🙂 與 zero-width​不在清單內"
+    assert strip_unsafe("一般的中文，emoji 🙂 與 zero-width\u200b會被刪") == "一般的中文，emoji 🙂 與 zero-width會被刪"   # W4-SEC-5
 
 
 @pytest.mark.parametrize("ch", list(BIDI + C0 + C1))

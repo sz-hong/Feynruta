@@ -158,11 +158,12 @@ def test_pm2_p0_leave_then_continue_alone_kept_with_flag_on_and_off(solo_flag):
 
 
 def test_ac_ext05a_roles_rotate_first_seat_and_owner():
-    """w4-lab §2.1：同一組人下一次開組輪換首位；多於角色數的人沒有角色；控制項擁有者依角色。"""
+    """w4-lab §2.1：同一組人下一次開組輪換首位；多於角色數的人共同查證（w4-rulings §6）；控制項擁有者依角色。"""
     from backend.game.expedition import roles
     R = ("operator", "observer", "verifier", "explainer")
     assert roles.assign(["a", "b"], R, rotate=1) == {"b": "operator+observer", "a": "verifier+explainer"}
-    assert roles.assign(["a", "b", "c"], ("reader", "organizer")) == {"a": "reader", "b": "organizer", "c": None}
+    # w4-rulings §6 港口角色：多出的座位共同查證，不是 None
+    assert roles.assign(["a", "b", "c"], ("reader", "organizer")) == {"a": "reader", "b": "organizer", "c": "verifier"}
     assert roles.owner("sun", roles.assign(["a", "b"], R, rotate=1)) == "b"
     assert roles.owner("dial", {"a": "operator"}) is None
 
