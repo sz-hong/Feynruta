@@ -187,8 +187,8 @@
       later(300, () => naval && naval.start(st.user));
     }
     function send(action, json) {
-      if (port && APP.expPort && (action === APP.expPort.NAMES.CHOICE || action === APP.expPort.NAMES.CHECK)) {
-        if (exp) return action === APP.expPort.NAMES.CHOICE ? "回到港口才能選回港卡。" : "回到港口才能檢查學徒的做法。";
+      if (port && APP.expPort && action === APP.expPort.NAMES.CHOICE) {           // W5-2：只在港口
+        if (exp) return "回到港口才能選回港卡。";
         return port.send(action, json);
       }
       if (action.startsWith("EXP_")) return exp ? exp.send(action, json) : "你不在探險島上。";

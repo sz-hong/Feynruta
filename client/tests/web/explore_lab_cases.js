@@ -602,32 +602,55 @@ const CASES = {
     const t = await nextText(page);
     return [!d && !t.includes("自由探索") && !t.includes("🎯"), { d, t }];
   },
-  async w5_4_teach_check_change_pick_finish(page) {               // W5-4、W5-12：換條件、指出缺少的證據、結束；沒有分數或掌握的字
+  async w5_4_teach_card_in_harbour_is_only_a_choice(page) {      // 學徒檢查在島上做；港口只選「去做這個／先不要這個」
     await toHarbor(page, "&port=teach");
     await page.waitForSelector(".port-card");
     await page.click(".port-card [data-port=accept]");
-    await page.waitForSelector(".port-card [data-tc=change_condition]");
-    const v0 = await cardText(page);
-    await page.click(".port-card [data-tc=change_condition]");
-    await page.waitForFunction(() => APP.expPort.debug().card.teach_check.no_more_conditions);
-    const r1 = await page.evaluate(() => ({ dis: document.querySelector(".port-card [data-tc=change_condition]").disabled,
-      note: document.querySelector(".port-card .tc-note") && document.querySelector(".port-card .tc-note").textContent,
-      miss: document.querySelector(".port-card [data-tc=missing_evidence]").disabled }));
-    await page.click(".port-card [data-tc-choice=k_wind]");
-    await page.click(".port-card [data-tc=missing_evidence]");
-    await page.waitForSelector(".port-card .tc-result");
-    const r2 = await page.evaluate(() => ({ t: document.querySelector(".port-card .tc-result").textContent,
-      pick: !!document.querySelector(".port-card [data-tc=missing_evidence]") }));
-    await page.click(".port-card [data-tc=finish]");
     await page.waitForFunction(() => APP.expPort.debug().phase === "done");
-    const end = await cardText(page);
-    const s = (await portSends(page)).filter(x => x.msg === "EXP_PORT_CHECK").map(x => [x.action_id, x.card_id, x.action, x.choice_id || null]);
+    const r = await page.evaluate(() => ({ t: document.querySelector(".port-card").textContent, tc: !!document.querySelector(".port-card [data-tc]") }));
+    const s = (await sends(page)).filter(x => PORT.includes(x.action)).map(x => x.action);
+    return [!r.tc && JSON.stringify(s) === JSON.stringify(["EXP_PORT_CHOICE"]), { r, s }];
+  },
+  async w5_4_teach_check_change_pick_finish(page) {               // W5-4、W5-12：開始、換條件、指出缺少的證據、結束；沒有分數或掌握的字
+    await island(page, "lab", "&landing=teach");
+    await spy(page);
+    await page.waitForSelector(".port-check [data-tc=start]");
+    const goal = await nextText(page);
+    await page.click(".port-check [data-tc=start]");
+    await page.waitForSelector(".port-check [data-tc=change_condition]");
+    const v0 = await page.evaluate(() => document.querySelector(".port-check").textContent);
+    await page.click(".port-check [data-tc=change_condition]");
+    await page.waitForFunction(() => { const n = document.querySelector(".port-check .tc-note"); return n && n.textContent.includes("沒有別的條件"); });
+    const r1 = await page.evaluate(() => ({ dis: document.querySelector(".port-check [data-tc=change_condition]").disabled,
+      miss: document.querySelector(".port-check [data-tc=missing_evidence]").disabled }));
+    await page.click(".port-check [data-tc-choice=k_wind]");
+    await page.click(".port-check [data-tc=missing_evidence]");
+    await page.waitForSelector(".port-check .tc-result");
+    const r2 = await page.evaluate(() => ({ t: document.querySelector(".port-check .tc-result").textContent,
+      pick: !!document.querySelector(".port-check [data-tc=missing_evidence]") }));
+    await page.click(".port-check [data-tc=finish]");
+    await page.waitForFunction(() => { const n = document.querySelector(".port-check"); return n && n.textContent.includes("檢查完了"); });
+    const end = await page.evaluate(() => document.querySelector(".port-check").textContent);
+    const s = (await sends(page)).filter(x => x.action === "EXP_PORT_CHECK").map(x => x.payload);
     const all = v0 + r2.t + end;
-    return [v0.includes("太陽越高影子越短") && v0.includes("學徒想幫村民搭棚") && v0.includes("中午影子最短") && v0.includes("中午太陽最高")
-      && r1.dis && r1.note && r1.note.includes("沒有別的條件") && r1.miss === true      // 還沒選卡：不能送
+    return [goal.includes("學徒想幫村民搭棚") && v0.includes("太陽越高影子越短") && v0.includes("學徒想幫村民搭棚") && v0.includes("中午影子最短") && v0.includes("中午太陽最高")
+      && r1.dis && r1.miss === true
       && r2.t.includes("兩次量的是同一根桿子") && r2.t.includes("正確說法") && r2.t.includes("出處：") && !r2.pick
-      && JSON.stringify(s) === JSON.stringify([[null, "pc_teach", "change_condition", null], [null, "pc_teach", "missing_evidence", "k_wind"], [null, "pc_teach", "finish", null]])
-      && !NUDGE.test(all) && end.includes("檢查完了"), { v0: v0.slice(0, 200), r1, r2, s, end }];
+      && JSON.stringify(s) === JSON.stringify([{}, { action: "change_condition" }, { action: "missing_evidence", choice_id: "k_wind" }, { action: "finish" }])
+      && !NUDGE.test(all), { goal, v0: v0.slice(0, 200), r1, r2, s, end }];
+  },
+  async w5_13_teach_check_null_shows_no_panel_keeps_goal(page) {  // W5-13：teach_check null → 不開面板、目標不變
+    await island(page, "lab", "&landing=teach&tc=none");
+    await spy(page);
+    await page.waitForSelector(".port-check [data-tc=start]");
+    const g0 = await page.evaluate(() => APP.screens.explore.debug().landing);
+    await page.click(".port-check [data-tc=start]");
+    await page.waitForFunction(() => !document.querySelector(".port-check"));
+    await page.waitForTimeout(500);
+    const g1 = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t = await nextText(page);
+    const panel = await page.evaluate(() => !!document.querySelector(".port-check, .tc-rule"));
+    return [!panel && g1 && g1.goal_id === g0.goal_id && t.includes("學徒想幫村民搭棚"), { g0, g1, t, panel }];
   },
   async ac_jny_08_recap_text_only_and_late_result_ignored(page) {  // AC-JNY-08：回顧只有文字；遲到的結果不換畫面
     await island(page);

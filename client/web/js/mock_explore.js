@@ -69,13 +69,13 @@
     }
     const pushState = () => out("EXP_STATE", { ...state(), ...(landGoal ? { private: { landing_goal: landGoal } } : {}) });
     // W5-3：再登島的目標（&landing=landed|swapped|teach|free；port.py _port_on_add 的三種結果）
-    let landGoal = null;
+    let landGoal = null, teachCheck = null;
     function makeLanding(kind) {
       const vill = W.encounters.filter(e => e.kind === "villager" && e.zone === 0);
       const text = "這次你看了大家量影子，要自己試一次嗎？";
-      if (kind === "landed" && LAB_VILLAGER) return { goal_id: "goal_landed", kind: "try_yourself", encounter_id: LAB_VILLAGER, zone: 0, template_id: "port_try", text, from_card: true };
-      if (kind === "swapped") { const e = vill.find(v => v.encounter_id !== LAB_VILLAGER); return e ? { goal_id: "goal_swapped", kind: "try_yourself", encounter_id: e.encounter_id, zone: 0, template_id: "port_try", text, from_card: true } : null; }
-      if (kind === "teach") return { goal_id: "goal_teach", kind: "teach_check", encounter_id: null, zone: 0, template_id: "port_teach_check", text: "學徒想幫村民搭棚，你要檢查牠的做法嗎？", from_card: true };
+      if (kind === "landed" && LAB_VILLAGER) return { goal_id: "goal_landed", kind: "try_yourself", encounter_id: LAB_VILLAGER, zone: 0, template_id: "next.try_yourself", text, from_card: true };
+      if (kind === "swapped") { const e = vill.find(v => v.encounter_id !== LAB_VILLAGER); return e ? { goal_id: "goal_swapped", kind: "try_yourself", encounter_id: e.encounter_id, zone: 0, template_id: "next.try_yourself", text, from_card: true } : null; }
+      if (kind === "teach") return { goal_id: "goal_teach", kind: "teach_check", encounter_id: null, zone: 0, template_id: "port.teach_check", text: "學徒想幫村民搭棚，你要檢查牠的做法嗎？", from_card: true };
       return null;                                         // free：沒有可行任務，自由探索（不假裝有新內容）
     }
     /** 回顧（AC-JNY-08，規則句）：每一行都是本人這一趟真的做過的事；沒有就不給。 */
@@ -569,6 +569,14 @@
         return r;
       },
       EXP_RALLY_SKIP() { return {}; },
+      // W5-4（房內 EXP_PORT_CHECK）：登島目標是學徒檢查時才有；&tc=none → teach_check null（目標不變）
+      EXP_PORT_CHECK(pl) {
+        if (!landGoal || landGoal.kind !== "teach_check") return "現在還不能做這件事。";
+        if (!teachCheck) { let none = false; try { none = new URLSearchParams(location.search).get("tc") === "none"; } catch (e) { /* 沒有網址 */ }
+          teachCheck = APP.createMockTeachCheck({ none }); }
+        const v = teachCheck.step(pl);
+        return typeof v === "string" ? v : { teach_check: v };
+      },
       // W4 P1-A（protocol §3 EXP_GUIDE、EXP_IDLE）：學徒模式與求助示範；閒置指路每區一次
       EXP_GUIDE(pl) {
         const LINES = { follow: "我跟著你，需要時按求助。", hidden: "我先躲起來，有需要再叫我。", muted: null,
