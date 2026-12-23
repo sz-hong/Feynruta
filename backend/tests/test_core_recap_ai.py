@@ -62,8 +62,9 @@ async def _seed(srv, user):
     room = srv.hub.lobby.room_of(user)
     async with srv.hub._room_lock(room):
         p = room.game.players[user]
-        for k, verb in enumerate(("predicted", "variant")):
-            p.events_mem.append({"verb": verb, "verdict": "ok", "concept_id": "solar-altitude", "point_id": "p2",
+        for k, (verb, verdict, point) in enumerate((("predicted", "ok", "p2"), ("predicted", "wrong", "p1"),
+                                                     ("variant", "ok", "p1"))):   # W5-19：修正要先有答錯
+            p.events_mem.append({"verb": verb, "verdict": verdict, "concept_id": "solar-altitude", "point_id": point,
                                  "event_id": f"{p.visit_id}:{verb}:{k}"})
 
 
@@ -294,6 +295,8 @@ def test_real_lab_play_to_settlement_feeds_the_ai_recap(make):
     assert {"predicted", "provided_evidence"} <= verbs, verbs
     log = amy.ok("EXP_LOG", {})
     assert log["recap"]["source"] == "rule" and log["recap"]["facts"], log["recap"]
+    assert [f["kind"] for f in log["recap"]["facts"]] == ["success"], log["recap"]   # W5-19：全對沒有「修正」
+    assert all("修正" not in f["text"] for f in log["recap"]["facts"])
     idle(srv)
     got = recaps(amy)
     assert len(got) == 1 and got[0]["recap"]["source"] == "ai", got
