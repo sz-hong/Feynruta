@@ -108,7 +108,7 @@ P1 的啟用前置條件：P0 的事件與五項指標已上線並通過 AC-EAI-
 
 依 [SPEC-EVENT §5](learning-events.md)：**有版本就讀 evidence，無版本才讀 log**。以一趟為單位，只走一條路徑。
 
-- 新版報告（有 `summary_version`）帶不截斷的 `stats` 摘要：`{by_concept: {concept_id: {answered, ok, partial, wrong}}, by_qtype: {qtype: {answered, ok, partial, wrong}}, ai_practice}`。`stats` 只彙總原六種題型，排除 `retell`、`followup`、教具題型與 `origin = ai`。`learner_model` 對這類報告讀 evidence 加 `stats`，`log` 只供顯示（sz-hong/Feynruta#74 選 (a)+(b)）。
+- 新版報告（有 `summary_version`）帶不截斷的 `stats` 摘要：`{by_concept: {concept_id: {answered, ok, partial, wrong}}, by_qtype: {qtype: {answered, ok, partial, wrong}}, ai_practice}`。`stats` 只彙總原六種題型，排除 `retell`、`followup`、教具題型與 `origin = ai`；W5 G08 起，作答列帶 `answer_kind = compose` 的只進 `by_concept`、不進 `by_qtype.talk`，帶 `unanswered_reason` 的整列不計（不是答錯）。`learner_model` 對這類報告讀 evidence 加 `stats`，`log` 只供顯示（sz-hong/Feynruta#74 選 (a)+(b)）。
 - 所有探險房的新報告都帶 `stats`，不限擴充房，所以 #74 對一般探險房也修好。
 - 舊報告沒有摘要，照現行方式讀 `log`，並在畫面註明「舊報告超過 200 題的部分無法回補」。
 - 顯示上限不變：島上航海日誌面板 `EXP_LOG` 與通關畫面 `EXP_CLEAR` 顯示存檔最近 200 筆（`game.py:153`、`:546`、`:941`）；圖書塔「歷史」點開的每趟航海日誌，即 `GET /sessions/{id}/replay` 的 `visits[].log`，每趟最多 200 筆（`LOG_MAX`，`game.py:53`、`:964-968`）。
@@ -226,6 +226,22 @@ PM 在開啟 `lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`（�
 - (b) 只看得到「換手」；同一人停下再接續不算等待。只有一位操作者的實驗不進分母。
 - (c) 文字反問不寫結算事件（SPEC-EVENT §3），不在此項。
 - 新增的事件欄位只有 `visit_started.features`，由 lab-engine 寫入；其餘都用既有事件。
+
+### 7.8 〔P1〕關主作答方式、未作答與免打字（W5 G08、G11）
+
+依 [G08 契約](../docs/plans/w5-g08-contract.md) §A.3、§G.1、§G.3、§G.5 與 ADR-0002 §7。純函式 `boss_round_report(events, typing_free=None)`（`backend/learning/metrics.py`），給試玩報告與教材頁；不進個人分析。
+
+| 欄位 | 內容 | 來源 |
+| --- | --- | --- |
+| `explain.text`、`explain.voice` | 講解的結算筆數與 `ok`／`partial`／`wrong`：`modality = text` 的 `answered`（排除 `retell`、`followup`、`origin = ai`），依 `input_mode` 分列，缺欄讀 `text` | `answered` |
+| `compose` | 組句作答（`answer_kind = compose`）的筆數與判定；與講解分開，算操作推理 | `answered` |
+| `unanswered.skipped`、`.timeout`、`.disconnected` | 各原因的筆數，與 `mode_open_ms` 的中位數、p90（有值者），供看出還在讀就被跳過的人 | `unanswered` |
+| `material_shortage` | `boss_material_shortage` 筆數與涉及的 `encounter_id` | `boss_material_shortage` |
+| `typing_free` | 原樣帶入 content-model 的開局檢查 `{ok, gaps: [{zone, reason, scope ∈ {seed, pack}}]}`；形狀不符就拒收；沒有提供為 `null`（未知，不當作支援） | 開局紀錄 |
+
+- 未作答不是答錯：不進 §3.2 任何分母、錯題、D1／D7、校準、掌握或題型雷達。
+- 組句只算操作推理：在 §3.2 依作答方式分列時落在 `operate`；報告 `stats`（§5.1）的 `by_qtype.talk` 不計組句，只計 `by_concept`。
+- 舊事件與舊報告的所有結果不變（固定樣本 `backend/tests/data/learning_w5g_golden.json`）。
 
 ## 8. TDD 數值案例
 
