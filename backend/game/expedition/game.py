@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import math
 import random
 import time
@@ -23,7 +24,7 @@ from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
-from .lab import LabMixin
+from .lab import LabMixin, check_followup_answer, followup_from
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
 from . import apprentice, villagers
@@ -655,8 +656,17 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
 
     def _on_exp_leave_encounter(self, user, pl):
         p = self._player(user)
-        p.talk = None
+        t, p.talk = p.talk, None
+        talk_left = None
+        if t and t.get("followup") and not t.get("lab_followup"):   # I-12：村民反問未答就離開
+            self._close_talk_followup(p, t, "left")
+            self._saves.append((p.user, p.save()))
+            talk_left = {"encounter_id": t["encounter_id"], "stage": "followup", "left": True,
+                         "correction": followup_from(t["followup"]).correction()}
         lab = self._lab_of(user) if self.exp_ai else None
+        if talk_left is not None and lab is None:
+            out = self._release(p) if p.current is not None else []
+            return {"talk_result": talk_left}, out + [self._state_msg(p)]
         if lab is not None:                             # P07、P09、L05、L15、L19；之後回到自由探索（導演觸發點）
             return self.direct_after(self._lab_leave(p, lab), user, "free_explore", self._concept_of(lab.encounter_id))
         if p.current is None:
@@ -960,6 +970,11 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
         public, fkey = followup_question(self.pack.concept(key["concept_id"]), key["point_id"])
         p.talk = {**base, "stage": "followup", "point_name": name, "original": None, "question": public["prompt"],
                   "card": public["card"], "key": fkey, "wrongs": fkey["wrongs"], "ai_original": fkey["original"]}
+        if self.exp_ai:                                  # I-12：村民反問也是 Followup（原題，可領加成 G-7）
+            fu = apprentice.Followup("original", asker="villager", card=public["card"], prompt=public["prompt"],
+                                     key=fkey, bonus_eligible=True, concept_id=key["concept_id"],
+                                     point_id=key["point_id"])
+            p.talk["followup"] = dataclasses.asdict(fu)
 
     def _talk_public(self, p: Player) -> Optional[dict]:
         t = p.talk
@@ -970,18 +985,45 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
             pub["card"] = t["card"]
         if t.get("awaiting"):
             pub["awaiting"] = True
+        if t.get("followup"):                            # I-12：Followup.public()（不含答案卡、正解、更正）
+            pub["followup"] = followup_from(t["followup"]).public()
         return pub
+
+    def _close_talk_followup(self, p: Player, t: dict, outcome: str) -> None:
+        """I-12／H-6：村民反問關閉 → 學徒文字略過計數、followup_offered（只本人；舊路徑，事件併入下一筆交易）。"""
+        if not t.get("followup"):
+            return
+        ev = apprentice.close_followup(p.eai, followup_from(t["followup"]), outcome)
+        self._buffer_event(p, ev.verb, encounter_id=t["encounter_id"], **ev.fields)
 
     def _on_exp_talk(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
         t = p.talk
         if t is None or t["encounter_id"] != pl.encounter_id or t["stage"] != pl.stage:
             raise ProtocolError(ErrorCode.WRONG_STEP, "not at this step")
+        if t.get("lab_followup"):                       # I-12：實驗的學徒追問卡（LabPlan）
+            return self._lab_talk_followup(p, t, pl)
+        fu = followup_from(t["followup"]) if t.get("followup") else None
+        choice_id = getattr(pl, "choice_id", None)      # G01 的 ExpTalkPayload.choice_id（I-12）
         if pl.skip:                                     # 先不回答；判定中也可以先離開（uxredesign R3），之後回來的 AI 結果丟掉
             p.talk = None
-            return {}, [self._state_msg(p)]
+            if fu is None:
+                return {}, [self._state_msg(p)]
+            self._close_talk_followup(p, t, "skipped")
+            self._saves.append((p.user, p.save()))
+            return {"talk_result": {"encounter_id": t["encounter_id"], "stage": t["stage"], "skipped": True,
+                                    "point_name": t["point_name"], "correction": fu.correction(), "lights": 0,
+                                    "talk": None}}, [self._state_msg(p)]
         if t.get("awaiting"):
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
+        if fu is not None:
+            choice_verdict = check_followup_answer(fu, pl.text, choice_id)
+            if choice_verdict is not None:              # 點選式：grade_choice，不走 AI
+                t["text"] = next(ch["text"] for ch in fu.choices if ch["choice_id"] == choice_id)
+                res, out = self._talk_apply(p, choice_verdict, {"judge": "choice"})
+                return {"talk_result": res}, out
+        elif choice_id is not None:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "choice_id only answers a choice follow-up")
         t["text"] = pl.text.strip()
         key = t["key"]
         if self.judge == "ai":
@@ -1041,6 +1083,9 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
                   "repaired": repaired}
         if leveled:
             result["level_up"] = p.level
+        if stage == "followup" and t.get("followup"):   # I-12：答錯才帶更正物件；關閉時寫 followup_offered
+            result["correction"] = followup_from(t["followup"]).correction() if verdict != "ok" else None
+            self._close_talk_followup(p, t, "answered")
         if stage == "retell":
             enc = self.world.encounters[t["encounter_id"]]
             self._talk_start(p, enc, key, t["text"], retell=False)

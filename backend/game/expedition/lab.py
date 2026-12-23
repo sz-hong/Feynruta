@@ -41,6 +41,27 @@ P0_VIEW_KEYS = ("shadows", "observations")             # ActivityLab.view 的 P0
 LAB_VIEW_KEYS = ("cards", "notice")                      # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
 
 
+def followup_from(d: dict):
+    """存檔裡的 Followup（dataclasses.asdict）→ apprentice.Followup。"""
+    return apprentice.Followup(**{**d, "choices": tuple(d.get("choices") or ())})
+
+
+def check_followup_answer(fu, text, choice_id) -> Optional[str]:
+    """I-12（protocol 追問段）：choice 用 choice_id、text 用 text，兩者擇一；不合 → INVALID_MESSAGE。
+    choice 回 grade_choice 的判定；text 回 None（呼叫端判定）。"""
+    has_text = bool(text and text.strip())
+    if fu.modality == "choice":
+        if choice_id is None or has_text:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer a choice follow-up with choice_id only")
+        try:
+            return apprentice.grade_choice(fu, choice_id)
+        except ValueError:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "choice_id is not one of the choices") from None
+    if choice_id is not None or not has_text:
+        raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer a text follow-up with text only")
+    return None
+
+
 def _proto_has(model: str, field: str) -> bool:
     """橋接（W4 步驟 5）：protocol 的 S→C 嚴格模型已有這個欄位才帶，G01 的模型合併前不讓送出驗證失敗。"""
     from shared import protocol
@@ -1568,6 +1589,8 @@ class LabMixin:
         reply = {"lab": None, "private": self._w_private(c, g.item_id)}
         if result:
             reply["result"] = result
+        if getattr(w, "talk_left", None):                    # I-12：追問卡未答就離開
+            reply["talk_result"] = w.talk_left
 
         def out():
             msgs: list[Outbound] = []
@@ -1739,6 +1762,11 @@ class LabMixin:
         if slot == "apprentice":
             r["followup"] = dataclasses.asdict(fu)
             result["followup"] = fu.public()                                 # 只在本人的 result
+            c.talk = {"encounter_id": g.encounter_id, "zone": self.world.encounters[g.encounter_id].zone,  # I-12
+                      "concept_id": fu.concept_id, "point_id": fu.point_id, "stage": "followup",
+                      "point_name": fu.key.get("point_name", ""), "original": None, "question": fu.prompt,
+                      "card": fu.card, "peer_hint": False, "awaiting": None, "lab_followup": True,
+                      "followup": r["followup"]}
 
     def _lab_followup(self, c, r: dict, g: LabGroup, f: dict):
         """H-4＋PM-8：首答錯時以 predict_diagnosis 給候選；沒有或多種合理錯因 → 只描述觀察（observe）。"""
@@ -1758,10 +1786,49 @@ class LabMixin:
         d = r.pop("followup", None)
         if not d:
             return
-        fu = apprentice.Followup(**{**d, "choices": tuple(d.get("choices") or ())})
+        fu = followup_from(d)
         ev = apprentice.close_followup(c.eai, fu, outcome)
         self._event(w, c, ev.verb, encounter_id=g.encounter_id, **ev.fields)
+        if (c.talk or {}).get("lab_followup"):                 # I-12：追問卡也在 talk.followup，一起關
+            c.talk = None
+        if outcome == "left":                                  # I-12：離開也呈現更正與出處（SPEC-EXP-AI §3.1）
+            w.talk_left = {"encounter_id": g.encounter_id, "stage": "followup", "left": True,
+                           "correction": fu.correction()}
         w.save(c.user)
+
+    def _lab_talk_followup(self, p, t: dict, pl) -> LabPlan:
+        """I-12：實驗 done 後的學徒追問卡經 EXP_TALK stage=followup 作答（choice_id／text／skip）。
+        文字以自動比對判定（不走 AI）；略過、答錯回 correction；關閉時寫一筆 followup_offered。"""
+        from ..judge import judge_followup
+        item = self.world.activities.get(t["encounter_id"])
+        rec = self._rec_ro(p, self._pkey(), item) if item else {}
+        d = rec.get("followup")
+        if not d:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no follow-up card")
+        fu = followup_from(d)
+        choice_id = getattr(pl, "choice_id", None)
+        verdict = None
+        if not pl.skip:
+            verdict = check_followup_answer(fu, getattr(pl, "text", None), choice_id)
+            if verdict is None:
+                verdict, _ = judge_followup(pl.text.strip(), fu.key["answer_card"], fu.key.get("wrongs", []))
+        w = _Work(self)
+        c = w.p(p.user)
+        r = self._rec(c, item)
+        enc_id = t["encounter_id"]
+        r.pop("followup", None)
+        outcome = "skipped" if pl.skip else "answered"
+        ev = apprentice.close_followup(c.eai, fu, outcome)
+        self._event(w, c, ev.verb, encounter_id=enc_id, **ev.fields)
+        c.talk = None
+        w.save(c.user)
+        tr = {"encounter_id": enc_id, "stage": "followup", "point_name": fu.key.get("point_name", ""),
+              "correction": fu.correction() if pl.skip or verdict != "ok" else None, "lights": 0, "talk": None}
+        if pl.skip:
+            tr["skipped"] = True
+        else:
+            tr["verdict"] = verdict
+        return self._plan(w, {"talk_result": tr}, lambda: [self._state_msg(self.players[p.user])])
 
     def _independent(self, c, r: dict) -> bool:
         return not (set(r.get("assist", [])) & {"hint", "seen_solution", "peer"})
