@@ -13,6 +13,7 @@ specs/learning-events.md（SPEC-EVENT）、ADR-0001。
 from __future__ import annotations
 
 import copy
+import dataclasses
 import logging
 import math
 import uuid
@@ -20,11 +21,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from shared.protocol import ErrorCode, ProtocolError, server_message
+from shared.protocol import ErrorCode, ProtocolError, server_message, strip_unsafe
 
 from ..base import ALL, Outbound, to_user
 from ..plan import LabPlan
-from . import roles as lab_roles, villagers
+from . import apprentice, roles as lab_roles, villagers
 from .coop import RALLY_REACH
 from .solar import InvalidChoice, probe_for, public_probe, grade_probe
 
@@ -38,6 +39,7 @@ LAB_DEFAULTS = {
 }
 P0_VIEW_KEYS = ("shadows", "observations")             # ActivityLab.view 的 P0 頂層欄位（日影）
 LAB_VIEW_KEYS = ("cards",)                                # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
+VISIT_FEATURES = ("cross_pack_recall", "lab_continue_solo", "lab_roles", "strategy_registry_enabled")
 PERSIST_STAGES = ("locked", "observing", "evidence", "variant", "done", "retry_later")   # SYNC §3.1
 ACTIVE_PHASES = ("forming", "predict", "operate")
 PRE_REVEAL = ("predict", "operate")                                   # §3.5：揭曉前隔離的組階段
@@ -96,6 +98,9 @@ class LabGroup:
     roles: dict = field(default_factory=dict)            # lab_roles：user → 角色標籤（w4-lab §2.1）
     role_set_id: Optional[str] = None
     role_rotate: int = 0
+    start_roles: dict = field(default_factory=dict)      # 開始時的座位角色（草稿資格；私人副本沿用）
+    drafts: dict = field(default_factory=dict)           # PM-4：user → {role, text}；只在記憶體
+    joint: bool = False                                  # 原組共同揭曉過（L16；個人提前揭曉不算）
     seen: list = field(default_factory=list)             # 這一輪 operate 轉過的值（ActivityLab.reveals 的 seen；w4-content §1.3）
 
 
@@ -345,7 +350,7 @@ class LabMixin:
         if verb == "provided_evidence":
             eid = make_event_id(verb, attempt_id=row["attempt_id"], seq=f["_seq"])
         elif verb in ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
-                      "manipulated", "observed", "probe_offered"):
+                      "manipulated", "observed", "probe_offered", "taught", "followup_offered"):
             c.event_seq += 1
             eid = make_event_id(verb, visit_id=c.visit_id, seq=c.event_seq)
         else:
@@ -357,6 +362,7 @@ class LabMixin:
         w.events.append(valid)
         if hasattr(c, "events_mem") and visit_id == c.visit_id:          # 本趟的事件才進本趟的 analysis／報告
             c.events_mem.append(valid)
+        return valid
 
     def _buffer_event(self, p, verb: str, **f) -> None:
         """舊路徑（不在 plan 內）的曝光與趟次事件：先放 Player.event_buf，併入下一筆交易（SYNC §1 寫入時機）。"""
@@ -440,6 +446,7 @@ class LabMixin:
             pub["role_set_id"] = lab.role_set_id
             for m in pub["members"]:
                 m["role"] = lab.roles.get(m["user"])
+                m["has_draft"] = m["user"] in lab.drafts            # PM-4：只表示存在，不含內容
             pub["controls"][s.control.control_id]["holder_role"] = lab.roles.get(h) if h else None
         if chat:
             pub["chat"] = list(self.chat)
@@ -489,6 +496,9 @@ class LabMixin:
             out["variant"] = s.public_variant(rec["variant_id"])
         if rec.get("demo"):
             out["demo"] = rec["demo"]
+        own = next((g.drafts[p.user] for g in self.labs.values() if p.user in g.drafts and g.item_id == item), None)
+        if own is not None:                                  # PM-4：作者本人的草稿只在本人的 private
+            out["draft"] = {"author": p.user, "role": own["role"], "text": own["text"]}
         if rec.get("probe") and not rec["probe"].get("outcome"):
             out["probe"] = rec["probe"]["public"]
         notices = []
@@ -903,6 +913,7 @@ class LabMixin:
             lab.role_rotate = self._role_rotate.get(key, 0)
             w.assign.append(lambda k=key, n=lab.role_rotate + 1: self._role_rotate.__setitem__(k, n))
             self._roles_refresh(lab, now)
+            lab.start_roles = dict(lab.roles)
 
     # ------------------------------------------------------------------ EXP_LAB
 
@@ -1163,6 +1174,8 @@ class LabMixin:
         c = w.p(p.user)
         g = w.lab(lab.lab_id)
         self._w_leave(w, g, c, now, reason="leave")
+        received = self._iso()                               # I-6：同 leave，記離開回應延遲（§7.2）
+        w.assign.append(lambda: self._leave_pairs.append((received, self._iso())))
         solo = self._w_continue_locked(w, c, g.encounter_id, g.item_id, now)
         reply = {"lab": self._lab_public(solo), "private": self._w_private(c, g.item_id)}
 
@@ -1174,6 +1187,76 @@ class LabMixin:
             msgs.append(self._scene_msg())
             return msgs
         return self._plan(w, reply, out)
+
+    # ------------------------------------------------------------------ PM-4 草稿（I-1–I-3）
+
+    DRAFT_ROLES = ("verifier", "explainer")
+    DRAFT_MAX = 200
+
+    def _draft_root(self, g: LabGroup, w: Optional[_Work] = None) -> Optional[LabGroup]:
+        """草稿屬於原組：私人副本的草稿掛在 origin_lab。"""
+        lid = g.origin_lab if g.continues else g.lab_id
+        if lid is None:
+            return None
+        return w.lab(lid) if w is not None else self.labs.get(lid)
+
+    def _draft_role(self, g: LabGroup, user: str) -> Optional[str]:
+        """當值角色：原組用目前角色；私人副本一人用全部工具（座位角色若已含查證／講解就沿用）。"""
+        def ok(label):
+            return any(lab_roles.has_role(label, x) for x in self.DRAFT_ROLES)
+        if g.continues:
+            root = self.labs.get(g.origin_lab)
+            seat = root.start_roles.get(user) if root else None
+            return seat if ok(seat) else "+".join(self._model(g.item_id).roles)
+        label = g.roles.get(user)
+        return label if ok(label) else None
+
+    def _lab_draft(self, p, lab: LabGroup, pl) -> LabPlan:
+        if not self.flags.get("lab_roles"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "roles are not enabled")
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if lab.phase not in ("operate", "revealed") or rec.get("stage") not in (
+                "locked", "evidence", "variant", "done", "retry_later"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "drafts open after operate starts")
+        role = self._draft_role(lab, p.user)
+        root = self._draft_root(lab)
+        if role is None or root is None or root.path != "group_lab":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "only the verifier or explainer writes a draft")
+        if p.user in root.drafts:
+            raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "draft already sent")
+        text = strip_unsafe(getattr(pl, "text", None) or "").strip()
+        if not 1 <= len(text) <= self.DRAFT_MAX:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "draft must be 1-200 characters")
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        rg = g if root.lab_id == g.lab_id else w.lab(root.lab_id)
+        rg.drafts = {**rg.drafts, p.user: {"role": role, "text": text}}
+        reply = {"lab": self._lab_public(g), "private": {**(self._w_private(c, g.item_id) or {}),
+                                                         "draft": {"author": p.user, "role": role, "text": text}}}
+        return self._plan(w, reply, lambda: self._members_msgs(self.labs[rg.lab_id], skip=p.user)
+                          if rg.lab_id in self.labs else [])
+
+    def _lab_draft_view(self, p, lab: LabGroup, pl) -> LabPlan:
+        """作者已送出且原組已共同揭曉才回內容；否則 WRONG_STEP，不帶任何內容。展開即標記下一次提交的步驟記 peer。"""
+        if not self.flags.get("lab_roles"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "roles are not enabled")
+        author = getattr(pl, "user", None)
+        root = self._draft_root(lab)
+        d = root.drafts.get(author) if root is not None else None
+        if root is None or not root.joint or author not in root.roster or d is None:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no draft to open")
+        w = _Work(self)
+        c = w.p(p.user)
+        if author != p.user:
+            r = self._rec(c, lab.item_id)
+            if r.get("stage") in ("evidence", "variant"):
+                r["draft_peer"] = True
+                w.save(p.user)
+        reply = {"lab": self._lab_public(lab), "private": {**(self._w_private(c, lab.item_id) or {}),
+                                                           "draft": {"author": author, "role": d["role"],
+                                                                     "text": d["text"]}}}
+        return self._plan(w, reply, lambda: [])
 
     def _lab_take(self, p, lab: LabGroup, pl) -> LabPlan:
         if lab.phase != "operate":
@@ -1231,7 +1314,7 @@ class LabMixin:
             result["level_up"] = c.level
         r.update(stage="evidence", settled=True, awarded=["lights", "hp"], first_verdict=verdict, result=result,
                  ev_tries=0)
-        self._event(w, c, "predicted", occurred_at=r["locked_at"], t_ms=r.get("locked_t_ms", 0),
+        pred = self._event(w, c, "predicted", occurred_at=r["locked_at"], t_ms=r.get("locked_t_ms", 0),
                     visit_id=r.get("locked_visit"),                       # 舊 pending 沒有：沿用結算當下的趟次
                     settled_at=self._iso(), lab_id=r.get("lab_id"), group_size=r.get("group_size", 1),
                     path=r.get("path", "solo_lab"), encounter_id=enc_id, item_id=g_item,
@@ -1239,6 +1322,9 @@ class LabMixin:
                     root_id=r["attempt_id"], qtype="predict", modality="operate", stage="locked",
                     stage_after="evidence", choice_ids=[r["choice_id"]], confidence=level,
                     assistance=self._assistance(c, r), verdict=verdict, judge="rule", **f)
+        if pred is not None:                                                 # H-1：本人結算 → 學徒
+            self._w_teach(w, c, enc_id, apprentice.Fact("predicted", f["concept_id"], f["point_id"],
+                                                        pred["event_id"], verdict=verdict))
         w.save(c.user)
         return actual, result
 
@@ -1267,6 +1353,7 @@ class LabMixin:
         """L16：揭曉。一筆交易結算全部已鎖首答（含 departed）；全島一則 EXP_SHARED。"""
         self._w_settle_group(w, g, reveal=True)
         g.phase, g.holder = "revealed", None
+        g.joint = g.path == "group_lab" and not g.continues
         g.value_id = self._end_value(self._model(g.item_id))
         return self._settlement_plan(w, g, trigger)
 
@@ -1472,6 +1559,7 @@ class LabMixin:
         user = c.user
         r = self._rec(c, g.item_id)
         result = None
+        self._w_close_followup(w, c, r, g, "left")
         if c.current and c.current.get("lab") == g.lab_id:
             c.current = None
         self._event(w, c, "encounter_left", encounter_id=g.encounter_id, left_reason=reason,
@@ -1560,13 +1648,14 @@ class LabMixin:
         c = w.p(p.user)
         g = w.lab(lab.lab_id)
         r = self._rec(c, lab.item_id)
+        peer = bool(r.pop("draft_peer", False))                             # I-3：展開草稿後下一次提交的步驟
         r["seq"] = r.get("seq", 0) + 1
         r["ev_tries"] = r.get("ev_tries", 0) + 1
         before = r["stage"]
         result: dict = {"evidence": {"verdict": ev.verdict, "kind": ev.kind}, "line": ev.line}
         if ev.verdict == "ok":
             if r.get("first_verdict") == "ok":                               # P15
-                self._w_done(w, c, r, g, result, first_ok=not demo and self._independent(c, r))
+                self._w_done(w, c, r, g, result, first_ok=not demo and not peer and self._independent(c, r))
             else:                                                            # P16
                 nxt = s.next_variant(r.get("seen_variants", []))
                 r["stage"], r["variant_id"] = "variant", nxt
@@ -1583,14 +1672,69 @@ class LabMixin:
         r["result"] = {**(r.get("result") or {}), **result}
         w.save(p.user)
         f = self._item_fields(lab.item_id)
-        self._event(w, c, "provided_evidence", _seq=r["seq"], settled_at=self._iso(), lab_id=g.lab_id,
+        row = self._event(w, c, "provided_evidence", _seq=r["seq"], settled_at=self._iso(), lab_id=g.lab_id,
                     group_size=r.get("group_size", 1), path=r.get("path", "solo_lab"), encounter_id=g.encounter_id,
                     item_id=s.evidence_item_id, context_id=s.context_id, origin="pack",
                     attempt_id=r["attempt_id"], root_id=r.get("root_id", r["attempt_id"]), qtype="evidence",
                     modality="operate", stage=before, stage_after=r["stage"], choice_ids=list(pl.choice_ids),
-                    assistance=["answer"] if demo else [], verdict=ev.verdict, judge="rule", **f)
+                    assistance=(["answer"] if demo else []) + (["peer"] if peer else []), verdict=ev.verdict,
+                    judge="rule", **f)
+        self._w_after_step(w, c, r, g, result, row, "evidence", ev.verdict, before, assisted=peer, demo=bool(demo))
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
         return self._plan(w, reply, lambda: self._done_msgs(p.user, g, result))
+
+    # ------------------------------------------------------------------ 學徒（companion apprentice.py H-1、H-4、H-6）
+
+    def _w_teach(self, w: _Work, c, encounter_id: str, fact) -> None:
+        """H-1：在同一份工作副本更新本人學徒；轉移時寫 taught（只前進；觀摩不會走到這裡，PM-6）。"""
+        res = apprentice.on_settled(c.eai, self.pack, fact, pack_revision=self.pack_revision())
+        for ev in res.events:
+            self._event(w, c, ev.verb, encounter_id=encounter_id, **ev.fields)
+
+    def _w_after_step(self, w: _Work, c, r: dict, g: LabGroup, result: dict, row: Optional[dict], kind: str,
+                      verdict: str, before: str, assisted: bool, demo: bool) -> None:
+        """證據／變式提交後：H-1（evidence／variant、到 done 時 item_done）；到 done 時 ask_slot 決定追問（X-1、H-4）。"""
+        if row is None:
+            return
+        f = self._item_fields(g.item_id)
+        self._w_teach(w, c, g.encounter_id, apprentice.Fact(kind, f["concept_id"], f["point_id"], row["event_id"],
+                                                            verdict=verdict))
+        if r.get("stage") != "done" or before == "done":
+            return
+        self._w_teach(w, c, g.encounter_id, apprentice.Fact(
+            "item_done", f["concept_id"], f["point_id"], row["event_id"], verdict="ok",
+            assisted=assisted or not self._independent(c, r), evidence_demo=demo or "evidence_shown" in r.get("assist", []),
+            first_verdict=r.get("first_verdict"), variant_passed=kind == "variant"))
+        from .game import ask_slot
+        probe = bool(r.get("probe")) and not r["probe"].get("outcome")
+        fu = None if probe else self._lab_followup(c, r, g, f)
+        slot = ask_slot(probe=probe, fog=False, apprentice=fu is not None)
+        if slot == "apprentice":
+            r["followup"] = dataclasses.asdict(fu)
+            result["followup"] = fu.public()                                 # 只在本人的 result
+
+    def _lab_followup(self, c, r: dict, g: LabGroup, f: dict):
+        """H-4＋PM-8：首答錯時以 predict_diagnosis 給候選；沒有或多種合理錯因 → 只描述觀察（observe）。"""
+        cands = None
+        if r.get("first_verdict") not in (None, "ok") and r.get("choice_id"):
+            try:
+                d = self._model(g.item_id).predict_diagnosis(r["choice_id"])
+            except Exception:                                                # 模型沒有診斷：照舊不猜
+                d = None
+            cands = (d.misconception_id,) if d is not None and getattr(d, "misconception_id", None) else ()
+        ctx = apprentice.FollowupCtx(f["concept_id"], f["point_id"], verdict=r.get("first_verdict") or "ok",
+                                     path="lab", lab_stage="done", misconception_candidates=cands)
+        return apprentice.followup_candidate(c.eai, self.pack, ctx)
+
+    def _w_close_followup(self, w: _Work, c, r: dict, g: LabGroup, outcome: str) -> None:
+        """H-6：追問卡關閉（離開）時才知道結果，寫 followup_offered。"""
+        d = r.pop("followup", None)
+        if not d:
+            return
+        fu = apprentice.Followup(**{**d, "choices": tuple(d.get("choices") or ())})
+        ev = apprentice.close_followup(c.eai, fu, outcome)
+        self._event(w, c, ev.verb, encounter_id=g.encounter_id, **ev.fields)
+        w.save(c.user)
 
     def _independent(self, c, r: dict) -> bool:
         return not (set(r.get("assist", [])) & {"hint", "seen_solution", "peer"})
@@ -1645,6 +1789,7 @@ class LabMixin:
         c = w.p(p.user)
         g = w.lab(lab.lab_id)
         r = self._rec(c, lab.item_id)
+        peer = bool(r.pop("draft_peer", False))                             # I-3
         result: dict = {"transfer": {"verdict": v.verdict}, "line": v.line}
         if v.verdict == "ok":                                                # P19：不給燈火、不修錯題
             self._w_done(w, c, r, g, result, first_ok=False)
@@ -1659,12 +1804,14 @@ class LabMixin:
         w.save(p.user)
         variant = s.variants[pl.item_id]
         f = self._item_fields(g.item_id)
-        self._event(w, c, "revised", settled_at=self._iso(), lab_id=g.lab_id, group_size=r.get("group_size", 1),
+        before = "variant"
+        row = self._event(w, c, "revised", settled_at=self._iso(), lab_id=g.lab_id, group_size=r.get("group_size", 1),
                     path=r.get("path", "solo_lab"), encounter_id=g.encounter_id, item_id=pl.item_id,
                     context_id=variant.context_id or variant.variant_id, origin="pack", attempt_id=self._new_id("att"),
                     root_id=r.get("root_id") or r.get("attempt_id"), qtype="variant", modality="operate",
-                    stage="variant", stage_after=r["stage"], choice_ids=list(pl.choice_ids), assistance=[],
-                    verdict=v.verdict, judge="rule", **f)
+                    stage="variant", stage_after=r["stage"], choice_ids=list(pl.choice_ids),
+                    assistance=["peer"] if peer else [], verdict=v.verdict, judge="rule", **f)
+        self._w_after_step(w, c, r, g, result, row, "variant", v.verdict, before, assisted=peer, demo=False)
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
         return self._plan(w, reply, lambda: self._done_msgs(p.user, g, result))
 
@@ -1709,7 +1856,7 @@ class LabMixin:
 
     # ------------------------------------------------------------------ 提示卷（P27）
 
-    def lab_hint(self, p) -> LabPlan:
+    def lab_hint(self, p, source: Optional[str] = None) -> LabPlan:
         lab = self._lab_of(p.user)
         rec = self._rec_ro(p, self._pkey(), lab.item_id)
         if rec.get("stage") != "predicting" or rec.get("hint_used"):
@@ -1723,7 +1870,8 @@ class LabMixin:
         r["hint_used"] = True
         r["assist"] = sorted(set(r.get("assist", [])) | {"hint"})
         self._event(w, c, "hint_used", encounter_id=lab.encounter_id, covers_item_ids=[lab.item_id],
-                    lab_id=lab.lab_id, item_id=lab.item_id, **self._ids(lab.item_id))
+                    lab_id=lab.lab_id, item_id=lab.item_id, **self._ids(lab.item_id),
+                    **({"hint_source": source} if source else {}))           # X-5：學徒求助記 apprentice
         hint = self._model(lab.item_id).hint("predicting")                  # 活動的 hint_pre，不是重點 hint
         return self._plan(w, {"hint": hint}, lambda: [self._state_msg(self.players[p.user])])
 
@@ -2095,7 +2243,10 @@ class LabMixin:
         p.first_action_done = False
         p.events_mem = []
         self.lab_on_join(p)
-        self._buffer_event(p, "visit_started", entry_source="self")
+        src = (self.learning_ctx.get(p.user) or {}).get("entry_source")
+        feats = sorted(k for k in VISIT_FEATURES if self.flags.get(k))          # PM-2：本趟房間開啟的 P1 旗標
+        self._buffer_event(p, "visit_started", entry_source=src if src in ("self", "assigned") else "unknown",
+                           features=feats)
 
     def _lab_before_remove(self, p) -> None:
         """離島（remove_player）：visit_ended、把組內的人交給計時器走交易（L15、收尾點 ③）。"""
