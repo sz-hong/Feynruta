@@ -323,6 +323,30 @@ PM 要用「同一個無提示新情境」比較文字版與操作版（[SPEC-EX
 
 三個欄位未使用時都不序列化，既有包的 `pack_revision` 不變。審稿包範例見 [docs/content-review/harbor-history.md](../docs/content-review/harbor-history.md)。
 
+### 1.12 遷移情境（回港「已獨立成功」，W5-5）
+
+回港卡「從比較影長換成反推時刻」（[SPEC-JOURNEY §3](player-journey.md)）要給玩家**未見過**的第二情境，且不得用留給試玩比較的探針。主題包**不新增欄位**：符合下列條件的包層變式就是遷移情境。
+
+| 條件 | 內容 |
+| --- | --- |
+| 已核可 | 包為 `status: reviewed`。待審包的變式不算（不提供遷移卡） |
+| 實質變式 | `variant_kind` 含 `reverse` 或 `control`（§1.6，載入時已檢查） |
+| 不是探針 | `probe: false`。探針（§1.10）一律不當遷移情境 |
+| 有判準 | 由同概念、同重點的活動 `variant_ids` 引用；判準在該活動 `rubric_id` 的 `variants[variant_id]` |
+| 未見 | 情境鍵（`context_id`，沒有時用 `variant_id`）與 `variant_id` 都不在玩家看過的集合裡，也不等於該活動自己的 `context_id` |
+
+Server 查詢（lab-engine 用）：
+
+```python
+Pack.transfer_contexts(concept_id: str, point_id: str, seen: Iterable[str] = ()) -> list[TransferContext]
+# TransferContext(variant_id, context_key, concept_id, point_id, item_id, rubric_id, variant_kind: tuple[str, ...], prompt)
+```
+
+- `seen` 放玩家在該重點看過的 `context_id` 與 `variant_id`（例如 `port.last_context` 的值，以及修正變式已出過的 `variant_id`）。
+- 回傳順序固定：含 `reverse` 者在前（遷移卡是「反推」），其餘依包內 `variants` 順序。
+- 沒有符合者、或概念與重點不存在，回空清單。這時不出遷移卡，改走「同目標的可行任務」或無建議（W5-5），不得臨時生成內容。
+- 各包各重點目前有無遷移情境、缺的待補項目，見 [docs/content-review/transfer-contexts.md](../docs/content-review/transfer-contexts.md)。
+
 ## 2. 後續分檔與編輯器
 
 分檔是編輯方式，執行時只讀同一份正規化資料。後續載入器同時掃描根目錄單檔及下一層的 `manifest.json`。固定對應如下。
