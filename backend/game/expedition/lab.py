@@ -50,6 +50,8 @@ def check_followup_answer(fu, text, choice_id) -> Optional[str]:
     """I-12（protocol 追問段）：choice 用 choice_id、text 用 text，兩者擇一；不合 → INVALID_MESSAGE。
     choice 回 grade_choice 的判定；text 回 None（呼叫端判定）。"""
     has_text = bool(text and text.strip())
+    if fu.modality == "choice" and getattr(fu, "allow_text", False) and has_text and choice_id is None:
+        return None                                   # G08 §C：迷霧追問的點選卡也可改用文字（呼叫端判定）
     if fu.modality == "choice":
         if choice_id is None or has_text:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer a choice follow-up with choice_id only")
