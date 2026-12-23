@@ -1,9 +1,10 @@
 """PM-3：虛構練習標示與審稿紀錄（docs/plans/w4-rulings.md §3 PM-3；docs/content-review/harbor-history.md）。
 
-- 包層 `practice_notice {kind: fictional_practice, label: 虛構練習, text}`：Client 在進場、卡片與回顧顯示。
-- 包內任何出處寫「虛構」即視為宣告虛構內容，必須帶這個標示。
-- 帶標示的包要以 `status: reviewed` 載入，必須有 `review_record {reviewer, reviewed_on, scope}`。
-- 未用時兩欄不序列化（季節包 pack_revision 不變）。"""
+- 包層明確宣告 `fictional: true`（技術主管 I-9：不從出處文字猜）。宣告後一定有
+  `practice_notice {kind: fictional_practice, label: 虛構練習, text}`：沒寫就補預設文字；Client 在進場、卡片與回顧顯示。
+- 沒有 `fictional: true` 不得寫 `practice_notice`。
+- 宣告虛構的包要以 `status: reviewed` 載入，必須有 `review_record {reviewer, reviewed_on, scope}`。
+- 未用時各欄不序列化（季節包 pack_revision 不變）。"""
 from __future__ import annotations
 
 import json
@@ -30,6 +31,7 @@ def load_err(tmp_path, d) -> str:
 
 def test_pm3_harbor_carries_notice():
     pack = load_packs("content/packs/dev")["harbor-history"]
+    assert pack.fictional is True
     n = pack.practice_notice
     assert (n.kind, n.label) == ("fictional_practice", "虛構練習") and "不作史實引用" in n.text
     assert pack.review_record is None and pack.status == "pending"
@@ -47,17 +49,43 @@ def test_pm3_notice_reaches_entry_cards_and_review():
 
 def test_pm3_seasons_unchanged():
     pack = load_packs("content/packs")["jh-science-seasons"]
-    assert pack.practice_notice is None and pack.review_record is None
+    assert pack.fictional is False and pack.practice_notice is None and pack.review_record is None
     assert pack_revision(pack) == SEASONS_REVISION
+    assert "fictional" not in json.dumps(pack.model_dump(mode="json"))
     lab = default_registry().build(pack, "sa-p2-flagpole")
     assert "notice" not in lab.public_item(True) and "notice" not in lab.view("revealed", "a60")
 
 
-def test_pm3_fictional_sources_require_notice(tmp_path):
+def test_i9_fictional_flag_fills_default_notice(tmp_path):
+    """I-9：fictional: true 沒寫標示時補預設的虛構練習標示。"""
     d = harbor()
     del d["practice_notice"]
+    (tmp_path / "h.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    n = load_packs(str(tmp_path))["harbor-history"].practice_notice
+    assert (n.kind, n.label) == ("fictional_practice", "虛構練習") and "虛構" in n.text
+
+
+def test_i9_notice_without_flag_rejected(tmp_path):
+    """I-9：沒有 fictional: true 不得寫 practice_notice。"""
+    d = harbor()
+    del d["fictional"]
     msg = load_err(tmp_path, d)
-    assert "practice_notice" in msg and "虛構" in msg
+    assert "fictional" in msg and "practice_notice" in msg
+
+
+def test_i9_no_substring_detection(tmp_path):
+    """I-9：不再從出處文字猜。出處寫「虛構」但沒宣告 fictional 的包照常載入、沒有標示。"""
+    d = harbor()
+    del d["fictional"], d["practice_notice"]
+    (tmp_path / "h.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    pack = load_packs(str(tmp_path))["harbor-history"]
+    assert pack.fictional is False and pack.practice_notice is None
+
+
+def test_i9_fictional_must_be_boolean(tmp_path):
+    d = harbor()
+    d["fictional"] = "yes"
+    assert "fictional" in load_err(tmp_path, d)
 
 
 def test_pm3_reviewed_needs_record(tmp_path):

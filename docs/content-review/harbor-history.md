@@ -6,8 +6,8 @@
 ## 0. 審稿前請先知道
 
 - **全部內容都是虛構的練習資料，不作史實引用。** 港口、年份（1898、1902）、工程簿、船誌、插畫、燈塔日誌與漁會紀錄都是為了練習「從日期判定先後」而編寫，沒有對應的真實史料、地點或人物。
-- 包層帶有 `practice_notice`：`{kind: fictional_practice, label: "虛構練習", text: "本島史料為虛構的港史練習資料，不作史實引用。"}`。Server 在進場題目（`public_item`）、每張卡片的畫面（`view` 各階段）與揭曉後的回顧都附上這個標示，Client 須顯示「虛構練習」。
-- 載入規則：任何出處寫「虛構」的包都必須帶這個標示；帶標示的包要改成 `status: reviewed`，必須同時填 `review_record {reviewer, reviewed_on, scope}`，否則伺服器拒絕載入。
+- 包層明確宣告 `fictional: true`，並帶有 `practice_notice`：`{kind: fictional_practice, label: "虛構練習", text: "本島史料為虛構的港史練習資料，不作史實引用。"}`。Server 在進場題目（`public_item`）、每張卡片的畫面（`view` 各階段）與揭曉後的回顧都附上這個標示，Client 須顯示「虛構練習」。
+- 載入規則（[SPEC-PACK §1.11](../../specs/content-pack.md)）：只有 `fictional: true` 的包可以寫 `practice_notice`，宣告了卻沒寫時補預設文字；`fictional: true` 的包要改成 `status: reviewed`，必須同時填 `review_record {reviewer, reviewed_on, scope}`，否則伺服器拒絕載入。
 - 學習目標（SPEC-ACT §3）：首輪只測「從日期判定先後」，並且**不可把先後次序當成因果證據**。
 
 ## 1. 審稿項目一覽
@@ -134,5 +134,5 @@
    "review_record": {"reviewer": "<姓名或職稱>", "reviewed_on": "YYYY-MM-DD", "scope": "卡片、答案與理由、虛構段落標示"}
    ```
 3. 迷霧段落 f1、f2 個別改成 `review: approved`；核可的錯因對應改成 `approval: approved` 並填 `reviewer`。
-4. `practice_notice` 必須保留。
+4. `fictional: true` 與 `practice_notice` 必須保留。
 5. 是否移到正式目錄 `content/packs/`，由 PM 決定。
