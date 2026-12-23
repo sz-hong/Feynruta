@@ -135,3 +135,22 @@ G10 設計見 `docs/plans/w5-g10.md`；G08 契約草案見 `docs/plans/w5-g08-co
 | W5-11 | 遷移卡的文字與「未見」 | SPEC-JOURNEY §3 表中邀請句為示例；卡片以範本加所選 `transfer_contexts` 情境產生，不得描述試玩探針。`seen` = `port.last_context` 加本人已被展示過的更正變式；沒被展示過的更正變式算未見。待 PM 於 W4/W5 回報確認 | lab-engine |
 | W5-12 | 學徒檢查卡的兩個選擇 | 「指出缺少的證據」的選擇不記事件（非評量，不新增動詞）；檢查卡與遷移卡共用未見情境，一次只出一張回港卡（依 SPEC-EXP-LEARN §3.5 優先序），展示過的變式都算已見 | lab-engine |
 | W5-13 | G10 實作的保守解讀 | 確認：新增存檔 `port.seen_variants`（≤ 64）；學徒檢查卡排在 §3.5 各列之後；只有 `chosen` 的卡產生登島目標；登島後 `teach_check_start` 為 None 時回 `{teach_check: null}`、目標不變；`answer_seen` 用本島承載該活動的遭遇，沒有就略過並記 warning；回顧「畫面關閉」暫以離島計，對照組鍵名與 G01 的固定分組一致 | lab-engine、G01 |
+
+## 6. W4 驗收缺陷裁定（2026-12-23，QA 驗收釘在 4e6c541）
+
+證據與重現見 `docs/security/eai-p0-review.md` W4 節；修正後移除對應的 strict xfail。
+
+| 編號 | 嚴重度 | 裁定 | 負責 |
+| --- | --- | --- | --- |
+| W4-E2E-1 | 高 | 證據卡活動的追問改由 `card_ids` 對應包內卡片；港口實驗 1–4 人都要能完成 | companion |
+| W4-SEC-1 | 中 | 正式環境載入器拒絕 `status: pending` 的包（記 ERROR、不列出）；只有明確的開發設定才載入。Docker 映像不帶 `content/packs/dev` | backend-core |
+| W4-SEC-2 | 低 | 標記清理重複到不再變化，最後移除殘留的 `<`、`>` | backend-core |
+| W4-SEC-3 | 低 | 事件表不存草稿文字，只記有送出與字數 | lab-engine |
+| W4-SEC-4 | 低 | 草稿文字只在 `draft`／`draft_view` 回覆；其他 `EXP_LAB` 回覆與其帳本列不帶（推翻先前「作者自己的 EXP_LAB 回覆都帶」的實作） | lab-engine |
+| W4-SEC-5 | 低 | 零寬與方向控制字元（QA 所列各碼位）算控制字元；清理後為空 → `INVALID_MESSAGE` | backend-core |
+| W4-SEC-6 | 低 | 追問答案等於剛顯示的更正仍給 +1：屬 P0 既有設計，送 PM | PM |
+| W4-SEC-7 | 低 | 模式沒變就不寫存檔 | lab-engine |
+| W4-SEC-8 | 資訊 | 已審核教材只有一個 `context_id`，挑題理由不會出現：屬內容缺口，列入 PM 回報 | 技術主管 |
+| W4-SEC-9 | 低 | 記錄本專案內最深一層的完整相對路徑與行號 | backend-core |
+| 港口角色 | — | 第三、四人共同擔任查證者，不得為 `role: null` | lab-engine |
+| 延遲漂移 | 觀察 | 找出原因再決定修法；定位前不宣稱 30 分鐘以上的容量 | qa-security 量測、backend-core 修 |
