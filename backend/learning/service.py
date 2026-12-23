@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import random
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
@@ -15,10 +16,13 @@ from .review import INTERVALS, REVIEW_XP, challenge, d1_end_of, lesson_candidate
 from .stages import next_stage
 from .events import order_key, parse_time
 from .analysis import build_analysis, load_history, pack_items, point_order
+from .events import readable, row_to_event
 from .metrics import metric_membership, review_outcome
 from .stats import SKILLS, VERDICT_SCORE, report_tallies  # noqa: F401  （SKILLS、VERDICT_SCORE 沿用原名匯出）
 
+log = logging.getLogger(__name__)
 LONG_INTERVAL_LEVEL = INTERVALS.index(14)
+PROFILE_PAGE = 64
 REPORT_AGG_PAGE = 64          # 彙總重建：每批解壓的報告數（在執行緒；批與批之間讓出事件迴圈）
 
 
@@ -87,25 +91,45 @@ def _agg_capable(db) -> bool:
     return hasattr(db, "report_agg_state") and hasattr(db, "report_page_sync")
 
 
-async def load_report_agg(db, user: str) -> "report_agg.ReportAgg":
+async def load_report_agg(db, user: str, *, persist: bool = False) -> "report_agg.ReportAgg":
     """本人的報告彙總（QA W5）：彙總列的版本與 session_results 指紋（份數、最大 rowid）都相符就只讀這一列；
     否則（舊資料庫第一次、規則或版本改變、彙總以外的寫入或刪除）分批重建：每批在執行緒讀出並解壓，
-    批與批之間回到事件迴圈。重建結果不在這裡寫回，由下一次 record_report 的交易一併寫入（put_report_agg）。"""
+    批與批之間回到事件迴圈。record_report 不在這裡寫回（由它自己的交易 put_report_agg 寫）；
+    persist=True（GET /me/profile 等唯讀路徑）時以 store_report_agg 有條件寫回，免得每次瀏覽都重建。"""
+    agg = await _fresh_report_agg(db, user)
+    if agg is not None:
+        return agg
+    agg = report_agg.ReportAgg()
+    after = None
+    while True:
+        page = await asyncio.to_thread(db.report_page_sync, user, after, REPORT_AGG_PAGE)
+        if page:
+            after = page[-1]["_key"]
+            report_agg.rebuild_chunk(agg, page)
+        if len(page) < REPORT_AGG_PAGE:
+            break
+    if persist:
+        await _persist_report_agg(db, user, agg, after[2] if after else 0)
+    return agg
+
+
+async def _fresh_report_agg(db, user: str) -> Optional["report_agg.ReportAgg"]:
+    """彙總列仍有效就回傳，否則 None。"""
     st = await db.report_agg_state(user)
     row = st["row"]
     if (row is not None and row["version"] == report_agg.VERSION and row["n_reports"] == st["count"]
             and row["max_rowid"] == st["max_rowid"]):
         return report_agg.ReportAgg.loads(row["agg_json"])
-    agg = report_agg.ReportAgg()
-    after = None
-    while True:
-        page = await asyncio.to_thread(db.report_page_sync, user, after, REPORT_AGG_PAGE)
-        if not page:
-            return agg
-        after = page[-1]["_key"]
-        report_agg.rebuild_chunk(agg, page)
-        if len(page) < REPORT_AGG_PAGE:
-            return agg
+    return None
+
+
+async def _persist_report_agg(db, user: str, agg: "report_agg.ReportAgg", max_rowid: int) -> None:
+    """有條件寫回（指紋仍相符才寫，見 UnitOfWork.store_report_agg）。寫入失敗不影響讀取結果。"""
+    try:
+        async with db.transaction() as tx:
+            tx.store_report_agg(user, report_agg.VERSION, agg.n, max_rowid, agg.dumps())
+    except Exception:                                   # 只是快取；下次需要時再重建
+        log.warning("report aggregate write-back failed for one user", exc_info=True)
 
 
 async def _read_state(db, pack_id: str, user: str, chapters: list[str], with_history: bool = False) -> dict:
@@ -383,7 +407,10 @@ def _stats_with(agg: "report_agg.ReportAgg", mastery_list: list[dict], lessons: 
 
 async def user_stats(db, user: str) -> dict:
     if _agg_capable(db):
-        return _stats_with(await load_report_agg(db, user), await db.mastery_list(user), await db.lessons(user))
+        lessons = await db.lessons(user) if not hasattr(db, "resolved_lesson_count") else []
+        base = await db.resolved_lesson_count(user) if hasattr(db, "resolved_lesson_count") else 0
+        return _stats_with(await load_report_agg(db, user, persist=True), await db.mastery_list(user), lessons,
+                           base)
     return _stats_from(await db.reports(user), await db.mastery_list(user), await db.lessons(user))
 
 
@@ -467,7 +494,150 @@ async def learner_model(db, user: str, now: datetime, packs: Optional[dict] = No
                        for q, (n, sc) in skills.items()]}
 
 
+EVIDENCE_PAGE = 512                       # GET /me/profile：證據每頁列數（在執行緒讀）
+_PROFILE_INFLIGHT: dict[tuple, "asyncio.Task"] = {}
+
+
+def _paged_capable(db) -> bool:
+    return all(hasattr(db, m) for m in ("report_page_sync", "evidence_page_sync", "history_sync",
+                                        "report_agg_state", "unresolved_lessons", "transaction"))
+
+
 async def profile(db, user: str, now: datetime, packs: Optional[dict] = None) -> dict:
+    """GET /me/profile（QA W5）。輸出與 _profile_full 相同，但整段歷史（證據、全部報告）分頁在執行緒讀出、
+    解壓與加總，頁與頁之間回到事件迴圈；獎章讀報告彙總（過期時用同一輪讀到的報告重建並有條件寫回）。
+    同一人同時的多個請求共用同一次計算（各自 await，不互相取消）。"""
+    if not _paged_capable(db):
+        return await _profile_full(db, user, now, packs)
+    key = (id(db), user)
+    task = _PROFILE_INFLIGHT.get(key)
+    if task is None:
+        task = asyncio.ensure_future(_profile_paged(db, user, now, packs))
+        _PROFILE_INFLIGHT[key] = task
+        task.add_done_callback(lambda t, key=key: _PROFILE_INFLIGHT.pop(key, None) if
+                               _PROFILE_INFLIGHT.get(key) is t else None)
+    return await asyncio.shield(task)
+
+
+def _history_prep(rows: list[dict]) -> tuple[list[dict], dict, set]:
+    """（執行緒）證據列 → 去重後的事件、依趟分組、首答 event_id 集合（同 learner_model）。"""
+    history, _ = readable(row_to_event(r) for r in rows)
+    by_visit: dict[str, list[dict]] = {}
+    for e in history:
+        by_visit.setdefault(e["visit_id"], []).append(e)
+    first_ids = {k for k, v in metric_membership(history).items() if "first" in v} if history else set()
+    return history, by_visit, first_ids
+
+
+async def _paged_evidence(db, user: str) -> list[dict]:
+    rows: list[dict] = []
+    after = None
+    while True:
+        page = await asyncio.to_thread(db.evidence_page_sync, user, after, EVIDENCE_PAGE)
+        rows += page
+        if len(page) < EVIDENCE_PAGE:
+            return rows
+        after = (page[-1]["occurred_at"], page[-1]["event_id"])
+
+
+async def _profile_paged(db, user: str, now: datetime, packs: Optional[dict]) -> dict:
+    hist_rows = await asyncio.to_thread(db.history_sync, user)
+    pack_of = {h["session_id"]: h["pack_id"] for h in hist_rows}
+    history, by_visit, first_ids = await asyncio.to_thread(_history_prep, await _paged_evidence(db, user))
+    agg = await _fresh_report_agg(db, user)
+    rebuild = report_agg.ReportAgg() if agg is None else None
+
+    def page_work(after):
+        """（執行緒）一頁報告：解壓、校準曲線點、learner_model 的逐份貢獻；需要時順便重建彙總。"""
+        page = db.report_page_sync(user, after, PROFILE_PAGE)
+        curve, tallies = [], []
+        for r in page:
+            cal = r.get("calibration", [])
+            if cal:
+                curve.append({"session_id": r["session_id"], "ended_at": r["ended_at"],
+                              "average": round(sum(cal) / len(cal), 2)})
+            pid = (r.get("expedition") or {}).get("pack_id") or pack_of.get(r["session_id"], "")
+            tallies.append((pid, report_tallies(r, by_visit.get(r.get("visit_id") or ""), first_ids)))
+        if rebuild is not None:
+            report_agg.rebuild_chunk(rebuild, page)
+        return (page[-1]["_key"] if page else None), len(page), curve, tallies
+
+    curve: list[dict] = []
+    concepts: dict[tuple[str, str], dict] = {}
+    skills = {q: [0, 0.0] for q in SKILLS}
+    legacy_keys: set[tuple[str, str]] = set()
+    capped = False
+    after = None
+    while True:
+        last, n, cpts, tallies = await asyncio.to_thread(page_work, after)
+        curve += cpts
+        for pack_id, t in tallies:                     # 與 learner_model 相同的加總順序
+            capped = capped or t["capped"]
+            for cid, (k, score) in t["concepts"].items():
+                c = concepts.setdefault((pack_id, cid), {"answered": 0, "correct": 0.0})
+                c["answered"] += k
+                c["correct"] += score
+                if t["legacy"]:
+                    legacy_keys.add((pack_id, cid))
+            for q, (k, score) in t["skills"].items():
+                skills[q][0] += k
+                skills[q][1] += score
+        if last is not None:
+            after = last
+        if n < PROFILE_PAGE:
+            break
+    if rebuild is not None:
+        agg = rebuild
+        await _persist_report_agg(db, user, agg, after[2] if after else 0)
+    mastery_list = await db.mastery_list(user)
+    lessons = await db.unresolved_lessons(user)          # 已結案的列在這裡都用不到（同 review）
+    stats = _stats_with(agg, mastery_list, [], await db.resolved_lesson_count(user))
+    rv = _review_from(lessons, mastery_list, now)
+    mode_counts: dict[str, int] = {}
+    for h in hist_rows:
+        mode_counts[h["mode"]] = mode_counts.get(h["mode"], 0) + 1
+    mastery = {(m["pack_id"], m["concept_id"]): m for m in mastery_list}
+    open_lessons: dict[tuple[str, str], int] = {}
+    for e in lessons:
+        k = (e["pack_id"], e["concept_id"])
+        open_lessons[k] = open_lessons.get(k, 0) + 1
+    out = []
+    for key in sorted(set(concepts) | set(mastery)):
+        c = concepts.get(key, {"answered": 0, "correct": 0.0})
+        m = mastery.get(key)
+        rate = round(c["correct"] / c["answered"], 2) if c["answered"] else 0.0
+        lvl = m["interval_level"] if m else 0
+        out.append({"pack_id": key[0], "concept_id": key[1], "answered": c["answered"], "rate": rate,
+                    "interval_level": lvl, "next_due": m["next_due"].isoformat() if m else None,
+                    "due": bool(m and m["next_due"] <= now), "open_lessons": open_lessons.get(key, 0),
+                    "level": mastery_level(c["answered"], rate, lvl), "legacy": key in legacy_keys})
+
+    def analyses():
+        res = {}
+        for pk in sorted({e["pack_id"] for e in history}):
+            pack = (packs or {}).get(pk)
+            due = {(e["concept_id"], e["point_id"]) for e in lessons if e["pack_id"] == pk and lesson_due(e, now)}
+            res[pk] = build_analysis(history, items=pack_items(pack) if pack else None,
+                                     point_order=point_order(pack) if pack else None, due_points=due,
+                                     pack_id=pk, max_bytes=None)
+        return res
+    model = {"concepts": out, "legacy_log_capped": capped, "expedition_analysis": await asyncio.to_thread(analyses),
+             "skills": [{"qtype": q, "answered": n, "rate": round(sc / n, 2) if n else None}
+                        for q, (n, sc) in skills.items()]}
+    return {
+        "mode_counts": mode_counts,
+        "total_xp": await db.total_xp(user),
+        "xp_by_reason": await db.xp_by_reason(user),
+        "calibration_curve": curve,
+        "badges": badge_rules.progress(stats),
+        "stages": await db.stages(user),
+        "due_reviews": sum(1 for e in rv["lessons"] if e["due"] != "waiting") + len(rv["concepts_due"]),
+        "learner_model": model,
+        "expedition_saves": [_save_summary(r) for r in await db.list_expedition_saves(user)],
+    }
+
+
+async def _profile_full(db, user: str, now: datetime, packs: Optional[dict] = None) -> dict:
     curve = []
     for r in await db.reports(user):
         cal = r.get("calibration", [])
@@ -500,8 +670,13 @@ def _save_summary(row: dict) -> dict:
 
 
 async def review(db, user: str, now: datetime) -> dict:
+    rows = await (db.unresolved_lessons(user) if hasattr(db, "unresolved_lessons") else db.lessons(user))
+    return _review_from(rows, await db.mastery_list(user), now)
+
+
+def _review_from(lesson_rows: list[dict], mastery_list: list[dict], now: datetime) -> dict:
     lessons = []
-    for e in await db.lessons(user):
+    for e in lesson_rows:
         if e["resolved_at"] is not None:
             continue
         # data-model §2.1：D1 窗口的上界是不變的 d1_end；輪次之間的空檔為 waiting
@@ -512,11 +687,33 @@ async def review(db, user: str, now: datetime) -> dict:
                         "bet_level": e["bet_level"], "due": due,
                         "due_d1": e["due_d1"].isoformat(), "due_d7": e["due_d7"].isoformat()})
     concepts = [{"pack_id": m["pack_id"], "concept_id": m["concept_id"], "next_due": m["next_due"].isoformat()}
-                for m in await db.mastery_list(user) if m["next_due"] <= now]
+                for m in mastery_list if m["next_due"] <= now]
     return {"lessons": lessons, "concepts_due": concepts}
 
 
 async def replay(db, session_id: int, user: str) -> dict:
+    """同 _replay_full；探險重播只讀本人那一場的報告列（reports_for_session），不讀全部報告。"""
+    if not hasattr(db, "reports_for_session"):
+        return await _replay_full(db, session_id, user)
+    data = await db.replay(session_id)
+    if data is not None:
+        return await _replay_full(db, session_id, user)
+    members = await db.session_members(session_id)
+    visits = [r for r in await db.reports_for_session(user, session_id) if r.get("mode") == "expedition"]
+    if not visits:
+        raise KeyError(session_id)
+    if user not in members:
+        raise PermissionError(session_id)
+    return _expedition_replay(visits)
+
+
+def _expedition_replay(visits: list[dict]) -> dict:
+    return {"mode": "expedition", "visits": [
+        {"ended_at": v["ended_at"], "stars": v.get("stars", 0), "xp": v.get("xp", 0),
+         "expedition": v.get("expedition", {}), "log": v.get("log", [])} for v in visits]}
+
+
+async def _replay_full(db, session_id: int, user: str) -> dict:
     data = await db.replay(session_id)
     members = await db.session_members(session_id)
     if data is None:
@@ -526,9 +723,7 @@ async def replay(db, session_id: int, user: str) -> dict:
             raise KeyError(session_id)
         if user not in members:
             raise PermissionError(session_id)
-        return {"mode": "expedition", "visits": [
-            {"ended_at": v["ended_at"], "stars": v.get("stars", 0), "xp": v.get("xp", 0),
-             "expedition": v.get("expedition", {}), "log": v.get("log", [])} for v in visits]}
+        return _expedition_replay(visits)
     if user not in members:
         raise PermissionError(session_id)
     team = members[user]
