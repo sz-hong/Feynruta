@@ -132,3 +132,4 @@ G10 設計見 `docs/plans/w5-g10.md`；G08 契約草案見 `docs/plans/w5-g08-co
 | W5-8 | 一般房 | 不出卡、不寫 `port`、沒有新訊息 | 全部 |
 | W5-9 | 新旗標 | `port_cards`（SYNC §12，預設關） | G01 |
 | W5-10 | AC-JNY-04 開局路徑檢查 | 屬 G08 D 節，待 PM 確認契約後再派 | 技術主管 |
+| W5-11 | 遷移卡的文字與「未見」 | SPEC-JOURNEY §3 表中邀請句為示例；卡片以範本加所選 `transfer_contexts` 情境產生，不得描述試玩探針。`seen` = `port.last_context` 加本人已被展示過的更正變式；沒被展示過的更正變式算未見。待 PM 於 W4/W5 回報確認 | lab-engine |
