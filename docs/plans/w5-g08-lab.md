@@ -33,6 +33,36 @@
 〔待辦〕`boss_material_shortage` 要進教材報告／事件：事件動詞屬 learning（G03），報告欄位屬 content-model（G02）；
 lab-engine 先保留房間層紀錄供取用。
 
-## 3. 關主「講」回合作答方式（§A、§G.1，旗標 `boss_explain_modes`）— 待 G01 模型
+## 3. 關主「講」回合作答方式（§A、§G.1，旗標 `boss_explain_modes`）
 
-## 4. 迷霧追問（§C、§G.4，旗標 `fog_followups`）— 待 companion API
+- 抽題：該回合概念沒有任何核可組句（`Point.compose`，`status: approved`；content-model 的 `Pack.compose_for` 同一閘門）
+  → 本回合排除 `talk`，全隊改抽（有階段時沿階段，否則同 `boss_round_type` 的輪替）；都沒有 → §2 的教材不足。
+- 講的回合只用有核可組句的重點；`pick_boss_items` 照舊在這些候選上按人挑。每人的 cur 收著 free 題、組句題與等價答案，
+  題面先收起來（`encounter.question = null`），本人副本帶 `mode_offer`。
+- `EXP_BOSS_MODE`：`ready` 記第一次（寬限內），重複不重計；`free`／`compose` 鎖定並回題面；`skip` 記未作答。
+  已定、已答、已到期 → `ALREADY_SUBMITTED`；回合不符、非方式回合、旗標關 → `WRONG_STEP`。
+- 計時：多人房（開戰名單 ≥ 2）截止 = （第一次 ready，或送出 + 寬限）+ 時限；單人不限時。`next_deadline`／`on_timer`
+  到期時在線記 `timeout`、離線記 `disconnected`。到期但計時器還沒跑時到的選擇一律拒絕（只有一個結果）。
+- 未作答：`answered` 記 `damage 0`、不呼叫 `_apply`（不扣血、不給燈火、不進日誌與錯題）；全員未作答照常結算。
+  回合的 `unanswered_log` 記 `{user, round, reason, mode_open_ms}`。
+- 組句：`check_compose_answer` 後，等於任一等價順序 → ok；同一組卡、順序錯 → partial；其餘 wrong。日誌／本趟紀錄的
+  `qtype` 記 `compose`（不算講解掌握、不進題型雷達的 talk 軸）。
+- 斷線：方式回合中、本回合還沒定的人斷線時留在戰鬥（倒數照走）；重連拿回 `mode_offer`（剩餘秒數）或 `my_mode`＋題面。
+  回合結算時仍離線者照現行離線規則退出戰鬥，不卡住下一回合；已選未答者在寬限期滿時退出。
+
+〔裁讀〕截止讀為「起算 + 時限」；`mode_open_ms` 從倒數起算時刻算。
+〔待辦〕戰鬥狀態現行只在記憶體（關主戰本來就不存檔）：「伺服器重啟後還原」需要 backend-core 決定關主戰的持久化；
+本批 `EXP_BOSS_MODE` 回 `(reply, outs)`，不回 LabPlan。事件 `unanswered_reason`／`mode_open_ms`／`answer_kind: compose`
+待 learning（G03）的事件模型；目前只在回合狀態。
+
+## 4. 迷霧追問（§C、§G.4，旗標 `fog_followups`）
+
+- 迷霧怪（非關主）遭遇結算並釋放後（答對或答錯都算結算），若 companion 的 `monster_followup` 有可問的，
+  就開 `p.talk`（stage `followup`、`asker: monster`），走 I-12 的 `EXP_TALK`。關主的 fog 不追問。
+- 不給燈火（不吃 `TALK_BONUS`）、不扣血、不重算原遭遇；文字回應一律自動比對（不叫 AI）。
+- 答完：精英怪再問一次（`asked` 依序交給 companion，上限由 `MONSTER_MAX` 決定）；略過或離開即結束。
+- 收尾：`talk_result.correction` 一律用 `monster_closing` 的句子（推翻錯句的證據、正解、出處）。
+
+〔裁讀〕略過或離開會結束整串追問（不再給精英的第 2 則）。
+〔待辦〕`FollowupView` 尚未收 `allow_text`（G01）：先從公開檢視拿掉，文字回應照收。`followup_offered {asker: monster}`
+沒有 `point_id`，事件模型（G03）未放行前會被丟棄並記錄。
