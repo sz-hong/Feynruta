@@ -277,3 +277,53 @@ async def test_recap_results_reach_port_recap_result_under_the_room_lock(make, m
     assert await h.hub.on_recap_result("NOPE1", "alice", {}, {}) is None            # 房間已不在：丟棄
     await h.send("alice", "LEAVE_ROOM")
     assert await h.hub.on_recap_result(room.code, "alice", {}, {}) is None          # 本人已離島：丟棄
+
+
+# ---------------------------------------------------------------- W5-14：港口一次只送一張邀請
+
+def lab_shaped(pack, template_id, n=1):
+    kind = {"next.lesson_due": "lesson_due", "next.try_yourself": "try_yourself", "port.teach_check": "teach_check",
+            "port.none": "none"}[template_id]
+    return {"card_id": f"pc_{pack.replace('-', '_')}_{n}", "kind": kind, "template_id": template_id,
+            "reason_key": template_id, "text": "" if kind == "none" else f"去 {pack} 看看",
+            "target": None if kind == "none" else {"concept_id": "seasons", "point_id": "p1"},
+            "state": "offered", "basis": [], "visit_id": "v", "created_at": 1.0}
+
+
+async def put_card(h, user, pack, template_id, n=1):
+    await h.hub.db.save_expedition(user, pack, with_port({"lights": 0}, {**port_state(None),
+                                                                          "card": lab_shaped(pack, template_id, n)}))
+
+
+async def enter(h, user):
+    n = len(h.sent(user))
+    await h.send(user, "HARBOR_ENTER")
+    got = cards(h, user, n)
+    await h.send(user, "HARBOR_LEAVE")
+    return [c["card_id"] for c in got]
+
+
+async def test_w5_14_one_invitation_per_harbour_entry_by_priority_then_pack_id(make):
+    h = await make()
+    await h.send("alice", "LEAVE_ROOM")
+    await h.send("bob", "LEAVE_ROOM")
+    for pack, tid in (("a-pack", "next.try_yourself"), ("b-pack", "next.lesson_due"), ("c-pack", "next.lesson_due"),
+                      ("0-pack", "port.none")):
+        await put_card(h, "carol", pack, tid)
+    await h.connect("carol")
+    assert await enter(h, "carol") == ["pc_b_pack_1"]                  # lesson_due 先於 try_yourself；同級取 pack_id 小的
+    assert await enter(h, "carol") == []                               # 同一張還沒決定：不換另一張、也不重送
+    r = await h.send("carol", "EXP_PORT_CHOICE", {"card_id": "pc_b_pack_1", "action": "decline"})
+    assert r["payload"]["state"] == "declined"
+    assert [m for m in h.sent("carol")[-1:] if m["type"] == "EXP_PORT_CARD"] == []   # 拒絕後同一次不推下一張
+    assert await enter(h, "carol") == ["pc_c_pack_1"]                  # 下一次進港才送下一張
+    await h.connect("carol")                                           # 重連：仍是同一張
+    assert await enter(h, "carol") == ["pc_c_pack_1"]
+
+
+async def test_w5_14_leaving_an_island_sends_only_that_packs_card(make):
+    h = await make()
+    await put_card(h, "alice", "b-pack", "next.lesson_due")            # 別的包有更優先的卡
+    n = len(h.sent("alice"))
+    await h.send("alice", "LEAVE_ROOM")
+    assert [c["pack_id"] for c in cards(h, "alice", n)] == ["test-pack"]

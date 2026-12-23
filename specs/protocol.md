@@ -517,13 +517,18 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
   `{verdict: ok | wrong, picked, missing: {card_id, text}, correction, source}`，`picked` 必須是 `evidence_choices` 之一。
   `done` 時 `actions` 是空的；沒 `done` 時一定有 `finish`；`no_more_conditions` 時沒有 `change_condition`；動作不重複。
 
-### 投遞（W5-1）
+### 投遞（W5-1、W5-14）
 
-1. lab-engine 在 `remove_player` 算卡並寫進本人存檔 `eai_v1.port.card`（`state = "offered"`）。
-2. 主動離開：Hub 寫完存檔、回 `LEAVE_ROOM` 的 `RESULT` 之後，從**資料庫裡的存檔**以剛離開那局的 `port_card_of(user, save)` 取卡（只有 `offered` 才有），送 `EXP_PORT_CARD`。
-3. 斷線寬限期滿離島、或錯過第 2 步：下次 `HARBOR_ENTER` 時，Hub 讀本人所有主題包的存檔，以 port 模組的同一個 `port_card_of`（只讀存檔）取卡，每張送一次（在 `HARBOR_ENTER` 的 `RESULT` 之後）。
-4. 冪等：同一條連線每張卡（`card_id`）最多送一次；重連後的新連線在第 3 步再送同一張（同 `card_id`、同內容），Client 以 `card_id` 去重。卡一旦不是 `offered` 就不再送。
-5. 卡不合 `PortCard` → 記 ERROR（只記例外類別名）、不送。
+港口一次只有一張邀請（SPEC-JOURNEY §3、AC-JNY-07）。
+
+1. lab-engine 在 `remove_player` 算卡並寫進本人存檔 `eai_v1.port.card`（`state = "offered"`；每個包至多一張）。
+2. 主動離開：Hub 寫完存檔、回 `LEAVE_ROOM` 的 `RESULT` 之後，從**資料庫裡的存檔**以剛離開那局的 `port_card_of(user, save)` 取**這個包**的卡送出；不另送別的包的卡。
+3. `HARBOR_ENTER`（含斷線寬限期滿離島後回港）：Hub 讀本人所有包的存檔，以 port 模組的同一個 `port_card_of`（只讀存檔）取 `offered` 的卡，
+   依 lab-engine 包內用的 SPEC-EXP-LEARN §3.5 順序（`port.NEXT_ORDER`，學徒檢查卡其後，`none` 最後）取最前一張，同級取 `pack_id` 小的；
+   在 `HARBOR_ENTER` 的 `RESULT` 之後送出。**每次進港至多一張**。
+4. 那一張這條連線已送過、還沒決定 → 什麼都不送（不換成另一張）。拒絕之後同一次進港不推下一張；下次 `HARBOR_ENTER` 才依第 3 步送下一張。
+5. 冪等：重連後的新連線在第 3 步再送同一張（同 `card_id`、同內容），Client 以 `card_id` 去重。卡一旦不是 `offered` 就不再送。
+6. 卡不合 `PortCard` → 記 ERROR（只記例外類別名）、不送。
 
 ### `EXP_STATE.private.landing_goal`（W5-3）
 

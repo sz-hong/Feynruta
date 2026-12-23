@@ -295,6 +295,17 @@ def _epoch(room) -> int:
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _port_card_rank(card: dict) -> int:
+    """W5-14：跨包挑卡的順序＝lab-engine 包內用的 SPEC-EXP-LEARN §3.5 順序。lab-engine 提供 port.card_rank 就用它；
+    否則直接讀 port 模組的 NEXT_ORDER（不另抄一份表），學徒檢查卡排在其後（W5-13），none 最後。"""
+    rank = getattr(port_mod, "card_rank", None)
+    if rank is not None:
+        return rank(card)
+    order = tuple(port_mod.NEXT_ORDER) + (port_mod.TEACH_TEMPLATE,)
+    tid = card.get("template_id")
+    return order.index(tid) if tid in order else len(order)
+
+
 def _servable_packs(packs: dict, settings: Settings) -> dict:
     """W4-SEC-1（PM-3、content-pack §1.8）：status 不是 reviewed 的包只在 allow_pending_packs 時載入；
     否則記 ERROR、不列出、不能開房。"""
@@ -1730,9 +1741,11 @@ class Hub:
     # ------------------------------------------------------------ W5（G10）：回港卡（protocol「EAI W5（G10）」）
 
     async def _send_port_cards(self, conn: Connection, pack_ids: Optional[list[str]] = None, game=None) -> None:
-        """讀本人存檔，用 lab-engine 的 port_card_of 取 offered 的卡，各送一次 EXP_PORT_CARD（同一條連線每個 card_id
-        最多一次）。離房後用剛離開的那局（game），港口沒有局就用 port 模組的同一個函式。
-        卡不合 PortCard → 記 ERROR（不記內容）、不送。旗標關閉時什麼都不做。"""
+        """W5-1、W5-14：一次只送一張邀請（SPEC-JOURNEY §3、AC-JNY-07）。
+        離房後（pack_ids）：只看剛離開的包，用剛離開的那局的 port_card_of。
+        進港（pack_ids None）：讀本人所有存檔，以 port 模組的同一個 port_card_of（只讀存檔）取 offered 的卡，
+        依 lab-engine 的 §3.5 順序（_port_card_rank）取最前一張、同級取 pack_id 小的；那張這條連線已送過就什麼都不送
+        （還沒決定前不換卡）。卡不合 PortCard → 記 ERROR（不記內容）、不送。旗標關閉時什麼都不做。"""
         if not self.settings.port_cards:
             return
         user = conn.user
@@ -1740,22 +1753,26 @@ class Hub:
             saves = [(s["pack_id"], s["state"]) for s in await self.db.list_expedition_saves(user)]
         else:
             saves = [(pid, await self.db.get_expedition_save(user, pid)) for pid in pack_ids]
-        sent = conn.port_cards_sent
-        for pack_id, state in sorted(saves, key=lambda x: x[0]):
-            card_of = getattr(game, "port_card_of", None)
+        card_of = getattr(game, "port_card_of", None)
+        offered = []
+        for pack_id, state in saves:
             # port_card_of 只讀存檔、不用局的狀態：港口沒有局時直接呼叫同一個函式
             c = card_of(user, state) if card_of is not None else port_mod.PortMixin.port_card_of(None, user, state)
-            if c is None or c.get("card_id") in sent:
-                continue
-            payload = {**c, "pack_id": pack_id}
-            try:
-                msg = server_message("EXP_PORT_CARD", payload)
-            except ValueError as exc:
-                log.error("port card of %s in %s is invalid; not sent: %s", user, pack_id,
-                          type(exc.__cause__ or exc).__name__)
-                continue
-            sent.add(c["card_id"])
-            await conn.send(msg)
+            if c is not None:
+                offered.append((_port_card_rank(c), pack_id, c))
+        if not offered:
+            return
+        _, pack_id, c = min(offered, key=lambda x: (x[0], x[1]))
+        if c.get("card_id") in conn.port_cards_sent:
+            return
+        try:
+            msg = server_message("EXP_PORT_CARD", {**c, "pack_id": pack_id})
+        except ValueError as exc:
+            log.error("port card of %s in %s is invalid; not sent: %s", user, pack_id,
+                      type(exc.__cause__ or exc).__name__)
+            return
+        conn.port_cards_sent.add(c["card_id"])
+        await conn.send(msg)
 
     async def on_recap_result(self, room_code: str, user: str, result: Optional[dict],
                               templates: dict) -> Optional[dict]:
