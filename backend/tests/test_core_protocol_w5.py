@@ -10,7 +10,7 @@ from shared.protocol import parse_client_message, server_message
 CARD = {"pack_id": "test-pack", "card_id": "card_1", "kind": "supported_retry", "template_id": "port_retry_1",
         "text": "下次先自己再試一次日影的排序。", "target": {"concept_id": "seasons", "point_id": "p1", "zone": 1},
         "reason_key": "corrected_once"}
-GOAL = {"goal_id": "goal_1", "kind": "supported_retry", "encounter_id": "z1-v2", "zone": 1,
+GOAL = {"goal_id": "goal_1", "kind": "supported_retry", "state": "swapped", "encounter_id": "z1-v2", "zone": 1,
         "template_id": "goal_retry_1", "text": "到第一區找村民再排一次。", "from_card": True}
 RECAP = {"facts": [{"fact_id": "f_ok_1", "text": "你排對了竿影的順序。"}], "source": "rule"}
 
@@ -211,10 +211,10 @@ def test_every_lab_card_fits_the_model(seasons):
 
 def test_lab_goals_and_recaps_fit_the_models(seasons):
     """lab-engine 的實際形狀：句框 ID 帶點、事實 ID 是事件 ID（帶冒號）、事實有 kind、沒有可說的事實時 facts 為空。"""
-    goals = [{"goal_id": port.goal_id_for("v1", "z1-v2"), "kind": "try_yourself", "encounter_id": "z1-v2", "zone": 1,
-              "template_id": "next.try_yourself", "text": "自己試一次", "from_card": True},
-             {"goal_id": port.goal_id_for("v1", "teach:pc_1"), "kind": "teach_check", "encounter_id": None,
-              "zone": None, "template_id": "port.teach_check", "text": "檢查學徒", "from_card": True}]
+    goals = [{"goal_id": port.goal_id_for("v1", "z1-v2"), "kind": "try_yourself", "state": "landed",
+              "encounter_id": "z1-v2", "zone": 1, "template_id": "next.try_yourself", "text": "自己試一次", "from_card": True},
+             {"goal_id": port.goal_id_for("v1", "teach:pc_1"), "kind": "teach_check", "state": "landed",
+              "encounter_id": None, "zone": None, "template_id": "port.teach_check", "text": "檢查學徒", "from_card": True}]
     for g in goals:
         assert server_message("EXP_STATE", state(g))
     with pytest.raises(ValueError):
@@ -227,3 +227,16 @@ def test_lab_goals_and_recaps_fit_the_models(seasons):
         assert server_message("EXP_CLEAR", {"recap": recap})
         P.check_log_result({"log": [], "recap": recap})
     assert [f["kind"] for f in port.rule_recap(None, ev, seasons)["facts"]] == ["success", "repair"]
+
+
+def test_w5_17_landing_goal_state_is_required():
+    assert server_message("EXP_STATE", state({**GOAL, "state": "landed"}))
+    free = {**GOAL, "state": "free", "encounter_id": None, "zone": None}
+    assert server_message("EXP_STATE", state(free))                       # 自由探索：重新載入也看得到
+    for bad in ({k: v for k, v in GOAL.items() if k != "state"},          # 必填
+                {**GOAL, "state": "offered"},
+                {**free, "zone": 1}, {**free, "encounter_id": "z1-v2"},  # free 不帶遭遇與區域
+                {**free, "text": ""},
+                {**GOAL, "state": "landed", "zone": None}):              # 綁遭遇一定有區域
+        with pytest.raises(ValueError):
+            server_message("EXP_STATE", state(bad))

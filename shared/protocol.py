@@ -699,6 +699,7 @@ class LandingGoal(_Exact):
     """EXP_STATE.private.landing_goal：每趟算一次後凍結。"""
     goal_id: str = Field(pattern=_ID)
     kind: PortKind
+    state: Literal["landed", "swapped", "free"]       # W5-17：lab-engine 填，Client 不推斷
     encounter_id: Optional[str] = Field(pattern=_ID)
     zone: Optional[int] = Field(ge=0)
     template_id: str = Field(pattern=_KEY)
@@ -707,7 +708,10 @@ class LandingGoal(_Exact):
 
     @model_validator(mode="after")
     def _zone_with_encounter(self):
-        if self.encounter_id is not None and self.zone is None:
+        if self.state == "free":
+            if self.encounter_id is not None or self.zone is not None:
+                raise ValueError("a free-explore goal has no encounter and no zone")
+        elif self.encounter_id is not None and self.zone is None:
             raise ValueError("a goal tied to an encounter has a zone")
         return self
 

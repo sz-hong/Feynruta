@@ -530,10 +530,15 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 5. 冪等：重連後的新連線在第 3 步再送同一張（同 `card_id`、同內容），Client 以 `card_id` 去重。卡一旦不是 `offered` 就不再送。
 6. 卡不合 `PortCard` → 記 ERROR（只記例外類別名）、不送。
 
-### `EXP_STATE.private.landing_goal`（W5-3）
+### `EXP_STATE.private.landing_goal`（W5-3、W5-17）
 
-`LandingGoal {goal_id, kind, encounter_id: str | null, zone: int | null, template_id, text, from_card: bool} | null`。`kind` 同卡片；
-綁遭遇時一定有 `zone`；學徒檢查目標不綁遭遇（`encounter_id = null`，`zone` 可為 null）。每趟登島算一次後凍結，同趟重連照 SYNC §6.1 送同一份。只在本人的 `EXP_STATE.private`。
+`LandingGoal {goal_id, kind, state: "landed" | "swapped" | "free", encounter_id: str | null, zone: int | null, template_id, text, from_card: bool} | null`。
+`kind` 同卡片；`state` 必填（由 lab-engine 填；Client 不自行推斷，重新載入頁面也看得到 `free`）：
+
+- `landed`（原活動可行）、`swapped`（換成同目標的村民）：綁遭遇時一定有 `zone`；學徒檢查目標是 `landed`、不綁遭遇（`encounter_id = null`，`zone` 可為 null）。
+- `free`（新島上沒有可行任務，自由探索）：`encounter_id`、`zone` 都是 null；`text` 仍必填。
+
+每趟登島算一次後凍結，同趟重連照 SYNC §6.1 送同一份。只在本人的 `EXP_STATE.private`。
 
 ### 回顧 `recap`（`EXP_CLEAR` 推送、`EXP_LOG` 的 `RESULT`）
 
