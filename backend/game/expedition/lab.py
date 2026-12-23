@@ -38,7 +38,13 @@ LAB_DEFAULTS = {
     "lab_variant_max_per_island": 2, "boss_invite_timeout_s": 30.0,
 }
 P0_VIEW_KEYS = ("shadows", "observations")             # ActivityLab.view 的 P0 頂層欄位（日影）
-LAB_VIEW_KEYS = ("cards",)                                # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
+LAB_VIEW_KEYS = ("cards", "notice")                      # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
+
+
+def _proto_has(model: str, field: str) -> bool:
+    """橋接（W4 步驟 5）：protocol 的 S→C 嚴格模型已有這個欄位才帶，G01 的模型合併前不讓送出驗證失敗。"""
+    from shared import protocol
+    return field in getattr(protocol, model).model_fields
 VISIT_FEATURES = ("cross_pack_recall", "lab_continue_solo", "lab_roles", "strategy_registry_enabled")
 PERSIST_STAGES = ("locked", "observing", "evidence", "variant", "done", "retry_later")   # SYNC §3.1
 ACTIVE_PHASES = ("forming", "predict", "operate")
@@ -431,7 +437,7 @@ class LabMixin:
         for k in P0_VIEW_KEYS:                               # 日影 P0：shadows（＋revealed 的 observations）照舊在頂層
             if k in view:
                 pub[k] = view[k]
-        lv = {k: view[k] for k in LAB_VIEW_KEYS if k in view}
+        lv = {k: view[k] for k in LAB_VIEW_KEYS if k in view and _proto_has("LabView", k)}
         if lv:                                               # 其他模型：LabView 白名單 {model, cards?, seen?}
             pub["view"] = {"model": s.activity.model, **lv, "seen": list(lab.seen)}
         if lab.phase == "predict" and lab.group_size >= 2 and lab.predict_deadline is not None:
@@ -508,7 +514,16 @@ class LabMixin:
             notices.append(NOTICE_KNOCK)
         if notices:
             out["notices"] = notices
+        if self.flags.get("lab_continue_solo"):              # I-14：離組續做入口（旗標關時不出現）
+            out["can_continue_solo"] = self._can_continue_solo(p, rec, item)
         return out
+
+    def _can_continue_solo(self, p, rec: dict, item: str) -> bool:
+        """已 locked、仍在原組（揭曉前、不是續做實例）、尚未進私人副本 → 可以 continue_solo。"""
+        cur = p.current or {}
+        g = self.labs.get(cur.get("lab")) if cur.get("lab") else None
+        return (rec.get("stage") == "locked" and g is not None and g.item_id == item and g.path == "group_lab"
+                and not g.continues and g.phase in PRE_REVEAL and p.user in g.members)
 
     # ------------------------------------------------------------------ plan 組裝
 
