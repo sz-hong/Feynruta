@@ -56,3 +56,18 @@ def boss_phase_round(pack, concept_ids: list[str], round_no: int, last_type: Opt
     cid = concept_ids[round_no % len(concept_ids)]
     hit = pick_phase_type(boss_types_available(pack, cid, exclude, drop), last_type, last_phase, rng)
     return (cid, *hit) if hit else (cid, None, None)
+
+
+BOSS_ORDER = ("talk", "fog", "quiz", "chain", "scenario")       # = questions.BOSS_TYPES
+
+
+def boss_plain_round(pack, concept_ids: list[str], round_no: int, last_type: Optional[str], rng: random.Random,
+                     exclude: Optional[dict] = None, drop: Iterable[str] = ()) -> tuple[str, Optional[str]]:
+    """沒有階段時、但要排除某些題型（G08 A.1：talk 沒有核可組句 → 全隊改抽）：同 boss_round_type 的輪替法。
+    沒有合法題型 → (概念, None)。"""
+    cid = concept_ids[round_no % len(concept_ids)]
+    avail = boss_types_available(pack, cid, exclude, drop)
+    types = [t for t in BOSS_ORDER if t in avail and t != last_type]
+    if not types:
+        return cid, None
+    return cid, types[(round_no + rng.randrange(len(types))) % len(types)]

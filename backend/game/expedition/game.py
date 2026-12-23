@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
+from .boss_modes import BossModeMixin
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
 from .port import PortMixin
@@ -254,12 +255,12 @@ def ask_slot(*, probe: bool, fog: bool, apprentice: bool) -> Optional[str]:
     return None
 
 
-class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
                               "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT", "EXP_RALLY_START", "EXP_JIGSAW_PLACE",
-                              "EXP_JIGSAW_AGREE", "EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"}}
+                              "EXP_JIGSAW_AGREE", "EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"}}
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
@@ -366,6 +367,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             p.talk["rid"] = None
         if self.exp_ai and p.current and p.current.get("lab"):
             rel = self.lab_on_disconnect(p)            # P08、P10、L07：留在組內（離線），不釋放實驗占用
+        elif self.exp_ai and self.boss_keep_on_disconnect(p):
+            rel = []                                   # G08 A.5／G.1：方式回合中斷線，倒數照走，寬限內可回來
         else:
             rel = self._release(p)
         self._saves.append((user, p.save()))
@@ -376,7 +379,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
         if user not in self.players:
             return []
         self.disconnected.discard(user)
-        extra = self.lab_on_reconnect(self.players[user]) if self.exp_ai else []
+        extra = (self.lab_on_reconnect(self.players[user]) + self.boss_on_reconnect(self.players[user])
+                 if self.exp_ai else [])
         return (self._welcome(user) + extra + [self._broadcast_pos(self.players[user], joined=True)]
                 + self._coop_recheck() + self._states_others(user))
 
@@ -628,8 +632,12 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for teammates")
         if pl.use_charm and p.items["charm"] <= 0:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
+        composed = self.boss_check_answer(p, cur, pl.answer) if self.exp_ai and "battle" in cur else None
         qtype, answer = cur["qtype"], pl.answer
         cur.update(level=pl.level, use_charm=pl.use_charm)
+        if composed is not None:                        # G08 A.3：組句（不需要 AI；記操作推理）
+            result, out = self._apply(p, cur, *composed)
+            return {"result": result}, out
         if cur.get("lab_text"):
             cur["answered_at"] = self._iso()            # SPEC-EVENT：answered 的 occurred_at 是送出時刻
         if qtype == "talk":
@@ -900,13 +908,14 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
     def next_deadline(self) -> Optional[float]:
         if not self.exp_ai:
             return None
-        ds = [d for d in (self.lab_next_deadline(), self.rally_next_deadline()) if d is not None]
+        ds = [d for d in (self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline())
+              if d is not None]
         return min(ds) if ds else None
 
     def on_timer(self, now: float) -> list:
         if not self.exp_ai:
             return []
-        return self.rally_on_timer(now) + self.lab_on_timer(now)
+        return self.rally_on_timer(now) + self.boss_on_timer(now) + self.lab_on_timer(now)
 
     def on_timer_giveup(self, now: float) -> list[Outbound]:
         return self.lab_timer_giveup(now) if self.exp_ai else []
