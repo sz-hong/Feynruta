@@ -115,3 +115,20 @@
 | I-17 | 重連後作者取回草稿 | `draft_view {user: 本人}`，作者看自己的不需等共同揭曉；重連 `EXP_LAB` 推播不帶草稿 | lab-engine（已做）、client |
 | I-18 | 導演與首領挑題的開關 | 只在 `strategy_registry_enabled` 開啟時運作；關閉時不讀歷史、P0 不變；導演第 5 列送 `intent: "next"` | lab-engine（已做） |
 | I-19 | 實驗追問的作答 | 自動判定、不經 AI；實驗追問皆 `bonus_eligible: false`，不發燈火 | lab-engine（已做） |
+
+## 5. W5 裁定（2026-12-23）
+
+G10 設計見 `docs/plans/w5-g10.md`；G08 契約草案見 `docs/plans/w5-g08-contract.md`（PM-9～13 待 PM）。
+
+| # | 問題 | 裁定 | 負責 |
+| --- | --- | --- | --- |
+| W5-1 | 回港卡在玩家離房後送不到 | Hub 送卡；卡在 `remove_player` 算好寫入存檔，`HARBOR_ENTER` 時由存檔補送 | 計算 → lab-engine；送達與協定 → G01 |
+| W5-2 | 什麼算拒絕邀請 | 只有明確的「先不要這個」；直接回大廳不算 | lab-engine |
+| W5-3 | 再登島目標的通道 | `EXP_STATE.private.landing_goal`，每趟算一次後凍結；不另加導演觸發點 | lab-engine、G01、client |
+| W5-4 | 「已教會學徒」卡沒有互動 API | companion 補「學徒示範、玩家檢查」的純規則 API（換條件、指出缺少的證據），不替玩家增加掌握 | companion |
+| W5-5 | 遷移卡需要未見的第二情境 | content-model 確認各包；沒有就不提供遷移卡（不假裝有新內容） | content-model |
+| W5-6 | `cross_pack_recall` 是否影響回港卡 | 不影響 | — |
+| W5-7 | 固定分組由誰指派 | Hub 在組成小組時指派並存在場次；lab-engine 只讀 | G01 |
+| W5-8 | 一般房 | 不出卡、不寫 `port`、沒有新訊息 | 全部 |
+| W5-9 | 新旗標 | `port_cards`（SYNC §12，預設關） | G01 |
+| W5-10 | AC-JNY-04 開局路徑檢查 | 屬 G08 D 節，待 PM 確認契約後再派 | 技術主管 |
