@@ -193,3 +193,12 @@ def test_input_mode_text_is_the_same_message_as_before():
     a = msg("EXP_ANSWER", {"encounter_id": "z0-v1", "level": 2, "answer": "因為地軸傾斜"}).payload.model_dump()
     b = msg("EXP_ANSWER", {"encounter_id": "z0-v1", "level": 2, "answer": "因為地軸傾斜", "input_mode": "voice"}).payload.model_dump()
     assert {k: v for k, v in a.items() if k != "input_mode"} == {k: v for k, v in b.items() if k != "input_mode"}
+
+
+def test_followup_allow_text():
+    """lab-engine 的迷霧追問 Followup.public() 帶 allow_text（選項之外也可文字回應）；嚴格布林、預設 False。"""
+    assert server_message("EXP_STATE", {"talk": {"stage": "followup", "followup": {**FOLLOW, "allow_text": True}}})
+    assert P.FollowupView.model_validate(FOLLOW).allow_text is False
+    for bad in ("yes", 1, None):
+        with pytest.raises(ValueError):
+            server_message("EXP_STATE", {"talk": {"stage": "followup", "followup": {**FOLLOW, "allow_text": bad}}})
