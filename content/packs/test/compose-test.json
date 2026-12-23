@@ -1,0 +1,237 @@
+{
+  "format_version": 1,
+  "pack_id": "dev-compose-test",
+  "title": "組句測試包（虛構，非教材）",
+  "status": "reviewed",
+  "fictional": true,
+  "practice_notice": {
+    "kind": "fictional_practice",
+    "label": "虛構練習",
+    "text": "本包是程式測試用的虛構資料，不是教材。"
+  },
+  "review_record": {
+    "reviewer": "技術主管（測試資料）",
+    "reviewed_on": "2026-12-23",
+    "scope": "僅限程式與端對端測試；不得用於正式房"
+  },
+  "chapters": [
+    {
+      "chapter_id": "t1",
+      "title": "燈塔點燈（虛構）",
+      "order": 1
+    }
+  ],
+  "concepts": [
+    {
+      "concept_id": "lamp",
+      "chapter_id": "t1",
+      "title": "燈塔點燈（虛構）",
+      "primer": "虛構的燈塔要先加油、再點火、最後打開遮板，船才看得到燈。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "先加油",
+          "content": "燈裡要先有油才能點火",
+          "source": "虛構測試資料，僅供程式與端對端測試",
+          "compose": {
+            "goal": "說明燈塔的燈怎樣讓船看得到",
+            "evidence": [
+              {
+                "evidence_id": "oil",
+                "text": "燈裡加滿油",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "evidence_id": "wick",
+                "text": "修剪燈芯",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "evidence_id": "fire",
+                "text": "點火",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "evidence_id": "shutter",
+                "text": "打開遮板，船看得到燈",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "evidence_id": "bell",
+                "text": "敲鐘三下",
+                "source": "虛構測試資料，僅供程式與端對端測試",
+                "distractor_reason": "敲鐘和燈亮不亮無關"
+              }
+            ],
+            "answers": [
+              [
+                "oil",
+                "wick",
+                "fire",
+                "shutter"
+              ],
+              [
+                "wick",
+                "oil",
+                "fire",
+                "shutter"
+              ]
+            ],
+            "examples": {
+              "ok": [
+                [
+                  "oil",
+                  "wick",
+                  "fire",
+                  "shutter"
+                ]
+              ],
+              "wrong": [
+                [
+                  "fire",
+                  "oil",
+                  "wick",
+                  "shutter"
+                ],
+                [
+                  "oil",
+                  "wick",
+                  "fire",
+                  "bell"
+                ]
+              ]
+            },
+            "status": "approved",
+            "reviewer": "技術主管（測試資料）"
+          }
+        },
+        {
+          "point_id": "p2",
+          "name": "再點火",
+          "content": "有油之後才點火",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        },
+        {
+          "point_id": "p3",
+          "name": "打開遮板",
+          "content": "點火後打開遮板，船才看得到燈",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      ],
+      "chain": [
+        [
+          "p1",
+          "p2"
+        ],
+        [
+          "p2",
+          "p3"
+        ]
+      ],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "先打開遮板再加油也一樣",
+          "correct": "要先加油、點火，再打開遮板",
+          "why": "沒有火，打開遮板也沒有光",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "燈裡要先有油。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "不用點火，打開遮板就有光。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "點火後打開遮板，船看得到燈。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "沒有火就沒有光",
+            "燈裡不需要油",
+            "遮板一直開著"
+          ],
+          "correct_choice": 0,
+          "elite": true
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "燈裡要先有油。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "先打開遮板再加油也一樣。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "點火後船才看得到燈。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "要先加油、點火，再打開遮板",
+            "遮板可以不用開",
+            "燈不用點火"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "為什麼要先加油？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "沒有點火會怎樣？"
+        }
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "燈塔要先做哪件事？",
+          "choices": [
+            "加油",
+            "打開遮板"
+          ],
+          "answer": 0,
+          "explain": "要先加油。",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "燈芯還沒修剪就點火，會怎樣？",
+          "choices": [
+            "燈可能不穩",
+            "沒有差別"
+          ],
+          "answer": 0,
+          "explain": "燈芯要先修剪。",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      ]
+    }
+  ]
+}
