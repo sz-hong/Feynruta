@@ -1,6 +1,6 @@
 # ADR-0002：裝置端選用語音（G11，FR-EAI-09）
 
-> ADR-0002 · 0.1 草案 · 2026-12-23 · 狀態：**提議**（待技術主管複審、PM 決定 §9）· 對應 G11、EAI-09
+> ADR-0002 · 0.1 草案 · 2026-12-23 · 狀態：**接受**（PM 決定見 `docs/plans/w4-rulings.md` §8，與本文不同時以其為準）· 對應 G11、EAI-09
 >
 > 相關：[需求 FR-EAI-09](../../specs/requirements.md)・[SPEC-EXP-AI §5、AC-EAI-09](../../specs/expedition-ai.md)・[Client 契約 §7「語音選用」](../../specs/client-ui.md)・[遊戲規則 §13.3、§13.4](../../specs/game-rules.md)・[SPEC-AI §7.2 語音列、§10](../../specs/ai.md)・[交付 G11、AC-FLOW-03](../../specs/game-delivery.md)・[任務表 EAI-09](../../specs/tasks.md)
 
