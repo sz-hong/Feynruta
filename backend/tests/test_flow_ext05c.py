@@ -11,9 +11,8 @@
 4. 甲可繼續探索，且只結算一次。SPEC-EXP-AI §4.1 第 3 步、SYNC §2.3。
 5. 各人數都能完成，沒有空缺職位造成等待。SPEC-EXP-AI §4.1 第 4、5 步。
 
-旗標開的一側依賴 lab-engine 在 g04-w4 尚未合併的行為（角色、`continue_solo`、草稿），以 strict xfail 標記：
-行為合併後這些測試會轉綠，xfail 會被回報為 XPASS 而失敗，提醒拿掉標記。旗標關的一側與 P0 離組續做現在就要通過。
-草稿的訊息形狀是假設（見 flow_05c 模組說明），定案後只改 flow_05c。
+旗標開、關兩側都必須通過（lab-engine g04-w4 的角色、`continue_solo`、草稿已合併，原 strict xfail 已移除）。
+草稿的訊息形狀照 protocol.md「EAI P1-A」與 W4 裁定 I-1、I-15。
 """
 from __future__ import annotations
 

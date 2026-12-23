@@ -112,3 +112,6 @@
 | I-14 | `continue_solo` 沒有入口旗標 | `EXP_LAB.private.can_continue_solo: bool` | G01、lab-engine、client |
 | I-15 | `draft`／`draft_view` 的 `RESULT.private` 形狀 | 只有 `{draft}`，非完整快照 | G01、client |
 | I-16 | `LabView` 缺 `notice`、多出 `current` | 加 `notice: {label, text} \| null`；`view()` 不回 `current` | G01（模型）、lab-engine（移除 `current`） |
+| I-17 | 重連後作者取回草稿 | `draft_view {user: 本人}`，作者看自己的不需等共同揭曉；重連 `EXP_LAB` 推播不帶草稿 | lab-engine（已做）、client |
+| I-18 | 導演與首領挑題的開關 | 只在 `strategy_registry_enabled` 開啟時運作；關閉時不讀歷史、P0 不變；導演第 5 列送 `intent: "next"` | lab-engine（已做） |
+| I-19 | 實驗追問的作答 | 自動判定、不經 AI；實驗追問皆 `bonus_eligible: false`，不發燈火 | lab-engine（已做） |

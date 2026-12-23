@@ -429,14 +429,14 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 
 | 類型 | payload | 何時 |
 | --- | --- | --- |
-| `EXP_DIRECTOR` | `{suggestion_id, intent, reason_key, text, option_id: str \| null, point_id: str \| null}` | 導演在四個觸發點產生建議時（SPEC-EXP-AI §3.4、learning §1.2）。可忽略；不改島、題、關卡或移動權 |
+| `EXP_DIRECTOR` | `{suggestion_id, intent, reason_key, text, option_id: str \| null, point_id: str \| null}` | 導演在四個觸發點產生建議時（SPEC-EXP-AI §3.4、learning §1.2），只在 `strategy_registry_enabled` 開啟時；導演表第 5 列（無特定意圖的退路）送 `intent: "next"`。可忽略；不改島、題、關卡或移動權 |
 | `EXP_GUIDE` | `{turn_id: int, mode: "follow" \| "hidden" \| "muted", memory: [{concept_id, point_id, state}], line: {intent_id, template_id, text, source: "template" \| "ai"} \| null}` | 學徒狀態或台詞改變時；擴充房重連順序 `EXP_WORLD → EXP_LAB → EXP_STATE → EXP_GUIDE` |
 | `EXP_BATTLE`（擴充） | 原 `{encounter_id, battle}` 加 `pick_reason: {reason_key, point_id \| null} \| null` | 只在收件人**自己的**副本；`battle` 公開快照、隊友的副本、集合、重連與重播都不帶誰被個人化 |
 
 ### `EXP_LAB.lab` 新欄位（組員）
 
 - `role_set_id: str | null`、`members[].role: str | null`（`lab_roles` 關閉時為 null 或不出現）。
-- `members[].has_draft: bool`（`lab_roles` 開啟時出現）：只表示該員已送出草稿，任何時候都不含內容；只看到有草稿不算受助。草稿內容只經 `draft`／`draft_view` 的 `RESULT.private` 送給單一收件人，**不得**出現在 `EXP_LAB` 推播、`EXP_STATE`、重連快照或重播；重連後作者本人的草稿放在 `EXP_LAB` 回覆的 `private.draft`。
+- `members[].has_draft: bool`（`lab_roles` 開啟時出現）：只表示該員已送出草稿，任何時候都不含內容；只看到有草稿不算受助。草稿內容只經 `draft`／`draft_view` 的 `RESULT.private` 送給單一收件人，**不得**出現在 `EXP_LAB` 推播、`EXP_STATE`、重連快照或重播；重連後作者以 `draft_view {user: 本人}` 取回自己的草稿（作者看自己的草稿不需等共同揭曉；回覆同樣只有 `{draft}`），重連時的 `EXP_LAB` 推播不帶草稿。
 - `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
 - `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
 - `view.notice: {label, text} | null`（PM-3 虛構練習標示；`label` 1–20 字、`text` 1–80 字；I-16）：主題包帶 `practice_notice` 時出現，Client 在進場、卡片與回顧顯示。
