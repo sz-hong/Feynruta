@@ -58,3 +58,18 @@ def test_pm8_seasons_doc_lists_every_choice_and_draft_validates():
     approved = copy.deepcopy(raw)
     approved["concepts"][2]["activities"][0]["diagnoses"] = [{**x, "approval": "approved", "reviewer": "PM"} for x in draft]
     assert Pack.model_validate(approved).activity("sa-p2-flagpole").diagnosis_for("outside").misconception_id == "m2"
+
+
+def test_i10_seasons_doc_lists_observe_template_lines():
+    """I-10：審核清單列出 companion 的 OBSERVE_TEMPLATE 原文，以及季節包每個沒有教具活動的重點代入後的句子。"""
+    from backend.game.expedition.apprentice import OBSERVE_TEMPLATE
+    doc = SEASONS_DOC.read_text(encoding="utf-8")
+    assert OBSERVE_TEMPLATE in doc
+    pack = load_packs("content/packs")["jh-science-seasons"]
+    for c in pack.concepts:
+        for p in c.points:
+            line = OBSERVE_TEMPLATE.format(name=p.name)
+            has_act = any(a.point_id == p.point_id for a in c.activities)
+            assert (line in doc) != has_act, (c.concept_id, p.point_id)
+        for a in c.activities:
+            assert a.evidence.prompt in doc

@@ -107,3 +107,8 @@
 | I-9 | 虛構練習的判定 | 包內明確欄位 `fictional: true`，不以「虛構」字串偵測 | content-model |
 | I-10 | `OBSERVE_TEMPLATE` 文字 | 列入 PM 內容審核清單（`docs/content-review/`） | content-model |
 | I-11 | 診斷只涵蓋預測選項 | 暫行：只涵蓋預測選項；W4 收尾回報時請 PM 確認 | 技術主管 |
+| I-12 | 學徒追問、選擇題作答、略過的更正不在協定 | 沿用 `EXP_TALK stage=followup`：`EXP_STATE.talk.followup` 帶 `Followup.public()`；C→S 選擇題用 `choice_id`；`talk_result` 帶 `correction` | 模型 → G01；行為 → lab-engine；顯示 → client |
+| I-13 | 探索中示範的通道 | `EXP_GUIDE.line`（`intent_id: demo`，加 `cite`）；實驗 P18 沿用 `EXP_LAB.demo` | G01、lab-engine、client |
+| I-14 | `continue_solo` 沒有入口旗標 | `EXP_LAB.private.can_continue_solo: bool` | G01、lab-engine、client |
+| I-15 | `draft`／`draft_view` 的 `RESULT.private` 形狀 | 只有 `{draft}`，非完整快照 | G01、client |
+| I-16 | `LabView` 缺 `notice`、多出 `current` | 加 `notice: {label, text} \| null`；`view()` 不回 `current` | G01（模型）、lab-engine（移除 `current`） |

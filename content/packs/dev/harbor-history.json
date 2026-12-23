@@ -3,6 +3,7 @@
   "pack_id": "harbor-history",
   "title": "港史練習（虛構資料）",
   "status": "pending",
+  "fictional": true,
   "practice_notice": {
     "kind": "fictional_practice",
     "label": "虛構練習",

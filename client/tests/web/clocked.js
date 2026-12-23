@@ -25,12 +25,18 @@ function clocked(page, opts = {}) {
     return r;
   };
   const real = { waitForSelector: page.waitForSelector.bind(page), click: page.click.bind(page), fill: page.fill.bind(page) };
+  page.__waits = [];                 // 每次等待的 {what, steps, ms}：案例失敗或超過上限時附在結果裡，看得出慢在哪一步
   async function until(check, what, capMs = FAKE_CAP_MS) {
-    for (let t = 0; ; t += STEP_MS) {
-      if (await check()) return;
-      if (t >= capMs) throw new Error(`等待逾時（假時間 ${capMs} ms）：${what}`);
-      await page.clock.runFor(STEP_MS);
-    }
+    const rec = { what: String(what).slice(0, 60), steps: 0, ms: 0 }, t0 = Date.now();
+    page.__waits.push(rec);
+    try {
+      for (let t = 0; ; t += STEP_MS) {
+        rec.steps++;
+        if (await check()) return;
+        if (t >= capMs) throw new Error(`等待逾時（假時間 ${capMs} ms）：${what}`);
+        await page.clock.runFor(STEP_MS);
+      }
+    } finally { rec.ms = Date.now() - t0; }
   }
   const present = async sel => {
     const loc = page.locator(sel).first();
@@ -51,6 +57,15 @@ async function run(CASES, opts = {}) {
   const only = process.env.ONLY;
   const browser = await chromium.launch({ args: opts.gl ? ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"] : [] });
   const out = {};
+  if (opts.warmup) {                 // 瀏覽器、GPU 行程與第一次載入的一次性成本放在案例上限之外（不是案例本身的工作）
+    const w = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1 }), opts);
+    try {
+      await w.clock.install({ time: 0 });
+      await w.clock.pauseAt(1000);
+      await opts.warmup(w);
+    } catch (e) { process.stderr.write(`warmup: ${String(e).slice(0, 300)}\n`); }
+    await w.close().catch(() => {});
+  }
   for (const [name, fn] of Object.entries(CASES)) {
     if (only && name !== only) continue;
     const page = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1 }), opts);
@@ -70,6 +85,7 @@ async function run(CASES, opts = {}) {
     } catch (e) {
       out[name] = { ok: false, detail: String(e).slice(0, 1500), errors };
     }
+    if (!out[name].ok) out[name].waits = [...page.__waits].sort((a, b) => b.ms - a.ms).slice(0, 6);
     clearTimeout(cap);
     out[name].ms = Date.now() - t0;
     await page.close().catch(() => {});

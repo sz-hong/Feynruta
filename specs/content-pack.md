@@ -311,6 +311,18 @@ PM 要用「同一個無提示新情境」比較文字版與操作版（[SPEC-EX
 | 作答 | 沒有日影盤、沒有提示卷、沒有台詞；三選一加信心 1–3，以單人實例的 `EXP_LAB predict` 送出，立即判定 |
 | 計分 | 不改燈火、體力、錯題與 `done`，不占修正變式次數（`lab_variant_max_per_island`），只寫學習事件（`predicted`，`item_id` 為探針）。兩組用同一題、無提示。每人每個探針終身一次，跨島不再出現 |
 
+### 1.11 虛構練習標示與審稿紀錄（PM-3、I-9）
+
+虛構的練習教材（例如港史練習包）必須在包層**明確宣告**，載入器不從出處文字猜測。
+
+| 欄位 | 內容與檢查 |
+| --- | --- |
+| `fictional` | 布林，預設 `false`（不序列化）。`true` 表示本包含虛構練習內容 |
+| `practice_notice` | `{kind: "fictional_practice", label: "虛構練習", text}`，`text` 1–80 字。只有 `fictional: true` 的包可以寫，否則 PackError（路徑 `fictional`）。`fictional: true` 而沒寫時，補預設文字「本島內容為虛構練習資料，不作史實引用。」。Server 在進場題目、卡片畫面與揭曉後回顧的投影都附上 `notice: {label, text}`，Client 必須顯示 |
+| `review_record` | `{reviewer, reviewed_on: "YYYY-MM-DD", scope}`。`fictional: true` 的包要以 `status: reviewed` 載入，必須有這筆紀錄，否則 PackError（路徑 `review_record`） |
+
+三個欄位未使用時都不序列化，既有包的 `pack_revision` 不變。審稿包範例見 [docs/content-review/harbor-history.md](../docs/content-review/harbor-history.md)。
+
 ## 2. 後續分檔與編輯器
 
 分檔是編輯方式，執行時只讀同一份正規化資料。後續載入器同時掃描根目錄單檔及下一層的 `manifest.json`。固定對應如下。

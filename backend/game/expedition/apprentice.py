@@ -49,9 +49,9 @@ SAVE_KEY = "companion"
 SAVE_VERSION = 1
 
 INTENTS = ("new_condition", "causal_link", "counterexample", "original", "observe")
-# observe（PM-8：只描述觀察並邀請驗證）在 SPEC-EVENT 的 followup_kind 沒有獨立值，記為 new_condition
+# observe（PM-8：只描述觀察並邀請驗證）依 I-8 記為 SPEC-EVENT 的獨立 followup_kind observe
 EVENT_FOLLOWUP_KIND = {"new_condition": "new_condition", "causal_link": "causal_link",
-                       "counterexample": "counterexample", "original": "original", "observe": "new_condition"}
+                       "counterexample": "counterexample", "original": "original", "observe": "observe"}
 OBSERVE_TEMPLATE = "換個條件再觀察「{name}」，看看會怎麼變？"   # 沒有教具活動時的觀察邀請（只含重點名稱）
 OUTCOMES = ("answered", "skipped", "left")                              # rulings learning 3：只有 skipped 算略過
 
@@ -497,6 +497,15 @@ class DisplayIntent:
     points_first_ok: bool = False              # 不給 points_first_ok
     completion_reward: bool = True             # 玩家自己依示範完成，照常 done 與完成獎勵
     keep_prediction: bool = True               # 前一步的預測與其結算不變
+
+
+def apply_display(assist: list, intent: Optional[DisplayIntent]) -> list:
+    """PM-7：示範實際展示給本人時由 lab-engine 呼叫，回傳新的 `private.assist`（加 `evidence_shown`，冪等）。
+    該次證據事件的 assistance 用 `intent.assistance`，`points_first_ok` 依 `intent.points_first_ok`。
+    求助請求本身不呼叫這個函式，所以沒展示就不會記受助。"""
+    if intent is None:
+        return sorted(set(assist))
+    return sorted(set(assist) | {intent.assist_flag})
 
 
 @dataclass(frozen=True)

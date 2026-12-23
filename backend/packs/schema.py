@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo,
+from pydantic import (AfterValidator, BaseModel, StrictBool, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo,
                       field_validator, model_serializer, model_validator)
 
 
@@ -539,8 +539,8 @@ class Travel(_Model):
     recall_line: TravelLine
 
 
-FICTION_MARK = "虛構"
 PRACTICE_LABEL = "虛構練習"
+DEFAULT_PRACTICE_TEXT = "本島內容為虛構練習資料，不作史實引用。"
 
 
 class PracticeNotice(_Model):
@@ -648,7 +648,8 @@ class Pack(_Model):
     variants: list[Variant] = Field(default_factory=list)      # 版本 2（§1.6、§1.10）
     villagers: list[Villager] = Field(default_factory=list)  # P1（w4-content §4.1）；空時不序列化
     travels: list[Travel] = Field(default_factory=list)      # P1（w4-content §4.2）；空時不序列化
-    practice_notice: Optional[PracticeNotice] = None           # PM-3；未用時不序列化
+    fictional: StrictBool = False                              # PM-3、I-9：明確宣告虛構練習內容；false 時不序列化
+    practice_notice: Optional[PracticeNotice] = None           # PM-3；fictional 才可有，沒寫時補預設；未用時不序列化
     review_record: Optional[ReviewRecord] = None               # PM-3；未用時不序列化
     _revision: Optional[str] = PrivateAttr(default=None)
 
@@ -667,12 +668,13 @@ class Pack(_Model):
             raise ValueError("format_version: activities, rubrics, variants, villagers and travels need format_version 2")
         if has_v2:
             _check_v2(self, _registry(info))
-        # PM-3：出處寫「虛構」即宣告虛構內容，須帶虛構練習標示；帶標示者以 reviewed 載入須有審稿紀錄
-        fictional = [x for x in _sources(self.model_dump(mode="json")) if FICTION_MARK in x]
-        if fictional and self.practice_notice is None:
-            raise ValueError(f"practice_notice: pack declares fictional content (source {fictional[0]!r}) and must "
-                             f"carry a practice_notice labelled {PRACTICE_LABEL!r}")
-        if self.practice_notice is not None and self.status == "reviewed" and self.review_record is None:
+        # PM-3、I-9：明確宣告 fictional 才有虛構練習標示（沒寫標示補預設）；宣告者以 reviewed 載入須有審稿紀錄
+        if self.practice_notice is not None and not self.fictional:
+            raise ValueError("fictional: practice_notice is only allowed on packs that declare fictional: true")
+        if self.fictional and self.practice_notice is None:
+            self.practice_notice = PracticeNotice(kind="fictional_practice", label=PRACTICE_LABEL,
+                                                  text=DEFAULT_PRACTICE_TEXT)
+        if self.fictional and self.status == "reviewed" and self.review_record is None:
             raise ValueError("review_record: a fictional-practice pack can only load as reviewed with a reviewer record")
         # PM-8：未核可的錯因對應驗證後視為不存在
         for _, a in self.activities():
@@ -684,7 +686,7 @@ class Pack(_Model):
     def _omit_empty_p1(self, handler):
         out = handler(self)
         if isinstance(out, dict):
-            for key in ("villagers", "travels", "practice_notice", "review_record"):
+            for key in ("fictional", "villagers", "travels", "practice_notice", "review_record"):
                 if not out.get(key):
                     out.pop(key, None)
         return out
@@ -1125,14 +1127,3 @@ def _check_diagnoses(pack: Pack, c: Concept, a: Activity, r: Rubric, base: str, 
                     if text in x:
                         path = f"{at}.{field}" if isinstance(vals, str) else f"{at}.{field}[{j}]"
                         raise ValueError(f"{path}: spells out an answer choice {text!r}")
-
-
-def _sources(obj) -> list[str]:
-    if isinstance(obj, dict):
-        out = [v for k, v in obj.items() if k == "source" and isinstance(v, str)]
-        for v in obj.values():
-            out += _sources(v)
-        return out
-    if isinstance(obj, list):
-        return [x for v in obj for x in _sources(v)]
-    return []

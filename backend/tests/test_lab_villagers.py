@@ -321,3 +321,14 @@ def test_ac_ext_06b_no_travel_declared_means_first_meeting():
     b.g.flags["cross_pack_recall"] = True
     b.g.learning_ctx["amy"] = {"travel_sources": {STORY: [PARTNER_OUTCOME]}}
     assert _npc_line(b.interact("amy", "solo_lab")) is None
+
+
+def test_ac_eai_04_text_route_carries_the_private_npc_line_too():
+    """w4 步驟 4（技術主管裁定）：村民的文字入口同樣在本人的回覆帶私人回憶句；其他人收不到。"""
+    pack = _pack(context_ids=("flagpole-box",))
+    b = _box(pack, ("amy", "ben"))
+    b.g.effects.append(pack.activity(BASE).effect_id)                     # 本島已有示範
+    b.near("ben")
+    r = b.interact("ben", None)
+    assert _npc_line(r)["template_id"] == "recall_village"
+    assert not any("recall_village" in str(m) for u, m in b.sent if u != "ben")

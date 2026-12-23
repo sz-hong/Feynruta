@@ -8,10 +8,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from shared.protocol import LAB_CONTROL_IDS
+
 LAB_KEYS = ("lab_id", "encounter_id", "path", "phase", "members", "controls", "predict_left_s", "start",
-            "continues", "shadows", "observations", "chat")
+            "continues", "shadows", "observations", "chat", "role_set_id")       # role_set_id：W4 lab_roles
 MEMBER_STATUS = ("joined", "predicting", "locked", "observing", "working")
 SUN_KEYS = ("holder", "value_id", "rev", "idle_ms", "idle_limit_ms", "noon_any")   # idle_limit_ms：W2 補
+CONTROL_KEYS = SUN_KEYS + ("holder_role",)                   # W4：controls 以登錄的 control_id 為鍵
+_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+VIEW_CARD_KEYS = {"card_id": 64, "title": 80, "text": 600, "date": 40, "source": 80}   # LabCard 白名單（字串上限）
 SCENE_LAB_KEYS = ("lab_id", "encounter_id", "path", "members", "joinable")
 PRIVATE_KEYS = ("lab_id", "attempt_id", "stage", "item", "locked", "result", "assist", "variant_left", "guide",
                 "variant", "demo", "probe", "notices")       # 後四個依 Server private_of（lab.py）的實際位置
@@ -39,10 +44,24 @@ def sanitize_lab(lab: Any) -> dict | None:
         status = m.get("status") if m.get("status") in MEMBER_STATUS else "joined"
         if revealed:
             status = "working"          # 揭曉後一律 working（SPEC-EXP-LAB §3.1）
-        members.append({"user": m["user"], "status": status, "online": m.get("online") is not False})
+        row = {"user": m["user"], "status": status, "online": m.get("online") is not False}
+        if "has_draft" in m:            # protocol §3（aa5a347）：只是「有草稿」的布林標記，任何時候都不含內容
+            row["has_draft"] = m["has_draft"] is True
+        if "role" in m:                 # W4 lab_roles：只收字串或 null
+            row["role"] = m["role"] if _s(m["role"]) and _ID.fullmatch(m["role"]) else None
+        members.append(row)
     out["members"] = members
-    sun = ((lab.get("controls") or {}).get("sun")) if isinstance(lab.get("controls"), dict) else None
-    out["controls"] = {"sun": {k: sun.get(k) for k in SUN_KEYS}} if isinstance(sun, dict) else {}
+    if "role_set_id" in out and not (out["role_set_id"] is None or (_s(out["role_set_id"]) and _ID.fullmatch(out["role_set_id"]))):
+        out["role_set_id"] = None
+    controls = lab.get("controls") if isinstance(lab.get("controls"), dict) else {}
+    out["controls"] = {}
+    for cid, c in controls.items():     # 只留登錄過的控制項（shared/protocol.LAB_CONTROL_IDS）
+        if not (_s(cid) and cid in LAB_CONTROL_IDS and isinstance(c, dict)):
+            continue
+        keys = SUN_KEYS if cid == "sun" and "holder_role" not in c else CONTROL_KEYS
+        out["controls"][cid] = {k: c.get(k) for k in keys if cid == "sun" and k in SUN_KEYS or k in c}
+    if "view" in lab:
+        out["view"] = sanitize_view(lab["view"])
     if isinstance(lab.get("start"), dict):
         out["start"] = {"initiator": lab["start"].get("initiator"), "open_in_ms": lab["start"].get("open_in_ms")}
     for key, id_key in (("shadows", "pole_id"), ("observations", "obs_id")):
@@ -53,6 +72,43 @@ def sanitize_lab(lab: Any) -> dict | None:
         out["chat"] = [{"user": c.get("user"), "text": c["text"]} for c in lab.get("chat") or []
                        if isinstance(c, dict) and _s(c.get("text"))]
     return out
+
+
+def sanitize_view(view: Any) -> dict | None:
+    """EXP_LAB.lab.view（protocol「EAI P1-A」、shared/protocol.LabView）：只留 {model, cards?, seen?}；
+    卡片只留 {card_id, title, seen, text?, date?, source?}。判準、正解、order、exclude、任何人的選項都不轉。"""
+    if not isinstance(view, dict) or not (_s(view.get("model")) and _ID.fullmatch(view["model"])):
+        return None
+    out: dict = {"model": view["model"]}
+    if isinstance(view.get("cards"), list):
+        cards = []
+        for c in view["cards"][:32]:
+            if not (isinstance(c, dict) and _s(c.get("card_id")) and _ID.fullmatch(c["card_id"]) and _s(c.get("title"))):
+                continue
+            card = {k: c[k][:n] for k, n in VIEW_CARD_KEYS.items() if _s(c.get(k))}
+            card["seen"] = c.get("seen") is True
+            cards.append({k: card[k] for k in ("card_id", "title", "seen", "text", "date", "source") if k in card})
+        out["cards"] = cards
+    if isinstance(view.get("seen"), list):
+        out["seen"] = [x for x in view["seen"][:32] if _s(x) and _ID.fullmatch(x)]
+    n = sanitize_notice(view.get("notice"))
+    if n:
+        out["notice"] = n
+    return out
+
+
+def sanitize_notice(v: Any) -> dict | None:
+    """PM-3 虛構練習標示（Pack.practice_notice → view／public_item 的 notice）：只留 {label, text} 字串。"""
+    if not (isinstance(v, dict) and _s(v.get("label")) and v["label"].strip()):
+        return None
+    return {"label": v["label"][:20], "text": v["text"][:200] if _s(v.get("text")) else ""}
+
+
+def sanitize_draft(v: Any) -> dict | None:
+    """EXP_LAB RESULT.private.draft = {author, role, text}（protocol §3 aa5a347）；只在回覆轉，不進推播與快取。"""
+    if not (isinstance(v, dict) and _s(v.get("author")) and _s(v.get("text"))):
+        return None
+    return {"author": v["author"][:40], "role": v["role"][:40] if _s(v.get("role")) else None, "text": v["text"][:200]}
 
 
 def sanitize_scene(payload: Any) -> dict:
@@ -90,10 +146,54 @@ def sanitize_effects(effects: Any) -> list[str]:
 def sanitize_private(priv: Any) -> dict | None:
     if not isinstance(priv, dict):
         return None
-    out = {k: priv[k] for k in PRIVATE_KEYS if k in priv}
+    out = {k: priv[k] for k in PRIVATE_KEYS if k in priv}      # draft 不在白名單：推播、EXP_STATE、快取一律不帶草稿
+    if isinstance(out.get("item"), dict) and "notice" in out["item"]:
+        out["item"] = {**out["item"], "notice": sanitize_notice(out["item"]["notice"])}
     if "probe" in out:                    # 探針只留題面（SPEC-PACK §1.10），即使 Server 誤送答案也不轉
         pr = out["probe"]
         out["probe"] = {k: pr[k] for k in PROBE_KEYS if k in pr} if isinstance(pr, dict) else None
     if "notices" in out:
         out["notices"] = [n for n in out["notices"] or [] if _s(n)] if isinstance(out["notices"], list) else []
     return out
+
+
+# ---------------------------------------------------------------------- W4 P1-A：只送本人的訊息（protocol「EAI P1-A（W4）」）
+
+def _model_whitelist(model, payload: Any) -> dict | None:
+    """只留模型宣告的欄位再嚴格驗證；不合格回 None（不轉、不快取）。"""
+    from pydantic import ValidationError
+    if not isinstance(payload, dict):
+        return None
+    try:
+        return model.model_validate({k: payload[k] for k in model.model_fields if k in payload}).model_dump()
+    except ValidationError:
+        return None
+
+
+def sanitize_director(payload: Any) -> dict | None:
+    from shared.protocol import ExpDirectorMsg
+    return _model_whitelist(ExpDirectorMsg, payload)
+
+
+def sanitize_guide(payload: Any) -> dict | None:
+    """EXP_GUIDE（S→C）與 EXP_GUIDE 的 RESULT.guide：學徒模式、記憶、台詞；記憶列與台詞也只留白名單。"""
+    from shared.protocol import ExpGuideMsg, GuideLine, GuideMemory
+    if not isinstance(payload, dict):
+        return None
+    p = dict(payload)
+    if isinstance(p.get("memory"), list):
+        p["memory"] = [m for m in (_model_whitelist(GuideMemory, x) for x in p["memory"]) if m]
+    if isinstance(p.get("line"), dict):
+        p["line"] = _model_whitelist(GuideLine, p["line"])
+    return _model_whitelist(ExpGuideMsg, p)
+
+
+def sanitize_pick_reason(v: Any) -> dict | None:
+    from shared.protocol import PickReason
+    return _model_whitelist(PickReason, v)
+
+
+def sanitize_idle_landmark(v: Any) -> dict | None:
+    """protocol §3 EXP_IDLE RESULT.landmark：只留 IdleLandmark 欄位；形狀不對 → None（AC-EAI-08）。"""
+    from shared.protocol import IdleLandmark
+    return _model_whitelist(IdleLandmark, v)

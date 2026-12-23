@@ -130,3 +130,92 @@ def test_sync42_explicit_null_counts_as_present(payload, ok):
     else:
         with pytest.raises(ValidationError):
             CLIENT_PAYLOADS["EXP_LAB"].model_validate(payload)
+
+
+# ---------------------------------------------------------------------- W4 P1-A（protocol「EAI P1-A（W4）」）
+
+P1A_OK = [
+    {"lab_id": "L1", "action_id": "c-1", "action": "continue_solo"},
+    {"lab_id": "L1", "action_id": "r-1", "action": "role_yield"},
+    {"lab_id": "L1", "action_id": "p-1", "action": "move", "control_id": "page", "value_id": "card-2", "rev": 3},
+    {"lab_id": "L1", "action_id": "p-2", "action": "take", "control_id": "page", "rev": 0},
+    {"lab_id": "L1", "action_id": "m-1", "action": "take", "control_id": "mark", "rev": 1},
+]
+P1A_BAD = [
+    ("continue_solo 帶欄位", {"lab_id": "L1", "action_id": "c", "action": "continue_solo", "rev": 1}),
+    ("role_yield 帶 control_id", {"lab_id": "L1", "action_id": "r", "action": "role_yield", "control_id": "sun"}),
+    ("未登錄的控制項", {"lab_id": "L1", "action_id": "x", "action": "take", "control_id": "telescope", "rev": 0}),
+    ("控制項格式不對", {"lab_id": "L1", "action_id": "x", "action": "take", "control_id": "a b", "rev": 0}),
+]
+
+
+@pytest.mark.parametrize("payload", P1A_OK, ids=[p["action_id"] for p in P1A_OK])
+def test_w4_p1a_lab_actions_and_registered_controls_pass_and_match_protocol(payload):
+    assert validate_expedition("EXP_LAB", payload, True) is None
+    CLIENT_PAYLOADS["EXP_LAB"].model_validate(payload)
+
+
+@pytest.mark.parametrize("why,payload", P1A_BAD, ids=[b[0] for b in P1A_BAD])
+def test_w4_p1a_bad_lab_actions_rejected_like_protocol(why, payload):
+    assert validate_expedition("EXP_LAB", payload, True), why
+    with pytest.raises(ValidationError):
+        CLIENT_PAYLOADS["EXP_LAB"].model_validate(payload)
+
+
+def test_w4_control_ids_follow_the_registry():
+    """LAB_CONTROL_IDS 由登錄器在啟動時擴充：Client 讀同一個集合，不寫死。"""
+    from shared.protocol import LAB_CONTROL_IDS
+    p = {"lab_id": "L1", "action_id": "z", "action": "take", "control_id": "w4zz_probe_ctl", "rev": 0}
+    assert validate_expedition("EXP_LAB", p, True)
+    LAB_CONTROL_IDS.add("w4zz_probe_ctl")
+    try:
+        assert validate_expedition("EXP_LAB", p, True) is None
+    finally:
+        LAB_CONTROL_IDS.discard("w4zz_probe_ctl")
+
+
+@pytest.mark.parametrize("action,payload,ok", [
+    ("EXP_GUIDE", {"action": "follow"}, True),
+    ("EXP_GUIDE", {"action": "hidden"}, True),
+    ("EXP_GUIDE", {"action": "muted"}, True),
+    ("EXP_GUIDE", {"action": "help"}, True),
+    ("EXP_GUIDE", {"action": "dance"}, False),
+    ("EXP_GUIDE", {}, False),
+    ("EXP_GUIDE", {"action": "follow", "user": "bob"}, False),
+    ("EXP_IDLE", {}, True),
+    ("EXP_IDLE", {"zone": 1}, False),
+])
+def test_w4_guide_and_idle_payloads_match_protocol(action, payload, ok):
+    assert (validate_expedition(action, payload, True) is None) is ok
+    if ok:
+        CLIENT_PAYLOADS[action].model_validate(payload)
+    else:
+        with pytest.raises(ValidationError):
+            CLIENT_PAYLOADS[action].model_validate(payload)
+
+
+# protocol §3 EAI P1-A（aa5a347）：draft {text 1–200（去頭尾空白）}、draft_view {user}。shared/protocol.py 尚未有對應模型，只驗 Client 端
+DRAFT_OK = [
+    {"lab_id": "L1", "action_id": "d-1", "action": "draft", "text": "帳簿有日期，信沒有日期，所以只能用帳簿排先後。"},
+    {"lab_id": "L1", "action_id": "d-2", "action": "draft", "text": "  x  "},
+    {"lab_id": "L1", "action_id": "d-3", "action": "draft", "text": "字" * 200},
+    {"lab_id": "L1", "action_id": "v-1", "action": "draft_view", "user": "乙"},
+]
+DRAFT_BAD = [
+    ("空白草稿", {"lab_id": "L1", "action_id": "d", "action": "draft", "text": "   "}),
+    ("超過 200 字", {"lab_id": "L1", "action_id": "d", "action": "draft", "text": "字" * 201}),
+    ("草稿不是字串", {"lab_id": "L1", "action_id": "d", "action": "draft", "text": 3}),
+    ("草稿帶額外欄位", {"lab_id": "L1", "action_id": "d", "action": "draft", "text": "a", "user": "乙"}),
+    ("展開沒有作者", {"lab_id": "L1", "action_id": "v", "action": "draft_view"}),
+    ("展開作者空字串", {"lab_id": "L1", "action_id": "v", "action": "draft_view", "user": ""}),
+]
+
+
+@pytest.mark.parametrize("payload", DRAFT_OK, ids=[p["action_id"] for p in DRAFT_OK])
+def test_w4_draft_actions_pass(payload):
+    assert validate_expedition("EXP_LAB", payload, True) is None
+
+
+@pytest.mark.parametrize("why,payload", DRAFT_BAD, ids=[b[0] for b in DRAFT_BAD])
+def test_w4_bad_draft_actions_rejected(why, payload):
+    assert validate_expedition("EXP_LAB", payload, True), why
