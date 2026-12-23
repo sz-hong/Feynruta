@@ -145,3 +145,31 @@ def test_w4_idle_result_landmark_whitelisted(win):
     win.ws.sent[-1][2](server_message("RESULT", {"landmark": {"landmark_id": "<b>", "zone": "x"}}) | {"req_id": 4})
     r = [e for e in win.bridge.sent if e["kind"] == "reply" and e["action"] == "EXP_IDLE"][-1]
     assert r["payload"]["landmark"] is None
+
+
+
+def test_w4_draft_marker_notice_and_draft_only_in_replies(win):
+    """protocol §3 EAI P1-A（aa5a347）：members[].has_draft 只是布林標記；草稿內容只在 EXP_LAB RESULT.private.draft，
+    推播與快取都不留；view／item 的 notice（PM-3 虛構練習）只留 {label, text}。"""
+    on_island(win)
+    L = lab(members=[{"user": "alice", "status": "working", "online": True, "has_draft": True, "draft": "LEAK1"},
+                     {"user": "bob", "status": "working", "online": True, "has_draft": "yes"}],
+            view={**VIEW, "notice": {"label": "虛構練習", "text": "虛構港史練習資料，不作史實引用", "x": "LEAK2"}})
+    win._on_message({"type": "EXP_LAB", "payload": {"lab": L}})
+    got = exp_events(win, "EXP_LAB")[-1]["lab"]
+    assert [m.get("has_draft") for m in got["members"]] == [True, False]
+    assert got["view"]["notice"] == {"label": "虛構練習", "text": "虛構港史練習資料，不作史實引用"}
+    assert "LEAK" not in json.dumps(got, ensure_ascii=False)
+    priv = {"lab_id": "L1", "stage": "evidence", "draft": {"author": "bob", "role": "reader", "text": "LEAK3"},
+            "item": {"item_id": "hh", "notice": {"label": "虛構練習", "text": "t"}}}
+    win._on_message({"type": "EXP_STATE", "payload": {**win.exp.get("EXP_STATE", {}), "private": priv}})
+    st = exp_events(win, "EXP_STATE")[-1]
+    assert "LEAK3" not in json.dumps(st, ensure_ascii=False) and st["private"]["item"]["notice"]["label"] == "虛構練習"
+    # shared/protocol.py 的 ExpLabPayload 還沒有 draft／draft_view（已回報），這裡用任一合法 EXP_LAB 動作的 RESULT 驗回覆路徑：
+    # 重連後作者本人的草稿就在 EXP_LAB 回覆的 private.draft
+    assert win.send("EXP_LAB", {"lab_id": "L1", "action_id": "o-1", "action": "observe"}) is None
+    win.ws.sent[-1][2](server_message("RESULT", {"private": {"lab_id": "L1", "stage": "evidence",
+                                                             "draft": {"author": "alice", "role": "reader", "text": "日期先後", "score": 3}}}) | {"req_id": 5})
+    r = [e for e in win.bridge.sent if e["kind"] == "reply" and e["action"] == "EXP_LAB"][-1]
+    assert r["payload"]["private"]["draft"] == {"author": "alice", "role": "reader", "text": "日期先後"}
+    assert "draft" not in (win.exp["EXP_STATE"].get("private") or {})       # 不進快取（重連快照不得帶草稿）

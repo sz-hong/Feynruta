@@ -192,3 +192,30 @@ def test_w4_guide_and_idle_payloads_match_protocol(action, payload, ok):
     else:
         with pytest.raises(ValidationError):
             CLIENT_PAYLOADS[action].model_validate(payload)
+
+
+# protocol §3 EAI P1-A（aa5a347）：draft {text 1–200（去頭尾空白）}、draft_view {user}。shared/protocol.py 尚未有對應模型，只驗 Client 端
+DRAFT_OK = [
+    {"lab_id": "L1", "action_id": "d-1", "action": "draft", "text": "帳簿有日期，信沒有日期，所以只能用帳簿排先後。"},
+    {"lab_id": "L1", "action_id": "d-2", "action": "draft", "text": "  x  "},
+    {"lab_id": "L1", "action_id": "d-3", "action": "draft", "text": "字" * 200},
+    {"lab_id": "L1", "action_id": "v-1", "action": "draft_view", "user": "乙"},
+]
+DRAFT_BAD = [
+    ("空白草稿", {"lab_id": "L1", "action_id": "d", "action": "draft", "text": "   "}),
+    ("超過 200 字", {"lab_id": "L1", "action_id": "d", "action": "draft", "text": "字" * 201}),
+    ("草稿不是字串", {"lab_id": "L1", "action_id": "d", "action": "draft", "text": 3}),
+    ("草稿帶額外欄位", {"lab_id": "L1", "action_id": "d", "action": "draft", "text": "a", "user": "乙"}),
+    ("展開沒有作者", {"lab_id": "L1", "action_id": "v", "action": "draft_view"}),
+    ("展開作者空字串", {"lab_id": "L1", "action_id": "v", "action": "draft_view", "user": ""}),
+]
+
+
+@pytest.mark.parametrize("payload", DRAFT_OK, ids=[p["action_id"] for p in DRAFT_OK])
+def test_w4_draft_actions_pass(payload):
+    assert validate_expedition("EXP_LAB", payload, True) is None
+
+
+@pytest.mark.parametrize("why,payload", DRAFT_BAD, ids=[b[0] for b in DRAFT_BAD])
+def test_w4_bad_draft_actions_rejected(why, payload):
+    assert validate_expedition("EXP_LAB", payload, True), why

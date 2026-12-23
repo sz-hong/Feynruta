@@ -650,6 +650,81 @@ const CASES = {
     const b = await page.evaluate(() => !!document.querySelector("#root [data-tab=guidehelp]"));
     return [!b, { b }];
   },
+  // ---------------------------------------------------------------- 草稿（protocol §3 EAI P1-A，aa5a347；w4-rulings §3 PM-4）、虛構練習（PM-3）
+  async w4_notice_on_entry_cards_and_review(page) {
+    const N = { label: "虛構練習", text: "虛構港史練習資料，不作史實引用" };
+    const item = { ...ITEM_EC, notice: N };
+    await setup(page, { lab: labEC({ phase: "predict", controls: { page: page_({ holder: null }) }, view: { ...VIEW_TITLES, notice: N } }), priv: priv({ item }), hp: 10, items: {} });
+    const grab = () => page.evaluate(() => ({ n: (document.querySelector("#root .lab-notice") || {}).textContent || "",
+      cardTags: [...document.querySelectorAll("#root .lab-card .lab-fiction")].length }));
+    const entry = await grab();
+    await page.evaluate(([s]) => window.ctl.update(s), [{ lab: labEC({ phase: "operate", view: { ...VIEW_OP, notice: N } }), priv: priv({ stage: "locked", item, locked: { choice_id: "first_c1", level: 2 } }) }]);
+    const op = await grab();
+    await page.evaluate(([s]) => window.ctl.update(s), [{ lab: labEC({ phase: "revealed", view: { ...VIEW_OP, notice: N } }),
+      priv: priv({ stage: "done", item, locked: { choice_id: "first_c1", level: 2 }, result: { verdict: "ok", lights: 1, hp_loss: 0, line: null } }) }]);
+    const review = await grab();
+    // 只有 item 帶 notice（沒有 view）的日影盤也標
+    await page.evaluate(([s]) => window.ctl.update(s), [{ lab: lab(), priv: priv({ item: { ...ITEM, notice: N } }) }]);
+    const solar = await grab();
+    const ok = [entry, op, review, solar].every(x => x.n.includes("虛構練習") && x.n.includes("不作史實引用")) && entry.cardTags === 3 && op.cardTags === 3;
+    return [ok, { entry, op, review, solar }];
+  },
+  async w4_no_notice_without_field(page) {
+    await setup(page, { lab: labEC({ phase: "predict", controls: { page: page_({ holder: null }) }, view: VIEW_TITLES }), priv: priv({ item: ITEM_EC }), hp: 10, items: {} });
+    const t = await text(page);
+    return [!t.includes("虛構練習"), { t: t.slice(0, 120) }];
+  },
+  async w4_draft_local_until_sent_then_marker_only(page) {
+    const mem = (o = {}) => [{ user: "alice", status: "working", online: true, role: "reader", ...o }, { user: "乙", status: "working", online: true, role: "organizer", has_draft: true }];
+    const revealed = { ...VIEW_OP, cards: VIEW_OP.cards.map(c => ({ ...c, seen: true })) };
+    const snap = (o = {}, labO = {}) => ({ lab: labEC({ path: "group_lab", phase: "revealed", role_set_id: "rs1", members: mem(o), view: revealed, ...labO }),
+      priv: priv({ stage: "evidence", item: ITEM_EC, locked: { choice_id: "first_c1", level: 2 }, result: { verdict: "ok", lights: 1, hp_loss: 0, line: null } }), hp: 10, items: {} });
+    await setup(page, snap());
+    const a = await page.evaluate(() => ({ box: !!document.querySelector("#root textarea[data-tab=draft]"),
+      send: document.querySelector("#root [data-tab=draftsend]").disabled, marker: document.getElementById("root").textContent.includes("乙・📝 有草稿") || /乙[^]*有草稿/.test(document.querySelector("#root .lab-members").textContent),
+      expand: !!document.querySelector("#root [data-tab=draftview]") }));
+    await page.fill("#root textarea[data-tab=draft]", "  帳簿有日期，信沒有  ");
+    await page.evaluate(() => window.ctl.update({}));                      // 重畫不能丟掉還沒送的字
+    const kept = await page.evaluate(() => document.querySelector("#root textarea[data-tab=draft]").value);
+    const sentBefore = (await sent(page)).length;
+    await page.click("#root [data-tab=draftsend]");
+    const s = await sent(page);
+    const d = s[s.length - 1] && s[s.length - 1].payload;
+    // 作者本人收到 RESULT.private.draft；之後只顯示自己的草稿，不再有輸入框
+    await page.evaluate(d => window.ctl.onReply({ action: "EXP_LAB", ok: true, request: d, payload: { private: { draft: { author: "alice", role: "reader", text: "帳簿有日期，信沒有" } } } }), d);
+    await page.evaluate(s => window.ctl.update(s), snap({ has_draft: true }));
+    const b = await page.evaluate(() => ({ box: !!document.querySelector("#root textarea[data-tab=draft]"), mine: document.getElementById("root").textContent.includes("你的草稿：帳簿有日期，信沒有") }));
+    return [a.box && a.send && a.marker && !a.expand && kept === "  帳簿有日期，信沒有  " && sentBefore === 0 && d.action === "draft" && d.text === "帳簿有日期，信沒有"
+      && JSON.stringify(Object.keys(d).sort()) === JSON.stringify(["action", "action_id", "lab_id", "text"]) && !b.box && b.mine, { a, kept, d, b }];
+  },
+  async w4_draft_expand_only_after_submit_and_joint_reveal(page) {   // PM-4：作者已送出＋原組共同揭曉＋我已送出這一步，才有「展開」
+    const mem = mine => [{ user: "alice", status: "working", online: true, role: "reader", has_draft: mine }, { user: "乙", status: "working", online: true, role: "organizer", has_draft: true },
+      { user: "丙", status: "working", online: true, role: "organizer", has_draft: false }];
+    const revealed = { ...VIEW_OP, cards: VIEW_OP.cards.map(c => ({ ...c, seen: true })) };
+    const snap = (mine, labO = {}, stage = "evidence") => ({ lab: labEC({ path: "group_lab", phase: "revealed", role_set_id: "rs1", members: mem(mine), view: revealed, ...labO }),
+      priv: priv({ stage, item: ITEM_EC, locked: { choice_id: "first_c1", level: 2 }, result: { verdict: "ok", lights: 1, hp_loss: 0, line: null } }), hp: 10, items: {} });
+    const btns = () => page.evaluate(() => [...document.querySelectorAll("#root [data-tab=draftview]")].map(n => [n.dataset.user, n.disabled]));
+    await setup(page, snap(false));
+    const notMine = await btns();                                          // 我還沒送出
+    await page.evaluate(s => window.ctl.update(s), snap(true, { continues: "t1" }));
+    const early = await btns();                                            // 個人提前揭曉（continues）不算共同揭曉
+    await page.evaluate(s => window.ctl.update(s), snap(true));
+    const ready = await btns();
+    await page.click("#root [data-tab=draftview][data-user='乙']");
+    const s = await sent(page);
+    const req = s[s.length - 1].payload;
+    // 錯誤的作者（defence in depth）與 WRONG_STEP 都不顯示任何內容
+    await page.evaluate(r => window.ctl.onReply({ action: "EXP_LAB", ok: true, request: r, payload: { private: { draft: { author: "丙", role: "organizer", text: "LEAK-丙" } } } }), req);
+    await page.evaluate(r => window.ctl.onReply({ action: "EXP_LAB", ok: false, request: r, payload: { code: "WRONG_STEP" } }), req);
+    const none = await text(page);
+    await page.evaluate(r => window.ctl.onReply({ action: "EXP_LAB", ok: true, request: r, payload: { private: { draft: { author: "乙", role: "organizer", text: "<b>日期先後</b>" } } } }), req);
+    const shown = await page.evaluate(() => ({ t: document.getElementById("root").textContent, b: !!document.querySelector("#root .lab-draft b") }));
+    // 推播裡夾帶的草稿永遠不畫
+    await page.evaluate(s => window.ctl.update({ ...s, priv: { ...s.priv, draft: { author: "丙", role: "organizer", text: "LEAK-push" } } }), snap(true));
+    const push = await text(page);
+    return [notMine.length === 0 && early.length === 0 && JSON.stringify(ready) === JSON.stringify([["乙", false]]) && req.action === "draft_view" && req.user === "乙"
+      && !none.includes("LEAK") && shown.t.includes("乙的草稿：<b>日期先後</b>") && !shown.b && !push.includes("LEAK-push"), { notMine, early, ready, req, shown: shown.t.slice(0, 300) }];
+  },
   async destroy_cleans_timers(page) {
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
     await key(page, "ArrowRight");

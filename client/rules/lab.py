@@ -45,6 +45,8 @@ def sanitize_lab(lab: Any) -> dict | None:
         if revealed:
             status = "working"          # 揭曉後一律 working（SPEC-EXP-LAB §3.1）
         row = {"user": m["user"], "status": status, "online": m.get("online") is not False}
+        if "has_draft" in m:            # protocol §3（aa5a347）：只是「有草稿」的布林標記，任何時候都不含內容
+            row["has_draft"] = m["has_draft"] is True
         if "role" in m:                 # W4 lab_roles：只收字串或 null
             row["role"] = m["role"] if _s(m["role"]) and _ID.fullmatch(m["role"]) else None
         members.append(row)
@@ -89,7 +91,24 @@ def sanitize_view(view: Any) -> dict | None:
         out["cards"] = cards
     if isinstance(view.get("seen"), list):
         out["seen"] = [x for x in view["seen"][:32] if _s(x) and _ID.fullmatch(x)]
+    n = sanitize_notice(view.get("notice"))
+    if n:
+        out["notice"] = n
     return out
+
+
+def sanitize_notice(v: Any) -> dict | None:
+    """PM-3 虛構練習標示（Pack.practice_notice → view／public_item 的 notice）：只留 {label, text} 字串。"""
+    if not (isinstance(v, dict) and _s(v.get("label")) and v["label"].strip()):
+        return None
+    return {"label": v["label"][:20], "text": v["text"][:200] if _s(v.get("text")) else ""}
+
+
+def sanitize_draft(v: Any) -> dict | None:
+    """EXP_LAB RESULT.private.draft = {author, role, text}（protocol §3 aa5a347）；只在回覆轉，不進推播與快取。"""
+    if not (isinstance(v, dict) and _s(v.get("author")) and _s(v.get("text"))):
+        return None
+    return {"author": v["author"][:40], "role": v["role"][:40] if _s(v.get("role")) else None, "text": v["text"][:200]}
 
 
 def sanitize_scene(payload: Any) -> dict:
@@ -127,7 +146,9 @@ def sanitize_effects(effects: Any) -> list[str]:
 def sanitize_private(priv: Any) -> dict | None:
     if not isinstance(priv, dict):
         return None
-    out = {k: priv[k] for k in PRIVATE_KEYS if k in priv}
+    out = {k: priv[k] for k in PRIVATE_KEYS if k in priv}      # draft 不在白名單：推播、EXP_STATE、快取一律不帶草稿
+    if isinstance(out.get("item"), dict) and "notice" in out["item"]:
+        out["item"] = {**out["item"], "notice": sanitize_notice(out["item"]["notice"])}
     if "probe" in out:                    # 探針只留題面（SPEC-PACK §1.10），即使 Server 誤送答案也不轉
         pr = out["probe"]
         out["probe"] = {k: pr[k] for k in PROBE_KEYS if k in pr} if isinstance(pr, dict) else None

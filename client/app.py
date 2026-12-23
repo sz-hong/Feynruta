@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow
 from client.bridge import GameBridge
 from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
-from client.rules.lab import (sanitize_director, sanitize_effects, sanitize_guide, sanitize_idle_landmark, sanitize_lab, sanitize_pick_reason,
+from client.rules.lab import (sanitize_director, sanitize_draft, sanitize_effects, sanitize_guide, sanitize_idle_landmark, sanitize_lab, sanitize_pick_reason,
                               sanitize_private, sanitize_scene, sanitize_world_encounters)
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
@@ -388,9 +388,12 @@ class MainWindow(QMainWindow):
             p["lab"] = sanitize_lab(p["lab"])
             self._cache_lab({"lab": p["lab"]})
         if "private" in p:
+            draft = sanitize_draft(p["private"].get("draft")) if isinstance(p["private"], dict) else None
             p["private"] = sanitize_private(p["private"])
             if "EXP_STATE" in self.exp:
                 self.exp["EXP_STATE"] = {**self.exp["EXP_STATE"], "private": p["private"]}
+            if draft and p["private"] is not None:   # 草稿只在這一則回覆給畫面（protocol §3 aa5a347），快取的是不含草稿的那份
+                p["private"] = {**p["private"], "draft": draft}
 
     def _cache_lab(self, payload: dict) -> None:
         lab = payload.get("lab")

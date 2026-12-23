@@ -43,7 +43,7 @@ EXP_ITEMS = {"hint", "map", "honey"}
 # SPEC-UI §7.1：EXP_LAB 的 P0 動作清單（同 shared/protocol.LAB_ACTIONS）
 LAB_ACTIONS_P0 = ("join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer")
 # W4 P1-A（protocol「EAI P1-A（W4）」）：一人續做、讓出角色；只在 Server 的實驗畫面提供時才會送
-LAB_ACTIONS_P1A = ("continue_solo", "role_yield")
+LAB_ACTIONS_P1A = ("continue_solo", "role_yield", "draft", "draft_view")   # draft／draft_view：protocol §3 EAI P1-A（aa5a347）
 LAB_ACTIONS_ALL = LAB_ACTIONS_P0 + LAB_ACTIONS_P1A
 GUIDE_ACTIONS = ("follow", "hidden", "muted", "help")      # EXP_GUIDE（學徒）
 
@@ -116,7 +116,9 @@ _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {
     "evidence": (frozenset({"item_id", "choice_ids"}), frozenset()),
     "transfer": (frozenset({"item_id", "choice_ids"}), frozenset()),
     "continue_solo": (frozenset(), frozenset()), "role_yield": (frozenset(), frozenset()),
+    "draft": (frozenset({"text"}), frozenset()), "draft_view": (frozenset({"user"}), frozenset()),
 }
+DRAFT_MAX = 200                                   # protocol §3：去頭尾空白後 1–200 字
 
 
 def _short_id(v, n: int = 40) -> bool:
@@ -151,6 +153,11 @@ def _lab(p: dict) -> Optional[str]:
             return "版次不正確。"
         if action == "move" and not _short_id(p["value_id"]):
             return "沒有這個角度。"
+    if action == "draft":
+        if not isinstance(p["text"], str) or not 1 <= len(p["text"].strip()) <= DRAFT_MAX:
+            return f"草稿要寫 1–{DRAFT_MAX} 字。"
+    if action == "draft_view" and not _short_id(p["user"]):
+        return "沒有這位組員。"
     if action in ("evidence", "transfer"):
         ids = p["choice_ids"]
         if not _short_id(p["item_id"]):

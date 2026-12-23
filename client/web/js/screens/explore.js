@@ -2089,7 +2089,8 @@
     }
     if (ev.action === "EXP_LAB") {
       if (!ev.ok) return;
-      if ("private" in p) labSnap.priv = p.private;
+      const draftReq = ev.request && (ev.request.action === "draft" || ev.request.action === "draft_view");
+      if ("private" in p && !draftReq) labSnap.priv = p.private;      // 草稿回覆的 private 只交給盤面控制器（labCtl.onReply），不當成快照
       if (ev.request && ev.request.action === "leave") { closeLab(); return; }
       if (p.lab) onLab({ lab: p.lab });
       return;
