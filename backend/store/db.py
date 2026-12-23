@@ -150,10 +150,27 @@ CREATE TABLE IF NOT EXISTS user_badges (
     earned_at TEXT NOT NULL,
     PRIMARY KEY (username, badge_code)
 );
+-- QA W5 延遲漂移：每位玩家的報告彙總（learning.report_agg）。與 session_results 的插入同一筆交易更新；
+-- n_reports／max_rowid 是對應的 session_results 指紋，不符或 version 不同就由 learning 重建。可隨時整列刪除。
+CREATE TABLE IF NOT EXISTS user_report_agg (
+    username TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    n_reports INTEGER NOT NULL,
+    max_rowid INTEGER NOT NULL,
+    agg_json TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS tr_session_results_agg_delete AFTER DELETE ON session_results
+BEGIN DELETE FROM user_report_agg WHERE username = OLD.username; END;
+CREATE TRIGGER IF NOT EXISTS tr_session_results_agg_update
+AFTER UPDATE OF username, mode, report_json, stars, ended_at ON session_results
+BEGIN DELETE FROM user_report_agg WHERE username IN (OLD.username, NEW.username); END;
 -- SYNC §11.5「索引」：每筆動作與每份報告都查；只新增索引，舊資料庫在下次啟動時補上
 CREATE INDEX IF NOT EXISTS ix_events_session_seq ON events (session_id, seq);
 CREATE INDEX IF NOT EXISTS ix_session_members_session ON session_members (session_id);
 CREATE INDEX IF NOT EXISTS ix_xp_ledger_user ON xp_ledger (username);
+-- QA W5（同類路徑）：每次場次結束都依使用者查錯題本與章節最近結果；沒有索引時是全表掃描（隨所有人的資料成長）
+CREATE INDEX IF NOT EXISTS ix_lesson_book_user ON lesson_book (username, resolved_at);
+CREATE INDEX IF NOT EXISTS ix_concept_results_recent ON concept_results (username, pack_id, chapter_id, played_at);
 """
 
 # ---------------------------------------------------------------------- 遷移（SPEC-EXP-SYNC §2.4）
@@ -469,6 +486,18 @@ class UnitOfWork:
             self.guard(sql + " ON CONFLICT (session_id, username, visit_id) WHERE visit_id <> '' DO NOTHING", params)
         else:
             self.execute(sql, params)
+
+    def put_report_agg(self, username: str, version: str, n_reports: int, agg_json: str) -> None:
+        """require（QA W5）：緊接在本人 session_results 的插入之後。寫入條件：插入後本人共有 n_reports 份，
+        且剛插入的那一列是本人 rowid 最大的一列；不成立（並行寫入、彙總過期）→ Conflict，呼叫端重讀重做。"""
+        self.require(
+            "INSERT INTO user_report_agg (username, version, n_reports, max_rowid, agg_json) "
+            "SELECT ?, ?, ?, last_insert_rowid(), ? "
+            "WHERE (SELECT COUNT(*) FROM session_results WHERE username = ?) = ? "
+            "AND (SELECT MAX(rowid) FROM session_results WHERE username = ?) = last_insert_rowid() "
+            "ON CONFLICT (username) DO UPDATE SET version = excluded.version, n_reports = excluded.n_reports, "
+            "max_rowid = excluded.max_rowid, agg_json = excluded.agg_json",
+            (username, version, n_reports, agg_json, username, n_reports, username))
 
     def record_lab_action(self, session_id: int, username: str, action_id: str, lab_id: str, action: str,
                           payload_hash: str, result: dict) -> None:
@@ -1158,9 +1187,37 @@ class Database:
     async def reports(self, username: str) -> list[dict]:
         rows = await self._read(lambda c: c.execute(
             "SELECT session_id, report_json, ended_at FROM session_results WHERE username=? "
-            "ORDER BY ended_at, session_id", (username,)).fetchall())
+            "ORDER BY ended_at, session_id, rowid", (username,)).fetchall())
         return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
                 for r in rows]
+
+    async def report_agg_state(self, username: str) -> dict:
+        """QA W5：本人的報告彙總列與 session_results 指紋（不解壓任何報告）。
+        回傳 {"row": {version, n_reports, max_rowid, agg_json} | None, "count", "max_rowid"}。"""
+        def fn(c):
+            row = c.execute("SELECT version, n_reports, max_rowid, agg_json FROM user_report_agg WHERE username=?",
+                            (username,)).fetchone()
+            n, mx = c.execute("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM session_results WHERE username=?",
+                              (username,)).fetchone()
+            return {"row": dict(row) if row else None, "count": n, "max_rowid": mx}
+        return await self._read(fn)
+
+    def report_page_sync(self, username: str, after: Optional[tuple], limit: int) -> list[dict]:
+        """彙總重建用（在執行緒呼叫）：依 (ended_at, session_id, rowid) 排序的一頁報告，已解壓。
+        after：上一頁最後一列的 (ended_at, session_id, rowid)。每列多帶 _key。"""
+        def fn(c):
+            if after is None:
+                rows = c.execute("SELECT rowid, session_id, report_json, ended_at FROM session_results "
+                                 "WHERE username=? ORDER BY ended_at, session_id, rowid LIMIT ?",
+                                 (username, limit)).fetchall()
+            else:
+                rows = c.execute("SELECT rowid, session_id, report_json, ended_at FROM session_results "
+                                 "WHERE username=? AND (ended_at, session_id, rowid) > (?, ?, ?) "
+                                 "ORDER BY ended_at, session_id, rowid LIMIT ?",
+                                 (username, *after, limit)).fetchall()
+            return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"],
+                     "_key": (r["ended_at"], r["session_id"], r["rowid"])} for r in rows]
+        return self._read_sync(fn)
 
     async def save_replay(self, session_id: int, replay: dict) -> None:
         await self._run(lambda c: c.execute(
@@ -1245,6 +1302,16 @@ class Database:
         rows = await self._read(lambda c: c.execute(
             "SELECT * FROM lesson_book WHERE username=? ORDER BY id", (username,)).fetchall())
         return [_lesson(r) for r in rows]
+
+    async def unresolved_lessons(self, username: str) -> list[dict]:
+        """本人全部未結案的錯題（record_report 只需要這些；已結案的只計數，見 resolved_lesson_count）。"""
+        rows = await self._read(lambda c: c.execute(
+            "SELECT * FROM lesson_book WHERE username=? AND resolved_at IS NULL ORDER BY id", (username,)).fetchall())
+        return [_lesson(r) for r in rows]
+
+    async def resolved_lesson_count(self, username: str) -> int:
+        return (await self._read(lambda c: c.execute(
+            "SELECT COUNT(*) FROM lesson_book WHERE username=? AND resolved_at IS NOT NULL", (username,)).fetchone()))[0]
 
     async def badges(self, username: str) -> dict[str, str]:
         rows = await self._read(lambda c: c.execute(
