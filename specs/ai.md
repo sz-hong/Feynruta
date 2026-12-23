@@ -224,6 +224,9 @@ SPEC-EXP-AI §3.1 原本要依「缺哪個因果環節、命中哪張迷思卡�
 - **交給 lab-engine**：代號換回事件 ID，槽位換成詞句文字，加上本人與趟次，連同本次句框表一起交給 `port_recap_result`。
 - **FakeAI**：取第一項事實、該類第一個句框、第一個詞句。案例至少涵蓋正常、逾時、格式錯誤與越權（新事實、改數字、自由文字、他人代號）。
 - AC-AI-09 的 P0 清單不變：`exp_recap` 的輸出模型另列 `P1_SCHEMAS`，旗標開啟時才由 backend-core 註冊。
+- **backend-core 接線**（W5-16；訊息見 SPEC-PROTOCOL「AI 改寫的回顧」）：`exp_ai_enabled` 與 `port_cards` 都開時，Hub 啟動時才註冊
+  `exp_recap`（`AIRunner` 時限 5 秒；Claude 後端的輸出模型取 `P1_SCHEMAS`、effort `low`；FakeAI 用 `recap.fake_output`）。
+  本人規則回顧實際送出後，在房鎖外呼叫 `build_request` → `produce` → `Hub.on_recap_result`；額度見 §8.6；`control` 組不呼叫。
 
 ## 8. P1 `exp_dialogue` 的啟用前置條件
 
@@ -306,6 +309,8 @@ Opus 5.5 無法關閉思考，只能用 `effort` 控制；`exp_dialogue` 的 5 �
 | 項目 | 上限（試玩值） |
 | --- | --- |
 | 每人每趟 `exp_dialogue` | 6 次（設定鍵 `exp_dialogue_per_visit`） |
+| 每人每趟私人 AI 呼叫（目前只有 `exp_recap`，含重試） | 6 次（設定鍵 `exp_private_calls_per_visit`）；超過走規則句，記 `budget_visit` |
+| 每人每趟 `exp_recap` | 1 次（第一次規則回顧展示後）；重試另算進上一列 |
 | 每房同時待處理 | 依 SPEC-ARCH 的 `ai_room_pending_max` |
 | 相同請求 | 合併為 1 次（快取鍵見 §9.2） |
 | 每房每趟增量（4 人） | ≤ 24 次，疊加在 §11 的 P0 數字上 |

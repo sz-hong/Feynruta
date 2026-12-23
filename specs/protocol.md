@@ -545,9 +545,29 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 `Recap {facts: [{fact_id, kind?: success | repair | next, text}] (0–3 筆), source: "rule" | "ai"} | null`；`fact_id` 是本人本趟的事件 ID
 （ID 格式外加 `:`、`.`，至多 128 字），`text` 1–200 字。本趟沒有可說的事實時 `facts` 是空的（不創造沒做過的事）。只本人。
 
-`exp_recap` 生成結果（P1，旗標預設關）：AI 佇列拿到結果後呼叫 `Hub.on_recap_result(room_code, user, result, templates)`，
-Hub 在房鎖內交給 lab-engine 的 `port_recap_result(user, result, templates)`（已展示、未遲到、合法、分組不是 `control`、每趟一次才採用）；
-房間或本人已不在 → 丟棄。
+#### AI 改寫的回顧（`exp_recap`，W5-16，P1）
+
+只在 `exp_ai_enabled`、`port_cards` 都開、房間是擴充房、且 Hub 有 AI 時才有；任一關閉時行為與沒有這一節完全相同（不呼叫、不送新訊息）。
+
+1. **觸發**：本人的規則回顧（`source: "rule"`）實際送到本人連線之後——`EXP_CLEAR` 推送或 `EXP_LOG` 的 `RESULT`。
+   Hub 在房鎖內只做快照（已展示的回顧、本人本趟事件、`visit_id`），交給 `backend/ai/recap.py build_request`；
+   AI 呼叫一律在房鎖外的背景 task（`produce`）。
+2. **不呼叫的情況**（不扣額度）：沒有可用事實（`build_request` 回 None）；本人分組是 `control`（`learning_ctx[user]["ai_group"]`）；
+   本趟已呼叫過一次（每人每趟最多 1 次 `exp_recap`）；本人本趟私人 AI 呼叫已達 `exp_private_calls_per_visit`（預設 6，SPEC-AI §8.6）；
+   本人或全站的 AI 額度（`AIBudget`）不足；全站 AI 佇列已滿（`ai_queue_max`）。每一次嘗試（含重試）各算一次私人呼叫、各扣一次額度；
+   重試時額度不足就放棄（`budget_user`／`budget_global`），規則回顧不變。
+3. **結果**：AI 回來後 Hub 取房鎖，確認本人仍在同一房、同一趟（`visit_id` 相同），再呼叫 `Hub.on_recap_result(room_code, user, result, templates)`
+   → lab-engine `port_recap_result`（已展示、未遲到、合法、非 `control`、每趟一次才採用）。房間或本人已不在、重連到另一趟、沒有採用 → 丟棄，不送任何訊息。
+4. **採用時**送 `EXP_RECAP` 給本人：
+
+| 訊息 | payload（模型） | 何時 |
+| --- | --- | --- |
+| `EXP_RECAP`（S→C，只送本人） | `ExpRecapPayload {visit_id, recap: Recap}`，`recap.source` 必須是 `"ai"` | 採用的那一刻一次 |
+
+- `EXP_RECAP` 屬 `PRIVATE_ONLY_TYPES`：只能 `to_user`，`ALL`／`team` 一律丟棄並記 ERROR。Client 收到後以它取代本人畫面上同一趟（`visit_id`）的回顧；`visit_id` 不是目前這一趟就忽略。
+- 之後同一趟的 `EXP_LOG`（含重連後）回的 `recap` 就是採用後的版本；`EXP_CLEAR` 已送出的不重送。
+- 採用時 lab-engine 把事實 ID 記進 `port.recap_used`（`p.eai`），Hub 在同一次 dispatch 之後照一般流程存檔；最晚在離島存檔時寫進資料庫。
+- 結果記 `AI_RESULT`／`AI_FALLBACK` 事件（`kind: exp_recap`、`reject_reason`、`adopted`），不記句子內容。
 
 ### 私人性
 

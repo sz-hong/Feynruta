@@ -728,6 +728,18 @@ class Recap(_Exact):
     source: Literal["rule", "ai"]
 
 
+class ExpRecapPayload(_Exact):
+    """S→C EXP_RECAP（W5-16，只送本人）：lab-engine 採用的 AI 回顧，取代同一趟畫面上的規則回顧。"""
+    visit_id: str = Field(pattern=_ID)
+    recap: Recap
+
+    @model_validator(mode="after")
+    def _ai_only(self):
+        if self.recap.source != "ai":
+            raise ValueError("EXP_RECAP carries only an adopted AI recap")
+        return self
+
+
 class PortCheckResult(_Exact):
     teach_check: Optional[TeachCheckView]
 
@@ -813,7 +825,7 @@ def _check_talk_state(talk) -> None:
                 raise ValueError(f"EXP_STATE.talk must not carry {k} before the followup is answered")
 
 
-PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD"})
+PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD", "EXP_RECAP"})
 
 
 def is_private_only(message: dict) -> bool:
@@ -832,6 +844,8 @@ def _check_server_payload(msg_type: str, payload: dict) -> None:
             raise ValueError(f"{msg_type} must not carry the player's port fields (key {hit!r})")
     if msg_type == "EXP_PORT_CARD":
         PortCard.model_validate(payload)
+    elif msg_type == "EXP_RECAP":
+        ExpRecapPayload.model_validate(payload)
     elif msg_type == "EXP_STATE":
         private = payload.get("private")
         if isinstance(private, dict) and private.get("landing_goal") is not None:
@@ -918,7 +932,7 @@ SERVER_TYPES = {
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW", "EXP_LAB", "EXP_SCENE",
-    "EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD",
+    "EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD", "EXP_RECAP",
     "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",
