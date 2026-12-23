@@ -214,8 +214,8 @@ SMALL_GROUP_CASES = [
     pytest.param("off", 2, id="flags-off-2"),
     pytest.param("off", 3, id="flags-off-3"),
     pytest.param("on", 1, id="flags-on-1"),
-    pytest.param("on", 2, id="flags-on-2", marks=ON_XFAIL),
-    pytest.param("on", 3, id="flags-on-3", marks=ON_XFAIL),
+    pytest.param("on", 2, id="flags-on-2"),   # g01-w4c：草稿模型合併後轉綠
+    pytest.param("on", 3, id="flags-on-3"),
 ]
 
 

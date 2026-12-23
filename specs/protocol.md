@@ -460,6 +460,15 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 3. `EXP_IDLE` 每條連線至少間隔 10 秒（Client 45 秒送一次）；太快回 `RATE_LIMITED`，不交給狀態機。
 4. RESULT 送出前以嚴格模型驗證（`ExpIdleResult`、`ExpGuideResult`）；不符記 ERROR、回 `WRONG_STEP`，不送出內容。
 
+### 未預期的例外（W4c）
+
+Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出非 `ProtocolError` 的例外，**不得**讓該連線的處理迴圈結束：
+
+1. 記 ERROR：房號、訊息類型、例外類別與最內層的程式位置；**不記** payload 或例外訊息文字（pydantic 的錯誤訊息會帶輸入值）。
+2. 這則請求還沒回覆 → 回 `ERROR WRONG_STEP`，`message` 固定為 `server could not complete the request`，不帶 `detail`（協定沒有通用的伺服器錯誤碼）。已回覆（例如交易提交後才失敗）→ 不再回第二則。
+3. 同一條連線的下一則訊息照常處理。
+4. 交易已提交後才失敗（`outbound()` 或推送）：`RESULT` 與已處理動作都已寫入，不撤回；這次的推送略過，房間的變動序號照樣遞增（SYNC §4.2）。Hub 立刻給房內每位成員（含請求者）各送一份目前的快照（`lab_resync`：`EXP_LAB` → `EXP_STATE`，只送本人），所以每個人都看到已提交的狀態；某人的快照也失敗 → 記 ERROR 並記下，在他下一則訊息處理之前（持有房鎖）先補送，補成功後清除。同 `action_id` 重送照帳本回 `duplicate: true`，不會重複套用。
+
 ### 私人性的驗收（金絲雀）
 
 每一種新訊息各一個測試：在本人的私人欄位放金絲雀字串，逐一檢查同島其他每位收件人收到的每一則訊息都不含它；Hub 對錯誤地址（`ALL`、`team`）的私人訊息一律不送。

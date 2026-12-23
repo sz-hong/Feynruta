@@ -28,12 +28,17 @@ class LabStub(TimedExpedition):
         self.apply_raises = False
         self.bad_write = False      # plan.writes 內一條語句失敗（驗證 Hub 寫的帳本與事件和 plan 同一筆交易）
         self.reply_extra: dict = {}  # W4c：併進 predict 的 RESULT（驗 Hub 的 RESULT 白名單）
+        self.handle_raises = False   # W4c：狀態機拋出非 ProtocolError（驗 Hub 不讓處理迴圈結束）
+        self.outbound_raises = False # W4c：交易提交後 outbound() 才失敗
+        self.resync_raises: set = set()  # W4c：這些人的 lab_resync 失敗一次
 
     def handle(self, user, msg_type, payload):
         if msg_type == "EXP_INTERACT" and payload.path:
             return self._plan(user, {"lab": {"lab_id": "lab_1", "phase": "forming"}}, lambda: None)
         if msg_type != "EXP_LAB":
             return super().handle(user, msg_type, payload)
+        if self.handle_raises:
+            raise RuntimeError("CANARY-W4C-handle")
         self.handled += 1
         if payload.action == "take":
             if payload.rev != self.rev:
@@ -70,13 +75,19 @@ class LabStub(TimedExpedition):
                 tx.execute("INSERT INTO no_such_table VALUES (1)")
 
         def outbound():
+            if self.outbound_raises:
+                raise ValueError("CANARY-W4C-outbound")
             members = [{"user": m, "status": "locked", "online": True} for m in sorted(self.locked)]
             return [Outbound(to_user(u), server_message("EXP_LAB", {"lab": {"members": members}}))
                     for u in sorted(self.players) if u != user]
         return LabPlan(reply=reply, writes=writes, apply=apply, outbound=outbound)
 
     def lab_resync(self, user):
-        return [Outbound(to_user(user), server_message("EXP_LAB", {"lab": {"rev": self.rev}})),
+        if user in self.resync_raises:
+            self.resync_raises.discard(user)
+            raise ValueError("CANARY-W4C-resync")
+        members = [{"user": m, "status": "locked", "online": True} for m in sorted(self.locked)]
+        return [Outbound(to_user(user), server_message("EXP_LAB", {"lab": {"rev": self.rev, "members": members}})),
                 Outbound(to_user(user), server_message("EXP_STATE", {"private": {"stage": "locked" if user in self.locked else "predicting"}}))]
 
 
