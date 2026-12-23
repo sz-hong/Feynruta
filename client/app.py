@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -16,9 +17,12 @@ from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
 from client.rules.lab import (sanitize_director, sanitize_draft, sanitize_effects, sanitize_guide, sanitize_idle_landmark, sanitize_lab, sanitize_pick_reason,
                               sanitize_private, sanitize_scene, sanitize_talk, sanitize_world_encounters)
+from client.rules.port import (PORT_CARD, PORT_CHOICE, TEACH_CHECK, sanitize_landing_goal, sanitize_port_card, sanitize_recap,
+                               sanitize_teach_check, validate_port_choice, validate_teach_check)
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
 from client.ui.common import error_text
+from shared.protocol import CLIENT_PAYLOADS
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_HTML = WEB_DIR / "index.html"
@@ -30,6 +34,7 @@ EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", 
                "EXP_GUIDE", "EXP_IDLE"}                # W4 P1-A：學徒、閒置指路           # SPEC-UI §7.1：擴充房實驗走探險的驗證路徑
 EXP_AI_FEATURE = "exp_ai_v1"                         # SPEC-EXP-SYNC §5
 LAB_STORAGE_TRIES = 3                                # SPEC-UI §7.1：STORAGE_RETRY 3 次仍失敗才顯示
+UNAVAILABLE_TEXT = "這個功能還沒開放。"                         # W5：shared 尚未收錄的暫定訊息
 RATE_SLOW_TEXT = "動作有點太快了，等一下再試一次。"            # RATE_LIMITED 的溫和提示（與 lab.js SLOW_TEXT 相同）
 LAB_TEXT = {
     "STORAGE_RETRY": "存檔忙碌，請再試一次",
@@ -79,6 +84,8 @@ class MainWindow(QMainWindow):
         self.exp: dict = {}                     # 島嶼探險：最近一次的 EXP_WORLD／EXP_STATE（畫面重新載入時重送）
         self.features: list[str] = []            # AUTH 回覆的 features（SPEC-EXP-SYNC §5）
         self._lab_inflight: dict[str, dict] = {}  # 已送出、還沒回覆的 EXP_LAB（action_id → payload；SPEC-EXP-SYNC §1）
+        self.port_card: Optional[dict] = None   # W5-1：港口裡眼前的回港卡（重新載入時重送）
+        self._port_done: set[str] = set()        # 已選過（接受／先不要）的 card_id：之後的補送不再出現
         self.naval: dict = {}                   # 海上砲戰：最近一次的 SEA_START／SEA_END（畫面重新載入時重送）
         self.ws.message.connect(self._on_message)
         self.ws.status_changed.connect(self._on_status)
@@ -102,6 +109,8 @@ class MainWindow(QMainWindow):
             for t in ("EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE", "EXP_GUIDE"):   # SPEC-EXP-SYNC §6.1 順序（W4 加 GUIDE）
                 if t in self.exp:
                     self.bridge.emit_event("exp", type=t, payload=self.exp[t])
+        if self.screen == "lobby" and self.port_card:
+            self.bridge.emit_event("port", card=self.port_card)
         if self.screen == "naval":
             for t in ("SEA_START", "SEA_END"):
                 if t in self.naval:
@@ -159,6 +168,7 @@ class MainWindow(QMainWindow):
         self.rest.logout(lambda *_: None)
         self.state.reset()
         self.state.user = None
+        self.port_card, self._port_done = None, set()
         self.set_screen("login")
 
     # ------------------------------------------------------------------ 大廳
@@ -304,6 +314,8 @@ class MainWindow(QMainWindow):
 
     def send(self, action: str, payload: dict) -> Optional[str]:
         """先做合法性檢查（課程 Client 4），合法才送出；回傳 None 或白話錯誤訊息。"""
+        if action in (PORT_CHOICE, TEACH_CHECK):        # W5：港口裡的回港卡（不在島上）
+            return self._port_send(action, payload)
         if action in EXP_ACTIONS:
             return self._exp_send(action, payload)
         if action in NAVAL_ACTIONS:
@@ -327,6 +339,8 @@ class MainWindow(QMainWindow):
         problem = validate_expedition(action, payload, bool(self.exp))
         if problem:
             return problem
+        if action not in CLIENT_PAYLOADS:                 # W5：名稱暫定，shared 還沒有這個訊息就不送
+            return UNAVAILABLE_TEXT
         lab_action = action == "EXP_LAB"
         if lab_action:
             self._lab_inflight[payload["action_id"]] = payload
@@ -352,6 +366,8 @@ class MainWindow(QMainWindow):
                         self.exp["EXP_GUIDE"] = p["guide"]
                 elif action == "EXP_IDLE":                 # W4：RESULT {landmark}；只留 IdleLandmark 欄位
                     p = {"landmark": sanitize_idle_landmark(p.get("landmark"))}
+                elif action == "EXP_LOG" and "recap" in p:  # AC-JNY-08：回顧只留事實文字
+                    p = {**p, "recap": sanitize_recap(p["recap"])}
             event = {"action": action, "ok": ok, "payload": p}
             if lab_action:
                 event["request"] = payload
@@ -359,6 +375,54 @@ class MainWindow(QMainWindow):
 
         self.ws.send(action, payload, reply)
         return None
+
+    def _port_send(self, action: str, payload: dict) -> Optional[str]:
+        """W5-2：港口裡對回港卡的明確選擇（接受／先不要）；W5-4：學徒檢查卡上的一步。回大廳不送任何東西。"""
+        on_island = bool(self.exp)
+        if action == PORT_CHOICE:
+            problem = validate_port_choice(payload, on_island, self.port_card)
+        else:
+            problem = validate_teach_check(payload, on_island, self.port_card)
+        if problem:
+            return problem
+        if action not in CLIENT_PAYLOADS:
+            return UNAVAILABLE_TEXT
+        if action == TEACH_CHECK:
+            payload = {**payload, "action_id": uuid.uuid4().hex[:16]}
+        card_id = payload["card_id"]
+
+        def reply(msg: dict) -> None:
+            ok = msg["type"] == "RESULT"
+            p = msg.get("payload") or {}
+            card = self.port_card if self.port_card and self.port_card["card_id"] == card_id else None
+            if not ok:
+                self.toast(error_text(p.get("code", "INVALID_MESSAGE")), "error")
+            elif action == PORT_CHOICE:
+                p = {"card_id": card_id, "state": p.get("state") if p.get("state") in ("chosen", "declined") else None}
+                self._port_done.add(card_id)
+                if card is not None and (payload["action"] == "decline" or "teach_check" not in card):
+                    self.port_card = None                  # 學徒檢查卡接受後留著，畫面要接著顯示檢查
+            else:
+                view = sanitize_teach_check(p.get("teach_check"))
+                p = {"card_id": card_id, "teach_check": view}
+                if card is not None and view is not None:
+                    self.port_card = {**card, "teach_check": view}
+                    if view["done"]:
+                        self.port_card = None
+            self.bridge.emit_event("reply", action=action, ok=ok, payload=p)
+
+        self.ws.send(action, payload, reply)
+        return None
+
+    def _on_port_card(self, payload: dict) -> None:
+        """W5-1：回港卡只給本人；以 card_id 去重；kind none 或不合格就不顯示（不假裝有卡）。"""
+        card = sanitize_port_card(payload)
+        if card is None or card["kind"] == "none" or card["card_id"] in self._port_done:
+            return
+        if self.port_card and self.port_card["card_id"] == card["card_id"]:
+            return
+        self.port_card = card
+        self.bridge.emit_event("port", card=card)
 
     def _exp_error_text(self, action: str, payload: dict, code: str) -> str:
         """SPEC-UI §7.1「錯誤訊息」：STALE_REVISION 不顯示；STORAGE_RETRY 重送後仍失敗才顯示；BUSY 依情境。"""
@@ -445,7 +509,13 @@ class MainWindow(QMainWindow):
             if "encounters" in payload:
                 payload = {**payload, "encounters": sanitize_world_encounters(payload["encounters"])}
         if t == "EXP_STATE" and "private" in payload:
+            goal = sanitize_landing_goal((payload["private"] or {}).get("landing_goal")) \
+                if isinstance(payload["private"], dict) else None
             payload = {**payload, "private": sanitize_private(payload["private"])}
+            if goal is not None:                           # W5-3：登島目標只在本人的 EXP_STATE.private
+                payload["private"]["landing_goal"] = goal
+        if t == "EXP_CLEAR" and "recap" in payload:       # AC-JNY-08：回顧只留事實文字
+            payload = {**payload, "recap": sanitize_recap(payload["recap"])}
         if t == "EXP_STATE" and "talk" in payload:         # I-12：追問卡只留 Followup.public() 欄位
             payload = {**payload, "talk": sanitize_talk(payload["talk"])}
         if t in ("EXP_WORLD", "EXP_STATE"):
@@ -519,6 +589,9 @@ class MainWindow(QMainWindow):
             self.features = [f for f in feats if isinstance(f, str)] if isinstance(feats, list) else []
         if t in ("BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT"):   # BOAT_BATCH：定時合併的多艘船位置
             self.bridge.emit_event("boat", type=t, **(msg.get("payload") or {}))
+            return
+        if t == PORT_CARD:                                # W5-1：不是房間訊息（玩家已離島）
+            self._on_port_card(msg.get("payload") or {})
             return
         if isinstance(t, str) and t.startswith("EXP_"):
             self._on_exp_message(t, msg.get("payload") or {})
