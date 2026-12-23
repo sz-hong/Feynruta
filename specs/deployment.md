@@ -115,6 +115,7 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000 --env-file .env
 | `FEYNRUTA_AI_MODEL` | `claude-opus-5-5` | 使用的模型，例如改成 `claude-sonnet-5-5` 可降低成本與延遲 |
 | `FEYNRUTA_DB_PATH` | `feynruta.db` | SQLite 資料庫位置 |
 | `FEYNRUTA_PACKS_DIR` | `content/packs` | 主題包目錄 |
+| `FEYNRUTA_ALLOW_PENDING_PACKS` | （關） | 設 `1` 才載入 `status: pending` 的包，只用於開發與測試；正式版不設（W4-SEC-1） |
 
 沒有金鑰時想看 AI 流程，可以改用假 AI：
 
