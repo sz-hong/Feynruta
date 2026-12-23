@@ -188,9 +188,9 @@ def sanitize_guide(payload: Any) -> dict | None:
     has_cite, cite = False, None
     if isinstance(p.get("line"), dict):
         raw = p["line"]
-        has_cite = "cite" in raw                         # I-13：示範的出處（shared GuideLine 加 cite 前先在這裡補）
+        has_cite = "cite" in raw                         # I-13：示範的出處；型別不對只把 cite 當 null，不丟整句台詞
         cite = raw["cite"][:200] if _s(raw.get("cite")) else None
-        p["line"] = _model_whitelist(GuideLine, raw)
+        p["line"] = _model_whitelist(GuideLine, {k: v for k, v in raw.items() if k != "cite"})
     out = _model_whitelist(ExpGuideMsg, p)
     if out and out.get("line") and (has_cite or "cite" in out["line"]):
         out["line"]["cite"] = cite
