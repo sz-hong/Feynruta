@@ -356,7 +356,8 @@ class LabMixin:
         if verb == "provided_evidence":
             eid = make_event_id(verb, attempt_id=row["attempt_id"], seq=f["_seq"])
         elif verb in ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
-                      "manipulated", "observed", "probe_offered", "taught", "followup_offered"):
+                      "manipulated", "observed", "probe_offered", "taught", "followup_offered",
+                      "suggested"):
             c.event_seq += 1
             eid = make_event_id(verb, visit_id=c.visit_id, seq=c.event_seq)
         else:
@@ -1725,6 +1726,8 @@ class LabMixin:
                                                             verdict=verdict))
         if r.get("stage") != "done" or before == "done":
             return
+        user, cid = c.user, f["concept_id"]
+        w.post.append(lambda: self.direct_for(self.players.get(user), "encounter_done", cid))   # 導演觸發點
         self._w_teach(w, c, g.encounter_id, apprentice.Fact(
             "item_done", f["concept_id"], f["point_id"], row["event_id"], verdict="ok",
             assisted=assisted or not self._independent(c, r), evidence_demo=demo or "evidence_shown" in r.get("assist", []),

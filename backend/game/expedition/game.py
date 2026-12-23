@@ -22,6 +22,7 @@ from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
+from .directing import DirectorMixin
 from .lab import LabMixin
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
@@ -248,7 +249,7 @@ def ask_slot(*, probe: bool, fog: bool, apprentice: bool) -> Optional[str]:
     return None
 
 
-class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
@@ -504,8 +505,12 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         fr = self.frontier(p)
         north_limit = self.world.zones[fr].north + 1.0 if fr < len(self.world.zones) else b["z0"]
         z = max(north_limit, min(b["z1"], pl.z))
+        zone_before = self.world.zone_of_z(p.z)
         p.x, p.z, p.heading = x, z, math.remainder(pl.heading, 2 * math.pi)
-        return {}, [self._broadcast_pos(p)]
+        out = [self._broadcast_pos(p)]
+        if self.world.zone_of_z(p.z) != zone_before:          # 導演觸發點：進區（SPEC-EXP-AI §3.4）
+            out += self.direct_for(p, "zone_entered")
+        return {}, out
 
     def _boss_ready(self, p: Player, zone: int) -> bool:
         """全隊一起算（§3）：島上在線的人在這一區完成的遭遇（聯集）≥ 3，或在這一區拿到的燈火合計 ≥ 6。"""
@@ -652,11 +657,17 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         p = self._player(user)
         p.talk = None
         lab = self._lab_of(user) if self.exp_ai else None
-        if lab is not None:
-            return self._lab_leave(p, lab)              # P07、P09、L05、L15、L19
+        if lab is not None:                             # P07、P09、L05、L15、L19；之後回到自由探索（導演觸發點）
+            return self.direct_after(self._lab_leave(p, lab), user, "free_explore", self._concept_of(lab.encounter_id))
         if p.current is None:
             return {}, []
-        return {}, self._release(p)
+        enc_id = p.current.get("encounter_id")
+        out = self._release(p)
+        return {}, out + self.direct_for(p, "free_explore", self._concept_of(enc_id))
+
+    def _concept_of(self, encounter_id: Optional[str]) -> Optional[str]:
+        enc = self.world.encounters.get(encounter_id) if encounter_id else None
+        return enc.concept_id if enc is not None else None
 
     def _on_exp_chat(self, user, pl) -> tuple[dict, list[Outbound]]:
         """聊天（§7）：廣播給島上所有在線的玩家（含自己）；每人每 CHAT_INTERVAL 秒最多一則。"""
@@ -1112,6 +1123,10 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             result["talk"] = self._talk_public(p)
         if p.hp <= 0:
             out += self._knock_out(p, result)
+        elif "battle" not in cur and result.get("completed"):          # 導演觸發點：完成遭遇
+            out += self.direct_for(p, "encounter_done", enc.concept_id)
+        elif "battle" not in cur and p.current is None and p.talk is None:   # 沒完成、已放開：回到自由探索
+            out += self.direct_for(p, "free_explore", enc.concept_id)
         out.append(self._state_msg(p))
         self._saves.append((p.user, p.save()))
         return result, out
