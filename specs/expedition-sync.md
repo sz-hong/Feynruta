@@ -658,6 +658,7 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `fog_followups` | `false` | W5 G08：迷霧怪證據追問（`asker: monster`）；放進 `game.flags` |
 | `boss_mode_timeout_s` | 30 | W5 G08：多人房選擇作答方式的時限（每人各自；單人不限時）；放進 `game.lab_cfg` |
 | `boss_mode_ready_grace_s` | 5 | W5 G08：送出 `mode_offer` 後這麼久仍沒收到 `ready`，Server 自行起算；放進 `game.lab_cfg` |
+| `history_reads_per_min` | 0（正式啟動 30） | 讀個人歷程的 GET（`/me/profile`、`/me/history`、`/me/review`、`/sessions/{id}/replay`）每位玩家、每個路由每分鐘最多幾次（token bucket，依帳號不依 IP：一班共用一個 IP）；超過回 429 `{code: RATE_LIMITED, message}`，與登入、註冊的限次同形。Client 每次回港口、進圖書塔各讀一次。`/packs`（記憶體）、`/healthz` 不限；`/debug/stats`、`/sessions/{id}/boss_report` 只給營運端 token，不限 |
 | `trial_teams_path` | 未設定 | W5-7：試玩隊伍登錄表（protocol「固定分組」）；未設定時所有場次都是未登錄 |
 
 **跨包回想的讀取（W4 P1-A，`cross_pack_recall`）。** 只讀不寫。登島前（房鎖外，同 §2.6）Hub 依內容包的跨包映射

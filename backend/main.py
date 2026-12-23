@@ -479,6 +479,8 @@ class Hub:
         self.login_fail = RateLimiter.per(settings.login_fail_per_user, 900)
         self.register_ip = RateLimiter.per(settings.register_per_hour, 3600)
         self.register_all = RateLimiter.per(settings.register_global_hour, 3600)
+        n = settings.history_reads_per_min                    # 讀個人歷程的 GET：依帳號、每個路由各自一個桶
+        self.history_reads = RateLimiter(n / 60, n, clock=lambda: self.mono_clock()) if n > 0 else None
         n = settings.session_actions_per_sec                  # SYNC §4.3：每位玩家每場次的動作上限
         self.session_actions = RateLimiter(n, n, clock=lambda: self.mono_clock()) if n > 0 else None
         self.packs = _servable_packs(load_packs(settings.packs_dir), settings)
@@ -2361,21 +2363,27 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
             report = boss_round_report(events, typing_free=None)
         return {"session_id": session_id, "pack_id": start["pack_id"], "report": report}
 
+    def history_reader(authorization: Optional[str], route: str) -> str:
+        """讀個人歷程的 GET：先驗身分，再依帳號（不依 IP：一班共用一個 IP）、每個路由各自限次（history_reads_per_min）。"""
+        user = current_user(authorization)
+        too_many(hub.history_reads, f"{route}:{user}")
+        return user
+
     @app.get("/me/history")
     async def me_history(authorization: Optional[str] = Header(default=None)):
-        return await learning.history(hub.db, current_user(authorization))
+        return await learning.history(hub.db, history_reader(authorization, "history"))
 
     @app.get("/me/profile")
     async def me_profile(authorization: Optional[str] = Header(default=None)):
-        return await learning.profile(hub.db, current_user(authorization), hub.clock(), packs=hub.packs)
+        return await learning.profile(hub.db, history_reader(authorization, "profile"), hub.clock(), packs=hub.packs)
 
     @app.get("/me/review")
     async def me_review(authorization: Optional[str] = Header(default=None)):
-        return await learning.review(hub.db, current_user(authorization), hub.clock())
+        return await learning.review(hub.db, history_reader(authorization, "review"), hub.clock())
 
     @app.get("/sessions/{session_id}/replay")
     async def session_replay(session_id: int, authorization: Optional[str] = Header(default=None)):
-        user = current_user(authorization)
+        user = history_reader(authorization, "replay")
         try:
             return await learning.replay(hub.db, session_id, user)
         except KeyError:
