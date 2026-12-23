@@ -78,4 +78,4 @@ const CASES = {
   },
 };
 
-require("./clocked").run(CASES, { gl: true, noRender: true });
+require("./clocked").run(CASES, { gl: true, noRender: true, warmup: page => island(page) });
