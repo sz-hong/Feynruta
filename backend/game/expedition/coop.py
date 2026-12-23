@@ -11,12 +11,15 @@ _state_msg、_apply、_clear、_boss_ready。
 """
 from __future__ import annotations
 
+import logging
 import math
 
 from shared.protocol import ErrorCode, ProtocolError, server_message
 
 from ..base import ALL, Outbound, to_user
 from .questions import LINES, boss_round_question, boss_round_type, grade, make_question
+
+log = logging.getLogger(__name__)
 
 REACH = 3.5                # 開始互動的距離（同 game.REACH）
 RALLY_REACH = 6.5          # 加入集合的距離（規格 6，留一點延遲的餘裕）
@@ -53,6 +56,8 @@ class CoopMixin:
             return {"rally": self._rally_public(self.rallies[cur["encounter_id"]])}
         if "jigsaw" in cur:
             return {"jigsaw": self._jigsaw_view(cur["jigsaw"], user)}
+        if cur.get("pick_reason"):                        # 關主第一回合：本人的選題原因只在本人的回覆
+            return {"encounter": cur["public"], "pick_reason": cur["pick_reason"]}
         return {"encounter": cur["public"]}
 
     # ------------------------------------------------------------------ 集合
@@ -216,9 +221,11 @@ class CoopMixin:
         out = [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": enc.encounter_id, "busy_by": members[0]}))]
         for u in members:
             if u != requester:
-                out.append(Outbound(to_user(u), server_message("EXP_BATTLE", {
-                    "encounter_id": enc.encounter_id, "start": True, "encounter": self.players[u].current["public"],
-                    "battle": self._battle_public(b)})))
+                msg = {"encounter_id": enc.encounter_id, "start": True, "encounter": self.players[u].current["public"],
+                       "battle": self._battle_public(b)}
+                if self.players[u].current.get("pick_reason"):          # 本人的副本（X-8）
+                    msg["pick_reason"] = self.players[u].current["pick_reason"]
+                out.append(Outbound(to_user(u), server_message("EXP_BATTLE", msg)))
         return out
 
     def _battle_questions(self, b: dict) -> None:
@@ -228,13 +235,45 @@ class CoopMixin:
                                      exclude=exclude)
         b["last_type"] = qtype
         pub = self._battle_public(b)
+        # SPEC-AI §1.1 第 3 條：區域與最終關主的回合題只用主題包段落（一般房也適用）。
+        # 候選照舊依 offset 產生（遊戲亂數序列不變），預設第 i 位拿第 i 題。
+        qs = [boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i, ai_fogs=(), exclude=exclude)
+              for i in range(len(b["alive"]))]
+        picks = self._boss_picks(b, cid, qs)
         for i, u in enumerate(b["alive"]):
             cur = self.players[u].current
-            # SPEC-AI §1.1 第 3 條：區域與最終關主的回合題只用主題包段落（一般房也適用）
-            q, key = boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i, ai_fogs=(),
-                                         exclude=exclude)
+            slot, reason = picks.get(u, (i, None))
+            q, key = qs[slot]
             cur.update(qtype=qtype, key=key, question=q, awaiting=None, hint_used=False)
             cur["public"].update(question=q, battle=pub)
+            if reason is not None:                       # 選題原因只在本人的 cur（不進 public、不進共用狀態）
+                cur["pick_reason"] = {"reason_key": reason, "point_id": key.get("point_id")}
+            else:
+                cur.pop("pick_reason", None)
+
+    def _boss_picks(self, b: dict, cid: str, qs: list) -> dict:
+        """AC-EAI-07（P1）：learning.director.pick_boss_items 依本人歷程換題；全隊 (概念, 題型) 不變。
+        旗標關（PM-2）或出錯 → 原出題順序。相容者寫一筆本人的 suggested {source: boss}。"""
+        if not (self.exp_ai and self.flags.get("strategy_registry_enabled")):
+            return {}
+        from ...learning.director import BossCandidate, boss_suggested_fields, pick_boss_items
+        try:
+            cands = [BossCandidate(i, key.get("point_id"), key.get("item_id") or f"boss:{i}", key.get("context_id"))
+                     for i, (_, key) in enumerate(qs)]
+            views = {}
+            for u in b["alive"]:
+                v = self.director_view_for(self.players[u], cid)
+                if v is not None:
+                    views[u] = v
+            picks = pick_boss_items(views, players=list(b["alive"]), concept_id=cid, candidates=cands)
+        except Exception:
+            log.exception("boss picks failed")
+            return {}
+        for u, (slot, reason) in picks.items():
+            if reason is not None:
+                self._buffer_event(self.players[u], "suggested", encounter_id=b["encounter_id"],
+                                   **boss_suggested_fields(views[u], cands[slot]))
+        return picks
 
     def _battle_public(self, b: dict) -> dict:
         pub = {"hp": b["hp"], "hp_max": b["hp_max"], "round": b["round"] + 1, "max_rounds": BOSS_MAX_ROUNDS,
@@ -295,6 +334,8 @@ class CoopMixin:
                 msg["gate_opened"] = end["gate_opened"]
             if not end:
                 msg["next_question"] = self.players[u].current["question"]
+                if self.players[u].current.get("pick_reason"):          # 只在本人的副本
+                    msg["pick_reason"] = self.players[u].current["pick_reason"]
             if u == me:
                 result.update(msg)
                 if end.get("won"):
