@@ -134,3 +134,4 @@ G10 設計見 `docs/plans/w5-g10.md`；G08 契約草案見 `docs/plans/w5-g08-co
 | W5-10 | AC-JNY-04 開局路徑檢查 | 屬 G08 D 節，待 PM 確認契約後再派 | 技術主管 |
 | W5-11 | 遷移卡的文字與「未見」 | SPEC-JOURNEY §3 表中邀請句為示例；卡片以範本加所選 `transfer_contexts` 情境產生，不得描述試玩探針。`seen` = `port.last_context` 加本人已被展示過的更正變式；沒被展示過的更正變式算未見。待 PM 於 W4/W5 回報確認 | lab-engine |
 | W5-12 | 學徒檢查卡的兩個選擇 | 「指出缺少的證據」的選擇不記事件（非評量，不新增動詞）；檢查卡與遷移卡共用未見情境，一次只出一張回港卡（依 SPEC-EXP-LEARN §3.5 優先序），展示過的變式都算已見 | lab-engine |
+| W5-13 | G10 實作的保守解讀 | 確認：新增存檔 `port.seen_variants`（≤ 64）；學徒檢查卡排在 §3.5 各列之後；只有 `chosen` 的卡產生登島目標；登島後 `teach_check_start` 為 None 時回 `{teach_check: null}`、目標不變；`answer_seen` 用本島承載該活動的遭遇，沒有就略過並記 warning；回顧「畫面關閉」暫以離島計，對照組鍵名與 G01 的固定分組一致 | lab-engine、G01 |
