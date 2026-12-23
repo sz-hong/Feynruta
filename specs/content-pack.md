@@ -379,6 +379,27 @@ Pack.transfer_contexts(concept_id: str, point_id: str, seen: Iterable[str] = ())
 - 題面只送 `{evidence_id, text}` 並打亂順序；`source`、`distractor_reason`、`answers`、`examples` 不送 Client（揭曉後才可給 `source`）。
 - 正式包未經自然科教材審查者與 PM 逐條核可前不得標 `approved`；程式與端對端測試用 `content/packs/test/compose-test.json`（虛構、不在預設載入目錄）。季節包候選與審核清單見 [docs/content-review/boss-compose.md](../docs/content-review/boss-compose.md)。
 
+### 1.14 開局免打字路徑檢查（AC-JNY-04，G08 §D、§G.5）
+
+開局建島後，Server 用**當次種子建出的 world、實際主題包與實際開啟的功能**檢查能否不打字、不用麥克風、不靠 AI 走完全島。純函式，不改 world、不耗亂數、**不影響遊戲**；結果只寫入開局紀錄與教材報告，並給教材頁。不新增訊息。
+
+```python
+from backend.packs.typing_free import typing_free, teacher_notes, REASONS
+typing_free(pack, world, features: Iterable[str]) -> {"ok": bool, "gaps": [{"zone": int, "reason": str, "scope": "seed" | "pack"}]}
+teacher_notes(report, world) -> list[str]
+```
+
+| 檢查 | 通過條件 | 不通過的 `reason` |
+| --- | --- | --- |
+| 每區開門 | 排除洩答題後（建島時已排除）的非文字遭遇：迷霧怪、遺跡、奇花、寶箱；`exp_ai` 開啟時再加掛了活動的村民。至少 `BOSS_MIN_DONE`（3）個 | `zone_nontext_short` |
+| 關主講解回合 | `boss_explain_modes` 開啟（有核可組句就能組句，否則全隊改抽，§1.13） | `boss_talk_needs_text`（`scope: pack`） |
+| 關主可輪替 | 每個概念排除本島洩答後仍有題的非文字題型（`quiz`、`fog`、`chain`、`scenario`；組句開啟且有核可組句時另加 `talk`）至少兩種，才能不連續同型 | `boss_material_shortage` |
+
+- `zone` 是區索引；`-1` 是山頂守塔者（檢查全部概念）。
+- `scope: "seed"`：同一包、同一組功能，換種子可能就夠。`scope: "pack"`：怎樣都不夠（整包缺題，或需要的功能沒開）。
+- **先試已審核的替代再報缺口**：講解回合的改抽、核可組句、其他已審核迷霧段落都算。AI 迷霧段落、`pending` 的組句或段落、沒開的功能（組句、擴充房活動）與語音**一律不算**。
+- `teacher_notes`：不通過時第一行是「本局不支援全程免打字」，其後每個缺口一行（區名、原因、範圍）。通過時回空清單：要標「支援」須另有無 AI、無麥克風、無必填文字的全程測試佐證（§G.5），這個檢查不宣稱支援。
+
 ## 2. 後續分檔與編輯器
 
 分檔是編輯方式，執行時只讀同一份正規化資料。後續載入器同時掃描根目錄單檔及下一層的 `manifest.json`。固定對應如下。

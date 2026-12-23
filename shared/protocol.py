@@ -629,6 +629,7 @@ class FollowupView(_Exact):
     point_name: str = Field(max_length=80)
     bonus_eligible: bool
     choices: Optional[list[FollowupChoice]] = Field(None, min_length=2, max_length=8)
+    allow_text: bool = False                     # W5 G08：選項之外也可文字回應（迷霧追問）
 
     @model_validator(mode="after")
     def _choices_iff_choice(self):

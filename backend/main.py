@@ -38,7 +38,7 @@ from shared.protocol import (
     check_lab_result,
     check_talk_result,
     check_log_result,
-    check_port_check_result,
+    check_boss_mode_result, check_port_check_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -67,6 +67,7 @@ from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Conflict, Database, Duplicate, StorageError, port_state
 from .game.expedition import port as port_mod
 from .ai import recap as ai_recap
+from .packs import typing_free as typing_free_mod
 from .ai.schemas import P1_SCHEMAS
 from .game.expedition.lab import event_log_payload
 
@@ -384,14 +385,16 @@ class MoveHold:
 
 # SPEC-EXP-SYNC §4.3：計入每場次動作上限的訊息（EXP_PEER_* 另外以前綴判斷）；EXP_MOVE 不算
 SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP",
-                            "EXP_GUIDE", "EXP_IDLE"})
-EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
+                            "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"})
+EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"})     # 一般房回 WRONG_STEP
+FLAG_ONLY = {"EXP_BOSS_MODE": "boss_explain_modes"}                # W5 G08：旗標關 → WRONG_STEP，不交給狀態機
 IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
 RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
                  "EXP_TALK": check_talk_result,                                 # I-12：talk_result.correction
                  "EXP_LOG": check_log_result,                                   # W5：recap
-                 "EXP_PORT_CHECK": check_port_check_result}                     # W5-4：學徒檢查的畫面
-RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK"})                                         # 上表中是函式而非模型的
+                 "EXP_PORT_CHECK": check_port_check_result,                     # W5-4：學徒檢查的畫面
+                 "EXP_BOSS_MODE": check_boss_mode_result}                       # W5 G08：作答方式
+RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK", "EXP_BOSS_MODE"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)
@@ -512,6 +515,27 @@ class Hub:
                 return self._with_group(game, await self._load_learning_ctx(user, pack_id))
             game.learning_loader = loader
         return game
+
+    def _typing_free(self, room: Room) -> Optional[dict]:
+        """G08 D（AC-JNY-04、契約 §G.5）：島建好後，用實際主題包、種子與本房真的開啟的功能檢查免打字路徑。
+        回 {ok, gaps, teacher_notes}；只給開局紀錄與報告，不送給玩家。出錯只記錄，遊戲照常（回 None）。
+        純函式、只讀記憶體，很快，在建房流程裡直接算（不持房鎖）。"""
+        game = room.game
+        world = getattr(game, "world", None)
+        if room.mode != "expedition" or world is None:
+            return None
+        features = []
+        if self.exp_ai_of(room):
+            features.append(typing_free_mod.FEATURE_EXP_AI)
+            if (getattr(game, "flags", None) or {}).get("boss_explain_modes"):
+                features.append(typing_free_mod.FEATURE_COMPOSE)
+        try:
+            rep = typing_free_mod.typing_free(game.pack, world, features)
+            return {"ok": bool(rep["ok"]), "gaps": list(rep["gaps"]),
+                    "teacher_notes": list(typing_free_mod.teacher_notes(rep, world))}
+        except Exception:
+            log.exception("typing_free check failed for room %s pack %s; game continues", room.code, room.pack_id)
+            return None
 
     def _set_session(self, room: Room, session_id: int) -> None:
         """建立場次後：房間與狀態機都要知道 session_id（擴充房的事件列沒有它就不寫；SYNC §1）。"""
@@ -1586,6 +1610,9 @@ class Hub:
         if msg.type in EAI_ONLY or lab_entry:
             if not self.exp_ai_of(room):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        flag = FLAG_ONLY.get(msg.type)
+        if flag is not None and not getattr(self.settings, flag):
+            raise ProtocolError(ErrorCode.WRONG_STEP, f"{flag} is off")
         if lab_entry and self.storage_low:
             raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
 
@@ -1990,8 +2017,11 @@ class Hub:
                 self._setup = {}
             await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
-                self._set_session(room, await self.db.create_session(
-                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode}, [(user, "A")]))
+                start = {"concept_ids": room.concept_ids, "mode": room.mode}
+                tf = self._typing_free(room)                            # G08 D：只進開局紀錄，不送玩家
+                if tf is not None:
+                    start["typing_free"] = tf
+                self._set_session(room, await self.db.create_session(room.code, room.pack_id, start, [(user, "A")]))
             await conn.send(result(msg.req_id, {"code": room.code, "exp_ai": self.exp_ai_of(room)}))
             await self.dispatch(room, out)
             if room.mode == "expedition":

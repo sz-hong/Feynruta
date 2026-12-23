@@ -78,3 +78,13 @@ def test_g08_g4_seasons_doc_lists_monster_closing_templates():
     from backend.game.expedition.apprentice import MONSTER_CLOSING_EVIDENCE, MONSTER_CLOSING_PLAIN
     doc = SEASONS_DOC.read_text(encoding="utf-8")
     assert MONSTER_CLOSING_EVIDENCE in doc and MONSTER_CLOSING_PLAIN in doc
+
+
+def test_g8_seasons_doc_records_pm_decision():
+    """G.8：outside 兩個候選都留著、不核可單一診斷；on 不建檔；季節包沒有任何核可對應。"""
+    doc = SEASONS_DOC.read_text(encoding="utf-8")
+    assert doc.count("PM（G.8）：留作候選，不核可單一診斷") == 2 and "PM（G.8）：不建檔" in doc
+    assert "☐ 核可" not in doc and "☐ 同意不建檔" not in doc
+    pack = load_packs("content/packs")["jh-science-seasons"]
+    a = pack.activity("sa-p2-flagpole")
+    assert a.diagnoses == [] and a.diagnosis_for("outside") is None and a.diagnosis_for("on") is None
