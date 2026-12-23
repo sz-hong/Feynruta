@@ -551,7 +551,7 @@ class Hub:
         attempts_by_lesson：{lesson_id: db.lesson_attempts(lesson_id)}。"""
         now = self.clock()
         view = await self.learning_history.handle(self.db, user)
-        lessons = [e for e in await self.db.lessons(user) if e["pack_id"] == pack_id and e.get("resolved_at") is None]
+        lessons = [e for e in await self.db.unresolved_lessons(user) if e["pack_id"] == pack_id]   # 不讀已結案（QA W5 漂移）
         ctx = {"history_view": view,
                "due_points": {(e["concept_id"], e["point_id"]) for e in lessons if lesson_due(e, now)},
                "lessons": lessons,
