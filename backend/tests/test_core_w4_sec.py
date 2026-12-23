@@ -103,3 +103,25 @@ def test_w4_sec_1_only_the_explicit_dev_setting_loads_pending_packs(tmp_path, mo
 def test_w4_sec_1_docker_image_leaves_out_dev_packs():
     lines = [x.strip() for x in (REPO / ".dockerignore").read_text(encoding="utf-8").splitlines()]
     assert "content/packs/dev" in lines
+
+
+# ---------------------------------------------------------------- W4-SEC-3：事件表不存草稿文字
+
+def test_w4_sec_3_every_client_payload_logged_by_the_hub_goes_through_event_log_payload():
+    """Hub 寫 events 的地方只有 tx.log_event 與 db.submit_event；帶玩家 payload 的每一處都經 event_log_payload。
+    重複（_send_duplicate）與 ERROR 路徑不寫事件。"""
+    import inspect
+    import re
+    src = inspect.getsource(main)
+    with_payload = [c for c in re.findall(r"(?:tx\.log_event|self\.db\.submit_event)\([^\n]*(?:\n[^\n]*){0,2}", src)
+                    if "model_dump" in c]
+    assert len(with_payload) == 2 and all("event_log_payload(" in c for c in with_payload), with_payload
+    dup = inspect.getsource(main.Hub._send_duplicate)
+    assert "log_event" not in dup and "submit_event" not in dup
+
+
+def test_w4_sec_3_helper_drops_the_text():
+    from backend.game.expedition.lab import event_log_payload
+    pl = {"lab_id": "lab_1", "action_id": "a1", "action": "draft", "text": "影子變短 SECRET"}
+    out = event_log_payload("EXP_LAB", pl)
+    assert "text" not in out and out["text_len"] == len("影子變短 SECRET") and pl["text"]

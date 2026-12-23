@@ -66,6 +66,7 @@ from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Conflict, Database, Duplicate, StorageError, port_state
 from .game.expedition import port as port_mod
+from .game.expedition.lab import event_log_payload
 
 log = logging.getLogger("feynruta.hub")
 EXP_AI_FEATURE = "exp_ai_v1"
@@ -1552,7 +1553,8 @@ class Hub:
                         raise ProtocolError(ErrorCode.WRONG_STEP, f"{msg.type} not available") from None
                 await conn.send(result(msg.req_id, data))
                 if room.session_id is not None:
-                    self.db.submit_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
+                    self.db.submit_event(room.session_id, user, msg.type,      # W4-SEC-3：不存草稿文字
+                                         event_log_payload(msg.type, msg.payload.model_dump(mode="json")))
                 await self.dispatch(room, out)
         except ProtocolError as exc:
             await conn.send(error(req_id if isinstance(req_id, int) else None, exc.code, exc.message, exc.detail))
@@ -1652,7 +1654,7 @@ class Hub:
                 return
             if msg.type == "EXP_LAB":
                 tx.record_lab_action(sid, user, pl.action_id, pl.lab_id, pl.action, digest, plan.reply)
-            tx.log_event(sid, user, msg.type, pl.model_dump(mode="json"))
+            tx.log_event(sid, user, msg.type, event_log_payload(msg.type, pl.model_dump(mode="json")))   # W4-SEC-3
 
         key = LedgerKey(sid, user, action_id, digest) if msg.type == "EXP_LAB" and sid is not None else None
         try:

@@ -62,9 +62,6 @@ def test_draft_text_reaches_only_its_author_and_the_post_reveal_viewer(srv_on, c
     assert secret not in caplog.text
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-SEC-3 (backend-core main.py): the Hub's EXP_LAB event log row keeps the full draft "
-                          "payload text in `events` (30-day retention); protocol 424 names exp_lab_actions only")
 def test_draft_text_is_stored_only_in_the_action_ledger(srv_on, caplog):
     secret = _draft_round(srv_on, caplog)
     hits = {h for h in scan_db(srv_on.db_path, secret) if h[0] != "exp_lab_actions"}
