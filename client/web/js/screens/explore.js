@@ -62,7 +62,7 @@
   // W4 P1-A（protocol §3 EAI P1-A）：導演建議卡與本趟的選題原因、學徒、閒置指路；全部只來自本人的私人訊息
   let directorCard = null, directorLog = [], guide = null, guideLineHidden = null, guidePending = null, idle = null, idleHint = null;
   // W5（G10）：再登島的目標（同趟凍結；只指方向，不自動移動）與「這次接受過的卡」（沒有目標時＝自由探索）
-  let landGoal = null, landingFrom = null, landingDone0 = 0, clearShown = false, isleCheck = null;
+  let landGoal = null, landingDone0 = 0, clearShown = false, isleCheck = null;
   let rallySkipping = null;                     // 剛送出「先不參戰」的集合；Server 拒絕（例如 RATE_LIMITED）時把小條放回來                   // 文字入口的「換個情境試試」：下一個開啟的實例直接顯示探針
   let effects = new Set(), effectObjs = [];     // 場景成果（SPEC-EXP-SYNC §1 effect_id）
   const EFFECT_ID = /^[a-z0-9_-]{1,48}$/;
@@ -2117,7 +2117,7 @@
       case "EXP_STATE": {
         st = p;
         if (!landGoal && APP.expPort && world) {                                     // W5-3：第一次就定下來，之後（含重連）不變
-          landGoal = APP.expPort.landing(p.private && p.private.landing_goal, world, landingFrom);
+          landGoal = APP.expPort.landing(p.private && p.private.landing_goal);
           landingDone0 = (p.done || []).length;
           if (landGoal && landGoal.state === "teach" && active && !isleCheck)        // W5-4：學徒檢查的邀請（按下才送 EXP_PORT_CHECK）
             isleCheck = APP.expPort.createIsleCheck(landGoal.goal.text);
@@ -2268,7 +2268,7 @@
       st = null;
       loadHudFlags();
       prevItems = null; chatWoke = false; walkFrom = null; results = 0; tipQueue = [];
-      landGoal = null; clearShown = false; landingFrom = APP.expPort ? APP.expPort.takeAccepted() : null;
+      landGoal = null; clearShown = false;
       render();
       window.addEventListener("keydown", onKey);
       window.addEventListener("keyup", onKey);
@@ -2299,7 +2299,7 @@
       labSnap = { lab: null, priv: null }; sceneLabs = [];
       if (rallyChip) { rallyChip.remove(); rallyChip = null; }
       if (idle) { idle.destroy(); idle = null; }
-      landGoal = null; landingFrom = null; clearShown = false;
+      landGoal = null; clearShown = false;
       if (isleCheck) { isleCheck.destroy(); isleCheck = null; }
       dismissDirector(); directorLog = []; guide = null; guidePending = null; guideLineHidden = null; idleHint = null;
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;

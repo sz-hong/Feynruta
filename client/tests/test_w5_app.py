@@ -148,10 +148,10 @@ def test_w5_1_logout_forgets_card(win):
 
 def test_w5_3_landing_goal_kept_in_private_and_replayed(win):
     on_island(win)
-    win._on_message({"type": "EXP_STATE", "payload": {"hp": 10, "private": {"landing_goal": {**GOAL, "basis": "x"}}}})
-    assert exp_events(win, "EXP_STATE")[-1]["private"]["landing_goal"] == GOAL
+    win._on_message({"type": "EXP_STATE", "payload": {"hp": 10, "private": {"landing_goal": {**GOAL, "state": "landed", "basis": "x"}}}})
+    assert exp_events(win, "EXP_STATE")[-1]["private"]["landing_goal"] == {**GOAL, "state": "landed"}
     win.push_all()                                                    # 重連／重新載入：同一份
-    assert exp_events(win, "EXP_STATE")[-1]["private"]["landing_goal"] == GOAL
+    assert exp_events(win, "EXP_STATE")[-1]["private"]["landing_goal"] == {**GOAL, "state": "landed"}
 
 
 @pytest.mark.parametrize("bad", [{**GOAL, "from_card": "yes"}, {**GOAL, "encounter_id": "<img>"}, {**GOAL, "text": ""}, "g-1",
@@ -164,7 +164,7 @@ def test_w5_3_invalid_landing_goal_dropped(win, bad):
 
 def test_w5_3_landing_goal_zone_may_be_null_without_encounter(win):
     on_island(win)
-    g = {**GOAL, "kind": "teach_check", "encounter_id": None, "zone": None}
+    g = {**GOAL, "kind": "teach_check", "encounter_id": None, "zone": None, "state": "landed"}
     win._on_message({"type": "EXP_STATE", "payload": {"hp": 10, "private": {"landing_goal": g}}})
     assert exp_events(win, "EXP_STATE")[-1]["private"]["landing_goal"] == g
 

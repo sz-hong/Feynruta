@@ -70,13 +70,16 @@
     const pushState = () => out("EXP_STATE", { ...state(), ...(landGoal ? { private: { landing_goal: landGoal } } : {}) });
     // W5-3：再登島的目標（&landing=landed|swapped|teach|free；port.py _port_on_add 的三種結果）
     let landGoal = null, teachCheck = null;
-    function makeLanding(kind) {
+    function makeLanding(kind) {                         // W5-17：state 由 Server 依重查結果填
       const vill = W.encounters.filter(e => e.kind === "villager" && e.zone === 0);
       const text = "這次你看了大家量影子，要自己試一次嗎？";
-      if (kind === "landed" && LAB_VILLAGER) return { goal_id: "goal_landed", kind: "try_yourself", encounter_id: LAB_VILLAGER, zone: 0, template_id: "next.try_yourself", text, from_card: true };
-      if (kind === "swapped") { const e = vill.find(v => v.encounter_id !== LAB_VILLAGER); return e ? { goal_id: "goal_swapped", kind: "try_yourself", encounter_id: e.encounter_id, zone: 0, template_id: "next.try_yourself", text, from_card: true } : null; }
-      if (kind === "teach") return { goal_id: "goal_teach", kind: "teach_check", encounter_id: null, zone: 0, template_id: "port.teach_check", text: "學徒想幫村民搭棚，你要檢查牠的做法嗎？", from_card: true };
-      return null;                                         // free：沒有可行任務，自由探索（不假裝有新內容）
+      const goal = (id, encounter_id, state, extra) => ({ goal_id: id, kind: "try_yourself", encounter_id, zone: 0, template_id: "next.try_yourself", text, from_card: true, state, ...extra });
+      if (kind === "landed" && LAB_VILLAGER) return goal("goal_landed", LAB_VILLAGER, "landed");
+      if (kind === "swapped_lab" && LAB_VILLAGER) return goal("goal_swapped", LAB_VILLAGER, "swapped");     // 只看 state，不看遭遇有沒有活動
+      if (kind === "swapped") { const e = vill.find(v => v.encounter_id !== LAB_VILLAGER); return e ? goal("goal_swapped", e.encounter_id, "swapped") : null; }
+      if (kind === "teach") return goal("goal_teach", null, "landed", { kind: "teach_check", template_id: "port.teach_check", text: "學徒想幫村民搭棚，你要檢查牠的做法嗎？" });
+      if (kind === "free") return { state: "free", goal_id: null, kind: null, encounter_id: null, zone: null, template_id: null, text: null, from_card: null };
+      return null;
     }
     /** 回顧（AC-JNY-08，規則句）：每一行都是本人這一趟真的做過的事；沒有就不給。 */
     function recap() {

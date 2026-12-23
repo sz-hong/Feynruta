@@ -5,8 +5,7 @@
  *   APP.expPort.attach() / detach()   進出港口（lobby.js）：只有在港口才顯示卡片
  *   APP.expPort.onReply(ev)           EXP_PORT_CHOICE 的回覆（港口）
  *   APP.expPort.createIsleCheck()     島上「檢查學徒的做法」面板（登島目標是學徒檢查時；EXP_PORT_CHECK 在房內）
- *   APP.expPort.takeAccepted()        再登島時取出「接受過的卡」（explore.js 判斷「自由探索」）
- *   APP.expPort.landing(goal, world, accepted)  登島目標的三種狀態：landed／swapped／free（＋學徒檢查 teach）
+ *   APP.expPort.landing(goal)         登島目標：Server 給的 state（landed／swapped／free，W5-17）＋學徒檢查 teach
  *   APP.expPort.recapBox(recap)       EXP_LOG／EXP_CLEAR 的回顧（只有文字，每行是本人的一件事）
  *
  * 一次只一張私人卡；只有明確按「先不要這個」才算拒絕，按「回大廳」什麼都不送。沒有每日登入、過期、分數之類的催促（SPEC-JOURNEY §3）。
@@ -22,7 +21,6 @@
   let card = null;            // 眼前的卡
   let phase = "offer";        // offer → done（接受後的提示）
   let attached = false, box = null, sending = false, note = null;
-  let accepted = null;        // 這次接受的卡（再登島時判斷 free）
   const closed = new Set();   // 這次開著畫面時已處理或收起的 card_id（Server 補送同一張不再跳出）
 
   const ui = () => APP.ui;
@@ -59,14 +57,12 @@
     const p = ev.payload || {};
     if (!card || p.card_id !== card.card_id || !ev.ok) { paint(); return true; }   // 別張卡的遲到回覆：不換畫面
     if (p.state === "declined") { close(); return true; }
-    accepted = card;
     phase = "done";
     note = card.kind === "teach_check" ? "好，下次登島時可以檢查學徒的做法。" : "好，下次登島時「下一步」會指出這個目標。";
     paint();
     return true;
   }
 
-  function takeAccepted() { const a = accepted; accepted = null; return a; }
 
   // ------------------------------------------------------------------ 畫面
   function paint() {
@@ -142,9 +138,12 @@
       APP.api.send(NAMES.CHECK, payload).then(err => { if (err) { sending = false; ui().toast(err, "error"); paint(); } });
       paint();
     }
-    function remove() { if (node) { node.remove(); node = null; } }
+    function remove() { if (node) { node.remove(); node = null; } document.body.classList.remove("tc-open"); }
     function paint() {
       if (done) { remove(); return; }
+      const open = !!(view && !view.done);          // 檢查中：面板較高，先收起對話框（村長的登島說明等），檢查完再恢復
+      if (open && !document.body.classList.contains("tc-open")) ui().closeBubble();
+      document.body.classList.toggle("tc-open", open);
       let body;
       if (!view) {
         const start = button("檢查學徒的做法", () => send({}), "small");
@@ -158,7 +157,7 @@
         body = checkView(view, { pick, sending, setPick: id => { pick = id; paint(); },
           act: (action, choice_id) => send(choice_id ? { action, choice_id } : { action }) });
       }
-      const n = el("section.port-card.port-check.fade-in", { role: "region", "aria-label": "檢查學徒的做法" }, body);
+      const n = el("section.port-card.port-check.fade-in" + (view ? "" : ".invite"), { role: "region", "aria-label": "檢查學徒的做法" }, body);
       if (node) node.replaceWith(n); else document.body.appendChild(n);
       node = n;
     }
@@ -177,17 +176,14 @@
   }
 
   // ------------------------------------------------------------------ 再登島：目標（W5-3，同趟凍結；只指方向，不自動移動）
-  /** goal：EXP_STATE.private.landing_goal；accepted：這次接受過的卡（沒有目標時＝自由探索）。
-   *  回傳 {state: landed|swapped|teach|free, goal, encounter_id, zone} 或 null。
-   *  landed／swapped 依 Server 的找法（port.py _port_find）：目標遭遇掛著原活動（encounters[].lab）＝原目標，否則是同重點的換任務。 */
-  function landing(goal, world, acceptedCard) {
-    if (goal && typeof goal === "object" && goal.text) {
-      if (goal.kind === "teach_check" || !goal.encounter_id) return { state: "teach", goal, encounter_id: null, zone: goal.zone };
-      const e = ((world && world.encounters) || []).find(x => x.encounter_id === goal.encounter_id);
-      return { state: e && e.lab === true ? "landed" : "swapped", goal, encounter_id: goal.encounter_id, zone: goal.zone };
-    }
-    if (acceptedCard && acceptedCard.kind !== "none") return { state: "free", goal: null, encounter_id: null, zone: null };
-    return null;
+  /** goal：EXP_STATE.private.landing_goal（W5-17：state 由 Server 依重查結果填，Client 只讀不推）。
+   *  回傳 {state: landed|swapped|teach|free, goal, encounter_id, zone} 或 null。學徒檢查的目標不綁遭遇，顯示為 teach。 */
+  function landing(goal) {
+    if (!goal || typeof goal !== "object") return null;
+    if (goal.state === "free") return { state: "free", goal: null, encounter_id: null, zone: null };
+    if (!["landed", "swapped"].includes(goal.state) || !goal.text) return null;
+    if (goal.kind === "teach_check" || !goal.encounter_id) return { state: "teach", goal, encounter_id: null, zone: goal.zone };
+    return { state: goal.state, goal, encounter_id: goal.encounter_id, zone: goal.zone };
   }
 
   /** 「下一步」的文字（HTML，包在一個 span 裡，不被 flex 拆成好幾欄；Server 文字一律跳脫）。zoneName：區域名稱（學徒卡用）。 */
@@ -208,6 +204,6 @@
       el("ul", recap.facts.slice(0, 3).map(f => el("li", { "data-fact": f.fact_id }, String(f.text || ""))))]);
   }
 
-  APP.expPort = { NAMES, onCard, attach, detach, onReply, takeAccepted, landing, landingText, recapBox, createIsleCheck,
-    debug: () => ({ card, phase, accepted, sending }) };
+  APP.expPort = { NAMES, onCard, attach, detach, onReply, landing, landingText, recapBox, createIsleCheck,
+    debug: () => ({ card, phase, sending }) };
 })();
