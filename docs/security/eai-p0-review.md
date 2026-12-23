@@ -489,3 +489,70 @@ steps with flags on instead.
    ruled shape for those seats, or should they get a shared verifier seat?
 3. W4-SEC-6: should a follow-up repeat a point whose correction was just shown?
 4. W4-SEC-8: whether AC-EAI-07 is meant to be reachable with the reviewed pack.
+
+## W5-G08. Boss answer mode (`EXP_BOSS_MODE`) and `input_mode`: acceptance and probes (written before the code)
+
+Branch qa-w5g from c5cfcc3. Contract: docs/plans/w5-g08-contract.md (§G overrides). Voice: docs/adr/0002-device-voice.md.
+
+### Acceptance (§G.6): `backend/tests/test_flow_g08.py`
+
+13 strict-xfail cases, plus 2 regression cases that pass today.
+
+| Case | Clauses | Owner |
+| --- | --- | --- |
+| 1–4 players in one talk round, each chooses their own mode; round resolves; round 2 is not talk | §A.1, §A.2, §G.3, §G.6 | lab-engine |
+| 4 players: compose, free, drops before choosing and reconnects (offer back, clock not reset), chooses then reconnects (`my_mode` + question, no offer) | §A.5, §G.1, §G.6 | lab-engine |
+| Offline at expiry → `unanswered_reason: disconnected`, no lesson row | §G.1 | backend-core |
+| Choice 10 ms before the deadline wins, 10 ms after → WRONG_STEP, then EXP_ANSWER refused, exactly one timeout record | §G.1 | backend-core |
+| `skip` then free / compose / skip / EXP_ANSWER refused; `skipped` recorded | §G.1 | backend-core |
+| Nobody chooses (no `ready` either) → round resolves after 5 s + timeout, next round starts, `timeout` and never `wrong` | §G.1 | backend-core |
+| Resends: duplicate `ready` does not restart the clock; second mode → ALREADY_SUBMITTED; duplicate answer → ALREADY_SUBMITTED, one `answered` row, no second payout | §A.1.2, §G.1, §G.6 | backend-core |
+| Leaks: nothing about the item before choosing; content-only keys (`answers`, `distractor_reason`, `examples`, `goal`, `status`) never in any frame; another player's mode not in anyone's frames | §A.2, §G.2 | lab-engine |
+| `answered.answer_kind = compose`, `modality = operate`; free is not compose | §A.3 | learning |
+| Unapproved compose → no offer, whole team re-drawn to a non-text type | §A.1.1, §G.2 | lab-engine |
+| **Regression:** flags off (ext room) and general room: no `mode_offer` / `my_mode` / `unanswered_reason`, EXP_BOSS_MODE refused, boss beaten as before | §0 | passes today |
+
+- The test pack is a temp copy of the seasons pack with an approved `compose` block on every point. §G.2 forbids
+  `approved` in the shipped pack before PM sign-off.
+- Round 1 is pinned to talk by wrapping `coop.boss_round_type`, which is test-only.
+- Today the xfails fail at the right place: with G08 settings and the pack check stubbed out in a scratch plugin,
+  every case fails at "no `mode_offer`", "question visible before choosing" or "round stuck", and not in the
+  harness.
+- Names assumed from the contract: flags `boss_explain_modes`, `boss_phases`, `fog_followups`; setting
+  `boss_mode_timeout_s`; message `EXP_BOSS_MODE`. If G01 names them differently, only `flow_g08.py` changes.
+- Ambiguities, not decided:
+  - The contract does not name the event or verb that carries `unanswered_reason`. The tests look for the field on
+    any evidence row of the boss encounter.
+  - The contract does not say which error code a late `EXP_ANSWER` after skip or timeout gets. The tests accept
+    any ERROR.
+  - The contract does not say whether `mode_offer` comes back to the rally requester inside `RESULT.encounter`.
+  - Restoring the chosen mode after a server restart (§A.5) is not covered, because boss battles are in-memory.
+    That needs a G04 decision.
+
+### Probes: `EXP_BOSS_MODE` (`backend/tests/test_flow_g08_security.py` + manual list)
+
+| # | Probe | Expected | State |
+| --- | --- | --- | --- |
+| B1 | Extra fields `user`, `verdict`, `answer`; `mode` outside the enum or with different case; `round` as str, bool or float, or missing; `encounter_id` 500 characters; `mode` as a list | INVALID_MESSAGE, connection usable | test, passes (guard) |
+| B2 | Wrong round (±1), another boss, not in a battle | WRONG_STEP, no state change | xfail |
+| B3 | Compose answer: wrong length, duplicates, unknown ids, another point's ids, objects, free text, 60 ids | INVALID_MESSAGE, no credit, still unanswered | xfail |
+| B4 | Client withholds `ready` | Server starts the clock 5 s after delivery and the round times out | xfail |
+| B5 | Non-member in the room (not in the rally) sends EXP_BOSS_MODE | WRONG_STEP; no offer was ever sent to them | manual, after G01 |
+| B6 | `ready` / mode spam (100/s) | No clock restart, no extra frames to others, per-connection limit like EXP_IDLE | manual |
+| B7 | Mode for a future round sent early (before its offer) | WRONG_STEP, not queued | manual |
+| B8 | Flags off or general room | Refused (INVALID_MESSAGE or WRONG_STEP), nothing written | test, passes |
+| B9 | `left_s` from the client is ignored (no client field); the server clock is authoritative | — | by model (B1) |
+| B10 | Server log / DB: no item text or evidence order in the mode-choice log line or event; only reason and elapsed ms (§G.1) | DB canary scan like W4-SEC-3 | manual, after G03 |
+| B11 | Reconnect copy (`EXP_BATTLE` own copy, EXP_STATE) carries only own `my_mode`, never others' | — | in acceptance (leaks) |
+
+### Probes: `input_mode` (ADR-0002 §4.5, §7; protocol field G01, event field G03)
+
+| # | Probe | Expected |
+| --- | --- | --- |
+| I1 | Value outside `{text, voice}`, wrong type, case variants | INVALID_MESSAGE |
+| I2 | `input_mode` on a non-explain answer: compose, quiz, chain, EXP_LAB, EXP_CHAT, EXP_BOSS_MODE | INVALID_MESSAGE. **Ambiguity:** the ADR says only "講解作答". |
+| I3 | **Spoofing:** a client sends `input_mode: voice` with pasted text. Game rules §13.4 say voice does not trigger paste detection, so a client can claim voice to avoid it. The server cannot verify the claim. | Risk to rate; ask whether paste detection is client-only. Recommendation: the server treats `input_mode` as an unverified label (report-only) and never relaxes a server-side check on it. |
+| I4 | Voice text uses the same length cap, `strip_unsafe`, `verify_repair` and AI quota as typed text (ADR §4.5) | Same verdict, lights and quota for identical text; only the event field differs (T4) |
+| I5 | `input_mode` never echoed to other players (EXP_BATTLE, EXP_SHARED, chat) | Absent from others' frames |
+| I6 | Event: explain rows carry `input_mode`; operate-evidence rows never do; report splits voice from typed, both separate from operate (T16) | G03 tests |
+| I7 | Transcript text never in an `exp_*` AI request (SPEC-AI §10.1) | client T-tests + server AI-call capture |
