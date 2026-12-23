@@ -247,7 +247,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | `locked_visit` | 鎖定當下本人的 `visit_id`；已鎖首答的結算列（`predicted`、`skipped {restart_closed}`）取這個值（§7.3 第 4 步）。選填：舊存檔沒有這個欄位時，結算列沿用寫入當下的 `visit_id` |
 | `settled`、`awarded` | 結算交易設 `settled = true`；`awarded` 記已給過的獎勵標籤（`lights`、`hp`、`done`、`item:hint`），重試時不重給 |
 | 大小 | 每個鍵最多 32 題；超過時拒絕建立新組（`BUSY`） |
-| `port`（W5 G10） | `{card, declined, last_context, recap_used}`，只本人、本包。讀取一律經 `backend/store/db.py` 的 `port_state(save)`：缺欄位或壞資料 → 預設 `{card: null, declined: [], last_context: {}, recap_used: []}`，`save_version` 不升。`card` 必須是物件且 `card_id` 是 ID 格式、`state ∈ {offered, chosen, declined}`，否則視為 null；`declined` 是 `[kind, concept_id, point_id]` 三個字串，最多 16 筆（留最新的）；`last_context` 是 `{"concept_id/point_id": context_id}`（字串對字串）；`recap_used` 是 `fact_id` 字串，最多 64 筆。寫回用 `with_port(save, port)`：預設值就不留 `port` 鍵（沒用過的存檔與舊版相同）。隊友記憶、開門、XP、`done` 不由這裡改 |
+| `port`（W5 G10） | `{card, declined, last_context, recap_used, seen_variants}`，只本人、本包；內容由 lab-engine（`port.py`）寫。Hub 讀取經 `backend/store/db.py` 的 `port_state(save)`：缺欄位或壞資料 → 預設 `{card: null, declined: [], last_context: {}, recap_used: [], seen_variants: []}`（與 lab-engine 的 `port.port_state` 相同），`save_version` 不升。`card` 必須是物件且 `card_id` 是 ID 格式、`state ∈ {offered, chosen, declined, landed, swapped, free}`，否則視為 null；`declined` 是 `[kind, concept_id, point_id]` 三個字串，最多 16 筆（留最新的）；`last_context` 是 `{"concept_id:point_id": context_id}`（字串對字串）；`recap_used` 是 `fact_id` 字串，最多 64 筆；`seen_variants` 是本人實際被展示過的變式 ID，最多 64 筆（W5-12、W5-13）。寫回用 `with_port(save, port)`：預設值就不留 `port` 鍵。港口的選擇用 lab-engine 的 `port.apply_choice`。隊友記憶、開門、XP、`done` 不由這裡改 |
 
 ### 3.2 寫回與相容
 

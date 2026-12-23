@@ -5,7 +5,8 @@ import copy
 
 import pytest
 
-from backend.store.db import PORT_DEFAULT, apply_port_choice, port_state, with_port
+from backend.game.expedition import port as lab_port
+from backend.store.db import PORT_DEFAULT, port_state, with_port
 
 CARD = {"card_id": "card_1", "kind": "supported_retry", "template_id": "port_retry_1", "text": "再試一次。",
         "target": {"concept_id": "seasons", "point_id": "p1"}, "reason_key": "corrected_once",
@@ -43,51 +44,25 @@ def test_with_port_leaves_other_fields_and_drops_the_default():
     assert with_port(None, {**PORT_DEFAULT, "card": CARD})["eai_v1"]["port"]["card"] == CARD
 
 
-def offered():
-    return with_port({"lights": 1}, {**PORT_DEFAULT, "card": dict(CARD)})
+def test_lab_card_states_and_seen_variants_survive(monkeypatch):
+    """W5-13：lab-engine 的卡會走到 landed／swapped／free；port.seen_variants ≤ 64。"""
+    for st in ("offered", "chosen", "declined", "landed", "swapped", "free"):
+        assert port_state({"eai_v1": {"port": {"card": {**CARD, "state": st}}}})["card"]["state"] == st
+    seen = [f"v{i}" for i in range(70)] + [3]
+    got = port_state({"eai_v1": {"port": {"seen_variants": seen}}})["seen_variants"]
+    assert len(got) == 64 and got[-1] == "v69"
+    assert PORT_DEFAULT["seen_variants"] == []
 
 
-def test_accept_is_idempotent():
-    save, st, changed = apply_port_choice(offered(), "card_1", "accept")
-    assert st == "chosen" and changed and port_state(save)["card"]["state"] == "chosen"
-    again, st2, changed2 = apply_port_choice(save, "card_1", "accept")
-    assert st2 == "chosen" and not changed2 and again == save
-    assert port_state(save)["declined"] == []
+def test_defaults_match_lab_engine():
+    eai: dict = {}
+    assert lab_port.port_state(eai) == PORT_DEFAULT                  # 兩邊對舊存檔的預設值相同
 
 
-def test_decline_records_the_target_once_and_is_idempotent():
-    save, st, changed = apply_port_choice(offered(), "card_1", "decline")
-    assert st == "declined" and changed
-    p = port_state(save)
-    assert p["card"]["state"] == "declined" and p["declined"] == [["supported_retry", "seasons", "p1"]]
-    again, st2, changed2 = apply_port_choice(save, "card_1", "decline")
-    assert st2 == "declined" and not changed2 and port_state(again)["declined"] == p["declined"]
-
-
-def test_decline_fifo_and_no_duplicates():
-    base = {**PORT_DEFAULT, "card": dict(CARD), "declined": [[f"k{i}", "c", "p"] for i in range(16)]}
-    save, _, _ = apply_port_choice(with_port({}, base), "card_1", "decline")
-    d = port_state(save)["declined"]
-    assert len(d) == 16 and d[0] == ["k1", "c", "p"] and d[-1] == ["supported_retry", "seasons", "p1"]
-    dup = {**PORT_DEFAULT, "card": dict(CARD), "declined": [["supported_retry", "seasons", "p1"]]}
-    save, _, _ = apply_port_choice(with_port({}, dup), "card_1", "decline")
-    assert port_state(save)["declined"] == [["supported_retry", "seasons", "p1"]]
-
-
-def test_none_card_decline_records_nothing():
-    none = {**CARD, "kind": "none", "target": None}
-    save, st, _ = apply_port_choice(with_port({}, {**PORT_DEFAULT, "card": none}), "card_1", "decline")
-    assert st == "declined" and port_state(save)["declined"] == []
-
-
-@pytest.mark.parametrize("first,then", [("accept", "decline"), ("decline", "accept")])
-def test_switching_after_a_choice_is_refused(first, then):
-    save, _, _ = apply_port_choice(offered(), "card_1", first)
-    with pytest.raises(ValueError):
-        apply_port_choice(save, "card_1", then)
-
-
-@pytest.mark.parametrize("save", [None, {}, with_port({}, {**PORT_DEFAULT, "card": {**CARD, "card_id": "card_2"}})])
-def test_unknown_card_is_refused(save):
-    with pytest.raises(LookupError):
-        apply_port_choice(save, "card_1", "accept")
+def test_lab_choice_on_a_normalized_save():
+    save = with_port({"lights": 1}, {**PORT_DEFAULT, "card": dict(CARD)})
+    eai = copy.deepcopy(save["eai_v1"])
+    assert lab_port.apply_choice(eai, "card_1", "decline") is True
+    st = port_state({"eai_v1": eai})
+    assert st["card"]["state"] == "declined" and st["declined"] == [["supported_retry", "seasons", "p1"]]
+    assert lab_port.apply_choice(eai, "card_1", "accept") is False   # 已決定：不改（冪等）

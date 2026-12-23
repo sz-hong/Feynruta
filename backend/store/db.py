@@ -376,10 +376,12 @@ def npc_partition(state: dict | None, pack_id: str) -> dict | None:
 # ---------------------------------------------------------------- W5（G10）：eai_v1.port（SYNC §3.1「port」列）
 
 _PORT_ID = _re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
-PORT_DEFAULT: dict = {"card": None, "declined": [], "last_context": {}, "recap_used": []}
+PORT_DEFAULT: dict = {"card": None, "declined": [], "last_context": {}, "recap_used": [], "seen_variants": []}
 PORT_DECLINED_MAX = 16
 PORT_RECAP_MAX = 64
-PORT_CARD_STATES = ("offered", "chosen", "declined")
+PORT_SEEN_MAX = 64
+# offered → chosen／declined（港口，lab-engine 的 port.apply_choice）；chosen → landed／swapped／free（再登島，W5-3）
+PORT_CARD_STATES = ("offered", "chosen", "declined", "landed", "swapped", "free")
 
 
 def port_state(save: dict | None) -> dict:
@@ -397,8 +399,10 @@ def port_state(save: dict | None) -> dict:
     ctx = {k: v for k, v in ctx.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(ctx, dict) else {}
     used = raw.get("recap_used")
     used = [u for u in used if isinstance(u, str)] if isinstance(used, list) else []
+    seen = raw.get("seen_variants")
+    seen = [v for v in seen if isinstance(v, str)] if isinstance(seen, list) else []
     return {"card": _copy.deepcopy(card), "declined": declined[-PORT_DECLINED_MAX:], "last_context": ctx,
-            "recap_used": used[-PORT_RECAP_MAX:]}
+            "recap_used": used[-PORT_RECAP_MAX:], "seen_variants": seen[-PORT_SEEN_MAX:]}
 
 
 def with_port(save: dict | None, port: dict) -> dict:
@@ -414,28 +418,6 @@ def with_port(save: dict | None, port: dict) -> dict:
         eai = out["eai_v1"] = {"v": 1}
     eai["port"] = norm
     return out
-
-
-def apply_port_choice(save: dict | None, card_id: str, action: str) -> tuple[dict, str, bool]:
-    """EXP_PORT_CHOICE（protocol「EAI W5（G10）」）：回 (新存檔, 卡的 state, 是否改了存檔)。
-    不是目前的卡 → LookupError；已選另一邊 → ValueError。重送同一個選擇不改存檔（冪等）。"""
-    port = port_state(save)
-    card = port["card"]
-    if card is None or card.get("card_id") != card_id:
-        raise LookupError("no such port card")
-    want = {"accept": "chosen", "decline": "declined"}[action]
-    if card["state"] == want:
-        return (_copy.deepcopy(save) if isinstance(save, dict) else {}), want, False
-    if card["state"] != "offered":
-        raise ValueError(f"card already {card['state']}")
-    card["state"] = want
-    if want == "declined":
-        t = card.get("target")
-        if isinstance(t, dict) and isinstance(t.get("concept_id"), str) and isinstance(t.get("point_id"), str):
-            entry = [str(card.get("kind")), t["concept_id"], t["point_id"]]
-            if entry not in port["declined"]:
-                port["declined"] = (port["declined"] + [entry])[-PORT_DECLINED_MAX:]
-    return with_port(save, port), want, True
 
 
 class UnitOfWork:

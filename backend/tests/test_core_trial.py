@@ -158,3 +158,34 @@ def test_a_game_built_without_the_hub_reads_as_unregistered(packs_dir):
     from backend.packs.loader import load_packs
     pack = load_packs(str(packs_dir))["test-pack"]
     assert ExpeditionGame(pack, "alice").trial == DEFAULT
+
+
+# ---------------------------------------------------------------- lab-engine 讀的鍵：learning_ctx[user]["ai_group"]
+
+def test_ai_group_of_a_trial():
+    assert main.ai_group({**DEFAULT, "dialogue_arm": "ai", "registered": True}, registry=True) == "ai"
+    assert main.ai_group(DEFAULT, registry=True) == "control"           # 試玩中未登錄或混隊：對照組
+    assert main.ai_group(DEFAULT, registry=False) is None               # 沒有試玩：不分組
+
+
+async def test_ai_group_is_in_learning_ctx_for_every_member_and_survives_a_reload(make):
+    h = await make()
+    code = (await h.send("alice", "CREATE_ROOM", {"mode": "expedition", "pack_id": "test-pack", "team_size": 4,
+                                                  "exp_ai_v1": True}))["payload"]["code"]
+    game = h.room("alice").game
+    await h.send("bob", "JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True})
+    assert game.learning_ctx["alice"]["ai_group"] == game.learning_ctx["bob"]["ai_group"] == "ai"
+    assert game.recap_group("alice") == "ai"                             # lab-engine 的讀法
+    await h.send("carol", "JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True})
+    assert {u: game.learning_ctx[u]["ai_group"] for u in ("alice", "bob", "carol")} == dict.fromkeys(
+        ("alice", "bob", "carol"), "control")                           # 混隊：全隊改成對照組
+    fresh = await game.learning_loader("alice")                          # reload_learning 用的同一個讀取
+    assert fresh["ai_group"] == "control"
+
+
+async def test_without_a_registry_there_is_no_group(make):
+    h = await make(registry=False)
+    await h.send("alice", "CREATE_ROOM", {"mode": "expedition", "pack_id": "test-pack", "team_size": 4,
+                                          "exp_ai_v1": True})
+    game = h.room("alice").game
+    assert game.learning_ctx["alice"]["ai_group"] is None and game.recap_group("alice") is None

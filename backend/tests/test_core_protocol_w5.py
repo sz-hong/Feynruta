@@ -20,7 +20,8 @@ def test_port_card_shapes():
     assert server_message("EXP_PORT_CARD", {**CARD, "target": {"concept_id": "seasons", "point_id": "p1"}})
     assert server_message("EXP_PORT_CARD", {**CARD, "kind": "none", "target": None})
     assert "EXP_PORT_CARD" in P.PRIVATE_ONLY_TYPES and P.is_private_only({"type": "EXP_PORT_CARD"})
-    assert set(P.PORT_KINDS) == {"try_yourself", "supported_retry", "transfer", "teach_check", "lesson_due", "none"}
+    assert set(P.PORT_KINDS) == {"try_yourself", "supported_retry", "transfer", "teach_check", "lesson_due",
+                                "sure_wrong", "none"}
 
 
 @pytest.mark.parametrize("bad", [
@@ -71,7 +72,7 @@ def test_recap_on_clear_and_log_result():
     assert server_message("EXP_CLEAR", {"recap": None})
     P.check_log_result({"log": [], "recap": RECAP})
     P.check_log_result({"log": []})
-    for bad in ({**RECAP, "source": "teacher"}, {**RECAP, "facts": []},
+    for bad in ({**RECAP, "source": "teacher"}, {**RECAP, "facts": [{"fact_id": "f", "kind": "boast", "text": "x"}]},
                 {**RECAP, "facts": [{"fact_id": "f", "text": "x"}] * 4},
                 {**RECAP, "facts": [{"fact_id": "f", "text": "x", "user": "bob"}]}):
         with pytest.raises(ValueError):
@@ -88,6 +89,8 @@ LEAKS = [
     {"x": {"declined": [["supported_retry", "seasons", "p1"]]}},
     {"x": {"last_context": {"seasons/p1": "ctx1"}}},
     {"x": {"recap_used": ["f1"]}},
+    {"x": {"seen_variants": ["sa-p2-bamboo"]}},
+    {"x": {"teach_check": {"claim": {}}}},
 ]
 
 
@@ -123,14 +126,17 @@ def test_teach_check_views_from_companion_fit_the_model(tc, seasons):
     views.append(ap.teach_check_act(seasons, tc.state, "finish").public())
     for v in views:
         assert P.TeachCheckView.model_validate(v)
-        assert server_message("EXP_PORT_CARD", {**TC_CARD, "teach_check": v})
+        P.check_port_check_result({"teach_check": v})
+    P.check_port_check_result({"teach_check": None})                 # 新島上沒有可示範的新場景
     assert views[0]["result"] is None and views[1]["result"]["verdict"] in ("ok", "wrong")
+    for bad in ({}, {"teach_check": views[0], "state": tc.state}, {"teach_check": {**views[0], "answer": "x"}}):
+        with pytest.raises(ValueError):
+            P.check_port_check_result(bad)
 
 
-def test_teach_check_only_on_a_teach_check_card(tc):
+def test_the_card_no_longer_carries_a_view(tc):
     with pytest.raises(ValueError):
-        server_message("EXP_PORT_CARD", {**CARD, "teach_check": tc.public()})
-    assert server_message("EXP_PORT_CARD", {**TC_CARD, "teach_check": None})
+        server_message("EXP_PORT_CARD", {**TC_CARD, "teach_check": tc.public()})
 
 
 def bad_views(v):
@@ -161,13 +167,63 @@ def check(**pl):
 
 
 def test_port_check_payload():
-    assert check(card_id="card_1", action_id="a1", action="change_condition").choice_id is None
-    assert check(card_id="card_1", action_id="a1", action="missing_evidence", choice_id="c_sun_higher").choice_id
-    assert check(card_id="card_1", action_id="a1", action="finish").action == "finish"
-    for bad in ({"card_id": "card_1", "action_id": "a1", "action": "missing_evidence"},
-                {"card_id": "card_1", "action_id": "a1", "action": "finish", "choice_id": "c1"},
-                {"card_id": "card_1", "action": "finish"},
-                {"card_id": "card_1", "action_id": "a1", "action": "accept"}):
+    assert check().action is None                                       # 開始（已開始就重送同一畫面）
+    assert check(action="change_condition").choice_id is None
+    assert check(action="missing_evidence", choice_id="c_sun_higher").choice_id == "c_sun_higher"
+    assert check(action="finish").action == "finish"
+    for bad in ({"action": "missing_evidence"}, {"action": "finish", "choice_id": "c1"}, {"choice_id": "c1"},
+                {"action": "accept"}, {"card_id": "card_1", "action": "finish"}, {"action": "finish", "action_id": "a"}):
         with pytest.raises(P.ProtocolError) as e:
             check(**bad)
         assert e.value.code == P.ErrorCode.INVALID_MESSAGE
+
+
+# ---------------------------------------------------------------- lab-engine 的真卡（port.choose_card／port_card_of）
+
+from types import SimpleNamespace                                       # noqa: E402
+
+from backend.game.expedition import port                                # noqa: E402
+
+LAB_NEXT = ("next.lesson_due", "next.sure_wrong", "next.supported", "next.try_yourself", "next.transfer")
+
+
+def lab_card(pack, template_id=None, teach=False):
+    nxt = {"concept_id": "solar-altitude", "next": {"template_id": template_id, "point_id": "p2", "basis": ["e1"]}}
+    ctx = SimpleNamespace(context_key="sa-p2-two-poles", variant_id="sa-p2-two-poles", prompt="兩根竿子哪根影子長？",
+                          variant_kind=("reverse",))
+    c = port.choose_card({"concepts": [nxt] if template_id else []}, pack, eai={}, declined=[], visit_id="v1",
+                         created_at=1.0, transfer_seam=lambda *a: ctx,
+                         teach_seam=(lambda *a: "p2") if teach else (lambda *a: None))
+    return {**port.PortMixin.port_card_of(None, "amy", {"eai_v1": {"port": {"card": c}}}), "pack_id": pack.pack_id}
+
+
+def test_every_lab_card_fits_the_model(seasons):
+    got = [lab_card(seasons, t) for t in LAB_NEXT] + [lab_card(seasons, teach=True), lab_card(seasons)]
+    assert [c["kind"] for c in got] == ["lesson_due", "sure_wrong", "supported_retry", "try_yourself", "transfer",
+                                        "teach_check", "none"]
+    for c in got:
+        assert server_message("EXP_PORT_CARD", c)
+    assert set(got[4]["target"]) == {"concept_id", "point_id", "context_id", "variant_id"}
+    assert got[-1]["text"] == "" and got[-1]["target"] is None
+    with pytest.raises(ValueError):
+        server_message("EXP_PORT_CARD", {**got[0], "text": ""})          # 只有 none 可以沒有句子
+
+
+def test_lab_goals_and_recaps_fit_the_models(seasons):
+    """lab-engine 的實際形狀：句框 ID 帶點、事實 ID 是事件 ID（帶冒號）、事實有 kind、沒有可說的事實時 facts 為空。"""
+    goals = [{"goal_id": port.goal_id_for("v1", "z1-v2"), "kind": "try_yourself", "encounter_id": "z1-v2", "zone": 1,
+              "template_id": "next.try_yourself", "text": "自己試一次", "from_card": True},
+             {"goal_id": port.goal_id_for("v1", "teach:pc_1"), "kind": "teach_check", "encounter_id": None,
+              "zone": None, "template_id": "port.teach_check", "text": "檢查學徒", "from_card": True}]
+    for g in goals:
+        assert server_message("EXP_STATE", state(g))
+    with pytest.raises(ValueError):
+        server_message("EXP_STATE", state({**goals[0], "zone": None}))     # 綁遭遇的目標一定有區域
+    ev = [{"verb": "answered", "verdict": "ok", "concept_id": "solar-altitude", "point_id": "p2",
+           "event_id": "att_a:answered:1"},
+          {"verb": "variant", "verdict": "ok", "concept_id": "solar-altitude", "point_id": "p2",
+           "event_id": "att_a:variant:2"}]
+    for recap in (port.rule_recap(None, ev, seasons), port.rule_recap(None, [], seasons)):
+        assert server_message("EXP_CLEAR", {"recap": recap})
+        P.check_log_result({"log": [], "recap": recap})
+    assert [f["kind"] for f in port.rule_recap(None, ev, seasons)["facts"]] == ["success", "repair"]

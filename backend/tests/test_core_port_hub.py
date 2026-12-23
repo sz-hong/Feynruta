@@ -1,6 +1,7 @@
 """G01 W5（G10）：回港卡的 Hub 投遞與 EXP_PORT_CHOICE（protocol「EAI W5（G10）」投遞、W5-1）。
 
-lab-engine 的卡片計算尚未合併：PortStub 在 remove_player 把一張卡寫進本人存檔（與 lab-engine 的接點相同）。"""
+PortStub 在 remove_player 把指定的卡寫進本人存檔（與 lab-engine 的 _port_on_remove 同一個接點）；投遞走 game.port_card_of，
+選擇走 lab-engine 的 port.apply_choice。"""
 from __future__ import annotations
 
 import pytest
@@ -23,6 +24,14 @@ class PortStub(TimedExpedition):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.cards: dict = {}                       # user -> 這次離島寫進存檔的卡
+        self.card_calls: list = []
+
+    def _port_on_remove(self, p):                   # 卡由測試指定（lab-engine 的算法另有測試）
+        return None
+
+    def port_card_of(self, user, save):
+        self.card_calls.append(user)
+        return super().port_card_of(user, save)
 
     def remove_player(self, user):
         out = super().remove_player(user)
@@ -122,8 +131,8 @@ async def test_choice_accept_and_decline(make):
     assert r["type"] == "RESULT" and r["payload"] == {"card_id": "card_alice_1", "state": "chosen"}, r
     r2 = await h.send("alice", "EXP_PORT_CHOICE", {"card_id": "card_alice_1", "action": "accept"})
     assert r2["payload"] == r["payload"]                                 # 冪等
-    bad = await h.send("alice", "EXP_PORT_CHOICE", {"card_id": "card_alice_1", "action": "decline"})
-    assert bad["type"] == "ERROR" and bad["payload"]["code"] == "WRONG_STEP"
+    late = await h.send("alice", "EXP_PORT_CHOICE", {"card_id": "card_alice_1", "action": "decline"})
+    assert late["payload"] == r["payload"]                              # 已選：lab 的 apply_choice 不改（冪等）
     saved = await h.hub.db.get_expedition_save("alice", "test-pack")
     assert port_state(saved)["card"]["state"] == "chosen" and port_state(saved)["declined"] == []
     n = len(h.sent("alice"))
@@ -169,93 +178,102 @@ async def test_a_malformed_card_in_the_save_is_not_sent(make, caplog):
     assert SECRET not in "\n".join(r.getMessage() for r in caplog.records)
 
 
-# ---------------------------------------------------------------- W5-4 學徒檢查：EXP_PORT_CHECK
+async def test_delivery_and_choice_go_through_lab_engine(make, monkeypatch):
+    h = await make()
+    game = h.room("alice").game
+    calls = []
+    real = port_mod.apply_choice
+
+    def spy(eai, card_id, action):
+        calls.append((card_id, action))
+        return real(eai, card_id, action)
+    monkeypatch.setattr(port_mod, "apply_choice", spy)
+    await h.send("alice", "LEAVE_ROOM")
+    assert game.card_calls == ["alice"]                                  # 離房後用 game.port_card_of 取卡
+    r = await h.send("alice", "EXP_PORT_CHOICE", {"card_id": "card_alice_1", "action": "decline"})
+    assert r["payload"] == {"card_id": "card_alice_1", "state": "declined"} and calls == [("card_alice_1", "decline")]
+
+
+# ---------------------------------------------------------------- W5-4 學徒檢查：EXP_PORT_CHECK（房內）
 
 from backend.game.expedition import apprentice as ap            # noqa: E402
+from backend.game.expedition import port as port_mod            # noqa: E402
 from backend.tests.test_expedition import seasons  # noqa: E402,F401（fixture）
 from shared import protocol as P                                   # noqa: E402
-
-
-def tc_card(seasons, user):
-    eai: dict = {}
-    ap.on_settled(eai, seasons, ap.Fact(kind="talk_answered", concept_id="solar-altitude", point_id="p2",
-                                        event_id="att_a:answered:1", verdict="ok"))
-    tc = ap.teach_check_start(eai, seasons, concept_id="solar-altitude")
-    return {**card(user), "kind": "teach_check", "target": {"concept_id": "solar-altitude", "point_id": "p2"},
-            "teach_check": tc.public(), "teach_check_state": tc.state}
+from shared.protocol import ErrorCode, ProtocolError               # noqa: E402
 
 
 def test_actions_match_companion():
     assert P.TEACH_CHECK_ACTIONS == ap.TEACH_CHECK_ACTIONS
 
 
-async def checked(make, seasons):
+@pytest.fixture
+def views(seasons):
+    eai: dict = {}
+    ap.on_settled(eai, seasons, ap.Fact(kind="talk_answered", concept_id="solar-altitude", point_id="p2",
+                                        event_id="att_a:answered:1", verdict="ok"))
+    tc = ap.teach_check_start(eai, seasons, concept_id="solar-altitude")
+    return tc.public(), ap.teach_check_act(seasons, tc.state, "finish").public()
+
+
+async def test_check_in_the_room_goes_to_port_teach_check_and_only_the_sender_sees_it(make, views, monkeypatch):
     h = await make()
-    h.room("alice").game.cards["alice"] = tc_card(seasons, "alice")
-    n = len(h.sent("alice"))
-    await h.send("alice", "LEAVE_ROOM")
-    h.hub.packs["test-pack"] = seasons                                   # 卡上的檢查用真的主題包內容
-    return h, n
+    game = h.room("alice").game
+    calls = []
+
+    def fake(user, action=None, choice_id=None):
+        calls.append((user, action, choice_id))
+        if action == "missing_evidence":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "bad card")
+        return {"teach_check": views[1] if action == "finish" else views[0]}, []
+    monkeypatch.setattr(game, "port_teach_check", fake)
+    n_b = len(h.sent("bob"))
+    r = await h.send("alice", "EXP_PORT_CHECK", {})
+    assert r["type"] == "RESULT" and r["payload"] == {"teach_check": views[0]}, r
+    r = await h.send("alice", "EXP_PORT_CHECK", {"action": "finish"})
+    assert r["payload"]["teach_check"]["done"] is True
+    r = await h.send("alice", "EXP_PORT_CHECK", {"action": "missing_evidence", "choice_id": "c_x"})
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP"
+    assert calls == [("alice", None, None), ("alice", "finish", None), ("alice", "missing_evidence", "c_x")]
+    assert all(m["type"] != "RESULT" for m in h.sent("bob")[n_b:])
+    assert views[0]["claim"]["text"] not in str(h.sent("bob")[n_b:])
 
 
-async def test_the_card_carries_the_view_and_check_steps_update_the_save(make, seasons):
-    h, n = await checked(make, seasons)
-    [c] = cards(h, "alice", n)
-    assert c["teach_check"]["result"] is None and "teach_check_state" not in c       # 狀態不送出
-    pick = c["teach_check"]["evidence_choices"][0]["card_id"]
-    r = await h.send("alice", "EXP_PORT_CHECK", {"card_id": "card_alice_1", "action_id": "s1",
-                                                 "action": "missing_evidence", "choice_id": pick})
-    assert r["type"] == "RESULT" and r["payload"]["card_id"] == "card_alice_1", r
-    view = r["payload"]["teach_check"]
-    assert view["result"]["picked"] == pick and "missing_evidence" not in view["actions"]
-    saved = port_state(await h.hub.db.get_expedition_save("alice", "test-pack"))["card"]
-    assert saved["teach_check"] == view and saved["teach_check_state"]["picked"] == pick
-    assert saved["teach_check_last"] == {"action_id": "s1", "action": "missing_evidence", "choice_id": pick}
-    again = await h.send("alice", "EXP_PORT_CHECK", {"card_id": "card_alice_1", "action_id": "s1",
-                                                     "action": "missing_evidence", "choice_id": pick})
-    assert again["payload"] == r["payload"]                              # 同 action_id：不再走一步
-    clash = await h.send("alice", "EXP_PORT_CHECK", {"card_id": "card_alice_1", "action_id": "s1", "action": "finish"})
-    assert clash["type"] == "ERROR" and clash["payload"]["code"] == "INVALID_MESSAGE"
-    r = await h.send("alice", "EXP_PORT_CHECK", {"card_id": "card_alice_1", "action_id": "s2",
-                                                 "action": "change_condition"})
-    assert r["type"] == "RESULT" and r["payload"]["teach_check"]["result"] is None
-    saved = port_state(await h.hub.db.get_expedition_save("alice", "test-pack"))["card"]
-    assert len(saved["exposed"]) == 1 and saved["exposed"][0] == r["payload"]["teach_check"]["scene"]["variant_id"]
-    assert [e["verb"] for e in saved["pending_events"]] == ["answer_seen"]
-    r = await h.send("alice", "EXP_PORT_CHECK", {"card_id": "card_alice_1", "action_id": "s3", "action": "finish"})
-    assert r["payload"]["teach_check"]["done"] is True and r["payload"]["teach_check"]["actions"] == []
-    late = await h.send("alice", "EXP_PORT_CHECK", {"card_id": "card_alice_1", "action_id": "s4", "action": "finish"})
-    assert late["type"] == "ERROR" and late["payload"]["code"] == "WRONG_STEP"          # companion 拒絕
-    assert port_state(await h.hub.db.get_expedition_save("alice", "test-pack"))["card"]["teach_check"]["done"]
-    no_secret_for(h, "bob")
-
-
-async def test_check_is_refused_in_a_room_on_other_cards_and_after_decline(make, seasons):
+async def test_check_in_the_harbour_is_wrong_step(make):
     h = await make()
-    h.room("alice").game.cards["alice"] = tc_card(seasons, "alice")
-    step = {"card_id": "card_bob_1", "action_id": "s1", "action": "finish"}
-    r = await h.send("bob", "EXP_PORT_CHECK", step)
-    assert r["payload"]["code"] == "WRONG_STEP"                                         # 在房內
-    await h.send("bob", "LEAVE_ROOM")
-    r = await h.send("bob", "EXP_PORT_CHECK", step)
-    assert r["payload"]["code"] == "WRONG_STEP"                                         # 不是學徒檢查卡
     await h.send("alice", "LEAVE_ROOM")
-    h.hub.packs["test-pack"] = seasons
-    await h.send("alice", "EXP_PORT_CHOICE", {"card_id": "card_alice_1", "action": "decline"})
-    r = await h.send("alice", "EXP_PORT_CHECK", {**step, "card_id": "card_alice_1"})
-    assert r["payload"]["code"] == "WRONG_STEP"                                         # 已拒絕
+    r = await h.send("alice", "EXP_PORT_CHECK", {})
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP"
 
 
-async def test_a_bad_view_from_companion_is_not_sent(make, seasons, monkeypatch, caplog):
-    h, _ = await checked(make, seasons)
-    real = ap.teach_check_act
-
-    def leaky(pack, state, action, choice_id=None):
-        t = real(pack, state, action, choice_id=choice_id)
-        return ap.TeachCheck(t.state, {**t.view, "answer": SECRET}, t.display_events, t.exposed_variant_ids)
-    monkeypatch.setattr(main, "teach_check_act", leaky)
-    before = await h.hub.db.get_expedition_save("alice", "test-pack")
-    r = await h.send("alice", "EXP_PORT_CHECK", {"card_id": "card_alice_1", "action_id": "s1", "action": "finish"})
+async def test_a_bad_view_is_not_sent(make, views, monkeypatch, caplog):
+    h = await make()
+    game = h.room("alice").game
+    monkeypatch.setattr(game, "port_teach_check",
+                        lambda user, action=None, choice_id=None: ({"teach_check": {**views[0], "answer": SECRET}}, []))
+    r = await h.send("alice", "EXP_PORT_CHECK", {})
     assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP" and SECRET not in str(r)
-    assert await h.hub.db.get_expedition_save("alice", "test-pack") == before          # 不改存檔
     assert SECRET not in "\n".join(x.getMessage() for x in caplog.records)
+
+
+async def test_the_real_game_answers_wrong_step_without_a_teach_check_goal(make):
+    h = await make()
+    r = await h.send("alice", "EXP_PORT_CHECK", {})
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP"
+
+
+async def test_recap_results_reach_port_recap_result_under_the_room_lock(make, monkeypatch):
+    h = await make()
+    room, game = h.room("alice"), h.room("alice").game
+    seen = []
+
+    def fake(user, result, templates):
+        seen.append((user, result, dict(templates), room._lock.locked()))
+        return {"adopted": False, "reject_reason": "late", "recap": None}
+    monkeypatch.setattr(game, "port_recap_result", fake)
+    out = await h.hub.on_recap_result(room.code, "alice", {"fact_id": "f"}, {"t1": "{a}"})
+    assert out == {"adopted": False, "reject_reason": "late", "recap": None}
+    assert seen == [("alice", {"fact_id": "f"}, {"t1": "{a}"}, True)]
+    assert await h.hub.on_recap_result("NOPE1", "alice", {}, {}) is None            # 房間已不在：丟棄
+    await h.send("alice", "LEAVE_ROOM")
+    assert await h.hub.on_recap_result(room.code, "alice", {}, {}) is None          # 本人已離島：丟棄

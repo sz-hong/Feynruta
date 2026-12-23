@@ -161,7 +161,8 @@ async def test_talk_result_correction_is_validated(make, caplog, correction, ok)
 @pytest.mark.parametrize("recap,ok", [({"facts": [{"fact_id": "f1", "text": "排對了順序。"}], "source": "rule"}, True),
                                       (None, True),
                                       ({"facts": [{"fact_id": "f1", "text": "x", "user": "bob"}], "source": "rule"}, False),
-                                      ({"facts": [], "source": "ai"}, False)])
+                                      ({"facts": [], "source": "rule"}, True),          # 本趟沒有可說的事實
+                                      ({"facts": [], "source": "teacher"}, False)])
 async def test_log_result_recap_is_validated(make, caplog, recap, ok):
     """W5：EXP_LOG 的 RESULT.recap = Recap | null；不符 → 記 ERROR、WRONG_STEP，不送內容。"""
     h = await make()
