@@ -143,3 +143,18 @@ def test_help_without_hint_card_is_expected_not_an_error():
     assert st.w4_sent == {"EXP_GUIDE:INVALID_MESSAGE (expected)": 1}
     asyncio.run(room._probe(c, "EXP_GUIDE", {"action": "follow"}))
     assert st.errors == {"EXP_GUIDE:INVALID_MESSAGE": 1}
+
+
+def test_w4_traffic_alternates_fresh_so_follow_ups_occur():
+    """X-1（game.ask_slot）：探針優先於學徒追問；探針每人只出一次（eai.probes_seen），而 fresh 會清掉它。
+    每輪都 fresh 時每次完成實驗都先出探針，追問永遠不出現（W5 drift 觀察：約 1300 次實驗 0 次追問）。
+    --w4-traffic：每間房第一輪 fresh，之後隔輪沿用存檔（probes_seen 保留 → 完成時改出追問）；預設照舊每輪 fresh。"""
+    st = loadtest.LabStats(w4=True)
+    room = _room(st, FakeLabClient("a", st))
+    seq = []
+    for _ in range(4):
+        seq.append(room.fresh_for_round())
+        room.rounds += 1
+    assert seq == [True, False, True, False]
+    off = _room(loadtest.LabStats(w4=False), FakeLabClient("b", st))
+    assert {off.fresh_for_round() for off.rounds in range(4)} == {True}

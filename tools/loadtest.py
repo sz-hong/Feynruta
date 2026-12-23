@@ -490,6 +490,12 @@ class Room:
     def __init__(self, idx: int, clients: list[LabClient], st: LabStats, args, seam) -> None:
         self.idx, self.clients, self.st, self.args, self.seam = idx, clients, st, args, seam
         self.next_disconnect = time.perf_counter() + random.uniform(30, args.disconnect_every)
+        self.rounds = 0
+
+    def fresh_for_round(self) -> bool:
+        """--w4-traffic：隔輪沿用存檔。探針（每人一次，存在 eai.probes_seen）優先於學徒追問（X-1），
+        每輪 fresh 會清掉 probes_seen，追問就永遠不出現；沿用存檔的輪次完成實驗時改出追問（I-12）。"""
+        return not (self.st.w4 and self.rounds % 2 == 1)
 
     async def _wait_lab(self, c: LabClient, lab_id: str, pred, timeout: float = 40) -> dict:
         end = time.perf_counter() + timeout
@@ -539,17 +545,19 @@ class Room:
 
     async def round(self) -> None:
         a, b = self.clients[0], self.clients[1]
+        fresh = self.fresh_for_round()
+        self.rounds += 1
         for c in self.clients:
             c.world, c.world_ev, c.labs = None, asyncio.Event(), {}
         r = await a.req("CREATE_ROOM", {"mode": "expedition", "pack_id": self.args.pack, "team_size": 4,
-                                        "exp_ai_v1": True, "fresh": True}, "other")
+                                        "exp_ai_v1": True, "fresh": fresh}, "other")
         if r["type"] != "RESULT" or r["payload"].get("exp_ai") != 1:
             self.st.err(f"CREATE_ROOM {r['payload'].get('code')}")
             await asyncio.sleep(1)
             return
         code = r["payload"]["code"]
         for c in self.clients[1:]:
-            j = await c.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "fresh": True}, "other")
+            j = await c.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "fresh": fresh}, "other")
             if j["type"] != "RESULT":
                 self.st.err(f"JOIN_ROOM {j['payload'].get('code')}")
         await asyncio.gather(*(asyncio.wait_for(c.world_ev.wait(), 20) for c in self.clients))
