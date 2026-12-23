@@ -544,3 +544,85 @@ samples. Container memory at the end was 304 MiB of 512 MiB, which includes the 
   after roughly 3 hours of continuous 50 × 4 load on one DB file.
 - **Status: still a watch item.** No threshold was broken. Recommendation: a 2-hour soak with per-request profiling
   before any capacity claim beyond 30 minutes.
+
+## W5. Latency drift: cause (qa-w5-drift, images 762c0c8 and ffe0210)
+
+### W5.1 Method
+
+- Each run: 50 rooms × 4, flags on, faults all, FakeAI off, Docker `--cpus 0.5 --memory 512m`, 30 s warm-up + 210 s
+  measured. Every run held `suite.lock`; runs from 09:45–10:20 UTC are discarded (coordinator), and so are runs
+  where other load was visible (noted below).
+- New client instrument: `client_loop_lag` (how late a 50 ms tick wakes in the load client;
+  `tools/loadtest.py loop_lag_probe`). Docker cgroup v1 `cpu.stat` sampled every 10 s (`nr_throttled`).
+- Profile: `py-spy record --nonblocking -r 50 -d 90` on the container's uvicorn PID, main thread only
+  (thread-pool workers were idle in every profile).
+- Large DB = the 583 MB W4 soak file (users `w4soak*`, 105–117 earlier session reports each, about 2 000 evidence
+  rows each).
+
+### W5.2 Results
+
+| Run | Image | DB at start | Users | EXP_LAB p50 / p95 (ms) | Groups | `Database.reports` share of main thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| P0 | ffe0210 | empty | new | 8.5 / 102 | 676 | 0.3% |
+| G1 | ffe0210 | empty | new | 9.6 / 96 | 694 | – |
+| H0 | 4e6c541 | empty | new | 12.7 / 97 | 708 | – |
+| P2 | ffe0210 | 583 MB | **new** | 36 / 168 | 674 | 0.6% |
+| **P1** | ffe0210 | 583 MB | **w4soak (≈110 reports each)** | **245 / 473** | 496 | **17.2%** |
+| **P3** | ffe0210 | 583 MB, `session_results` emptied | w4soak (same evidence) | **15.5 / 100** | – | 0.5% |
+| G3 | ffe0210 | aged process (≈1 400 sessions run), empty DB | new | 22 / 108 | 670 | – |
+| A1→A4 | 762c0c8 | same process, same users, 4 back-to-back segments | w5a | p95 120 → 138 → 277 → 304 | 685 → 572 | – |
+
+- Client loop lag p95 was 1.2–2.4 ms in every run. **The load client is ruled out.**
+- The server sat at its CPU quota in every run (docker CPU 43–48% of one core, throttled in 66–95% of CFS periods),
+  so latency is queueing behind a saturated event loop. The throttle fraction tracks per-request CPU cost. It is
+  the amplifier, not the cause.
+- **DB size alone is ruled out**: P3 (583 MB, same evidence history, no stored reports) equals the empty-DB runs.
+  P2's higher p95 comes from its new users accumulating reports during the run.
+- **Process age is ruled out at ffe0210**: G3 (aged process, new users) ≈ G1. D at 762c0c8 (aged, 400 users
+  through a 256-entry LRU) was higher at 268 ms and has no profile. It is noted, not explained.
+- **The cause is the number of earlier session reports per user.** P1 against P3 differs only in `session_results`
+  and moves p95 from 100 to 473 ms. The A1→A4 series shows the same growth inside one process as reports accumulate.
+- Image baseline: H0 (4e6c541) ≈ P0/G1 (ffe0210), so W5 added no baseline cost. The W4 soak's 26 ms first block is
+  not reproduced with this harness: every short run starts at about 90–100 ms. That is a caveat on the absolute
+  numbers, not on the cause.
+
+### W5.3 Responsible code
+
+`Hub._write_report` (backend/main.py:846) → `learning.service.record_report` → `_read_state`
+(backend/learning/service.py:93) → `Database.reports(user)` (backend/store/db.py:1162). On every session end, this
+path reads and unpacks (zlib + JSON) **every** stored report of the user, then folds them in `_stats_from` for the
+badge rules. `Database._read` runs on the event loop when the read lock is free, so the whole loop stalls. That is
+why EXP_LAB and every other message rise together, while tx time and lock wait stay flat: the read is neither a
+transaction nor under the room lock.
+
+Microbenchmark (host CPU, a copy of the soak DB, `bench.py`): unpack plus `_stats_from` costs 0.07 ms at 1 report,
+4.1 ms at 50 and 8.4 ms at 117. It is linear, at about 0.07 ms per report, and roughly doubles at 0.5 vCPU. At
+about 170 sessions × 4 reports per minute and about 100 reports per user, that is about 5.4 CPU-s per minute, which
+is about 18% of the 0.5-vCPU quota. That matches the 17% in the P1 profile. In the W4 soak, reports per user grew
+from 0 to about 106 over 30 minutes, which produced the linear drift.
+
+Secondary: the first landing of a user with a large evidence history loads it once (`LearningHistory.handle` →
+`Database.evidence`, 7.7% of the P1 profile at start). This is one-time per process while users fit the 256-entry
+LRU (DEFECT-6 family).
+
+### W5.4 Proposed fix (owner: learning; backend-core for the storage)
+
+Keep the badge statistics incrementally instead of re-reading history. For example, add a per-user running-stats
+row with the `counts` sums, `three_star_sessions`, `daily_days` and the calibration and flag lists, or only the
+aggregates `badge_rules` needs. Update it in the same transaction that inserts the `session_results` row. Then
+`record_report` reads one row. Until then, a cheaper stopgap is to do the read in `asyncio.to_thread`. That keeps
+it off the event loop but still costs CPU. Acceptance: P1 against P3 within noise, and a 30-minute soak with a flat
+p95.
+
+### W5.5 Extended W4 traffic (`--w4-traffic`, ffe0210, empty DB)
+
+| Run | draft / draft_view | continue_solo | role_yield | EXP_GUIDE mode / help | follow-up | Errors | Duplicate / missing settlements |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| W4b | 532 / 503 | 104 | 92 | 4 644 / 127 | 0 | **0** | **0 / 0** (1 259 locked predicts = 1 259 rows) |
+
+- W4b's host load reached 9.6 in one sample, so its latency is not used. Its correctness counts stand.
+- `EXP_GUIDE help` without a hint card answers `INVALID_MESSAGE "no such item left"` (`lab_hint`). That is in spec:
+  w4-companion §3 says "沒有提示卷時照現行回錯誤". The client counts it as expected (127 of 127). The first run (W4) had
+  recorded them as errors before that client fix.
+- **Coverage gap:** no follow-up card (`result.followup`) was offered in about 1 300 completed labs, so the EXP_TALK
+  stage=followup path is wired in the client but was never exercised under load.
