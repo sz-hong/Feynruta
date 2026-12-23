@@ -13,6 +13,7 @@ class Settings:
     grace_sec: float = 60
     discuss_sec: float = 60
     ai: str = "off"                      # "off" / "fake" / "claude"
+    allow_pending_packs: bool = False    # W4-SEC-1：只有開發／測試島才載入 status: pending 的包（PM-3）
     ai_model: str = "claude-opus-5-5"
     # 防濫用（specs/deployment.md「資安」）：0 表示不限。這裡的預設是「不限」，給測試直接建 Settings 用；
     # 正式啟動走 get_settings()，套用 PRODUCTION_LIMITS，可用環境變數 FEYNRUTA_<名稱大寫> 覆寫。
@@ -103,6 +104,7 @@ def get_settings() -> Settings:
                  "ai_queue_wait_s", "lab_move_coalesce_ms"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
-    for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled"):
+    for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
+                 "allow_pending_packs"):
         setattr(s, name, os.environ.get("FEYNRUTA_" + name.upper(), "").strip().lower() in ("1", "true", "yes", "on"))
     return s

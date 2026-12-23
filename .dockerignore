@@ -11,3 +11,4 @@ specs
 backend/tests
 build
 dist
+content/packs/dev

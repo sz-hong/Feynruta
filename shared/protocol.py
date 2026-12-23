@@ -62,11 +62,13 @@ class Step(str, Enum):
     NAVAL = "NAVAL"              # 海上砲戰（specs/naval.md）
 
 
-_UNSAFE = frozenset([*range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0x00, 0x20), *range(0x7F, 0xA0)])
+_UNSAFE = frozenset([*range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0x00, 0x20), *range(0x7F, 0xA0),
+                     *range(0x200B, 0x2010), 0x2060, 0xFEFF, 0x061C])   # W4-SEC-5：零寬與方向標記也算控制字元
 
 
 def strip_unsafe(text: str, keep_newline: bool = True) -> str:
-    """刪除雙向文字控制字元（U+202A–202E、U+2066–2069）與 C0／C1 控制字元（deployment.md 登入與註冊）。
+    """刪除雙向文字控制字元（U+202A–202E、U+2066–2069）、零寬與方向標記（U+200B–200F、U+2060、U+FEFF、U+061C，
+    W4-SEC-5）與 C0／C1 控制字元（deployment.md 登入與註冊）。
     keep_newline：聊天文字保留 \n；帳號不保留。"""
     return "".join(ch for ch in text if ord(ch) not in _UNSAFE or (keep_newline and ch == "\n"))
 
@@ -187,8 +189,15 @@ _MARKUP = re.compile(r"<[^<>]*>")
 
 
 def clean_draft(text: str) -> str:
-    """草稿文字（protocol「EAI P1-A」draft）：strip_unsafe 刪控制字元、刪 <…> 標記、去頭尾空白；保留換行。"""
-    return _MARKUP.sub("", strip_unsafe(text)).strip()
+    """草稿文字（protocol「EAI P1-A」draft）：strip_unsafe 刪控制字元；<…> 標記重複刪到不再變化，
+    再刪殘留的 < 與 >（W4-SEC-2，巢狀或沒關上的標記）；去頭尾空白；保留換行。"""
+    out = strip_unsafe(text)
+    while True:
+        nxt = _MARKUP.sub("", out)
+        if nxt == out:
+            break
+        out = nxt
+    return out.replace("<", "").replace(">", "").strip()
 
 
 class ExpLabPayload(_Exact):

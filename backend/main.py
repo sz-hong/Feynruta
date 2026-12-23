@@ -286,14 +286,41 @@ def _epoch(room) -> int:
     return getattr(room, "_epoch", 0)
 
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _servable_packs(packs: dict, settings: Settings) -> dict:
+    """W4-SEC-1（PM-3、content-pack §1.8）：status 不是 reviewed 的包只在 allow_pending_packs 時載入；
+    否則記 ERROR、不列出、不能開房。"""
+    if settings.allow_pending_packs:
+        return packs
+    out = {}
+    for pid, pack in packs.items():
+        status = getattr(pack, "status", "reviewed")
+        if status != "reviewed":
+            log.error("pack %s is %s; not served (set FEYNRUTA_ALLOW_PENDING_PACKS=1 only on dev/test islands)",
+                      pid, status)
+            continue
+        out[pid] = pack
+    return out
+
+
 def _where(exc: BaseException) -> str:
-    """例外最內層的程式位置（檔名:行號）；不含例外訊息，以免把 payload 寫進記錄。"""
-    tb = exc.__traceback__
-    while tb is not None and tb.tb_next is not None:
+    """例外在本專案內最深一層的程式位置（相對於專案根目錄的路徑:行號，W4-SEC-9）；整條都在專案外才用最內層。
+    不含例外訊息，以免把 payload 寫進記錄。"""
+    tb, ours, last = exc.__traceback__, None, None
+    while tb is not None:
+        path = os.path.abspath(tb.tb_frame.f_code.co_filename)
+        last = (path, tb.tb_lineno)
+        if path.startswith(_REPO_ROOT + os.sep) and f"{os.sep}site-packages{os.sep}" not in path:
+            ours = last
         tb = tb.tb_next
-    if tb is None:
+    pick = ours or last
+    if pick is None:
         return "?"
-    return f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
+    path, line = pick
+    rel = os.path.relpath(path, _REPO_ROOT) if ours else os.path.basename(path)
+    return f"{rel.replace(os.sep, '/')}:{line}"
 
 
 def _stale_members(room) -> set:
@@ -420,7 +447,7 @@ class Hub:
         self.register_all = RateLimiter.per(settings.register_global_hour, 3600)
         n = settings.session_actions_per_sec                  # SYNC §4.3：每位玩家每場次的動作上限
         self.session_actions = RateLimiter(n, n, clock=lambda: self.mono_clock()) if n > 0 else None
-        self.packs = load_packs(settings.packs_dir)
+        self.packs = _servable_packs(load_packs(settings.packs_dir), settings)
         self.learning_history = LearningHistory(self.packs)   # DEFECT-6：每位玩家的證據增量彙總（ADR-0001 §10）
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
         self.travel_links: dict = _active_travels(self.packs, settings)

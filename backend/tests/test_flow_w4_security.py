@@ -111,9 +111,6 @@ def _draft(text):
         "lab_id": "lab_1", "action_id": "a1", "action": "draft", "text": text}}).payload.text
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-SEC-2 (backend-core, shared/protocol.py clean_draft): one-pass <[^<>]*> strip leaves "
-                          "markup when tags are nested or unclosed; protocol 424 says markup is removed")
 @pytest.mark.parametrize("raw", ["<scr<script>ipt>alert(1)</script>", "<img src=x onerror=alert(1)//"])
 def test_draft_markup_never_survives_cleaning(raw):
     assert "<" not in _draft(raw)
@@ -196,9 +193,6 @@ def test_registered_control_id_of_another_activity_cannot_move_this_lab(srv_on):
 
 # ============================================================ pending packs (PM-3, content-pack §1.8)
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="W4-SEC-1 (backend-core main.py/packs loader): production get_settings() loads and lists a "
-                          "status:pending pack placed in packs_dir; PM-3 says pending packs load only on test/dev islands")
 def test_pending_pack_is_not_served_by_a_production_server(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from backend import main
