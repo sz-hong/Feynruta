@@ -167,7 +167,7 @@ class _Event(BaseModel):
     template_id: Optional[str] = _Short
     basis: Optional[list[str]] = Field(default=None, max_length=BASIS_EVENTS_MAX)
     asker: Optional[Literal["apprentice", "villager"]] = None
-    followup_kind: Optional[Literal["original", "counterexample", "causal_link", "new_condition"]] = None
+    followup_kind: Optional[Literal["original", "counterexample", "causal_link", "new_condition", "observe"]] = None
     followup_outcome: Optional[Literal["answered", "skipped", "left"]] = None
     state_from: Optional[Literal[APPRENTICE_STATES]] = None  # type: ignore[valid-type]
     state_to: Optional[Literal[APPRENTICE_STATES]] = None  # type: ignore[valid-type]
