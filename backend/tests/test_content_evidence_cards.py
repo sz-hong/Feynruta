@@ -24,6 +24,7 @@ def harbor() -> dict:
     """最小港史包（只放本檔需要的欄位；正式教材在 content/packs/harbor-history.json）。"""
     return {
         "format_version": 2, "pack_id": "toy-harbor", "title": "港史練習", "status": "draft",
+        "fictional": True,
         "practice_notice": {"kind": "fictional_practice", "label": "虛構練習", "text": "虛構的港史練習資料。"},
         "chapters": [{"chapter_id": "h1", "title": "港口", "order": 1}],
         "concepts": [{

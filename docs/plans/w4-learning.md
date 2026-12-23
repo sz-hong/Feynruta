@@ -110,7 +110,7 @@ def pick_boss_items(views: Mapping[str, DirectorView], *, players: Sequence[str]
 | 增補 | 類別 | 欄位 | 用途 | 需求來源 |
 | --- | --- | --- | --- | --- |
 | 新動詞 `suggested` | 曝光（不評量） | `concept_id`、`point_id`、`encounter_id`（建議的目標，可空）、`strategy_id`；detail：`source ∈ {director, boss}`、`trigger`、`intent`、`template_id`、`reason_key`、`basis`（≤ 10） | 本人日誌可查理由；只有和本趟上一筆不同時才寫。`event_id = {visit_id}:suggested:{seq}` | AC-EAI-08、07 |
-| 新動詞 `followup_offered` | 曝光 | `item_id`、`point_id`；detail：`asker ∈ {apprentice, villager}`、`followup_kind ∈ {new_condition, causal, counterexample, original}`、`followup_outcome ∈ {answered, skipped, left}`（離開卡片時補寫，同 `probe_offered`） | 導演第 3 列；AC-EAI-02 的追問類別 | G05、G07 |
+| 新動詞 `followup_offered` | 曝光 | `item_id`、`point_id`；detail：`asker ∈ {apprentice, villager}`、`followup_kind ∈ {original, counterexample, causal_link, new_condition, observe}`（以 SPEC-EVENT 為準；`causal` 已改名 `causal_link`，`observe` 見 W4 裁定 I-8）、`followup_outcome ∈ {answered, skipped, left}`（離開卡片時補寫，同 `probe_offered`） | 導演第 3 列；AC-EAI-02 的追問類別 | G05、G07 |
 | `assistance` 啟用 `apprentice` | — | 預測前向學徒求內容提示：寫 `hint_used {detail.source: apprentice}`，首答 `assistance` 含 `apprentice`（見 Q10） | 受助來源分列 | G05 |
 | `encounter_entered.detail.npc_id` | — | 穩定 `npc_id` | 村民私人記憶只引用本人事實；「排除上次使用的情境」 | G06 |
 | `strategy_id` 開始填寫（P1） | 欄位 | 結算事件填該遭遇實際採用的策略；P0 仍為空 | 策略分列；**不進任何分母切分**（AC-EXT-03b） | G07 |

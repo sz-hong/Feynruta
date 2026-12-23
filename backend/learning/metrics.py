@@ -453,15 +453,18 @@ def voluntary_extra(events: Iterable[Mapping], excluded_encounters: set[str]) ->
 
 def continuation_stats(events: Iterable[Mapping], continuation_labs: set[str]) -> dict:
     """§7.2 離組續做至離開的總歷時：本人進入續做實例（P24）到離開該實例的停留秒數；另列從本人提前揭曉
-    到收尾的秒數；離線寬限期滿另列中斷（不當成已恢復）。continuation_labs：續做實例的 lab_id（W2 提供）。"""
+    到收尾的秒數；離線寬限期滿另列中斷（不當成已恢復）。continuation_labs：續做實例的 lab_id（W2 提供）。
+    旗標開的 continue_solo（W4 整合裁定 I-6）與 P24 一樣以 left_reason=leave 離開，照同一規則計。"""
     totals, wraps, interrupted = [], [], 0
     for (_, _), evs in _by_visit(events).items():
         ended_grace = any(e["verb"] == "visit_ended" and e.get("end_reason") == "grace_expired" for e in evs)
         for i, e in enumerate(evs):
             if e["verb"] != "encounter_entered" or e.get("lab_id") not in continuation_labs:
                 continue
+            # I-6：continue_solo 同一時刻先寫原組的 encounter_left {leave, 原組 lab_id}；帶 lab_id 的離開只認本實例
             leave = next((x for x in evs[i + 1:] if x["verb"] == "encounter_left"
-                          and x.get("encounter_id") == e["encounter_id"]), None)
+                          and x.get("encounter_id") == e["encounter_id"]
+                          and x.get("lab_id") in (None, e["lab_id"])), None)
             if leave is None or (leave.get("left_reason") == "disconnect" and ended_grace):
                 interrupted += 1
                 continue
