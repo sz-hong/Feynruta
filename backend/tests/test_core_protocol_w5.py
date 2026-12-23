@@ -96,3 +96,78 @@ LEAKS = [
 def test_port_fields_never_ride_on_shared_pushes(msg_type, payload):
     with pytest.raises(ValueError, match="port|landing_goal|recap|declined|last_context"):
         server_message(msg_type, payload)
+
+
+# ---------------------------------------------------------------- 學徒檢查（W5-4、W5-12）
+
+from backend.game.expedition import apprentice as ap          # noqa: E402
+from backend.tests.test_expedition import seasons  # noqa: E402,F401（fixture）
+
+
+@pytest.fixture
+def tc(seasons):
+    eai: dict = {}
+    ap.on_settled(eai, seasons, ap.Fact(kind="talk_answered", concept_id="solar-altitude", point_id="p2",
+                                        event_id="att_a:answered:1", verdict="ok"))
+    return ap.teach_check_start(eai, seasons, concept_id="solar-altitude")
+
+
+TC_CARD = {**CARD, "kind": "teach_check", "target": {"concept_id": "solar-altitude", "point_id": "p2"}}
+
+
+def test_teach_check_views_from_companion_fit_the_model(tc, seasons):
+    views = [tc.public()]
+    pick = ap.teach_check_act(seasons, tc.state, "missing_evidence", choice_id=tc.view["evidence_choices"][0]["card_id"])
+    views.append(pick.public())
+    views.append(ap.teach_check_act(seasons, pick.state, "change_condition").public())
+    views.append(ap.teach_check_act(seasons, tc.state, "finish").public())
+    for v in views:
+        assert P.TeachCheckView.model_validate(v)
+        assert server_message("EXP_PORT_CARD", {**TC_CARD, "teach_check": v})
+    assert views[0]["result"] is None and views[1]["result"]["verdict"] in ("ok", "wrong")
+
+
+def test_teach_check_only_on_a_teach_check_card(tc):
+    with pytest.raises(ValueError):
+        server_message("EXP_PORT_CARD", {**CARD, "teach_check": tc.public()})
+    assert server_message("EXP_PORT_CARD", {**TC_CARD, "teach_check": None})
+
+
+def bad_views(v):
+    res = {"verdict": "ok", "picked": v["evidence_choices"][0]["card_id"], "missing": v["evidence_choices"][0],
+           "correction": "同一根桿子、太陽變高，影子就變短。", "source": "課本"}
+    return [
+        {**v, "result": res},                                                   # 還能指證據時不得有 result
+        {**v, "actions": ["change_condition"], "result": {**res, "picked": "c_nope"}},
+        {**v, "actions": ["change_condition"], "result": {**res, "verdict": "maybe"}},
+        {**v, "actions": ["finish"], "done": True},                             # done 時沒有動作
+        {**v, "actions": ["change_condition", "missing_evidence"]},             # 沒 done 一定能 finish
+        {**v, "no_more_conditions": True},                                      # 沒有條件可換卻給 change_condition
+        {**v, "speaker": "villager"},
+        {**v, "answer": "c_sun_higher"},
+        {**v, "actions": ["finish", "finish"]},
+        {k: x for k, x in v.items() if k != "result"},
+    ]
+
+
+def test_teach_check_view_is_strict(tc):
+    for bad in bad_views(tc.public()):
+        with pytest.raises(ValidationError):
+            P.TeachCheckView.model_validate(bad)
+
+
+def check(**pl):
+    return parse_client_message({"type": "EXP_PORT_CHECK", "req_id": 1, "payload": pl}).payload
+
+
+def test_port_check_payload():
+    assert check(card_id="card_1", action_id="a1", action="change_condition").choice_id is None
+    assert check(card_id="card_1", action_id="a1", action="missing_evidence", choice_id="c_sun_higher").choice_id
+    assert check(card_id="card_1", action_id="a1", action="finish").action == "finish"
+    for bad in ({"card_id": "card_1", "action_id": "a1", "action": "missing_evidence"},
+                {"card_id": "card_1", "action_id": "a1", "action": "finish", "choice_id": "c1"},
+                {"card_id": "card_1", "action": "finish"},
+                {"card_id": "card_1", "action_id": "a1", "action": "accept"}):
+        with pytest.raises(P.ProtocolError) as e:
+            check(**bad)
+        assert e.value.code == P.ErrorCode.INVALID_MESSAGE

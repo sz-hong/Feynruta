@@ -1,7 +1,9 @@
 """集中管理可調參數（specs/interfaces.md §2.1、§4.1）。"""
 from __future__ import annotations
 
+import json
 import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -111,3 +113,49 @@ def get_settings() -> Settings:
                  "port_cards"):
         setattr(s, name, os.environ.get("FEYNRUTA_" + name.upper(), "").strip().lower() in ("1", "true", "yes", "on"))
     return s
+
+
+# ---------------------------------------------------------------- W5-7：試玩隊伍登錄表（protocol「固定分組」）
+
+_TEAM_KEY = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+TRIAL_TEAM_MAX = 4
+
+
+@dataclass(frozen=True)
+class TrialTeam:
+    team_key: str
+    dialogue_arm: str                    # "ai" | "template"
+    team_size: int
+
+
+def load_trial_teams(path: str) -> dict[str, TrialTeam]:
+    """讀登錄表 → {username: TrialTeam}。空字串 → {}（沒有登錄表）。格式不對一律 ValueError（Hub 不啟動）。"""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"trial teams file unreadable: {type(exc).__name__}") from None
+    if not isinstance(data, dict) or set(data) != {"teams"} or not isinstance(data["teams"], list):
+        raise ValueError("trial teams file must be {\"teams\": [...]}")
+    out: dict[str, TrialTeam] = {}
+    keys: set[str] = set()
+    for t in data["teams"]:
+        if not isinstance(t, dict) or set(t) != {"team_key", "members", "dialogue_arm"}:
+            raise ValueError("each team is exactly {team_key, members, dialogue_arm}")
+        key, members, arm = t["team_key"], t["members"], t["dialogue_arm"]
+        if not isinstance(key, str) or not _TEAM_KEY.match(key) or key in keys:
+            raise ValueError(f"bad or repeated team_key {key!r}")
+        if arm not in ("ai", "template"):
+            raise ValueError(f"team {key}: dialogue_arm must be 'ai' or 'template'")
+        if not isinstance(members, list) or not 1 <= len(members) <= TRIAL_TEAM_MAX or \
+                not all(isinstance(m, str) and m for m in members) or len(set(members)) != len(members):
+            raise ValueError(f"team {key}: members must be 1-{TRIAL_TEAM_MAX} distinct usernames")
+        keys.add(key)
+        team = TrialTeam(key, arm, len(members))
+        for m in members:
+            if m in out:
+                raise ValueError(f"{m!r} is registered in two teams")
+            out[m] = team
+    return out

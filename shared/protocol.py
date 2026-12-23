@@ -580,6 +580,70 @@ class PortTarget(_Exact):
     zone: Optional[int] = Field(None, ge=0)
 
 
+TEACH_CHECK_ACTIONS = ("change_condition", "missing_evidence", "finish")
+
+
+class TeachCheckRule(_Exact):
+    name: str = Field(min_length=1, max_length=80)
+    content: str = Field(min_length=1, max_length=600)
+    source: str = Field(max_length=120)
+
+
+class TeachCheckScene(_Exact):
+    variant_id: str = Field(pattern=_ID)
+    prompt: str = Field(min_length=1, max_length=300)
+
+
+class TeachCheckChoice(_Exact):
+    choice_id: str = Field(pattern=_ID)
+    text: str = Field(min_length=1, max_length=200)
+
+
+class TeachCheckCard(_Exact):
+    card_id: str = Field(pattern=_ID)
+    text: str = Field(min_length=1, max_length=200)
+
+
+class TeachCheckResult(_Exact):
+    verdict: Literal["ok", "wrong"]
+    picked: str = Field(pattern=_ID)
+    missing: TeachCheckCard
+    correction: str = Field(min_length=1, max_length=600)
+    source: str = Field(max_length=120)
+
+
+class TeachCheckView(_Exact):
+    """W5-4：companion apprentice.TeachCheck.public()（學徒示範、玩家檢查）。result 只在玩家指出證據之後才有。"""
+    concept_id: str = Field(pattern=_ID)
+    point_id: str = Field(pattern=_ID)
+    speaker: Literal["apprentice"]
+    rule: TeachCheckRule
+    scene: TeachCheckScene
+    claim: TeachCheckChoice
+    shown: list[TeachCheckCard] = Field(min_length=1, max_length=8)
+    evidence_choices: list[TeachCheckCard] = Field(min_length=2, max_length=8)
+    actions: list[Literal["change_condition", "missing_evidence", "finish"]] = Field(max_length=3)
+    result: Optional[TeachCheckResult]
+    no_more_conditions: bool
+    done: bool
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if len(set(self.actions)) != len(self.actions):
+            raise ValueError("actions must not repeat")
+        if self.result is not None and "missing_evidence" in self.actions:
+            raise ValueError("result appears only after the player has picked the evidence")
+        if self.result is not None and self.result.picked not in {c.card_id for c in self.evidence_choices}:
+            raise ValueError("result.picked must be one of evidence_choices")
+        if self.done and self.actions:
+            raise ValueError("a finished check offers no actions")
+        if not self.done and "finish" not in self.actions:
+            raise ValueError("an open check can always finish")
+        if self.no_more_conditions and "change_condition" in self.actions:
+            raise ValueError("no condition left to change")
+        return self
+
+
 class PortCard(_Exact):
     """S→C EXP_PORT_CARD（只送本人）。"""
     pack_id: str = Field(pattern=_ID)
@@ -589,11 +653,14 @@ class PortCard(_Exact):
     text: str = Field(min_length=1, max_length=200)
     target: Optional[PortTarget]
     reason_key: str = Field(pattern=_ID)
+    teach_check: Optional[TeachCheckView] = None          # W5-4：只有 kind = teach_check 才有
 
     @model_validator(mode="after")
     def _target_iff_kind(self):
         if (self.kind == "none") != (self.target is None):
             raise ValueError("target is null exactly when kind is 'none'")
+        if self.teach_check is not None and self.kind != "teach_check":
+            raise ValueError("teach_check goes only on a teach_check card")
         return self
 
 
@@ -601,6 +668,20 @@ class ExpPortChoicePayload(_Exact):
     """C→S EXP_PORT_CHOICE：只在港口有效。"""
     card_id: str = Field(pattern=_ID)
     action: Literal["accept", "decline"]
+
+
+class ExpPortCheckPayload(_Exact):
+    """C→S EXP_PORT_CHECK：學徒檢查卡上的一步（只在港口）。choice_id 只有 missing_evidence 帶、而且必帶。"""
+    card_id: str = Field(pattern=_ID)
+    action_id: str = Field(pattern=_ID)
+    action: Literal["change_condition", "missing_evidence", "finish"]
+    choice_id: Optional[str] = Field(None, pattern=_ID)
+
+    @model_validator(mode="after")
+    def _choice_iff_evidence(self):
+        if (self.action == "missing_evidence") != (self.choice_id is not None):
+            raise ValueError("choice_id goes with missing_evidence only")
+        return self
 
 
 class LandingGoal(_Exact):
@@ -791,6 +872,7 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "SEA_CANCEL": SeaQidPayload,
     "HARBOR_ENTER": EmptyPayload,
     "EXP_PORT_CHOICE": ExpPortChoicePayload,      # W5：回港卡的選擇（只在港口）
+    "EXP_PORT_CHECK": ExpPortCheckPayload,        # W5-4：學徒檢查卡的一步（只在港口）
     "HARBOR_LEAVE": EmptyPayload,
     "BOAT_MOVE": BoatMovePayload,
 }

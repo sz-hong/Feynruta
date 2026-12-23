@@ -480,7 +480,7 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 
 | 訊息 | payload（模型） | 何時 |
 | --- | --- | --- |
-| `EXP_PORT_CARD` | `PortCard {pack_id, card_id, kind, template_id, text, target: {concept_id, point_id, zone?} \| null, reason_key}` | 見下方「投遞」 |
+| `EXP_PORT_CARD` | `PortCard {pack_id, card_id, kind, template_id, text, target: {concept_id, point_id, zone?} \| null, reason_key, teach_check?}` | 見下方「投遞」 |
 
 - `kind ∈ {try_yourself, supported_retry, transfer, teach_check, lesson_due, none}`；`kind = none` 時 `target = null`（只顯示「回大廳」）。
 - `card_id`、`template_id`、`reason_key`、`target.concept_id`、`target.point_id` 是 ID 格式；`text` 1–200 字；`zone` ≥ 0。
@@ -498,6 +498,27 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 - `accept`：卡的 `state` 由 `offered` 改成 `chosen`；已是 `chosen` → 照回，不再寫。`declined` 的卡 → `WRONG_STEP`。
 - `decline`（W5-2：只有明確的「先不要這個」才算拒絕）：`state` 改成 `declined`，`target` 不為 null 時把 `[kind, concept_id, point_id]` 加進 `port.declined`（先進先出，最多 16 筆，同一筆不重複）；已是 `declined` → 照回，不再寫。`chosen` 的卡 → `WRONG_STEP`。
 - `RESULT {card_id, state}`；重送同一個選擇得到同一個 `RESULT`（冪等）。
+
+### 學徒檢查（`kind = teach_check`，W5-4、W5-12）
+
+- `PortCard.teach_check`：`TeachCheckView | null`，只有 `kind = teach_check` 才可出現，欄位照 companion `apprentice.TeachCheck.public()`：
+  `{concept_id, point_id, speaker: "apprentice", rule: {name, content, source}, scene: {variant_id, prompt}, claim: {choice_id, text},
+  shown: [{card_id, text}], evidence_choices: [{card_id, text}] (2–8), actions: [change_condition | missing_evidence | finish], result, no_more_conditions, done}`。
+- `result` 只在玩家指出證據之後才有：`actions` 仍含 `missing_evidence` 時 `result` 必須是 null；有值時是
+  `{verdict: ok | wrong, picked, missing: {card_id, text}, correction, source}`，`picked` 必須是 `evidence_choices` 之一。
+  `done` 時 `actions` 是空的；沒 `done` 時一定有 `finish`；`no_more_conditions` 時沒有 `change_condition`。
+- 存檔裡的卡（lab-engine 在 `remove_player` 呼叫 `teach_check_start` 後寫入）：`teach_check`（上面的 view）、`teach_check_state`（companion 的 state，原樣保存）。
+
+| 訊息 | payload（模型） | 規則 |
+| --- | --- | --- |
+| `EXP_PORT_CHECK`（C→S） | `ExpPortCheckPayload {card_id, action_id, action: change_condition \| missing_evidence \| finish, choice_id?}` | 只在港口；`choice_id` 只有 `missing_evidence` 帶、而且必帶。卡必須是本人目前的 `teach_check` 卡、`state` 不是 `declined`、存檔有 `teach_check_state`；否則 `WRONG_STEP`。companion 拒絕（`TeachCheckError`）→ `WRONG_STEP`，不改存檔 |
+
+- 與 `EXP_PORT_CHOICE` 分開：選擇是一次性的（接受／先不要），檢查是同一張卡上可重複的步驟，需要自己的去重鍵。
+- Hub 呼叫 `apprentice.teach_check_act(pack, teach_check_state, action, choice_id=…)`，把新的 `teach_check`、`teach_check_state` 寫回卡上，
+  `exposed`（展示過的變式 ID，排序去重）加上 `exposed_variant_ids`，`pending_events`（最多 16 筆 `{verb, fields}`）加上 `display_events`
+  ——玩家不在島上、沒有場次可寫事件；lab-engine 在下次登島時寫出並清空，並把 `exposed` 算成已見（W5-11、W5-12）。永遠不加分、不加掌握。
+- `RESULT {card_id, teach_check}`（`teach_check` 以 `TeachCheckView` 驗證）。去重：卡上記最後一步 `teach_check_last {action_id, action, choice_id}`；
+  同 `action_id` 同內容重送 → 回目前的 view，不再走一步；同 `action_id` 不同內容 → `INVALID_MESSAGE`。
 
 ### 投遞（W5-1）
 

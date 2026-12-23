@@ -37,6 +37,7 @@ from shared.protocol import (
     check_lab_result,
     check_talk_result,
     check_log_result,
+    TeachCheckView,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -49,7 +50,7 @@ from .packs.registry import default_registry
 from .ai.client import AIBackend, AIRunner, AIUnavailable
 from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
-from .config import Settings, get_settings
+from .config import Settings, get_settings, load_trial_teams
 from .game.expedition import ExpeditionGame
 from .game.expedition.lab import LAB_DEFAULTS
 from .game.harbor import Harbor
@@ -62,7 +63,8 @@ from .learning import service as learning
 from .learning.review import lesson_due
 from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
-from .store.db import Conflict, Database, Duplicate, StorageError, apply_port_choice, port_state
+from .store.db import Conflict, Database, Duplicate, StorageError, apply_port_choice, port_state, with_port
+from .game.expedition.apprentice import TeachCheckError, teach_check_act
 
 log = logging.getLogger("feynruta.hub")
 EXP_AI_FEATURE = "exp_ai_v1"
@@ -345,7 +347,8 @@ IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_ID
 RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
                  "EXP_TALK": check_talk_result,                                 # I-12：talk_result.correction
                  "EXP_LOG": check_log_result}                                   # W5：recap
-PORT_CARD_FIELDS = ("card_id", "kind", "template_id", "text", "target", "reason_key")   # 存檔裡的卡 → EXP_PORT_CARD
+PORT_PENDING_EVENTS_MAX = 16      # 卡上待 lab-engine 寫出的展示事件上限（protocol「學徒檢查」）
+PORT_CARD_FIELDS = ("card_id", "kind", "template_id", "text", "target", "reason_key", "teach_check")   # 存檔裡的卡 → EXP_PORT_CARD
 RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG"})                                         # 上表中是函式而非模型的
 
 
@@ -395,6 +398,7 @@ class Hub:
                  sleep_until: Optional[Callable[[float], Awaitable[None]]] = None,
                  db: Optional[Database] = None):
         self.settings = settings
+        self.trial_teams = load_trial_teams(settings.trial_teams_path)   # W5-7：格式不對就不啟動
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.mono_clock = mono_clock or time.monotonic
         self.sleep_until = sleep_until or self._real_sleep_until
@@ -454,6 +458,7 @@ class Hub:
             game.wall_clock = self.clock                                        # 事件的 occurred_at（SYNC §1）
             game.lab_cfg = {k: getattr(self.settings, k) for k in LAB_DEFAULTS}   # SYNC §13
             game.flags = {k: bool(getattr(self.settings, k)) for k in W4_FLAGS}   # SYNC §12 W4 開關
+            game.trial = dict(TRIAL_DEFAULT)                 # W5-7：有人登島時由 _assign_trial 改寫
             pack_id = room.pack_id
             game.learning_loader = lambda user: self._load_learning_ctx(user, pack_id)
         return game
@@ -755,10 +760,23 @@ class Hub:
         save = None if fresh else await self.db.get_expedition_save(user, room.pack_id)
         if room.session_id is not None:
             await self.db.add_session_member(room.session_id, user)
+        await self._assign_trial(room, user)           # W5-7：add_player 之前指派固定分組
         if self.exp_ai_of(room):                       # 房鎖外讀好，add_player 之前放進去（SYNC §2.6）
             room.game.learning_ctx[user] = await self._load_learning_ctx(user, room.pack_id)
         async with self._room_lock(room):
             await self.dispatch(room, room.game.add_player(user, save))
+
+    async def _assign_trial(self, room: Room, user: str) -> None:
+        """protocol「固定分組」：本場次登島過的人（只增不減）→ assign_trial → game.trial 與 session_trial。"""
+        seen = getattr(room, "_trial_users", None)
+        if seen is None:
+            seen = room._trial_users = []
+        if user not in seen:
+            seen.append(user)
+        trial = assign_trial(self.trial_teams, seen)
+        room.game.trial = trial
+        if room.session_id is not None:
+            await self.db.set_session_trial(room.session_id, trial)
 
     async def _record_learning(self, room: Room, game: BaseGame) -> None:
         """遊戲結束時（每日一橋、砲戰、虛張聲勢…）：重播存檔，每人一份報告走同一條佇列。"""
@@ -1447,6 +1465,9 @@ class Hub:
             if msg.type == "EXP_PORT_CHOICE":
                 await self._port_choice(conn, msg)
                 return
+            if msg.type == "EXP_PORT_CHECK":
+                await self._port_check(conn, msg)
+                return
             room = self.lobby.room_of(user)
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
@@ -1685,7 +1706,8 @@ class Hub:
             c = port_state(state)["card"]
             if c is None or c["state"] != "offered" or c["card_id"] in sent:
                 continue
-            payload = {k: c.get(k) for k in PORT_CARD_FIELDS} | {"pack_id": pack_id}
+            payload = {k: c.get(k) for k in PORT_CARD_FIELDS if k != "teach_check" or c.get(k) is not None}
+            payload["pack_id"] = pack_id
             try:
                 msg = server_message("EXP_PORT_CARD", payload)
             except ValueError as exc:
@@ -1714,6 +1736,54 @@ class Hub:
                 if changed:
                     await self.db.save_expedition(user, s["pack_id"], new)
                 await conn.send(result(msg.req_id, {"card_id": pl.card_id, "state": state}))
+                return
+        raise ProtocolError(ErrorCode.WRONG_STEP, "no such port card")
+
+    async def _port_check(self, conn: Connection, msg) -> None:
+        """EXP_PORT_CHECK（W5-4）：學徒檢查卡上的一步。Hub 呼叫 companion 的 teach_check_act，結果寫回卡上；
+        同 action_id 同內容 → 目前的 view；不同內容 → INVALID_MESSAGE。view 不合 TeachCheckView → 記 ERROR、WRONG_STEP、不改存檔。"""
+        user, pl = conn.user, msg.payload
+        if not self.settings.port_cards:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "port cards are off")
+        if self.lobby.room_of(user) is not None:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "port checks are made in the harbor")
+        step = {"action_id": pl.action_id, "action": pl.action, "choice_id": pl.choice_id}
+        async with self.user_lock(user):
+            for s in await self.db.list_expedition_saves(user):
+                port = port_state(s["state"])
+                c = port["card"]
+                if c is None or c["card_id"] != pl.card_id:
+                    continue
+                if c.get("kind") != "teach_check" or c["state"] == "declined" \
+                        or not isinstance(c.get("teach_check_state"), dict):
+                    raise ProtocolError(ErrorCode.WRONG_STEP, "no teach check on this card")
+                last = c.get("teach_check_last")
+                if isinstance(last, dict) and last.get("action_id") == pl.action_id:
+                    if last != step:
+                        raise ProtocolError(ErrorCode.INVALID_MESSAGE, "action_id reused")
+                    await conn.send(result(msg.req_id, {"card_id": pl.card_id, "teach_check": c.get("teach_check")}))
+                    return
+                pack = self.packs.get(s["pack_id"])
+                if pack is None:
+                    raise ProtocolError(ErrorCode.WRONG_STEP, "pack not available")
+                try:
+                    tc = teach_check_act(pack, c["teach_check_state"], pl.action, choice_id=pl.choice_id)
+                except TeachCheckError:
+                    raise ProtocolError(ErrorCode.WRONG_STEP, "teach check step not allowed") from None
+                view = tc.public()
+                try:
+                    TeachCheckView.model_validate(view)
+                except ValueError as exc:
+                    log.error("teach check view for %s in %s is invalid; not sent: %s", user, s["pack_id"],
+                              type(exc).__name__)
+                    raise ProtocolError(ErrorCode.WRONG_STEP, "teach check step not available") from None
+                events = list(c.get("pending_events") or []) + [{"verb": e.verb, "fields": e.fields}
+                                                                for e in tc.display_events]
+                c.update(teach_check=view, teach_check_state=tc.state, teach_check_last=step,
+                         exposed=sorted(set(c.get("exposed") or ()) | set(tc.exposed_variant_ids)),
+                         pending_events=events[-PORT_PENDING_EVENTS_MAX:])
+                await self.db.save_expedition(user, s["pack_id"], with_port(s["state"], {**port, "card": c}))
+                await conn.send(result(msg.req_id, {"card_id": pl.card_id, "teach_check": view}))
                 return
         raise ProtocolError(ErrorCode.WRONG_STEP, "no such port card")
 
@@ -1805,6 +1875,25 @@ class Hub:
             await conn.send(result(msg.req_id, {}))
             await self.dispatch(room, out)
             self._start_ticker(room)
+
+
+def assign_trial(registry: dict, users) -> dict:
+    """W5-7 分組規則（protocol「固定分組」）。users：本場次依序登島過的人。
+    全部屬於同一支登錄隊伍 → 該隊；有人未登錄 → registered false；有人屬於不同隊伍 → mixed true。
+    未登錄或混隊一律 template；team_key／team_size 取第一位登錄者的隊伍（沒有就 null）。"""
+    teams = [registry.get(u) for u in users]
+    known = [t for t in teams if t is not None]
+    if not known:
+        return dict(TRIAL_DEFAULT)
+    first = known[0]
+    mixed = any(t.team_key != first.team_key for t in known)
+    registered = all(t is not None for t in teams)
+    arm = first.dialogue_arm if registered and not mixed else "template"
+    return {"team_key": first.team_key, "dialogue_arm": arm, "registered": registered, "mixed": mixed,
+            "team_size": first.team_size}
+
+
+TRIAL_DEFAULT = {"team_key": None, "dialogue_arm": "template", "registered": False, "mixed": False, "team_size": None}
 
 
 COALESCED_INBOUND = frozenset({"EXP_MOVE"})     # protocol §3：只看最新位置的訊息，排隊中連續多則只處理最後一則

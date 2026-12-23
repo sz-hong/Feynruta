@@ -133,6 +133,16 @@ CREATE TABLE IF NOT EXISTS expedition_saves (
     PRIMARY KEY (username, pack_id)
 );
 
+CREATE TABLE IF NOT EXISTS session_trial (
+    session_id INTEGER PRIMARY KEY,
+    team_key TEXT,
+    dialogue_arm TEXT NOT NULL,
+    registered INTEGER NOT NULL,
+    mixed INTEGER NOT NULL,
+    team_size INTEGER,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS user_badges (
     username TEXT NOT NULL,
     badge_code TEXT NOT NULL,
@@ -1296,6 +1306,26 @@ class Database:
     async def delete_expedition_save(self, username: str, pack_id: str) -> None:
         await self._run(lambda c: c.execute(
             "DELETE FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id)))
+
+    async def set_session_trial(self, session_id: int, trial: dict) -> None:
+        """W5-7：本場次的固定分組（每場次一列，重算時覆寫）。"""
+        now = datetime.now(timezone.utc).isoformat()
+        await self._run(lambda c: c.execute(
+            "INSERT INTO session_trial (session_id, team_key, dialogue_arm, registered, mixed, team_size, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET team_key=excluded.team_key, "
+            "dialogue_arm=excluded.dialogue_arm, registered=excluded.registered, mixed=excluded.mixed, "
+            "team_size=excluded.team_size, updated_at=excluded.updated_at",
+            (session_id, trial["team_key"], trial["dialogue_arm"], int(trial["registered"]), int(trial["mixed"]),
+             trial["team_size"], now)))
+
+    async def get_session_trial(self, session_id: int) -> dict | None:
+        row = await self._read(lambda c: c.execute(
+            "SELECT team_key, dialogue_arm, registered, mixed, team_size FROM session_trial WHERE session_id=?",
+            (session_id,)).fetchone())
+        if row is None:
+            return None
+        return {"team_key": row["team_key"], "dialogue_arm": row["dialogue_arm"], "registered": bool(row["registered"]),
+                "mixed": bool(row["mixed"]), "team_size": row["team_size"]}
 
     async def add_session_member(self, session_id: int, username: str, team: str = "A") -> None:
         """探險可以中途加入：把新成員記到場次裡（歷史與重播用）。"""
