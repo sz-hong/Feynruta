@@ -87,13 +87,23 @@ class Gen:
                                r.choice(("variant", "done")), **item)
             elif self.w4 and k < 0.8:                       # W4 不評量的動詞（X-7）與學徒曝光（X-5）
                 c, p = item["concept_id"], item["point_id"]
-                kind = r.choice(("suggested", "followup_offered", "taught", "demo", "apprentice_hint"))
+                kind = r.choice(("suggested", "followup_offered", "taught", "demo", "apprentice_hint",
+                                 "monster", "unanswered", "shortage"))          # 後三者：W5 G08
                 if kind == "suggested":
                     v.add("suggested", t, concept_id=r.choice((c, "c9")), point_id=p, source="director",
                           reason_key="director.fallback", trigger="free_explore", basis=[])
                 elif kind == "followup_offered":
                     v.add(kind, t, encounter_id="e2", concept_id=c, point_id=p, asker="villager",
                           followup_kind="original", followup_outcome=r.choice(("answered", "skipped", "left")))
+                elif kind == "monster":                     # 迷霧段落屬於概念：point_id 為空字串
+                    v.add("followup_offered", t, encounter_id="m1", concept_id=c, point_id="", asker="monster",
+                          followup_kind="counterexample", followup_outcome=r.choice(("answered", "skipped", "left")))
+                elif kind == "unanswered":
+                    v.add(kind, t, encounter_id="boss1", concept_id=c, point_id=p, round=r.randint(0, 7),
+                          unanswered_reason=r.choice(("skipped", "timeout", "disconnected")),
+                          mode_open_ms=r.randint(0, 30000))
+                elif kind == "shortage":
+                    v.add("boss_material_shortage", t, encounter_id="boss1", round=r.randint(0, 7))
                 elif kind == "taught":
                     v.add(kind, t, concept_id=c, point_id=p, state_from="unlearned", state_to="practicing")
                 elif kind == "demo":

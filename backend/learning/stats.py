@@ -22,7 +22,8 @@ def _blank() -> dict:
 def build_stats(visit_entries: Iterable[Mapping]) -> dict:
     """由一趟的完整作答列（ExpeditionGame 的 Player.visit，未截斷）產生 stats 摘要。
 
-    每列需要 qtype、concept_id、verdict；origin = "ai" 的列只計入 ai_practice。
+    每列需要 qtype、concept_id、verdict；origin = "ai" 的列只計入 ai_practice。W5 G08：帶 unanswered_reason
+    的列整列不計；answer_kind = compose 的列只進 by_concept。
     W2 接入點：ExpeditionGame._visit_report 對所有探險房的新報告加上
     ``"summary_version": SUMMARY_VERSION, "stats": build_stats(p.visit)``。"""
     by_concept: dict[str, dict] = {}
@@ -33,10 +34,11 @@ def build_stats(visit_entries: Iterable[Mapping]) -> dict:
             ai_practice += 1
             continue
         q = v.get("qtype")
-        if q not in SKILLS:
+        if q not in SKILLS or v.get("unanswered_reason") is not None:     # 未作答不是答錯（W5 G08 §G.1）
             continue
         verdict = v.get("verdict") if v.get("verdict") in ("ok", "partial") else "wrong"
-        targets = [by_qtype[q]]
+        # 組句（answer_kind = compose）只算操作推理：進概念，不進雷達「講」（G08 §A.3）
+        targets = [] if v.get("answer_kind") == "compose" else [by_qtype[q]]
         if v.get("concept_id"):
             targets.append(by_concept.setdefault(v["concept_id"], _blank()))
         for t in targets:

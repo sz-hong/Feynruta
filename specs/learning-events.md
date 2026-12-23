@@ -36,14 +36,14 @@
 | `encounter_id` | 條件 | text | 世界的遭遇 ID | — | 遭遇內的事件必填 |
 | `lab_id` | 條件 | text | 見 SPEC-EXP-SYNC | — | 實驗內的事件必填 |
 | `group_size` | 條件 | int | 1–4 | — | 實驗開始後必填，開始時凍結，集合前及文字路徑留空。續做依新實例記 1，按原題追溯首次組別 |
-| `path` | 條件 | text | `solo_lab`、`group_lab`、`talk` | — | `encounter_entered` 與結算事件必填 |
+| `path` | 條件 | text | `solo_lab`、`group_lab`、`talk`、`boss`（W5 G08：關主「講」回合的作答） | — | `encounter_entered` 與結算事件必填 |
 | `concept_id`、`point_id` | 條件 | text | 主題包 ID | — | 和題目有關的事件必填 |
 | `item_id`、`context_id` | 條件 | text | 主題包 ID | — | 同上。只換外觀、台詞或選項順序時 `context_id` 不變 |
 | `origin` | 條件 | text | `pack`、`ai` | — | 題目內容來源（[AI 契約 §1.1](ai.md)），題目事件必填 |
 | `attempt_id` | 條件 | text | 見 SPEC-EXP-SYNC | U | 結算事件必填 |
 | `root_id` | 條件 | text | 原題的 `attempt_id` | — | `provided_evidence`、`revised` 必填 |
 | `qtype` | 條件 | text | 見下 | — | 題目事件必填 |
-| `modality` | 條件 | text | `operate`、`text`；`voice` 保留給 P2 | — | 結算事件必填 |
+| `modality` | 條件 | text | `operate`、`text`；`voice` 不使用：語音輸入仍是 `text`，另以 `answered`／`revised` 的 `input_mode` 區分（W5 G11，ADR-0002 §7） | — | 結算事件必填 |
 | `stage` | 條件 | text | `private.stage` | — | 事件被接受**之前**的個人階段。實驗外為空 |
 | `stage_after` | 條件 | text | `private.stage` | — | 造成階段轉移的事件必填 |
 | `choice_ids` | 條件 | text[] | 主題包選項 ID | — | 結算事件必填；預測只有 1 個 |
@@ -83,18 +83,25 @@ P1 私人台詞的試玩事件見 [SPEC-AI §8.7](ai.md)，沿用曝光事件授
 | `skipped` | 參與 | 選「這輪先看」，或預測窗口到時仍未提交 | `skip_reason ∈ {chose_observe, predict_timeout, restart_closed}` | 每個 `lab_id` 一筆 | `chose_observe`、`predict_timeout` 只計觀摩；`restart_closed`（PM Q7，已鎖但重啟前未結算）不帶選項與信心、不算首答、不算觀摩。三者都不進任何分母，不算答錯 |
 | `probe_offered` | 曝光 | 回饋卡出現「換個情境試試」（PM Q4，SPEC-PACK §1.10） | `item_id`（探針）、`probe_outcome ∈ {answered, skipped}`（離開回饋卡時補寫；作答的結果另見 `predicted`） | 每人每探針一筆 | 探針作答率 = `answered` / 本筆數 |
 | `predicted` | 結算 | 揭曉或全組關閉時，結算本人已鎖定的首答 | `confidence`、`choice_ids`、`verdict`、`assistance`、`judge = rule` | U | 首答、受助、信心校準 |
-| `answered` | 結算 | 文字入口的判定送達本人 | `confidence`、`verdict`、`assistance`、`judge ∈ {auto, ai}`、`repair_offered`（bool，Server 是否啟動重講） | U | 同上 |
+| `answered` | 結算 | 文字入口的判定送達本人；W5 G08 起含關主「講」回合（`path = boss`、`qtype = talk`） | `confidence`、`verdict`、`assistance`、`judge ∈ {auto, ai}`、`repair_offered`（bool，Server 是否啟動重講）；detail（選填）：`answer_kind ∈ {explain, compose}`、`input_mode ∈ {text, voice}`，見下方「作答方式」 | U | 同上 |
 | `provided_evidence` | 結算 | `evidence` 被接受並判定 | `choice_ids`、`verdict`、`root_id` | 可多筆，分析只取第一筆 | 推理證據；不重記首答 |
-| `revised` | 結算 | 變式（`transfer` 動作）或重講取得判定 | `root_id`、`verdict`、`assistance` | U | 修正；可衍生遷移（§4） |
+| `revised` | 結算 | 變式（`transfer` 動作）或重講取得判定 | `root_id`、`verdict`、`assistance`；detail（選填）：`input_mode ∈ {text, voice}`（只在 `modality = text`） | U | 修正；可衍生遷移（§4） |
 | `manipulated` | 參與 | 控制者的 `move` 被接受。回 `STALE_REVISION` 的不記 | `control_id`、`value_id` | 可多筆 | 只算參與，看過畫面不能證明理解 |
 | `observed` | 參與 | 本人的晨影標記 `mark` 被接受 | `value_id` | 可多筆 | 只算參與 |
 | `suggested` | 導演（P1） | 導演在觸發點產生與本趟上一筆不同的個人建議，或關主回合依本人歷程換題（SPEC-EXP-AI §3.4） | `concept_id` 必填；`point_id`、`encounter_id`（建議的目標）、`item_id`（關主換到的題）、`strategy_id` 選填；detail：`source ∈ {director, boss}`、`reason_key`（必填）、`trigger ∈ {zone_entered, encounter_done, peer_ended, free_explore, boss_round}`、`intent ∈ {counterexample, scaffold, no_typing, vary_context}`、`template_id`、`basis`（event_id，≤ 10） | 可多筆 | 本人日誌的「選題原因」。不評量 |
-| `followup_offered` | 曝光（P1） | 學徒或村民的文字反問卡關閉時補寫（同 `probe_offered`）。只由明確跳過記 `skipped`，離開記 `left`（W4 裁定 3） | `encounter_id`、`concept_id`、`point_id` 必填，`item_id` 選填；detail：`asker ∈ {apprentice, villager}`、`followup_kind ∈ {original, counterexample, causal_link, new_condition, observe}`（`observe`：PM-8 只描述觀察的追問，診斷未核可或多種合理錯因時用；W4 整合裁定 I-8）、`followup_outcome ∈ {answered, skipped, left}` | 可多筆 | 導演第 3 列；反問的判定仍記 `answered {qtype: followup}`。不評量 |
+| `followup_offered` | 曝光（P1） | 學徒或村民的文字反問卡關閉時補寫（同 `probe_offered`）。只由明確跳過記 `skipped`，離開記 `left`（W4 裁定 3） | `encounter_id`、`concept_id`、`point_id` 必填，`item_id` 選填；detail：`asker ∈ {apprentice, villager, monster}`（`monster`：W5 G08 迷霧怪證據追問，`followup_kind = counterexample`。迷霧段落屬於概念：`asker = monster` 時 `concept_id` 必填、`point_id` 一律為空字串 `""`，不得對應到編出來的重點；其他提問者仍必須是真正的 `point_id`。事件沒有適合放迷思 ID 與 `fog_id` 的欄位，所以不記）、`followup_kind ∈ {original, counterexample, causal_link, new_condition, observe}`（`observe`：PM-8 只描述觀察的追問，診斷未核可或多種合理錯因時用；W4 整合裁定 I-8）、`followup_outcome ∈ {answered, skipped, left}` | 可多筆 | 導演第 3 列；反問的判定仍記 `answered {qtype: followup}`。不評量 |
+| `unanswered` | 關主（W5 G08） | 關主「講」回合結束時本人沒有作答：選方式階段按「這回合先跳過」、選方式倒數到期、到期時本人離線 | `encounter_id` 必填；`concept_id`、`point_id`、`item_id` 選填（`mode_offer` 不揭露題目，Server 知道時才填）；detail：`round`（0–99）、`unanswered_reason ∈ {skipped, timeout, disconnected}`（必填）、`mode_open_ms`（選填，int ≥ 0：選擇畫面倒數起算到結束的毫秒；單人不限時或尚未起算時為空） | 每人每回合至多一筆 | 不評量：不算 `wrong`、不推定自由講解、不記迷思、不進掌握、任何答對率分母與校準。SPEC-EXP-LEARN §7.8 分列三種原因 |
+| `boss_material_shortage` | 關主（W5 G08） | 關主選題沒有任何合法輪替而停止抽題（contract §G.3） | `encounter_id` 必填；`concept_id` 選填；detail：`round` | 每趟每關主至多一筆 | 不評量。SPEC-EXP-LEARN §7.8 報告可見 |
 | `taught` | 角色記憶（P1） | 學徒狀態轉移（SPEC-EXP-AI §3.1） | `concept_id`、`point_id` 必填；detail 只放 `state_from`、`state_to` ∈ `{unlearned, practicing, can_demo}` 與 `basis`（event_id，≤ 10）（W4 裁定 X-6） | 可多筆 | 示範可追溯（AC-FLOW-02）。學徒狀態不是掌握，不評量 |
 | `identified_error`、`assisted_peer` | P1 | 迷霧攻防、受邀協助 | 啟用前補欄位（W4 範圍外） | — | P1 才寫 |
 
 - 原草案的 `transferred` 動詞**刪除**，改用 §4 的衍生旗標。
-- **不評量的動詞**（W4 裁定 X-7）：`suggested`、`followup_offered`、`taught` 由讀取端認得（不列入「未納入」），但不進任何指標分母、錯題、D1／D7、試玩指標，也不算 SPEC-EXP-LEARN §3.5 第 4 列的「參與或觀摩」。`event_id` 依 SPEC-EXP-SYNC §1 的 `{visit_id}:{verb}:{seq}`。是否採納建議由讀取端衍生，不另設動詞。
+- **作答方式**（W5 G08 contract §A.3、§G.1；G11 ADR-0002 §7）：
+  - `answer_kind = compose`（組句：依序排出證據卡）必須 `modality = operate`、`qtype = talk`，記為**操作推理**：只進依作答方式分列的 `operate`，不算「講懂了」，不進文字講解、題型雷達「講」或任何講解類掌握；`input_mode` 不得出現。
+  - `answer_kind = explain`（自由講解，即現行 talk）必須 `modality = text`。沒有 `answer_kind` 的舊事件依 `modality` 讀：`text` 即講解。
+  - `input_mode ∈ {text, voice}` 只在 `modality = text` 的 `answered`、`revised`；沒有此欄的事件讀為 `text`。判定與指標不因輸入方式改變，只在報告分列（SPEC-EXP-LEARN §7.8）。
+  - 迷霧怪追問只寫 `followup_offered {asker: monster}`（答題的判定若寫，仍是 `answered {qtype: followup}`，不是首答、不進任何分母）；原迷霧怪遭遇不再結算第二次。報告只計追問次數（SPEC-EXP-LEARN §7.8 `monster_followups`）；不進任何重點的掌握、再提取、到期清單、迷思追蹤或校準，也不進導演第 3 列；空的 `point_id` 不得在任何報告或老師頁產生重點。
+- **不評量的動詞**（W4 裁定 X-7；W5 G08 加 `unanswered`、`boss_material_shortage`）：`suggested`、`followup_offered`、`taught`、`unanswered`、`boss_material_shortage` 由讀取端認得（不列入「未納入」），但不進任何指標分母、錯題、D1／D7、試玩指標，也不算 SPEC-EXP-LEARN §3.5 第 4 列的「參與或觀摩」。`event_id` 依 SPEC-EXP-SYNC §1 的 `{visit_id}:{verb}:{seq}`。是否採納建議由讀取端衍生，不另設動詞。
 - 正式文字講解以 `answered` 加 `modality = text` 記錄。延宕提取由錯題的到期窗口判定，不為 D1、D7 另造答案。
 
 ## 4. 衍生旗標（讀取端計算，不入庫）

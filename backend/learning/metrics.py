@@ -15,7 +15,8 @@ from typing import Iterable, Mapping, Optional
 
 from backend.game.scoring import calibration_points
 
-from .events import FIRST_VERBS, NON_ASSESSED_VERBS, SETTLE_VERBS, readable, TRANSFER_VERBS, derive_flags, order_key, parse_time
+from .events import (FIRST_VERBS, INPUT_MODES, NON_ASSESSED_VERBS, SETTLE_VERBS, TRANSFER_VERBS, UNANSWERED_REASONS,
+                     derive_flags, order_key, parse_time, readable)
 
 METRICS = ("first", "supported", "repair", "transfer", "sure_wrong")
 NON_FIRST_QTYPES = ("retell", "followup")     # 重講與反問不是首答（§8 AC-EAI-13b：反問不進任何分母）
@@ -715,3 +716,74 @@ def coop_trial_metrics(events: Iterable[Mapping], items: Mapping | None = None) 
             "transfer": {**ratio(*a["tr"][:2]), "assisted": a["tr"][2]},
         } for b, a in acc.items()}
     return out
+
+
+# ---------------------------------------------------------------- §7.8 關主作答方式、未作答與免打字（W5 G08、G11）
+
+TYPING_FREE_SCOPES = ("seed", "pack")
+
+
+def _check_typing_free(tf) -> Optional[dict]:
+    """開局的免打字檢查（contract §G.5；backend-core 存在 sessions.settings_json["typing_free"]）：
+    {ok: bool, gaps: [{zone（-1 = 山頂關主）, reason, scope ∈ {seed, pack}}], teacher_notes?: [str]}。"""
+    if tf is None:
+        return None
+    if not (isinstance(tf, Mapping) and {"ok", "gaps"} <= set(tf) <= {"ok", "gaps", "teacher_notes"}
+            and isinstance(tf["ok"], bool) and isinstance(tf["gaps"], list)):
+        raise ValueError("typing_free must be {ok: bool, gaps: list, teacher_notes?: list}")
+    notes = tf.get("teacher_notes", [])
+    if not (isinstance(notes, list) and all(isinstance(n, str) for n in notes)):
+        raise ValueError("typing_free teacher_notes must be a list of strings")
+    gaps = []
+    for g in tf["gaps"]:
+        if not (isinstance(g, Mapping) and set(g) == {"zone", "reason", "scope"} and isinstance(g["zone"], int)
+                and not isinstance(g["zone"], bool) and isinstance(g["reason"], str) and g["reason"]
+                and g["scope"] in TYPING_FREE_SCOPES):
+            raise ValueError("typing_free gap must be {zone: int, reason: str, scope: seed|pack}")
+        gaps.append({"zone": g["zone"], "reason": g["reason"], "scope": g["scope"]})
+    out = {"ok": tf["ok"], "gaps": gaps}
+    if "teacher_notes" in tf:
+        out["teacher_notes"] = list(notes)
+    return out
+
+
+def _verdict_row() -> dict:
+    return {"answered": 0, "ok": 0, "partial": 0, "wrong": 0}
+
+
+def boss_round_report(events: Iterable[Mapping], typing_free: Optional[Mapping] = None) -> dict:
+    """SPEC-EXP-LEARN §7.8：講解依輸入方式分列（缺 input_mode 讀 text）、組句（操作推理）另列、
+    未作答三種原因與選擇畫面開啟毫秒、關主缺題、迷霧怪追問的結果次數、免打字檢查（原樣帶入，形狀不符丟 ValueError）。
+    不進個人分析；未作答與缺題不影響任何個人指標。"""
+    kept, _ = readable(events)
+    explain = {m: _verdict_row() for m in INPUT_MODES}
+    compose = _verdict_row()
+    unanswered: dict[str, list] = {r: [] for r in UNANSWERED_REASONS}
+    counts = {r: 0 for r in UNANSWERED_REASONS}
+    shortage: list[str] = []
+    monster = {o: 0 for o in ("answered", "skipped", "left")}
+    for e in sorted(kept, key=order_key):
+        verb = e["verb"]
+        if verb == "followup_offered" and e.get("asker") == "monster":     # 追問次數；不進任何重點
+            monster[e["followup_outcome"]] += 1
+            continue
+        if verb == "answered" and e.get("origin") != "ai" and e.get("qtype") not in NON_FIRST_QTYPES:
+            if e.get("answer_kind") == "compose":
+                row = compose
+            elif e.get("modality") == "text":
+                row = explain[e.get("input_mode") or "text"]
+            else:
+                continue
+            row["answered"] += 1
+            row[e["verdict"] if e["verdict"] in ("ok", "partial") else "wrong"] += 1
+        elif verb == "unanswered":
+            counts[e["unanswered_reason"]] += 1
+            if e.get("mode_open_ms") is not None:
+                unanswered[e["unanswered_reason"]].append(float(e["mode_open_ms"]))
+        elif verb == "boss_material_shortage":
+            shortage.append(e["encounter_id"])
+    return {"explain": explain, "compose": compose,
+            "unanswered": {r: {"n": counts[r], "mode_open_ms": quantiles(unanswered[r])} for r in UNANSWERED_REASONS},
+            "material_shortage": {"n": len(shortage), "encounters": sorted(set(shortage))},
+            "monster_followups": monster,
+            "typing_free": _check_typing_free(typing_free)}
