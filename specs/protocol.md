@@ -554,8 +554,14 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
    AI 呼叫一律在房鎖外的背景 task（`produce`）。
 2. **不呼叫的情況**（不扣額度）：沒有可用事實（`build_request` 回 None）；本人分組是 `control`（`learning_ctx[user]["ai_group"]`）；
    本趟已呼叫過一次（每人每趟最多 1 次 `exp_recap`）；本人本趟私人 AI 呼叫已達 `exp_private_calls_per_visit`（預設 6，SPEC-AI §8.6）；
-   本人或全站的 AI 額度（`AIBudget`）不足；全站 AI 佇列已滿（`ai_queue_max`）。每一次嘗試（含重試）各算一次私人呼叫、各扣一次額度；
-   重試時額度不足就放棄（`budget_user`／`budget_global`），規則回顧不變。
+   本人或全站的 AI 額度（`AIBudget`）不足；AI 佇列滿了（見下）。每一次嘗試（含重試）各算一次私人呼叫、各扣一次額度；
+   重試時額度不足就放棄（`budget_visit`／`budget_user`／`budget_global`），規則回顧不變。
+   - **AI 佇列（SPEC-EXP-SYNC §10）**：進行中的 `exp_recap` 算進 `ai_concurrency`（`ai_queue_depth()` 的「進行中」）、
+     本房的 `ai_room_pending_max` 與全站的 `ai_queue_max`（「進行中＋排隊」）；其他 AI 請求的准入與開始也把它算進去，
+     回顧結束時排隊中的請求接著開始。回顧**不排隊**：開始時任一上限已滿就記 `queue_full`、不呼叫——規則回顧已經在畫面上，
+     晚到的改寫沒有用，排隊只會和玩家正在等的請求搶位子。
+   - 規則回顧同趟第一次展示就凍結（lab-engine `recap_for`）：登島後在做任何實驗之前先開 `EXP_LOG`，這一趟的回顧就是空的，
+     之後玩完實驗也不會變，也就不呼叫 AI（W5-16 追加的實測；是否改成「空的不凍結」屬 lab-engine 的回顧規則，未改）。
 3. **結果**：AI 回來後 Hub 取房鎖，確認本人仍在同一房、同一趟（`visit_id` 相同），再呼叫 `Hub.on_recap_result(room_code, user, result, templates)`
    → lab-engine `port_recap_result`（已展示、未遲到、合法、非 `control`、每趟一次才採用）。房間或本人已不在、重連到另一趟、沒有採用 → 丟棄，不送任何訊息。
 4. **採用時**送 `EXP_RECAP` 給本人：
@@ -566,7 +572,10 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 
 - `EXP_RECAP` 屬 `PRIVATE_ONLY_TYPES`：只能 `to_user`，`ALL`／`team` 一律丟棄並記 ERROR。Client 收到後以它取代本人畫面上同一趟（`visit_id`）的回顧；`visit_id` 不是目前這一趟就忽略。
 - 之後同一趟的 `EXP_LOG`（含重連後）回的 `recap` 就是採用後的版本；`EXP_CLEAR` 已送出的不重送。
-- 採用時 lab-engine 把事實 ID 記進 `port.recap_used`（`p.eai`），Hub 在同一次 dispatch 之後照一般流程存檔；最晚在離島存檔時寫進資料庫。
+- 採用時 lab-engine 把事實 ID 記進 `port.recap_used`（`p.eai`）；採用本身不排存檔，`p.eai` 在下一次照一般流程的存檔（最晚離島）寫進資料庫。
+  **伺服器在採用後、存檔前當掉**：這一筆 `recap_used` 遺失。玩家看不到差別——`recap_used` 目前只寫不讀（沒有任何規則依它挑事實或擋重複）；
+  每趟一次靠的是記憶體裡的 `recap_shown` 與 `visit_id`，重啟後重新登島是新的一趟（新 `visit_id`、新事件），舊一趟的回顧不會再出現，
+  所以不會看到錯的或重複的回顧。`AI_RESULT` 事件照常寫入，稽核不缺。日後若有規則讀 `recap_used`（例如跨趟不重複），要先改成採用時立即存檔。
 - 結果記 `AI_RESULT`／`AI_FALLBACK` 事件（`kind: exp_recap`、`reject_reason`、`adopted`），不記句子內容。
 
 ### 私人性
