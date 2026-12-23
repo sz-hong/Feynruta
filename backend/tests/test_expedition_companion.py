@@ -191,12 +191,12 @@ def test_ac_eai_01_help_never_uses_correction_prefix(seasons):
 
 
 def test_ac_eai_01_help_stages(seasons):
-    """PM-7 暫行：證據階段求助 → P18 示範模式（記 answer，不扣卷）；locked／observing 不示範；done 免費示範。"""
+    """PM-7：證據階段求助 → P18 示範模式（不扣卷；受助在實際展示時才記，見下方 PM-7 測試）；locked／observing 不示範；done 免費示範。"""
     a: dict = {}
     teach(a, seasons)
     kw = dict(concept_id=SA, point_id="p2", hint_text="h", fallback_text="f")
     ev = ap.on_help(a, seasons, stage="evidence", **kw)
-    assert ev.kind == "evidence_demo" and ev.assistance == "answer" and not ev.costs_scroll
+    assert ev.kind == "evidence_demo" and not ev.costs_scroll
     assert ap.on_help(a, seasons, stage="locked", **kw) is None
     assert ap.on_help(a, seasons, stage="observing", **kw) is None
     done = ap.on_help(a, seasons, stage="done", **kw)
@@ -500,7 +500,8 @@ def _all_intents(pack) -> list:
     out += ap.on_answer_result(eai, pack, concept_id=SA, point_id="p4", pending_steps=False, is_probe=False,
                                covers_item_ids=["sa-p2-flagpole"]).events
     for ctx in (dict(verdict="ok"), dict(verdict="partial", missing_point_id="p1"),
-                dict(verdict="wrong", misconception_id="m2"), dict(verdict="partial")):
+                dict(verdict="wrong", misconception_id="m2"), dict(verdict="partial"),
+                dict(verdict="wrong", path="lab", lab_stage="done", misconception_candidates=("m1", "m2"))):
         f = cand(eai, pack, **ctx)
         for outcome in ap.OUTCOMES:
             out.append(ap.close_followup(eai, f, outcome))
@@ -546,3 +547,95 @@ def test_x7_demo_without_covered_items_writes_no_event(seasons):
     r = ap.on_answer_result(a, seasons, concept_id=SA, point_id="p2", pending_steps=False, is_probe=False,
                             covers_item_ids=[])
     assert r.demo is not None and r.events == ()
+
+
+
+# ====================================================================== PM 決策（w4-rulings §3）
+
+def test_pm6_label_is_turn_off_proactive_demos():
+    """PM-6：介面文字是「關閉主動示範」（內部仍為 muted），不再叫靜音。"""
+    assert ap.MODE_LABELS == {"follow": "跟隨", "hidden": "收起", "muted": "關閉主動示範"}
+    assert "靜音" not in "".join(ap.MODE_LABELS.values())
+
+
+def test_pm6_muted_stops_only_proactive_demos(seasons):
+    """PM-6：關閉主動示範只停作答後的主動示範；求助、既有追問與一次一問照常。"""
+    a: dict = {}
+    teach(a, seasons)
+    ap.set_mode(a, "muted")
+    kw = dict(concept_id=SA, point_id="p2", pending_steps=False, is_probe=False, covers_item_ids=["x"])
+    assert ap.on_answer_result(a, seasons, **kw).demo is None
+    hk = dict(concept_id=SA, point_id="p2", hint_text="h", fallback_text="f")
+    assert ap.on_help(a, seasons, stage="question", **hk).assistance == "apprentice"
+    assert ap.on_help(a, seasons, stage="evidence", **hk).kind == "evidence_demo"
+    assert ap.on_help(a, seasons, stage="done", **hk).kind == "demo"
+    f = cand(a, seasons, verdict="ok")
+    assert f is not None and f.asker == "apprentice"
+    assert cand(a, seasons, verdict="ok", probe_offered=True) is None        # 一次一問：探針優先照舊
+
+
+def test_pm6_watching_never_advances_state(seasons):
+    """PM-6：觀摩他人（observed_reveal）不推進學徒狀態，不寫 taught。"""
+    eai: dict = {}
+    r = ap.on_settled(eai, seasons, fact("observed_reveal", eid="w1"))
+    assert r.transition is None and r.events == () and eai == {}
+    teach(eai, seasons, point="p3")
+    r = ap.on_settled(eai, seasons, fact("observed_reveal", eid="w2"))
+    assert r.transition is None and ap.state_of(ap.load(eai, seasons), SA, "p2") == ap.NEW
+
+
+def test_pm7_evidence_help_records_only_on_display(seasons):
+    """PM-7：證據階段求助立即進 P18、不另確認；求助當下不記受助，只回一個「展示時記錄」的意圖。"""
+    a: dict = {}
+    teach(a, seasons)
+    h = ap.on_help(a, seasons, concept_id=SA, point_id="p2", stage="evidence", hint_text="h", fallback_text="f")
+    assert h.kind == "evidence_demo" and not h.costs_scroll
+    assert h.assistance is None and h.events == ()                          # 請求本身不記
+    assert h.needs_confirmation is False
+    d = h.on_display
+    assert d == ap.DisplayIntent(assist_flag="evidence_shown", assistance="answer", points_first_ok=False,
+                                 completion_reward=True, keep_prediction=True)
+    assert ap.EVIDENCE_HELP_LABEL == "看示範，這次會記為受助"
+    other = ap.on_help(a, seasons, concept_id=SA, point_id="p2", stage="question", hint_text="h", fallback_text="f")
+    assert other.on_display is None                                         # 提示卷是當下展示，照舊當下記
+
+
+def lab_ctx(**kw):
+    return dict(verdict="wrong", path="lab", lab_stage="done", **kw)
+
+
+def test_pm8_single_approved_cause_uses_counterexample(seasons):
+    """PM-8：恰一個已核可的迷思對應 → 反例。"""
+    f = cand({}, seasons, **lab_ctx(misconception_candidates=("m2",)))
+    assert f.intent == "counterexample"
+
+
+@pytest.mark.parametrize("cands", [(), ("m1", "m2"), ("m-unknown",)])
+def test_pm8_absent_or_ambiguous_cause_is_observation_only(seasons, cands):
+    """PM-8：迷思對應缺席（未核可在載入時即視為缺席）、多種合理錯因 → 只描述觀察並邀請驗證，不指認錯因。"""
+    c = seasons.concept(SA)
+    f = cand({}, seasons, **lab_ctx(misconception_candidates=cands))
+    assert f.intent == "observe" and not f.bonus_eligible
+    act = c.activities[0]
+    assert f.prompt == act.evidence.prompt                                  # 已核可的觀察邀請
+    for m in c.misconceptions:
+        assert m.wrong not in f.prompt and m.correct not in f.prompt
+    assert f.correction()["correction"] and f.correction()["source"]
+    ev = ap.close_followup({}, f, "skipped")
+    assert ev.fields["followup_kind"] == "new_condition"                   # SPEC-EVENT 列舉內
+
+
+def test_pm8_observation_without_activity_uses_point_template(seasons):
+    """PM-8：沒有教具活動的重點，用觀察範本（只含重點名稱，不含任何迷思或答案內容）。"""
+    c = seasons.concept("day-length")
+    f = ap.followup_candidate({}, seasons, ap.FollowupCtx(concept_id="day-length", point_id="p1", verdict="wrong",
+                                                          misconception_candidates=("m1", "m2")))
+    assert f.intent == "observe" and c.point("p1").name in f.prompt
+    for m in c.misconceptions:
+        assert m.wrong not in f.prompt
+    assert c.point("p1").content not in f.prompt
+
+
+def test_pm8_no_lookup_keeps_original(seasons):
+    """沒有做迷思對應查詢（文字路徑只有 verdict）時照舊用原題（AC-AI-08 不退化）。"""
+    assert cand({}, seasons, verdict="wrong").intent == "original"

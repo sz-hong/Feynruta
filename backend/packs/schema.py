@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import (BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo,
+from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo,
                       field_validator, model_serializer, model_validator)
 
 
@@ -223,16 +223,7 @@ class Choice(_Model):
 
 
 class PredictChoice(Choice):
-    """預測選項。`misconception_id`（選填，w4-rulings §1.3、companion G-2）：選了這個錯誤選項時命中的本概念迷思。
-    判準層資訊，不進公開投影；未填時不序列化（pack_revision 不變）。"""
-    misconception_id: Optional[Id] = None
-
-    @model_serializer(mode="wrap")
-    def _omit_empty(self, handler):
-        out = handler(self)
-        if isinstance(out, dict) and out.get("misconception_id") is None:
-            out.pop("misconception_id", None)
-        return out
+    """預測選項。選項到迷思的對應一律放活動的 `diagnoses`（需審核，PM-8），不放在選項上。"""
 
 
 class EvidenceCard(_Model):
@@ -294,6 +285,29 @@ def model_spec(activity: "Activity", registry=None):
     return (registry or default_registry()).get(activity.model, activity.model_version)
 
 
+def _plain(v: str) -> str:
+    if any(ch in v for ch in "{}<>$%"):
+        raise ValueError("text must be plain text without placeholders or markup")
+    return v
+
+
+DiagLine = Annotated[str, StringConstraints(min_length=1, max_length=40), AfterValidator(_plain)]
+DiagText = Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(_plain)]
+
+
+class ChoiceDiagnosis(_Model):
+    """PM-8：錯誤預測選項 → 候選迷思（companion G-2）。逐條審核：`approval: approved` 且有 `reviewer` 才生效；
+    pending 者載入時先驗證、再當作不存在。同一選項有多個核可錯因時，執行期視為多種合理錯因（不猜）。"""
+    choice_id: Id
+    observation: DiagText                     # 可觀察證據（玩家在揭曉時看得到的現象）
+    misconception_id: Id
+    apprentice_lines: list[DiagLine] = Field(default_factory=list, max_length=3)
+    counterexamples: list[DiagText] = Field(default_factory=list, max_length=3)
+    approval: Literal["approved", "pending"] = "pending"
+    reviewer: Optional[Annotated[str, StringConstraints(min_length=1, max_length=40)]] = None
+    source: Source
+
+
 class Activity(_Model):
     """概念層的一筆活動（§1.1–§1.3；SPEC-ACT §1）。模型與版本須已登錄；參數與證據的結構由模型宣告。"""
     item_id: Id
@@ -317,6 +331,19 @@ class Activity(_Model):
     lines: list[Line] = Field(default_factory=list)
     effect_id: Id
     source: Source
+    diagnoses: list[ChoiceDiagnosis] = Field(default_factory=list)   # PM-8；載入後只留核可者；空時不序列化
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_diagnoses(self, handler):
+        out = handler(self)
+        if isinstance(out, dict) and not out.get("diagnoses"):
+            out.pop("diagnoses", None)
+        return out
+
+    def diagnosis_for(self, choice_id: str) -> Optional[ChoiceDiagnosis]:
+        """核可且唯一的錯因；沒有、未核可或多種合理錯因時 None（companion 只描述觀察並邀請驗證）。"""
+        hits = [d for d in self.diagnoses if d.choice_id == choice_id and d.approval == "approved"]
+        return hits[0] if len(hits) == 1 else None
 
     @model_validator(mode="before")
     @classmethod
@@ -512,6 +539,24 @@ class Travel(_Model):
     recall_line: TravelLine
 
 
+FICTION_MARK = "虛構"
+PRACTICE_LABEL = "虛構練習"
+
+
+class PracticeNotice(_Model):
+    """PM-3：虛構練習標示。Client 在進場、卡片與回顧顯示 label 與 text。"""
+    kind: Literal["fictional_practice"]
+    label: Literal[PRACTICE_LABEL]
+    text: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+
+
+class ReviewRecord(_Model):
+    """PM-3：審稿紀錄（審稿人、日期、範圍）。"""
+    reviewer: Annotated[str, StringConstraints(min_length=1, max_length=40)]
+    reviewed_on: Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+    scope: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+
+
 @dataclass(frozen=True)
 class RecallLine:
     template_id: str
@@ -603,6 +648,8 @@ class Pack(_Model):
     variants: list[Variant] = Field(default_factory=list)      # 版本 2（§1.6、§1.10）
     villagers: list[Villager] = Field(default_factory=list)  # P1（w4-content §4.1）；空時不序列化
     travels: list[Travel] = Field(default_factory=list)      # P1（w4-content §4.2）；空時不序列化
+    practice_notice: Optional[PracticeNotice] = None           # PM-3；未用時不序列化
+    review_record: Optional[ReviewRecord] = None               # PM-3；未用時不序列化
     _revision: Optional[str] = PrivateAttr(default=None)
 
     @model_validator(mode="after")
@@ -620,13 +667,24 @@ class Pack(_Model):
             raise ValueError("format_version: activities, rubrics, variants, villagers and travels need format_version 2")
         if has_v2:
             _check_v2(self, _registry(info))
+        # PM-3：出處寫「虛構」即宣告虛構內容，須帶虛構練習標示；帶標示者以 reviewed 載入須有審稿紀錄
+        fictional = [x for x in _sources(self.model_dump(mode="json")) if FICTION_MARK in x]
+        if fictional and self.practice_notice is None:
+            raise ValueError(f"practice_notice: pack declares fictional content (source {fictional[0]!r}) and must "
+                             f"carry a practice_notice labelled {PRACTICE_LABEL!r}")
+        if self.practice_notice is not None and self.status == "reviewed" and self.review_record is None:
+            raise ValueError("review_record: a fictional-practice pack can only load as reviewed with a reviewer record")
+        # PM-8：未核可的錯因對應驗證後視為不存在
+        for _, a in self.activities():
+            if any(d.approval != "approved" for d in a.diagnoses):
+                a.diagnoses = [d for d in a.diagnoses if d.approval == "approved"]
         return self
 
     @model_serializer(mode="wrap")
     def _omit_empty_p1(self, handler):
         out = handler(self)
         if isinstance(out, dict):
-            for key in ("villagers", "travels"):
+            for key in ("villagers", "travels", "practice_notice", "review_record"):
                 if not out.get(key):
                     out.pop(key, None)
         return out
@@ -815,15 +873,7 @@ def _check_v2(pack: Pack, registry) -> None:
                 except ValidationError as exc:
                     raise _sub_error(f"rubrics[{ri}].evidence", exc) from None
             _check_rubric(pack, c, a, r, ri, variants, covered, spec)
-            mids = {m.id for m in c.misconceptions}
-            for i, ch in enumerate(a.predict_choices):
-                if ch.misconception_id is None:
-                    continue
-                where = f"{base}.predict_choices[{i}].misconception_id"
-                if ch.misconception_id not in mids:
-                    raise ValueError(f"{where}: unknown misconception {ch.misconception_id!r} in concept {c.concept_id!r}")
-                if ch.choice_id == r.predict.answer:
-                    raise ValueError(f"{where}: the correct answer {ch.choice_id!r} cannot map to a misconception")
+            _check_diagnoses(pack, c, a, r, base, variants)
             _check_lines(pack, a, r, base, variants)
     for ri, r in enumerate(pack.rubrics):
         if r.rubric_id not in used_rubrics:
@@ -1043,3 +1093,46 @@ def _check_travels(pack: Pack) -> None:
         for text in answers:
             if text in t.recall_line.text:
                 raise ValueError(f"{at}.recall_line.text: line spells out an answer choice {text!r}")
+
+
+def _check_diagnoses(pack: Pack, c: Concept, a: Activity, r: Rubric, base: str, variants: dict) -> None:
+    """PM-8：全部條目（含 pending）都驗證；不得寫出正解。"""
+    mids = {m.id for m in c.misconceptions}
+    choices = {ch.choice_id for ch in a.predict_choices}
+    answers = [ch.text for ch in a.predict_choices if ch.choice_id == r.predict.answer]
+    for vid, key in r.variants.items():
+        _, v = variants[vid]
+        answers += [ch.text for ch in v.choices if ch.choice_id in key.answer]
+    seen: set = set()
+    for i, dg in enumerate(a.diagnoses):
+        at = f"{base}.diagnoses[{i}]"
+        if dg.choice_id not in choices:
+            raise ValueError(f"{at}.choice_id: unknown predict choice {dg.choice_id!r}")
+        if dg.choice_id == r.predict.answer:
+            raise ValueError(f"{at}.choice_id: {dg.choice_id!r} is the correct answer; only wrong choices map to misconceptions")
+        if dg.misconception_id not in mids:
+            raise ValueError(f"{at}.misconception_id: unknown misconception {dg.misconception_id!r} in concept {c.concept_id!r}")
+        if dg.approval == "approved" and not dg.reviewer:
+            raise ValueError(f"{at}.reviewer: approved entries need a reviewer")
+        key = (dg.choice_id, dg.misconception_id)
+        if key in seen:
+            raise ValueError(f"{at}: duplicate entry for choice {dg.choice_id!r} and misconception {dg.misconception_id!r}")
+        seen.add(key)
+        for field in ("observation", "apprentice_lines", "counterexamples"):
+            vals = getattr(dg, field)
+            for j, x in enumerate([vals] if isinstance(vals, str) else vals):
+                for text in answers:
+                    if text in x:
+                        path = f"{at}.{field}" if isinstance(vals, str) else f"{at}.{field}[{j}]"
+                        raise ValueError(f"{path}: spells out an answer choice {text!r}")
+
+
+def _sources(obj) -> list[str]:
+    if isinstance(obj, dict):
+        out = [v for k, v in obj.items() if k == "source" and isinstance(v, str)]
+        for v in obj.values():
+            out += _sources(v)
+        return out
+    if isinstance(obj, list):
+        return [x for v in obj for x in _sources(v)]
+    return []

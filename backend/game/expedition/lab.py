@@ -24,9 +24,9 @@ from shared.protocol import ErrorCode, ProtocolError, server_message
 
 from ..base import ALL, Outbound, to_user
 from ..plan import LabPlan
-from . import villagers
+from . import roles as lab_roles, villagers
 from .coop import RALLY_REACH
-from .solar import InvalidChoice, Lab as SolarLab, probe_for, public_probe, grade_probe
+from .solar import InvalidChoice, probe_for, public_probe, grade_probe
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +36,8 @@ LAB_DEFAULTS = {
     "lab_departed_hold_s": 120.0, "lab_noon_any_s": 45.0, "lab_group_max": 4, "lab_evidence_tries": 2,
     "lab_variant_max_per_island": 2, "boss_invite_timeout_s": 30.0,
 }
+P0_VIEW_KEYS = ("shadows", "observations")             # ActivityLab.view 的 P0 頂層欄位（日影）
+LAB_VIEW_KEYS = ("cards",)                                # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
 PERSIST_STAGES = ("locked", "observing", "evidence", "variant", "done", "retry_later")   # SYNC §3.1
 ACTIVE_PHASES = ("forming", "predict", "operate")
 PRE_REVEAL = ("predict", "operate")                                   # §3.5：揭曉前隔離的組階段
@@ -91,6 +93,10 @@ class LabGroup:
     ready_at: Optional[str] = None
     revealed_to: list = field(default_factory=list)      # 已寫 revealed 曝光的人
     p30_at: Optional[float] = None
+    roles: dict = field(default_factory=dict)            # lab_roles：user → 角色標籤（w4-lab §2.1）
+    role_set_id: Optional[str] = None
+    role_rotate: int = 0
+    seen: list = field(default_factory=list)             # 這一輪 operate 轉過的值（ActivityLab.reveals 的 seen；w4-content §1.3）
 
 
 class _Work:
@@ -161,7 +167,9 @@ class LabMixin:
         self._pending_at: Optional[float] = None           # SYNC §8：flush／離島佇列第一次排入時的單調時間（W3 DEFECT-3）
         # W4 功能旗標（w4-rulings PM-1、PM-2）：預設關，PM 決定後由 Hub 設定
         self.flags: dict[str, bool] = {"cross_pack_recall": False, "lab_roles": False, "lab_continue_solo": False}
-        self._solar_cache: dict[str, SolarLab] = {}
+        self.registry = None                               # None → packs.registry.default_registry()；測試可注入
+        self._model_cache: dict[str, Any] = {}
+        self._role_rotate: dict[tuple, int] = {}            # lab_roles：同一組人下一次開組輪換首位
         self._pack_rev: Optional[str] = None
         self.effects: list[str] = []
         self.learning_ctx: dict[str, dict] = {}            # Hub 在登島前讀好：{user: {history, due_points}}（見報告的請求）
@@ -176,11 +184,21 @@ class LabMixin:
     def _cfg(self, key: str):
         return self.lab_cfg.get(key, LAB_DEFAULTS[key])
 
-    def _solar(self, item_id: str) -> SolarLab:
-        lab = self._solar_cache.get(item_id)
+    def _model(self, item_id: str):
+        """活動 → ActivityLab（registry.build；w4-content §1.3）。lab-engine 只經由它認識模型。"""
+        lab = self._model_cache.get(item_id)
         if lab is None:
-            lab = self._solar_cache[item_id] = SolarLab.from_pack(self.pack, item_id)
+            from ...packs.registry import default_registry
+            reg = self.registry if self.registry is not None else default_registry()
+            lab = self._model_cache[item_id] = reg.build(self.pack, item_id)
         return lab
+
+    _solar = _model                                        # 舊名（既有測試用）
+
+    @staticmethod
+    def _end_value(s) -> str:
+        """揭曉後的控制值：模型的揭曉值；沒有單一揭曉值（例如證據卡）就停在起點。"""
+        return s.reveal_value() or s.initial_value()
 
     def pack_revision(self) -> str:
         if self._pack_rev is None:
@@ -369,7 +387,7 @@ class LabMixin:
         return event_to_row(e, strict_ids=self.strict_ids)
 
     def _item_fields(self, item_id: str) -> dict:
-        s = self._solar(item_id)
+        s = self._model(item_id)
         a = s.activity
         return {"concept_id": next(c.concept_id for c, x in self.pack.activities() if x is a), "point_id": a.point_id,
                 "model": a.model, "model_version": str(a.model_version), "rubric_id": a.rubric_id}
@@ -392,23 +410,24 @@ class LabMixin:
         now = self.clock()
         post = lab.phase in ("revealed", "closed")
         h = lab.holder
+        s = self._model(lab.item_id)
         pub: dict = {
             "lab_id": lab.lab_id, "encounter_id": lab.encounter_id, "path": lab.path, "phase": lab.phase,
             "members": [{"user": u, "status": "working" if post else lab.status.get(u, "joined"),
                          "online": self._online(u)} for u in lab.members],
-            "controls": {"sun": {"holder": h, "value_id": lab.value_id or self._solar(lab.item_id).model.morning,
+            "controls": {s.control.control_id: {"holder": h, "value_id": lab.value_id or s.initial_value(),
                                  "rev": lab.rev,
                                  "idle_limit_ms": int(round(self._cfg("lab_control_idle_s") * 1000)),   # §3.1
                                  "idle_ms": int((now - lab.idle_since) * 1000) if h and lab.idle_since is not None else None,
                                  "noon_any": lab.noon_any}},
         }
-        s = self._solar(lab.item_id)
-        shadow_phase = "predict" if lab.phase == "forming" else ("revealed" if post else lab.phase)
-        value = lab.value_id or s.model.morning
-        try:
-            pub["shadows"] = s.shadows(shadow_phase, None if shadow_phase in ("predict",) else value)
-        except InvalidChoice:
-            pub["shadows"] = s.shadows("predict")
+        view = s.view(lab.phase, lab.value_id or s.initial_value(), frozenset(lab.seen))
+        for k in P0_VIEW_KEYS:                               # 日影 P0：shadows（＋revealed 的 observations）照舊在頂層
+            if k in view:
+                pub[k] = view[k]
+        lv = {k: view[k] for k in LAB_VIEW_KEYS if k in view}
+        if lv:                                               # 其他模型：LabView 白名單 {model, cards?, seen?}
+            pub["view"] = {"model": s.activity.model, **lv, "seen": list(lab.seen)}
         if lab.phase == "predict" and lab.group_size >= 2 and lab.predict_deadline is not None:
             pub["predict_left_s"] = max(0, math.ceil(lab.predict_deadline - now))
         if lab.phase == "forming":
@@ -417,8 +436,11 @@ class LabMixin:
             pub["start"] = {"initiator": lab.initiator, "open_in_ms": open_ms}
         if lab.continues:
             pub["continues"] = lab.continues
-        if lab.phase == "revealed":
-            pub["observations"] = s.observations("revealed")
+        if self._roles_on(lab):                              # protocol EAI P1-A：role_set_id、members[].role、holder_role
+            pub["role_set_id"] = lab.role_set_id
+            for m in pub["members"]:
+                m["role"] = lab.roles.get(m["user"])
+            pub["controls"][s.control.control_id]["holder_role"] = lab.roles.get(h) if h else None
         if chat:
             pub["chat"] = list(self.chat)
         return pub
@@ -453,7 +475,7 @@ class LabMixin:
         if item is None:
             return None
         rec = self._rec_ro(p, self._pkey(), item)
-        s = self._solar(item)
+        s = self._model(item)
         stage = rec.get("stage", "idle")
         revealed = stage in ("evidence", "variant", "done", "retry_later") or bool(rec.get("seen_visit"))
         locked = ({"choice_id": rec["choice_id"], "level": rec["level"], "use_charm": rec.get("use_charm", False)}
@@ -598,7 +620,7 @@ class LabMixin:
         out: list[str] = []
         for item in w.effect_items:
             try:
-                eff = self._solar(item).activity.effect_id
+                eff = self._model(item).effect_id
             except Exception:                              # 不是活動（不會發生；保守略過）
                 continue
             if eff and eff not in self.effects and eff not in out:
@@ -609,7 +631,7 @@ class LabMixin:
         """每個新套用的 effect_id 標在觸發它的那筆證據：優先本活動的 predicted，其次 encounter_left。"""
         marked: dict[int, str] = {}
         for eff in effects:
-            item = next(i for i in w.effect_items if self._solar(i).activity.effect_id == eff)
+            item = next(i for i in w.effect_items if self._model(i).effect_id == eff)
             for verbs in (("predicted",), ("encounter_left",), None):
                 idx = next((i for i, e in enumerate(w.events) if i not in marked
                             and (e.get("item_id") == item or self._hosts(e.get("encounter_id"), item))
@@ -727,7 +749,7 @@ class LabMixin:
         w = _Work(self)
         c = w.p(p.user)
         lab = LabGroup(self._new_id("lab"), enc.encounter_id, item, path, "forming", now, members=[p.user],
-                       status={p.user: "joined"}, initiator=p.user, value_id=self._solar(item).model.morning)
+                       status={p.user: "joined"}, initiator=p.user, value_id=self._model(item).initial_value())
         w.add_lab(lab)
         c.current = {"encounter_id": enc.encounter_id, "kind": "villager", "lab": lab.lab_id}
         c.talk = None
@@ -778,7 +800,7 @@ class LabMixin:
         w = _Work(self)
         c = w.p(p.user)
         r = self._rec(c, item)
-        s = self._solar(item)
+        s = self._model(item)
         stage = r["stage"]
         if stage == "retry_later":
             if r.get("variant_left", 0) <= 0:                         # P22
@@ -793,8 +815,9 @@ class LabMixin:
         phase = "operate" if stage == "locked" else "revealed"
         lab = LabGroup(self._new_id("lab"), enc.encounter_id, item, "solo_lab", phase, now, members=[p.user],
                        roster=[p.user], status={p.user: "locked" if stage == "locked" else "joined"},
-                       value_id=s.model.morning if phase == "operate" else s.model.noon)
+                       value_id=s.initial_value() if phase == "operate" else self._end_value(s))
         if stage == "locked":                                            # P24
+            lab.seen = [lab.value_id]
             w.assign.append(lambda lid=lab.lab_id: self._continuation_labs.add(lid))
             lab.continues = r.get("attempt_id")
             lab.origin_lab = r.get("lab_id")
@@ -809,6 +832,24 @@ class LabMixin:
         reply = {"lab": self._lab_public(lab), "private": self._w_private(c, item)}
         return self._plan(w, reply, lambda: [self._scene_msg()])
 
+    def _w_continue_locked(self, w: _Work, c, enc_id: str, item: str, now: float) -> LabGroup:
+        """P24 個人續做實例（operate、continues、自己是 holder），供 continue_solo 在同一筆交易內使用。"""
+        r = self._rec(c, item)
+        lab = LabGroup(self._new_id("lab"), enc_id, item, "solo_lab", "operate", now, members=[c.user],
+                       roster=[c.user], status={c.user: "locked"}, value_id=self._model(item).initial_value())
+        lab.seen = [lab.value_id]
+        w.assign.append(lambda lid=lab.lab_id: self._continuation_labs.add(lid))
+        lab.continues = r.get("attempt_id")
+        lab.origin_lab = r.get("lab_id")
+        lab.holder, lab.idle_since, lab.operate_since = c.user, now, now
+        lab.attempts[c.user] = r.get("attempt_id")
+        r["result"] = {**(r.get("result") or {}), "notice": NOTICE_CONTINUE}
+        w.add_lab(lab)
+        c.current = {"encounter_id": enc_id, "kind": "villager", "lab": lab.lab_id}
+        c.talk = None
+        self._event(w, c, "encounter_entered", encounter_id=enc_id, path="solo_lab", resume=True, lab_id=lab.lab_id)
+        return lab
+
     def _probe_instance(self, p, enc, item: str) -> LabPlan:
         """探針的文字版入口：開單人實例（revealed），本人 stage 維持 done／retry_later，不建新 attempt_id、
         不進 predicting；以 predict 作答（_probe_answer），離開即 skipped（_w_probe_skip）。"""
@@ -817,7 +858,7 @@ class LabMixin:
         c = w.p(p.user)
         r = self._rec(c, item)
         lab = LabGroup(self._new_id("lab"), enc.encounter_id, item, "solo_lab", "revealed", now, members=[p.user],
-                       roster=[p.user], status={p.user: "joined"}, value_id=self._solar(item).model.noon)
+                       roster=[p.user], status={p.user: "joined"}, value_id=self._end_value(self._model(item)))
         r["probe"] = {**r["probe"], "lab_id": lab.lab_id, "encounter_id": enc.encounter_id}
         w.add_lab(lab)
         c.current = {"encounter_id": enc.encounter_id, "kind": "villager", "lab": lab.lab_id}
@@ -857,6 +898,11 @@ class LabMixin:
             r.pop("demo", None)
             if r.get("seen_visit") and "seen_solution" not in r.get("assist", []):
                 r.setdefault("assist", []).append("seen_solution")
+        if self._roles_on(lab):
+            key = tuple(sorted(lab.roster))
+            lab.role_rotate = self._role_rotate.get(key, 0)
+            w.assign.append(lambda k=key, n=lab.role_rotate + 1: self._role_rotate.__setitem__(k, n))
+            self._roles_refresh(lab, now)
 
     # ------------------------------------------------------------------ EXP_LAB
 
@@ -921,7 +967,7 @@ class LabMixin:
         self._check_first_answer(p, lab)                                    # P26 反向、AC-LAB-20
         if lab.phase != "predict" or rec.get("stage") != "predicting":
             raise ProtocolError(ErrorCode.WRONG_STEP, "not predicting")
-        s = self._solar(lab.item_id)
+        s = self._model(lab.item_id)
         try:
             s.grade_predict(pl.choice_id)
         except InvalidChoice as exc:
@@ -996,7 +1042,11 @@ class LabMixin:
         locked = [u for u in g.lock_order if u in g.members and self._online(u)]
         online = [u for u in g.members if self._online(u)]
         g.holder = (locked or online or [None])[0]
-        g.value_id = self._solar(g.item_id).model.morning
+        if self._roles_on(g):                                # lab_roles：控制項歸擁有它的角色
+            self._roles_refresh(g, now)
+            g.holder = lab_roles.owner(self._model(g.item_id).control.control_id, g.roles) or g.holder
+        g.value_id = self._model(g.item_id).initial_value()
+        g.seen = [g.value_id]                                # 起始值一開始就顯示，算看過
         g.rev, g.operate_since, g.idle_since, g.noon_any = 0, now, now, False
 
     def _after_member_change(self, w: _Work, g: LabGroup, user: str, trans: Optional[str]) -> LabPlan:
@@ -1035,27 +1085,32 @@ class LabMixin:
     # ------------------------------------------------------------------ 控制（L09–L14、§3.3）
 
     def _check_rev(self, lab: LabGroup, pl) -> None:
+        cid = self._model(lab.item_id).control.control_id
+        if pl.control_id is not None and pl.control_id != cid:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown control")
         if pl.rev != lab.rev:
             raise ProtocolError(ErrorCode.STALE_REVISION, "stale revision",
-                                detail={"control_id": "sun", "rev": lab.rev})
+                                detail={"control_id": cid, "rev": lab.rev})
 
     def _lab_move(self, p, lab: LabGroup, pl) -> LabPlan:
         if lab.phase != "operate":
             raise ProtocolError(ErrorCode.WRONG_STEP, "the sun cannot move now")          # §3.3、L18
         self._check_rev(lab, pl)
-        s = self._solar(lab.item_id)
-        noon = s.model.is_noon(pl.value_id)
+        s = self._model(lab.item_id)
+        noon = s.can_move_to(pl.value_id) and s.reveals(pl.value_id, frozenset(lab.seen) | {pl.value_id})
         if lab.holder != p.user and not (lab.noon_any and noon):
             raise ProtocolError(ErrorCode.NOT_YOUR_TURN, "you are not holding the sun")
-        if not s.model.can_move_to(pl.value_id):
+        if not s.can_move_to(pl.value_id):
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown angle")
         now = self.clock()
         w = _Work(self)
         c = w.p(p.user)
         g = w.lab(lab.lab_id)
         g.value_id, g.rev, g.idle_since = pl.value_id, g.rev + 1, now
+        if pl.value_id not in g.seen:
+            g.seen = g.seen + [pl.value_id]
         self._first_action(w, c, "lab_control")
-        self._event(w, c, "manipulated", lab_id=g.lab_id, encounter_id=g.encounter_id, control_id="sun",
+        self._event(w, c, "manipulated", lab_id=g.lab_id, encounter_id=g.encounter_id, control_id=s.control.control_id,
                     value_id=pl.value_id)
         if not noon:
             reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id)}
@@ -1073,6 +1128,52 @@ class LabMixin:
         g = w.lab(lab.lab_id)
         g.holder, g.rev, g.idle_since = None, g.rev + 1, None
         return self._plan(w, {"lab": self._lab_public(g)}, lambda: self._members_msgs(self.labs[g.lab_id], skip=p.user))
+
+    def _lab_role_yield(self, p, lab: LabGroup, pl) -> LabPlan:
+        """lab_roles：讓出本人拿著的全部控制項（日影只有一個，同 P0 yield 的時序與 rev 規則）。"""
+        if not self._roles_on(lab):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "roles are not enabled")
+        return self._lab_yield(p, lab, pl)
+
+    def _roles_on(self, g: LabGroup) -> bool:
+        return bool(self.flags.get("lab_roles")) and g.path == "group_lab" and not g.continues
+
+    def _roles_refresh(self, g: LabGroup, now: float) -> None:
+        """lab_roles：依加入順序重派在線組員（離線、離組者除外）；拿著控制項的人不在了，立即交給新的擁有者。"""
+        if not self._roles_on(g) or g.phase not in ("predict", "operate"):
+            return
+        active = [u for u in g.members if self._online(u)]
+        s = self._model(g.item_id)
+        g.roles = lab_roles.assign(active, s.roles, g.role_rotate)
+        g.role_set_id = lab_roles.role_set_id(g.roles, active, g.role_rotate)
+        if g.phase == "operate" and g.holder is not None and g.holder not in active:
+            new = lab_roles.owner(s.control.control_id, g.roles)
+            g.holder, g.rev, g.idle_since = new, g.rev + 1, (now if new else None)
+
+    def _lab_continue_solo(self, p, lab: LabGroup, pl) -> LabPlan:
+        """lab_continue_solo（w4-lab §2.2）：已 locked 的人不必先離組，直接轉入同一題的私人副本——
+        一筆交易內做 P09（離組、首答掛 departed）＋ P24（個人續做實例）。首答仍是原鎖定那一筆。"""
+        if not self.flags.get("lab_continue_solo"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "continue_solo is not enabled")
+        rec = self._rec_ro(p, self._pkey(), lab.item_id)
+        if lab.path != "group_lab" or lab.continues or lab.phase not in PRE_REVEAL or rec.get("stage") != "locked":
+            raise ProtocolError(ErrorCode.WRONG_STEP, "only a locked group member can continue alone")
+        now = self.clock()
+        w = _Work(self)
+        c = w.p(p.user)
+        g = w.lab(lab.lab_id)
+        self._w_leave(w, g, c, now, reason="leave")
+        solo = self._w_continue_locked(w, c, g.encounter_id, g.item_id, now)
+        reply = {"lab": self._lab_public(solo), "private": self._w_private(c, g.item_id)}
+
+        def out():
+            msgs: list[Outbound] = []
+            lab_now = self.labs.get(g.lab_id)
+            if lab_now is not None:
+                msgs += self._members_msgs(lab_now)
+            msgs.append(self._scene_msg())
+            return msgs
+        return self._plan(w, reply, out)
 
     def _lab_take(self, p, lab: LabGroup, pl) -> LabPlan:
         if lab.phase != "operate":
@@ -1094,7 +1195,7 @@ class LabMixin:
         """一筆已鎖首答的結算（§2.3）。hold=True（P30）時區域燈火暫存，不計入 zone_lights。"""
         from .game import HINT_CAP, HP_LOSS, add_mistake, lights_delta
         from ..scoring import calibration_points
-        s = self._solar(g_item)
+        s = self._model(g_item)
         enc_id = r.get("encounter_id") or next(e for e in self.world.activities if self._hosts(e, g_item))
         verdict = s.grade_predict(r["choice_id"])
         level = r["level"]
@@ -1134,7 +1235,7 @@ class LabMixin:
                     visit_id=r.get("locked_visit"),                       # 舊 pending 沒有：沿用結算當下的趟次
                     settled_at=self._iso(), lab_id=r.get("lab_id"), group_size=r.get("group_size", 1),
                     path=r.get("path", "solo_lab"), encounter_id=enc_id, item_id=g_item,
-                    context_id=s.activity.context_id, origin="pack", attempt_id=r["attempt_id"],
+                    context_id=s.context_id, origin="pack", attempt_id=r["attempt_id"],
                     root_id=r["attempt_id"], qtype="predict", modality="operate", stage="locked",
                     stage_after="evidence", choice_ids=[r["choice_id"]], confidence=level,
                     assistance=self._assistance(c, r), verdict=verdict, judge="rule", **f)
@@ -1166,7 +1267,7 @@ class LabMixin:
         """L16：揭曉。一筆交易結算全部已鎖首答（含 departed）；全島一則 EXP_SHARED。"""
         self._w_settle_group(w, g, reveal=True)
         g.phase, g.holder = "revealed", None
-        g.value_id = self._solar(g.item_id).model.noon
+        g.value_id = self._end_value(self._model(g.item_id))
         return self._settlement_plan(w, g, trigger)
 
     def _w_close(self, w: _Work, g: LabGroup, now: float, reveal: bool) -> None:
@@ -1205,7 +1306,7 @@ class LabMixin:
                     r["stage"] = "idle"
                     r["seen_visit"] = c.visit_id
                     r["assist"] = sorted(set(r.get("assist", [])) | {"seen_solution"})
-                    r["result"] = {"observed": True, "line": self._solar(g.item_id).line("observe_reveal", True)}
+                    r["result"] = {"observed": True, "line": self._model(g.item_id).line("observe_reveal", True)}
                     if self._online(u):
                         self._w_revealed(w, g, c, "observing")
                 else:                                                        # P14：沒看到正午
@@ -1259,11 +1360,11 @@ class LabMixin:
         r = self._rec(c, g.item_id)
         zone = self.world.encounters[g.encounter_id].zone
         actual, result = self._settle_one(w, c, r, g.item_id, zone, hold=True)
-        g.phase, g.holder, g.value_id = "revealed", None, self._solar(g.item_id).model.noon
+        g.phase, g.holder, g.value_id = "revealed", None, self._end_value(self._model(g.item_id))
         g.p30_at = self.clock()
         self._w_revealed(w, g, c, "locked")
         hold = {"user": c.user, "attempt_id": r["attempt_id"], "zone": zone, "lights": actual,
-                "effect_id": self._solar(g.item_id).activity.effect_id,
+                "effect_id": self._model(g.item_id).effect_id,
                 "deadline": self.clock() + self._cfg("lab_departed_hold_s"), "wrapped": False}
         orig = w.lab(g.origin_lab)
         published = 0
@@ -1420,7 +1521,8 @@ class LabMixin:
                     g.frozen_pos[user] = (c.x, c.z, c.heading)
                 result = {"notice": NOTICE_CONTINUE}
             g.status.pop(user, None)
-            if was_holder:                                                   # L12：立即釋出
+            self._roles_refresh(g, now)                                      # lab_roles：離組即遞補
+            if was_holder and g.holder == user:                              # L12：立即釋出
                 g.holder, g.rev, g.idle_since = None, g.rev + 1, None
             if not g.members:                                                # L15：最後一位組員離組
                 self._w_gate_release(w, g)
@@ -1444,8 +1546,8 @@ class LabMixin:
         rec = self._rec_ro(p, self._pkey(), lab.item_id)
         if rec.get("stage") != "evidence":
             raise ProtocolError(ErrorCode.WRONG_STEP, "not choosing evidence")
-        s = self._solar(lab.item_id)
-        if pl.item_id != s.activity.evidence.item_id:
+        s = self._model(lab.item_id)
+        if pl.item_id != s.evidence_item_id:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "not your current evidence item")
         demo = rec.get("demo")
         if demo and not s.matches_demo(demo, pl.choice_ids):                 # P18a
@@ -1483,7 +1585,7 @@ class LabMixin:
         f = self._item_fields(lab.item_id)
         self._event(w, c, "provided_evidence", _seq=r["seq"], settled_at=self._iso(), lab_id=g.lab_id,
                     group_size=r.get("group_size", 1), path=r.get("path", "solo_lab"), encounter_id=g.encounter_id,
-                    item_id=s.activity.evidence.item_id, context_id=s.activity.context_id, origin="pack",
+                    item_id=s.evidence_item_id, context_id=s.context_id, origin="pack",
                     attempt_id=r["attempt_id"], root_id=r.get("root_id", r["attempt_id"]), qtype="evidence",
                     modality="operate", stage=before, stage_after=r["stage"], choice_ids=list(pl.choice_ids),
                     assistance=["answer"] if demo else [], verdict=ev.verdict, judge="rule", **f)
@@ -1534,7 +1636,7 @@ class LabMixin:
             raise ProtocolError(ErrorCode.WRONG_STEP, "no variant to answer")
         if pl.item_id != rec.get("variant_id"):
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "not your current variant")
-        s = self._solar(lab.item_id)
+        s = self._model(lab.item_id)
         try:
             v = s.grade_variant(pl.item_id, pl.choice_ids)
         except InvalidChoice as exc:
@@ -1622,7 +1724,7 @@ class LabMixin:
         r["assist"] = sorted(set(r.get("assist", [])) | {"hint"})
         self._event(w, c, "hint_used", encounter_id=lab.encounter_id, covers_item_ids=[lab.item_id],
                     lab_id=lab.lab_id, item_id=lab.item_id, **self._ids(lab.item_id))
-        hint = self._solar(lab.item_id).hint("predicting")                  # 活動的 hint_pre，不是重點 hint
+        hint = self._model(lab.item_id).hint("predicting")                  # 活動的 hint_pre，不是重點 hint
         return self._plan(w, {"hint": hint}, lambda: [self._state_msg(self.players[p.user])])
 
     # ------------------------------------------------------------------ 計時（SYNC §8）
@@ -1803,6 +1905,7 @@ class LabMixin:
             return []
         self._buffer_event(p, "encounter_left", encounter_id=lab.encounter_id, left_reason="disconnect",
                            lab_id=lab.lab_id)
+        self._roles_refresh(lab, self.clock())                   # lab_roles：離線即遞補（控制鎖只在記憶體，SYNC §3.3）
         if lab.holder == p.user:
             lab.holder, lab.rev, lab.idle_since = None, lab.rev + 1, None
         return self._members_msgs(lab, skip=p.user)
@@ -1821,6 +1924,7 @@ class LabMixin:
                                path=lab.path, item_id=lab.item_id, **self._ids(lab.item_id))
         self._buffer_event(p, "encounter_entered", encounter_id=lab.encounter_id, path=lab.path, resume=True,
                            lab_id=lab.lab_id)
+        self._roles_refresh(lab, self.clock())
         return self._members_msgs(lab, skip=p.user)
 
     def lab_on_remove(self, p) -> None:
@@ -1912,7 +2016,7 @@ class LabMixin:
         """P25：沿用 _apply 立即結算之後，把文字首答記進個人紀錄（ok → done，否則 → variant），寫 answered。
         舊路徑（非 LabPlan）：紀錄隨 _saves 存檔，事件進 event_buf 併入下一筆交易。"""
         item = cur["lab_text"]
-        s = self._solar(item)
+        s = self._model(item)
         r = self._rec(p, item)                           # 舊路徑：直接改正式玩家
         att = cur["attempt_id"]
         assist = ["hint"] if cur.get("hint_used") else []
@@ -1934,7 +2038,7 @@ class LabMixin:
         enc_id = cur["encounter_id"]
         judge = "ai" if detail.get("judge") == "ai" else "auto"
         self._buffer_event(p, "answered", occurred_at=cur.get("answered_at"), settled_at=self._iso(), path="talk",
-                           encounter_id=enc_id, item_id=item, context_id=s.activity.context_id, origin="pack",
+                           encounter_id=enc_id, item_id=item, context_id=s.context_id, origin="pack",
                            attempt_id=att, root_id=att, qtype="talk", modality="text", stage="idle",
                            stage_after=r["stage"], choice_ids=[], confidence=cur.get("level", 1),
                            assistance=assist, verdict=verdict, judge=judge, repair_offered=verdict != "ok",

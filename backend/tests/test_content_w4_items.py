@@ -1,5 +1,5 @@
 """W4 裁定新增的 content-model 項目（docs/plans/w4-rulings.md §1.3「新增」、§1.1 X-3）：
-預測選項選填 `misconception_id`（companion G-2）、關主題 `item_id`／`context_id`（learning 6）、
+關主題 `item_id`／`context_id`（learning 6）、
 v2 包每個重點都要有提示卷 `hint`（X-3）。"""
 from __future__ import annotations
 
@@ -22,49 +22,7 @@ def _pack(d) -> Pack:
     return Pack.model_validate(d)
 
 
-# ---------------------------------------------------------------------- misconception_id（companion G-2）
-
-def test_predict_choice_misconception_id_loads_and_is_queryable():
-    """G-2：錯誤預測選項可對應本概念的迷思；Lab.predict_misconception 回傳 ID，正解與未標者為 None。"""
-    d = v2()
-    act(d)["predict_choices"][2]["misconception_id"] = "m1"         # outside：錯的選項
-    pack = _pack(d)
-    lab = Lab.from_pack(pack, "sa-p2-flagpole")
-    assert lab.predict_misconception("outside") == "m1"
-    assert lab.predict_misconception("on") is None
-    assert lab.predict_misconception("inside") is None
-
-
-def test_predict_choice_misconception_id_not_public():
-    """G-2：迷思對應是判準層資訊，不出現在 EXP_STATE.private.item。"""
-    d = v2()
-    act(d)["predict_choices"][2]["misconception_id"] = "m1"
-    lab = Lab.from_pack(_pack(d), "sa-p2-flagpole")
-    for revealed in (False, True):
-        item = lab.public_item(revealed)
-        assert all(set(c) == {"choice_id", "text"} for c in item["predict_choices"])
-        assert "misconception_id" not in json.dumps(item)
-
-
-def _mis_unknown(d): act(d)["predict_choices"][2]["misconception_id"] = "m9"
-def _mis_on_answer(d): act(d)["predict_choices"][0]["misconception_id"] = "m1"     # inside 是正解
-def _mis_bad_id(d): act(d)["predict_choices"][2]["misconception_id"] = "../m1"
-
-
-@pytest.mark.parametrize("mutate, where", [
-    (_mis_unknown, ["concepts[2].activities[0].predict_choices[2].misconception_id", "m9"]),
-    (_mis_on_answer, ["predict_choices[0].misconception_id", "answer"]),
-    (_mis_bad_id, ["concepts[2].activities[0].predict_choices[2].misconception_id"]),
-], ids=lambda x: getattr(x, "__name__", "where"))
-def test_predict_choice_misconception_id_checked(tmp_path, mutate, where):
-    """G-2：迷思 ID 必須是本概念的迷思，且不能標在正解上。"""
-    d = v2()
-    mutate(d)
-    msg = load_err(tmp_path, d)
-    assert PACK_NAME in msg
-    for frag in where:
-        assert frag in msg, msg
-
+# ---------------------------------------------------------------------- 迷思對應改由 diagnoses（PM-8，見 test_content_diagnoses.py）
 
 def test_misconception_id_absent_keeps_revision():
     """未標 misconception_id 時不序列化，季節包 pack_revision 不變（存檔鍵不失效）。"""

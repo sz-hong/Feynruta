@@ -15,7 +15,7 @@ from typing import Iterable, Mapping, Optional
 
 from backend.game.scoring import calibration_points
 
-from .events import FIRST_VERBS, NON_ASSESSED_VERBS, SETTLE_VERBS, TRANSFER_VERBS, derive_flags, order_key, parse_time
+from .events import FIRST_VERBS, NON_ASSESSED_VERBS, SETTLE_VERBS, readable, TRANSFER_VERBS, derive_flags, order_key, parse_time
 
 METRICS = ("first", "supported", "repair", "transfer", "sure_wrong")
 NON_FIRST_QTYPES = ("retell", "followup")     # 重講與反問不是首答（§8 AC-EAI-13b：反問不進任何分母）
@@ -607,3 +607,108 @@ def faster_but_transfer_drop(lab: Mapping, text: Mapping, prev_transfer: Optiona
     if prev_transfer is not None and prev_transfer - lab["transfer_rate"] >= EFFECT_GAP - _EPS:
         drop = True
     return {"faster": faster, "transfer_drop": drop, "pause_expansion": drop, "faster_invalid": invalid}
+
+
+# ---------------------------------------------------------------- §7.7 合作功能的試玩指標（W4 PM-2）
+
+COOP_FLAGS = ("lab_roles", "lab_continue_solo", "strategy_registry_enabled", "cross_pack_recall")
+_BUCKETS = ("on", "off", "unknown", "mixed")
+_LAB_MEMBER_VERBS = ("predicted", "skipped", "revealed")
+_NON_OPERATOR_ACTS = ("observed", "provided_evidence", "revised")
+
+
+def _visit_features(events: list[dict]) -> dict[tuple[str, str], Optional[frozenset]]:
+    """(username, visit_id) → 本趟開啟的旗標；visit_started 沒有 features（P0、舊資料）→ None（未知）。"""
+    out: dict[tuple[str, str], Optional[frozenset]] = {}
+    for e in events:
+        k = (e["username"], e["visit_id"])
+        if e["verb"] == "visit_started":
+            out[k] = frozenset(e["features"]) if e.get("features") is not None else None
+        else:
+            out.setdefault(k, None)
+    return out
+
+
+def _side(feats: Optional[frozenset], flag: str) -> str:
+    return "unknown" if feats is None else ("on" if flag in feats else "off")
+
+
+def coop_trial_metrics(events: Iterable[Mapping], items: Mapping | None = None) -> dict:
+    """§7.7：{flag: {"on"|"off"|"unknown"|"mixed": {non_operator, resume_wait, no_typing, transfer}}}。
+
+    events：所有試玩玩家的事件（Server 端彙總，輸出不含帳號）。實驗層級的 (a)(b) 取組員各趟旗標，
+    不一致時歸「mixed」；個人層級的 (c)(d) 依本人該趟的旗標。"""
+    evs, _ = readable(events)
+    evs = sorted(evs, key=order_key)
+    feats = _visit_features(evs)
+    by_user: dict[str, list[dict]] = {}
+    for e in evs:
+        by_user.setdefault(e["username"], []).append(e)
+    derived = {u: _derived(x, items) for u, x in by_user.items()}
+    member = {u: _memberships(d) for u, d in derived.items()}
+
+    labs: dict[str, dict] = {}
+    for e in evs:
+        lid = e.get("lab_id")
+        if not lid:
+            continue
+        lb = labs.setdefault(lid, {"members": {}, "size": None, "ops": [], "acts": set(), "revealed": False})
+        if e["verb"] in _LAB_MEMBER_VERBS:
+            lb["members"].setdefault(e["username"], feats.get((e["username"], e["visit_id"])))
+            if e.get("group_size"):
+                lb["size"] = max(lb["size"] or 0, e["group_size"])
+        if e["verb"] == "manipulated":
+            lb["ops"].append(e)
+        if e["verb"] in _NON_OPERATOR_ACTS:
+            lb["acts"].add(e["username"])
+        if e["verb"] == "revealed":
+            lb["revealed"] = True
+
+    out: dict = {}
+    for flag in COOP_FLAGS:
+        acc = {b: {"na": [0, 0], "by_size": {}, "waits": [], "unresumed": 0, "nt": [0, 0], "tr": [0, 0, 0]}
+               for b in _BUCKETS}
+        for lb in labs.values():
+            sides = {_side(f, flag) for f in lb["members"].values()}
+            b = sides.pop() if len(sides) == 1 else ("mixed" if sides else None)
+            if b is None:
+                continue
+            a = acc[b]
+            if (lb["size"] or 1) >= 2:                                       # (a)
+                operators = {o["username"] for o in lb["ops"]}
+                for u in lb["members"]:
+                    if u in operators:
+                        continue
+                    hit = int(u in lb["acts"])
+                    a["na"][0] += hit
+                    a["na"][1] += 1
+                    cell = a["by_size"].setdefault(lb["size"], [0, 0])
+                    cell[0] += hit
+                    cell[1] += 1
+            prev = None                                                       # (b)
+            for o in lb["ops"]:
+                if prev is not None and o["username"] != prev["username"]:
+                    a["waits"].append((_t(o["occurred_at"]) - _t(prev["occurred_at"])).total_seconds())
+                prev = o
+            if lb["ops"] and not lb["revealed"]:
+                a["unresumed"] += 1
+        for u, d in derived.items():                                          # (c)(d)
+            for e in d:
+                if e["verb"] not in SETTLE_VERBS or e["flags"]["ai_item"]:
+                    continue
+                a = acc[_side(feats.get((u, e["visit_id"])), flag)]
+                a["nt"][0] += int(e.get("modality") == "operate")
+                a["nt"][1] += 1
+                if e["verb"] in TRANSFER_VERBS and "transfer" in member[u].get(e["event_id"], ()):
+                    a["tr"][0] += int(e["verdict"] == "ok")
+                    a["tr"][1] += 1
+                if e["verb"] in TRANSFER_VERBS and e["flags"]["transfer_assisted"]:
+                    a["tr"][2] += 1
+        out[flag] = {b: {
+            "non_operator": {**ratio(*a["na"]),
+                             "by_group_size": {k: ratio(*v) for k, v in sorted(a["by_size"].items())}},
+            "resume_wait": {**quantiles(a["waits"]), "unresumed": a["unresumed"]},
+            "no_typing": ratio(*a["nt"]),
+            "transfer": {**ratio(*a["tr"][:2]), "assisted": a["tr"][2]},
+        } for b, a in acc.items()}
+    return out

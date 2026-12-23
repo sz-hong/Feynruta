@@ -421,6 +421,8 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 | --- | --- | --- |
 | `continue_solo` | 無 | `lab_continue_solo` 開啟時，已 `locked` 的人轉入同一題的私人副本（lab §2.2）；首答仍是原鎖定那一筆 |
 | `role_yield` | 無 | `lab_roles` 開啟時，讓出本人當值角色擁有的全部控制項（同 P0 `yield` 的時序與 `rev` 規則） |
+| `draft` | `text: str`（去頭尾空白後 1–200 字；Server 以 `strip_unsafe` 清掉控制字元與標記） | `lab_roles` 開啟、本組在 `operate` 之後的查證或講解步驟、本人當值角色含查證者或講解者時才可送；其他 → `WRONG_STEP`。每人每組只送一次，第二次回 `ALREADY_SUBMITTED`。草稿未送出前只在本機，Server 不保存；送出後寫入 `exp_lab_actions`（同 P0 工作單元）。成功 `RESULT.private.draft = {author, role, text}`（只回作者本人） |
+| `draft_view` | `user: str`（草稿作者） | 作者已送出**且**原組已共同揭曉（`phase = revealed` 由原組產生；個人提前揭曉、私人副本揭曉都不算）才回 `RESULT.private.draft = {author, role, text}`，只給發問者本人；條件不成立、作者不在原組或未送出 → `WRONG_STEP`，不帶任何內容。展開後本人**下一次**提交的查證或講解步驟記 `assistance` 含 `peer`；已鎖定的獨立預測不回寫 |
 | `move`、`take`（擴充） | `control_id` | `control_id` 必須在登錄表的控制項集合內（`shared/protocol.py` 的 `LAB_CONTROL_IDS`，由 `backend/packs/registry.py` 在啟動時登錄；預設 `sun`、`page`、`mark`、`compare`、`reason_draft`）；不在集合內 → `INVALID_MESSAGE` |
 
 ### 新增 Server → Client 訊息（全部只送本人）
@@ -434,8 +436,19 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 ### `EXP_LAB.lab` 新欄位（組員）
 
 - `role_set_id: str | null`、`members[].role: str | null`（`lab_roles` 關閉時為 null 或不出現）。
+- `members[].has_draft: bool`（`lab_roles` 開啟時出現）：只表示該員已送出草稿，任何時候都不含內容；只看到有草稿不算受助。草稿內容只經 `draft`／`draft_view` 的 `RESULT.private` 送給單一收件人，**不得**出現在 `EXP_LAB` 推播、`EXP_STATE`、重連快照或重播；重連後作者本人的草稿放在 `EXP_LAB` 回覆的 `private.draft`。
 - `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
 - `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
+
+### Hub 路由與限次（W4b）
+
+`EXP_GUIDE`、`EXP_IDLE`（C→S）照一般探險訊息的路徑交給狀態機（`game.handle` → `_on_exp_guide`／`_on_exp_idle`，
+回 `(RESULT payload, outbound)`；需要寫資料庫時回 `LabPlan`，走工作單元路徑）。Hub 在交給狀態機前：
+
+1. 只在擴充房：一般房回 `WRONG_STEP`（同 `EXP_LAB`）。
+2. 連線上限（每條連線的訊息額度）照舊；兩者都算 SYNC §4.3 的每場次動作上限。
+3. `EXP_IDLE` 每條連線至少間隔 10 秒（Client 45 秒送一次）；太快回 `RATE_LIMITED`，不交給狀態機。
+4. RESULT 送出前以嚴格模型驗證（`ExpIdleResult`、`ExpGuideResult`）；不符記 ERROR、回 `WRONG_STEP`，不送出內容。
 
 ### 私人性的驗收（金絲雀）
 

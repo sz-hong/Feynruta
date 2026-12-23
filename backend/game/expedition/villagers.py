@@ -1,7 +1,7 @@
 """G06 村民與世界（SPEC-EXP-AI §3.2、§4.2；SPEC-WORLD §1、§2；w4-lab.md §1；w4-rulings G-1、G-2、G-6、G-10、PM-1）。
 
-純函式，不碰 I/O、不改遊戲狀態（存檔上的寫入只改呼叫端給的 dict）。主題包的 `villagers`／`travels`
-由 G02 提供（w4-content.md §4.1、§4.2）；沒有表時一律回 P0 行為（世界掛的原題、沒有回憶句）。
+純函式，不碰 I/O、不改遊戲狀態（存檔上的寫入只改呼叫端給的 dict）。主題包的 `villagers`／`travels`、
+`pack.contexts()` 由 G02 提供（w4-content.md §4.1、§4.2；schema.Villager／Travel／ContextSpec）；沒有表時一律回 P0 行為（世界掛的原題、沒有回憶句）。
 
 - **村民**：`npc_id` 穩定綁定；私人回憶只引用本人已完成的事實，否則只能說「村子已經有示範」。
 - **第二情境**：`choose_context` 依「概念 → 重點 → 模型／版本 → 已解鎖區域」篩選；≥ 2 個候選時排除上次；
@@ -41,10 +41,11 @@ def villager_of_item(pack, item_id: str):
 
 
 def candidates(pack, villager) -> list:
-    """村民的情境候選（依 context_ids 順序；包內找不到的略過）。G02 的 `context_candidates(pack, npc_id)`
-    落地後改由它提供（已驗證、同序）。"""
-    by_ctx = {a.context_id: a for _, a in pack.activities()}
-    return [by_ctx[c] for c in (villager.context_ids or ()) if c in by_ctx]
+    """村民的情境候選（活動物件），順序取自 G02 的 `pack.contexts(concept_id, point_id)`（依村民表 context_ids），
+    只留這位村民的情境。"""
+    mine = set(villager.context_ids or ())
+    return [pack.activity(c.item_id) for c in pack.contexts(villager.concept_id, villager.point_id)
+            if c.context_id in mine]
 
 
 def concept_of(pack, act) -> Optional[str]:
@@ -110,13 +111,14 @@ def memory_line(villager, *, self_done: bool, village_demo: bool) -> Optional[An
 
 
 def travel_line(pack, npc_id: str, sources: Mapping[str, Iterable[str]]) -> Optional[Any]:
-    """SPEC-WORLD §2、AC-EXT-06b：目的包宣告了這位村民的 travel，且本人來源仍有效（Hub 依 active_travels
-    與來源存檔提供 `sources = {story_id: [仍有效的成果 ID]}`）→ 一句 recall_line；否則 None。"""
+    """SPEC-WORLD §2、AC-EXT-06b：目的包宣告了這位村民的 travel，且本人在來源包仍有效的成果含本包期待的
+    對方成果（`partner_achievement_ids`）→ 一句 recall_line（template_id、text）；否則 None。
+    `sources = {story_id: [來源包仍有效的成果 ID]}` 由 Hub 依 packs.travels.active_travels 與來源存檔提供。"""
     for t in getattr(pack, "travels", None) or ():
         if t.npc_id != npc_id:
             continue
         valid = set(sources.get(t.story_id) or ())
-        if valid & set(t.achievement_ids or ()):
+        if valid & set(t.partner_achievement_ids or ()):
             return t.recall_line
     return None
 

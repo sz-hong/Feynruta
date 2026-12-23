@@ -56,6 +56,7 @@ VERDICTS = ("ok", "partial", "wrong")
 JUDGES = ("rule", "auto", "ai")
 ORIGINS = ("pack", "ai")
 MODALITIES = ("operate", "text")                            # voice 保留給 P2
+FEATURES = ("cross_pack_recall", "lab_continue_solo", "lab_roles", "strategy_registry_enabled")   # PM-2 旗標分列
 TRIGGERS = ("zone_entered", "encounter_done", "peer_ended", "free_explore", "boss_round")   # suggested（W4）
 INTENTS = ("counterexample", "scaffold", "no_typing", "vary_context")                       # SPEC-EXP-AI §3.4
 APPRENTICE_STATES = ("unlearned", "practicing", "can_demo")                                  # SPEC-EXP-AI §3.1
@@ -65,7 +66,8 @@ Verb = Literal[tuple(sorted(VERBS))]  # type: ignore[valid-type]
 
 # 動詞專屬欄位：{欄位: 是否必填}。不在表內的動詞不得帶這些欄位。
 VERB_FIELDS: dict[str, dict[str, bool]] = {
-    "visit_started": {"entry_source": True, "arm": False, "team_size": False, "team_key": False, "mixed": False},
+    "visit_started": {"entry_source": True, "arm": False, "team_size": False, "team_key": False, "mixed": False,
+                      "features": False},
     "visit_ended": {"end_reason": True},
     "first_action": {"action_kind": False},
     "first_zone_submit": {"zone": True},
@@ -143,6 +145,7 @@ class _Event(BaseModel):
     team_size: Optional[int] = Field(default=None, ge=1, le=4)
     team_key: Optional[str] = _Short
     mixed: Optional[bool] = None
+    features: Optional[list[Literal[FEATURES]]] = Field(default=None, max_length=len(FEATURES))  # type: ignore[valid-type]
     end_reason: Optional[Literal["leave", "grace_expired", "room_closed"]] = None
     action_kind: Optional[Literal[ACTION_KINDS]] = None  # type: ignore[valid-type]
     zone: Optional[int] = Field(default=None, ge=0, le=99)
@@ -318,6 +321,8 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
         _require(e, ("item_id",))
     if verb in LAB_ONCE_VERBS + ("manipulated", "observed"):
         _require(e, ("lab_id", "encounter_id"))
+    if e.get("features") is not None:
+        e["features"] = sorted(set(e["features"]))
     expected = _expected_event_id(e)
     if expected is not None and e["event_id"] != expected:
         raise EventError(f"event_id {e['event_id']!r} does not match keys ({expected!r})")
@@ -374,6 +379,11 @@ def _visit_starts(events: list[dict]) -> dict[str, datetime]:
     return starts
 
 
+def first_key(item_id, items: Mapping[str, Mapping] | None) -> str:
+    """首答鍵（SPEC-EVENT §4 is_first）：預設 item_id；同一村民的各情境活動共用 ``npc:{npc_id}``（G02 待決 3）。"""
+    return ((items or {}).get(item_id) or {}).get("first_key") or item_id
+
+
 def derive_flags(events: Iterable[Mapping], items: Mapping[str, Mapping] | None = None) -> list[dict]:
     """依本人的全部事件（可跨場次）算出衍生旗標，回傳加上 ``flags`` 的事件副本，依全序排列。
 
@@ -403,9 +413,10 @@ def derive_flags(events: Iterable[Mapping], items: Mapping[str, Mapping] | None 
                 (x["verb"] in SETTLE_VERBS and x.get("item_id") == item)
                 or item in (x.get("covers_item_ids") or ()) for x in earlier)
             f["independent"] = not e.get("assistance") and not f["seen_before"]
-            if verb in FIRST_VERBS and item not in first_seen:
+            key = first_key(item, items)
+            if verb in FIRST_VERBS and key not in first_seen:
                 f["is_first"] = True
-                first_seen.add(item)
+                first_seen.add(key)
             if verb in TRANSFER_VERBS and not ai:
                 pc = (e.get("point_id"), e.get("context_id"))
                 kinds = set((items.get(item) or {}).get("variant_kind") or ())

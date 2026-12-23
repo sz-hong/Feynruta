@@ -16,7 +16,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -28,15 +28,19 @@ from shared.protocol import (
     LOBBY_TYPES,
     MAX_FRAME_BYTES,
     ErrorCode,
+    ExpGuideResult,
+    ExpIdleResult,
     ProtocolError,
     error,
     is_private_only,
+    register_lab_control_ids,
     parse_client_message,
     result,
     server_message,
     strip_unsafe,
 )
 
+from .packs.registry import default_registry
 from .ai.client import AIBackend, AIRunner, AIUnavailable
 from .auth.passwords import hash_password, verify_password
 from .auth.tokens import TokenStore
@@ -193,6 +197,7 @@ class Connection:
     def __init__(self, ws: WebSocket, user: str, msgs_per_sec: float = 0,
                  clock: Optional[Callable[[], float]] = None):
         self.ws, self.user = ws, user
+        self.idle_at: Optional[float] = None       # 上一次收到 EXP_IDLE 的單調時間（protocol「Hub 路由與限次」）
         self.lock = asyncio.Lock()
         self.kicked = False
         self.clock = clock or time.monotonic
@@ -225,6 +230,66 @@ class Connection:
                 await self.ws.send_text(text)
 
 
+W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled")   # SYNC §12
+
+
+def _active_travels(packs, settings) -> dict:
+    """內容包的跨包映射（backend/packs/travels.py）；旗標 cross_pack_recall 關閉時是空表。"""
+    from backend.packs import travels
+    try:
+        return dict(travels.active_travels(packs, settings))
+    except Exception:                                                  # noqa: BLE001  映射有誤不擋啟動
+        log.exception("active_travels failed; cross-pack recall disabled")
+        return {}
+
+
+def pack_control_ids(packs, registry) -> set:
+    """主題包活動實際用到的控制 ID（由登錄表建出每個活動取 control.control_id）；建不出來的活動略過。"""
+    ids: set = set()
+    for pack in packs.values():
+        for _, a in pack.activities():
+            if not registry.has(a.model, a.model_version):
+                continue
+            try:
+                ids.add(registry.build(pack, a.item_id).control.control_id)
+            except Exception:                                          # noqa: BLE001
+                log.exception("pack %s: cannot build activity %s", pack.pack_id, a.item_id)
+    return ids
+
+
+@dataclass(frozen=True)
+class LedgerKey:
+    """一筆 EXP_LAB 已處理動作的鍵與雜湊（SYNC §4.2「提交後通知遺失」）。"""
+    session_id: int
+    user: str
+    action_id: str
+    digest: Optional[str]
+
+
+@dataclass(eq=False)
+class Unreconciled:
+    """查帳本失敗、還不知道有沒有提交的動作：plan、證據紀錄，以及當時的房間變動計數。"""
+    ledger: LedgerKey
+    plan: Any
+    rec: Any
+    epoch: int
+
+
+def _epoch(room) -> int:
+    return getattr(room, "_epoch", 0)
+
+
+def _bump_epoch(room) -> None:
+    room._epoch = _epoch(room) + 1
+
+
+def _unreconciled(room) -> dict:
+    d = getattr(room, "_unreconciled", None)
+    if d is None:
+        d = room._unreconciled = {}
+    return d
+
+
 @dataclass
 class RoomTimer:
     """擴充房的截止時間 task（SPEC-EXP-SYNC §8）與伺服器端交易的重試狀態（ADR-0001 §5.4）。"""
@@ -245,7 +310,11 @@ class MoveHold:
 
 
 # SPEC-EXP-SYNC §4.3：計入每場次動作上限的訊息（EXP_PEER_* 另外以前綴判斷）；EXP_MOVE 不算
-SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP"})
+SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP",
+                            "EXP_GUIDE", "EXP_IDLE"})
+EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
+IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
+RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult}     # RESULT 送出前驗證
 
 
 @dataclass(eq=False)
@@ -316,8 +385,6 @@ class Hub:
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
         self.ai_tasks: set[asyncio.Task] = set()
         self.db = db if db is not None else Database(settings.db_path)   # AC-EXT-07b：可替換儲存（測試替身）
-        # 跨包回想的來源包（SYNC §12）：目的包 pack_id → 來源包清單。內容包的跨包映射（雙方宣告才啟用）接上前是空的
-        self.recall_sources: Callable[[str], list[str]] = lambda pack_id: []
         self.tokens = TokenStore(ttl=settings.token_ttl_sec or None)
         self.ai_budget = AIBudget(settings.ai_per_user_hour, settings.ai_global_hour)
         self.login_ip = RateLimiter.per(settings.login_per_min, 60)
@@ -329,6 +396,10 @@ class Hub:
         self.packs = load_packs(settings.packs_dir)
         self.learning_history = LearningHistory(self.packs)   # DEFECT-6：每位玩家的證據增量彙總（ADR-0001 §10）
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
+        self.travel_links: dict = _active_travels(self.packs, settings)
+        control_ids = pack_control_ids(self.packs, default_registry())      # protocol「EAI P1-A」：登錄控制 ID
+        if control_ids:
+            register_lab_control_ids(control_ids)   # SYNC §12 跨包回想：{(pack_id, npc_id): TravelLink}
         self.harbor = Harbor()
         self.connections: dict[str, Connection] = {}
         self.grace_tasks: dict[str, asyncio.Task] = {}
@@ -350,6 +421,7 @@ class Hub:
             game.clock = self.mono_clock
             game.wall_clock = self.clock                                        # 事件的 occurred_at（SYNC §1）
             game.lab_cfg = {k: getattr(self.settings, k) for k in LAB_DEFAULTS}   # SYNC §13
+            game.flags = {k: bool(getattr(self.settings, k)) for k in W4_FLAGS}   # SYNC §12 W4 開關
             pack_id = room.pack_id
             game.learning_loader = lambda user: self._load_learning_ctx(user, pack_id)
         return game
@@ -374,16 +446,31 @@ class Hub:
                "lessons": lessons,
                "attempts_by_lesson": {e["id"]: await self.db.lesson_attempts(e["id"]) for e in lessons}}
         if self.settings.cross_pack_recall:
-            ctx["recall"] = await self._load_recall(user, pack_id)
+            ctx["travel_sources"] = await self._travel_sources(user, pack_id)
         return ctx
 
-    async def _load_recall(self, user: str, pack_id: str) -> dict:
-        """跨包回想（SYNC §12）：{來源包: 本人該包自己的 eai_v1.npc 分區，或 None＝來源已消失}。只讀，不含目的包自己。"""
-        out: dict = {}
-        for src in self.recall_sources(pack_id):
-            if src != pack_id and src not in out:
-                out[src] = await self.db.npc_memory(user, src)
-        return out
+    async def _travel_sources(self, user: str, pack_id: str) -> dict:
+        """SYNC §12 跨包回想：{story_id: [成果 ID…]}。只讀本人來源包自己的 eai_v1.npc[src][夥伴村民].facts，
+        換成目前來源包裡那些活動的 effect_id；來源存檔不存在（fresh）或沒有有效成果 → 沒有這個 story_id。"""
+        out: dict[str, set] = {}
+        for (dst, _npc), link in sorted(self.travel_links.items(), key=lambda kv: kv[0]):
+            src = getattr(link, "partner_pack_id", None)
+            if dst != pack_id or not src or src == pack_id or src not in self.packs:
+                continue
+            part = await self.db.npc_memory(user, src)
+            if not part:
+                continue
+            facts = (part.get(getattr(link, "partner_npc_id", None)) or {}).get("facts") or []
+            ids = set()
+            for item in facts if isinstance(facts, list) else []:
+                try:
+                    ids.add(self.packs[src].activity(item).effect_id)
+                except (KeyError, TypeError):
+                    continue                                    # 來源包已沒有這個活動
+            ids.discard(None)
+            if ids:
+                out.setdefault(link.story_id, set()).update(ids)
+        return {k: sorted(v) for k, v in out.items()}
 
     async def _real_sleep_until(self, deadline: float) -> None:
         while (left := deadline - self.mono_clock()) > 0:
@@ -401,11 +488,10 @@ class Hub:
         return int(getattr(room, "exp_ai", 0) or 0) if room is not None else 0
 
     def pack_supports_lab(self, pack) -> bool:
-        """主題包有 P0 活動（solar_shadow）才能開擴充房；沒有就降為一般房（SPEC-EXP-SYNC §5）。"""
+        """主題包每個活動的模型版本都已登錄（registry.supports）才能開擴充房；否則降為一般房（SPEC-EXP-SYNC §5）。"""
         if pack is None:
             return False
-        acts = [a for c in getattr(pack, "concepts", None) or [] for a in (getattr(c, "activities", None) or [])]
-        return any((a.get("model") if isinstance(a, dict) else getattr(a, "model", None)) == LAB_MODEL for a in acts)
+        return default_registry().supports(pack)         # 每個活動的模型版本都登錄過（w4-content §5）
 
     def auth_payload(self, user: str) -> dict:
         """AUTH 的 RESULT：開關開啟時帶 features（SPEC-EXP-SYNC §5）。"""
@@ -437,6 +523,7 @@ class Hub:
     async def dispatch(self, room: Optional[Room], outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         if room is None:
             return
+        _bump_epoch(room)                         # SYNC §4.2「提交後通知遺失」：房間有變動
         if outbound:
             await self._flush_moves(room)        # §4.3：房間有其他推送，先送出暫存的轉動，順序不變
         await self._deliver(room, outbound, exclude)
@@ -896,6 +983,7 @@ class Hub:
         """寬限期滿（呼叫端持有房鎖）：現行 on_grace_expired 與離島流程。"""
         self.grace_deadline.pop(user, None)
         self._grace_room.pop(user, None)
+        _unreconciled(room).pop(user, None)          # SYNC §4.2：離島就丟掉未核對標記
         if room.game and user in room.game.disconnected:
             await self.dispatch(room, room.game.on_grace_expired(user))
             if isinstance(room.game, ExpeditionGame):
@@ -1050,8 +1138,12 @@ class Hub:
             rt.retry_n = 0
             await self.dispatch(room, game.on_timer_giveup(now))
 
-    async def _commit_plan(self, room: Room, plan: LabPlan, extra: Optional[Callable] = None) -> bool:
-        """ADR-0001 §5.3：writes → 單一交易 → apply。交易失敗回 False（記憶體不變）；guard／require 命中照拋。"""
+    async def _commit_plan(self, room: Room, plan: LabPlan, extra: Optional[Callable] = None,
+                           ledger: Optional["LedgerKey"] = None) -> bool:
+        """ADR-0001 §5.3：writes → 單一交易 → apply。交易失敗回 False（記憶體不變）；guard／require 命中照拋。
+
+        ledger：這筆交易寫的已處理動作（EXP_LAB）。StorageError 時先查帳本（SYNC §4.2「提交後通知遺失」）：
+        有列 → 其實已提交，照成功處理；沒有 → False；查帳本也失敗 → False，並把（房間, 本人）標為未核對。"""
         if plan.is_noop and extra is None:
             return True
         try:
@@ -1061,14 +1153,69 @@ class Hub:
                     extra(rec)
                 plan.writes(rec)
         except StorageError as exc:
-            self.stats.storage_retry += 1
             log.warning("room %s: transaction failed: %s", room.code, exc)
+            if ledger is not None:
+                try:
+                    row = await self.db.get_lab_action(ledger.session_id, ledger.user, ledger.action_id)
+                except Exception as exc2:                              # noqa: BLE001  查帳本也失敗
+                    log.error("room %s: ledger check for %s/%s failed: %r", room.code, ledger.user,
+                              ledger.action_id, exc2)
+                    _unreconciled(room)[ledger.user] = Unreconciled(ledger, plan, rec, _epoch(room))
+                    self.stats.storage_retry += 1
+                    return False
+                if row is not None and row["payload_hash"] == ledger.digest:
+                    log.warning("room %s: commit notice lost but %s/%s is in the ledger; applying",
+                                room.code, ledger.user, ledger.action_id)
+                    self._apply_committed(room, plan, rec)
+                    return True
+            self.stats.storage_retry += 1
             return False
+        self._apply_committed(room, plan, rec)
+        return True
+
+    def _apply_committed(self, room: Room, plan: LabPlan, rec) -> None:
         self.learning_history.committed(rec)                   # 只在 commit 成功後；在 apply 之前
+        _bump_epoch(room)
         try:
             plan.apply()
         except Exception:                      # apply 只做指派，不該拋例外；萬一發生記 CRITICAL（ADR-0001 §8）
             log.critical("room %s: LabPlan.apply raised after commit", room.code, exc_info=True)
+
+    async def _reconcile(self, conn: Connection, room: Room, msg) -> bool:
+        """SYNC §4.2：本人有未核對的動作 → 先重查帳本。回 False 表示這則已回 STORAGE_RETRY，不要再處理。"""
+        user = conn.user
+        pend = _unreconciled(room).get(user)
+        if pend is None:
+            return True
+        k = pend.ledger
+        try:
+            row = await self.db.get_lab_action(k.session_id, k.user, k.action_id)
+        except Exception as exc:                                       # noqa: BLE001
+            log.error("room %s: ledger check for %s/%s still failing: %r", room.code, user, k.action_id, exc)
+            self.stats.storage_retry += 1
+            action_id = getattr(msg.payload, "action_id", None)
+            await conn.send(error(msg.req_id, ErrorCode.STORAGE_RETRY, "storage unavailable; resend",
+                                  {"action_id": action_id} if action_id else None))
+            return False
+        _unreconciled(room).pop(user, None)
+        if row is None or row["payload_hash"] != k.digest:
+            return True                                                # 沒有提交：當作 STORAGE_RETRY 已回過
+        game = room.game
+        if _epoch(room) == pend.epoch:                                 # 房間沒變：記下的 plan 仍可套用
+            self._apply_committed(room, pend.plan, pend.rec)
+            game.action_ledger.record(user, k.action_id, k.digest, pend.plan.reply)
+            await self.dispatch(room, pend.plan.outbound())
+            return True
+        # 房間已變：舊 plan 會蓋掉別人的變動。以存檔為準重載本人（同重連）
+        self.learning_history.invalidate(user)                         # 證據已寫入，彙總快取沒收到
+        game.action_ledger.record(user, k.action_id, k.digest, row["result"])
+        save = await self.db.get_expedition_save(user, room.pack_id)
+        reload = getattr(game, "reload_player", None)
+        if reload is None:
+            log.error("room %s: %s/%s committed while unreconciled; game has no reload_player",
+                      room.code, user, k.action_id)
+            return True
+        await self.dispatch(room, reload(user, save))
         return True
 
     def _check_room_gone(self, room: Room) -> None:
@@ -1209,6 +1356,7 @@ class Hub:
             return
         game = room.game
         self._cancel_grace(user)
+        _unreconciled(room).pop(user, None)          # SYNC §4.2：離開就丟掉未核對標記（存檔是權威）
         if not game.finished:
             # 主動離開不是斷線：不暫停場次，也不把這一場的訊息再送給離開的人（否則回到港口後畫面會停在「暫停／連線中斷」）
             async with self._room_lock(room):
@@ -1248,6 +1396,7 @@ class Hub:
             if room is None or room.game is None:
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not in a game")
             self._check_room_version(room, msg)
+            self._check_idle_interval(conn, msg.type)
             self._check_session_cap(room, user, msg.type)
             async with self._room_lock(room):
                 if msg.type == "EXP_LAB":
@@ -1266,6 +1415,14 @@ class Hub:
                     if rest:
                         await self.dispatch(room, rest)
                     return
+                model = RESULT_MODELS.get(msg.type)
+                if model is not None:
+                    try:
+                        model.model_validate(data)
+                    except ValueError as exc:
+                        log.error("room %s: %s result from the game is invalid; not sent: %s", room.code, msg.type,
+                                  str(exc).splitlines()[0])
+                        raise ProtocolError(ErrorCode.WRONG_STEP, f"{msg.type} not available") from None
                 await conn.send(result(msg.req_id, data))
                 if room.session_id is not None:
                     self.db.submit_event(room.session_id, user, msg.type, msg.payload.model_dump(mode="json"))
@@ -1279,11 +1436,21 @@ class Hub:
         """§4.1 第 2 點：一般房的 EXP_LAB、EXP_RALLY_SKIP、EXP_INTERACT.path 回 WRONG_STEP；
         §2.5：磁碟低水位時拒絕建立新組（EXP_INTERACT path → STORAGE_RETRY）。"""
         lab_entry = msg.type == "EXP_INTERACT" and getattr(msg.payload, "path", None) is not None
-        if msg.type in ("EXP_LAB", "EXP_RALLY_SKIP") or lab_entry:
+        if msg.type in EAI_ONLY or lab_entry:
             if not self.exp_ai_of(room):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
         if lab_entry and self.storage_low:
             raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
+
+    def _check_idle_interval(self, conn: Connection, msg_type: str) -> None:
+        """EXP_IDLE 每條連線至少間隔 IDLE_MIN_INTERVAL_S（注入的單調時鐘）；太快 → RATE_LIMITED，不交給狀態機。"""
+        if msg_type != "EXP_IDLE":
+            return
+        now = self.mono_clock()
+        last = getattr(conn, "idle_at", None)
+        if last is not None and now - last < IDLE_MIN_INTERVAL_S:
+            raise ProtocolError(ErrorCode.RATE_LIMITED, "idle reports too frequent")
+        conn.idle_at = now
 
     def _check_session_cap(self, room: Room, user: str, msg_type: str) -> None:
         """§4.3：每位玩家每場次的探險動作上限（連線上限之後檢查）。超過 → RATE_LIMITED，不經狀態機、不寫任何列。"""
@@ -1297,6 +1464,8 @@ class Hub:
 
     async def _handle_lab(self, conn: Connection, room: Room, msg) -> None:
         """EXP_LAB（持有房鎖）：去重 → handle 回 LabPlan → 交易 → apply → RESULT → 通知。"""
+        if not await self._reconcile(conn, room, msg):
+            return
         game, user, pl = room.game, conn.user, msg.payload
         ledger = game.action_ledger
         if ledger.session_id is None:
@@ -1347,8 +1516,9 @@ class Hub:
                 tx.record_lab_action(sid, user, pl.action_id, pl.lab_id, pl.action, digest, plan.reply)
             tx.log_event(sid, user, msg.type, pl.model_dump(mode="json"))
 
+        key = LedgerKey(sid, user, action_id, digest) if msg.type == "EXP_LAB" and sid is not None else None
         try:
-            ok = await self._commit_plan(room, plan, extra)
+            ok = await self._commit_plan(room, plan, extra, key)
         except Duplicate:
             row = await self.db.get_lab_action(sid, user, action_id) if msg.type == "EXP_LAB" and sid is not None else None
             if row is None or row["payload_hash"] != digest:
