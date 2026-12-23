@@ -306,18 +306,24 @@ def test_real_lab_play_to_settlement_feeds_the_ai_recap(make):
     assert len(recap_calls(srv)) == 1
 
 
-def test_log_opened_before_any_lab_freezes_an_empty_recap(make):
-    """玩家看到的：同趟第一次展示就凍結（lab-engine 規則，不在這裡改）。登島後先開紀錄 → 空回顧；
-    之後真的玩完實驗，這一趟的回顧仍是空的，也不呼叫 AI。"""
+def test_log_opened_before_any_lab_does_not_freeze_an_empty_recap(make):
+    """W5-18（取代「空回顧凍結整趟」的釘選）：登島後先開紀錄 → 空回顧，不凍結、不呼叫 AI；
+    真的玩完實驗再開紀錄 → 有本人事實 → 觸發一次 exp_recap → EXP_RECAP 只送本人。"""
     srv = make()
     o = Oracle(srv)
     amy = srv.user("amy01")
     land(srv, [amy])
     assert amy.ok("EXP_LOG", {})["recap"] == {"facts": [], "source": "rule"}
-    _play_lab(srv, o, amy)
-    assert amy.ok("EXP_LOG", {})["recap"] == {"facts": [], "source": "rule"}
     idle(srv)
-    assert recap_calls(srv) == [] and recaps(amy) == []
+    assert recap_calls(srv) == []
+    _play_lab(srv, o, amy)
+    log = amy.ok("EXP_LOG", {})["recap"]
+    assert log["source"] == "rule" and log["facts"], log
+    assert {f["fact_id"] for f in log["facts"]} <= {e["event_id"] for e in o.player("amy01").events_mem}
+    idle(srv)
+    got = recaps(amy)
+    assert len(recap_calls(srv)) == 1 and len(got) == 1 and got[0]["recap"]["source"] == "ai", got
+    assert [f["fact_id"] for f in got[0]["recap"]["facts"]] == [f["fact_id"] for f in log["facts"]]
     amy.ok("LEAVE_ROOM", {})
 
 

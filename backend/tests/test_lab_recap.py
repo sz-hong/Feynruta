@@ -34,12 +34,41 @@ def test_ac_jny_08_recap_facts_map_to_own_events_only():
     assert ben["facts"] == []                                  # 乙沒做過 → 不創造事實
 
 
-def test_ac_jny_08_recap_is_frozen_once_shown_in_the_visit():
+def test_w5_18_shown_facts_are_kept_and_new_kinds_appended():
+    """W5-18：已展示的事實保留 fact_id、順序與文字；同種類的新事實不換；新種類接在後面，合計 ≤ 3。"""
     b = _solo_run(True)
     r1 = _log(b, "amy")["recap"]
-    b.p("amy").events_mem.append({"event_id": "x:predicted:99", "verb": "predicted", "verdict": "ok",
-                                  "concept_id": "solar-altitude", "point_id": "p2"})
-    assert _log(b, "amy")["recap"] == r1
+    p = b.p("amy")
+    p.events_mem.append({"event_id": "x:predicted:99", "verb": "predicted", "verdict": "ok",
+                         "concept_id": "solar-altitude", "point_id": "p2"})
+    p.events_mem.insert(0, {"event_id": "x:predicted:0", "verb": "predicted", "verdict": "ok",
+                            "concept_id": "solar-altitude", "point_id": "p1"})
+    r2 = _log(b, "amy")["recap"]
+    assert r2["facts"][:len(r1["facts"])] == r1["facts"] and len(r2["facts"]) <= 3
+
+
+def test_w5_18_empty_recap_never_freezes():
+    b = _box({})
+    assert _log(b, "amy")["recap"] == {"facts": [], "source": "rule"}
+    b.p("amy").events_mem.append({"event_id": f"{b.p('amy').visit_id}:predicted:1", "verb": "predicted",
+                                  "verdict": "ok", "concept_id": "solar-altitude", "point_id": "p2"})
+    r = _log(b, "amy")["recap"]
+    assert [f["fact_id"] for f in r["facts"]] == [f"{b.p('amy').visit_id}:predicted:1"]
+
+
+def test_w5_18_wrong_first_then_fixed_is_a_repair_not_a_success():
+    """W5-18：答錯後才做對的是修正，不誇「自己完成」；有協助的做對也不算 success。"""
+    from backend.game.expedition.port import rule_recap
+    from backend.tests.test_lab_kit import PACK
+    ev = [{"event_id": "v:predicted:1", "verb": "predicted", "verdict": "wrong", "concept_id": "solar-altitude",
+           "point_id": "p2"},
+          {"event_id": "v:provided_evidence:2", "verb": "provided_evidence", "verdict": "ok",
+           "concept_id": "solar-altitude", "point_id": "p2"}]
+    assert [(f["kind"], f["fact_id"]) for f in rule_recap(None, ev, PACK)["facts"]] == [
+        ("repair", "v:provided_evidence:2")]
+    helped = [{"event_id": "v:predicted:3", "verb": "predicted", "verdict": "ok", "assistance": ["hint"],
+               "concept_id": "solar-altitude", "point_id": "p2"}]
+    assert rule_recap(None, helped, PACK)["facts"] == []
 
 
 def test_ac_jny_08_only_shown_and_valid_result_is_adopted_once():
