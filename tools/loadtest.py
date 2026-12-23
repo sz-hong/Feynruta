@@ -288,6 +288,12 @@ class LabStats:
     server: list[dict] = field(default_factory=list)                        # 每 10 秒的 /debug/stats＋/_loadtest/state
     client_cpu_s: float = 0.0
     faults: bool = True                                                     # --faults all（§11.4）
+    loop_lag: list[tuple[float, float]] = field(default_factory=list)      # (時刻, 晚醒秒數)：Client 事件迴圈延遲
+    w4: bool = False                                                        # --w4-traffic：W4 動作（P1-A）
+    w4_sent: dict[str, int] = field(default_factory=dict)                   # 每種 W4 動作送了幾次（覆蓋率）
+
+    def w4_count(self, name: str) -> None:
+        self.w4_sent[name] = self.w4_sent.get(name, 0) + 1
 
     def counted(self, t: float) -> bool:
         return t >= self.t0 + self.warmup
@@ -507,6 +513,10 @@ class Room:
                 if now - last_chat > 6:
                     last_chat = now
                     asyncio.create_task(self._probe(c, "EXP_CHAT", {"text": f"hi {i}"}))
+                    if self.st.w4:                                # W4：學徒模式切換（EXP_GUIDE，protocol 414）
+                        self.st.w4_count("EXP_GUIDE mode")
+                        asyncio.create_task(self._probe(c, "EXP_GUIDE",
+                                                        {"action": random.choice(["follow", "hidden", "muted"])}))
                 await asyncio.sleep(1 / self.args.rate)
         await asyncio.gather(*(one(c, k) for k, c in enumerate(self.clients[2:])))
 
@@ -576,27 +586,110 @@ class Room:
                 await c.lab(lab_id, "observe")
             else:
                 roles[c.name] = "predict"
+                if st.w4 and random.random() < 0.1:                   # W4：預測中求助（EXP_GUIDE help，H-7）
+                    st.w4_count("EXP_GUIDE help")
+                    await self._probe(c, "EXP_GUIDE", {"action": "help"})
                 await c.lab(lab_id, "predict", choice_id=random.choice(["inside", "outside"]), level=2)
+                if st.w4 and delay == 0 and random.random() < 0.15:   # W4：已鎖定、提早轉入私人副本（continue_solo）
+                    m = await c.lab(lab_id, "continue_solo", dup=False)
+                    st.w4_count("continue_solo")
+                    if m["type"] == "RESULT" and (m["payload"].get("lab") or {}).get("lab_id"):
+                        gone[c.name] = asyncio.create_task(self._solo_copy(c, m["payload"]["lab"]))
+                    else:
+                        st.err(f"EXP_LAB continue_solo:{m['payload'].get('code')}")
+        gone: dict[str, asyncio.Task] = {}
         late = random.choice([a, b])
         await asyncio.gather(decide(a, 0 if late is b else random.uniform(0, 25), late is a),
                              decide(b, 0 if late is a else random.uniform(0, 25), late is b))
-        lab = await self._wait_lab(a, lab_id, lambda x: x.get("phase") in ("operate", "closed", "revealed"))
+        stay = [c for c in (a, b) if c.name not in gone]
+        lab = await self._wait_lab(stay[0], lab_id, lambda x: x.get("phase") in ("operate", "closed", "revealed"))
+        author = None
         if lab["phase"] == "operate":
-            await self._operate(a, b, lab_id)
-            for c in (a, b):
+            if st.w4 and len(stay) == 2:                              # W4：查證／講解席位送草稿（protocol 424）
+                author = next((c for c in stay for m in lab.get("members", []) if m.get("user") == c.name
+                               and any(r in (m.get("role") or "") for r in ("verifier", "explainer"))), None)
+                if author is not None and roles.get(author.name) == "predict":
+                    st.w4_count("draft")
+                    d = await author.lab(lab_id, "draft", dup=False, text=f"draft {author.name} {uuid.uuid4().hex[:6]}")
+                    if d["type"] == "ERROR":
+                        st.err(f"EXP_LAB draft:{d['payload'].get('code')}")
+                        author = None
+                else:
+                    author = None
+            if len(stay) == 2:
+                await self._operate(a, b, lab_id)
+            elif roles.get(stay[0].name) == "predict":
+                await self._operate_alone(stay[0], lab_id)
+            for c in stay:
                 if roles.get(c.name) == "predict" and c.alive:
                     lab = await self._wait_lab(c, lab_id, lambda x: x.get("phase") == "revealed")
-                    m = await c.lab(lab_id, "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)
-                    v = (m["payload"].get("private") or {}).get("variant") if m["type"] == "RESULT" else None
-                    if v and v.get("item_id") in VARIANT_OK:
-                        await c.lab(lab_id, "transfer", item_id=v["item_id"], choice_ids=VARIANT_OK[v["item_id"]])
-        for c in (a, b):
+                    if author is not None and c is not author:          # W4：共同揭曉後展開組員草稿（PM-4）
+                        st.w4_count("draft_view")
+                        d = await c.lab(lab_id, "draft_view", dup=False, user=author.name)
+                        if d["type"] == "ERROR":
+                            st.err(f"EXP_LAB draft_view:{d['payload'].get('code')}")
+                    await self._evidence(c, lab_id)
+        if gone:
+            await asyncio.gather(*gone.values(), return_exceptions=True)
+        for c in stay:
             lab = c.labs.get(lab_id) or {}
             if c.alive and any(m.get("user") == c.name for m in lab.get("members", [])) and lab.get("phase") != "closed":
                 m = await c.lab(lab_id, "leave", dup=False)
                 if m["type"] == "ERROR":
                     st.err(f"EXP_LAB leave:{m['payload'].get('code')}")
         st.groups_done += 1
+
+    async def _evidence(self, c: LabClient, lab_id: str) -> None:
+        m = await c.lab(lab_id, "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)
+        v = (m["payload"].get("private") or {}).get("variant") if m["type"] == "RESULT" else None
+        if v and v.get("item_id") in VARIANT_OK:
+            m = await c.lab(lab_id, "transfer", item_id=v["item_id"], choice_ids=VARIANT_OK[v["item_id"]])
+        if self.st.w4 and m["type"] == "RESULT":
+            await self._followup(c, (m["payload"].get("result") or {}).get("followup"))
+
+    async def _followup(self, c: LabClient, fu: dict | None) -> None:
+        """W4：實驗完成後的學徒追問卡（I-12）以 EXP_TALK stage=followup 作答：點選、文字或略過。"""
+        if not fu:
+            return
+        how = random.choice(["answer", "answer", "skip"])
+        if how == "skip":
+            payload = {"encounter_id": LAB_ENC, "stage": "followup", "skip": True}
+        elif fu.get("modality") == "choice" and fu.get("choices"):
+            payload = {"encounter_id": LAB_ENC, "stage": "followup", "choice_id": random.choice(fu["choices"])["choice_id"]}
+        else:
+            payload = {"encounter_id": LAB_ENC, "stage": "followup", "text": "因為太陽比較高，影子比較短"}
+        self.st.w4_count(f"followup {how} {fu.get('modality')}")
+        m = await c.req("EXP_TALK", payload, "other")
+        if m["type"] == "ERROR":
+            self.st.err(f"EXP_TALK followup:{m['payload'].get('code')}")
+
+    async def _solo_copy(self, c: LabClient, solo: dict) -> None:
+        """W4 continue_solo 之後：在私人副本裡自己轉到正午、交證據（與追問），離開副本。"""
+        sid = solo["lab_id"]
+        rev = _sun(solo).get("rev", 0)
+        for v in ("a45", NOON):
+            await asyncio.sleep(1.0)
+            m = await c.lab(sid, "move", control_id="sun", value_id=v, rev=rev)
+            if m["type"] == "ERROR":
+                self.st.err(f"EXP_LAB solo move:{m['payload'].get('code')}")
+                return
+            rev = _sun(m["payload"]["lab"]).get("rev", rev)
+        await self._evidence(c, sid)
+        m = await c.lab(sid, "leave", dup=False)
+        if m["type"] == "ERROR":
+            self.st.err(f"EXP_LAB solo leave:{m['payload'].get('code')}")
+
+    async def _operate_alone(self, c: LabClient, lab_id: str) -> None:
+        """另一人 continue_solo 之後原組只剩一人：控制在自己手上，直接轉到正午（不注入斷線）。"""
+        lab = await self._wait_lab(c, lab_id, lambda x: _sun(x).get("holder") == c.name, timeout=15)
+        rev = _sun(lab).get("rev", 0)
+        for v in ("a45", NOON):
+            await asyncio.sleep(1.0)
+            m = await c.lab(lab_id, "move", control_id="sun", value_id=v, rev=rev)
+            if m["type"] == "ERROR":
+                self.st.err(f"EXP_LAB alone move:{m['payload'].get('code')}")
+                return
+            rev = _sun(m["payload"]["lab"]).get("rev", rev)
 
     async def _operate(self, a: LabClient, b: LabClient, lab_id: str) -> None:
         st = self.st
@@ -623,6 +716,18 @@ class Room:
             holder = other
         rev = _sun(holder.labs[lab_id]).get("rev", 0)
         cur = _sun(holder.labs[lab_id]).get("value_id")
+        if st.w4 and random.random() < 0.2:                       # W4：讓出角色控制（role_yield），再接回
+            st.w4_count("role_yield")
+            y = await holder.lab(lab_id, "role_yield", dup=False)
+            if y["type"] == "ERROR":
+                st.err(f"EXP_LAB role_yield:{y['payload'].get('code')}")
+            else:
+                rev = _sun(y["payload"]["lab"]).get("rev", rev)
+                t = await holder.lab(lab_id, "take", dup=False, control_id="sun", rev=rev)
+                if t["type"] == "ERROR":
+                    st.err(f"EXP_LAB take after role_yield:{t['payload'].get('code')}")
+                    return
+                rev = _sun(t["payload"]["lab"]).get("rev", rev)
         for _ in range(random.randint(3, 6)):                     # §11.2：move 3–6 次（每秒 1 次）
             await asyncio.sleep(1.0)
             if st.faults and random.random() < 0.03:              # 舊 rev
@@ -682,7 +787,7 @@ class Room:
 
 
 async def run_lab(args) -> dict:
-    st = LabStats(warmup=args.warmup, faults=args.faults == "all")
+    st = LabStats(warmup=args.warmup, faults=args.faults == "all", w4=bool(getattr(args, "w4_traffic", False)))
     base = args.server.rstrip("/")
     ws_url = base.replace("http", "ws", 1) + "/ws"
     seam_h = {"Authorization": f"Bearer {args.seam_token}"}
@@ -733,10 +838,11 @@ async def run_lab(args) -> dict:
                     continue
                 await kick_relogin(c, st)
         pt = asyncio.create_task(poll())
+        lt = asyncio.create_task(loop_lag_probe(st, until))
         kt = asyncio.create_task(kicks()) if kicks_enabled(args) else asyncio.create_task(asyncio.sleep(0))
         await asyncio.gather(*(rm.loop(until) for rm in rooms))
         kt.cancel()
-        await asyncio.gather(pt, return_exceptions=True)
+        await asyncio.gather(pt, lt, return_exceptions=True)
         st.client_cpu_s = sum(os.times()[:2]) - cpu0
         final = await seam("GET", "/_loadtest/state")
         for rm in rooms:
@@ -752,11 +858,27 @@ async def run_lab(args) -> dict:
            "exp_lab_by_action": {k: pcts(v) for k, v in sorted(st.by_action.items())},
            "exp_lab_p95_by_minute": by_minute(st.lab_rtt, st.t0 + st.warmup),
            "other_p95_by_minute": by_minute(st.other_rtt, st.t0 + st.warmup),
+           "client_loop_lag": pcts([d for _, d in st.loop_lag]),
+           "w4_traffic": st.w4, "w4_sent": dict(sorted(st.w4_sent.items())),
+           "client_loop_lag_p95_by_minute": by_minute(st.loop_lag, st.t0 + st.warmup),
            "errors": st.errors, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
            "server_samples": st.server, "inflight_sessions_at_end": final.get("inflight_sessions", [])}
     if args.check_db:
         out["check_db"] = check_db(args.check_db, final.get("inflight_sessions", []))
     return out
+
+
+async def loop_lag_probe(st: LabStats, until: float, interval: float = 0.05) -> None:
+    """Client 事件迴圈延遲：每 interval 秒醒一次，記晚了多久（暖身後才記）。RTT 在 Client 量，
+    Client 忙時每個 RTT 都會被灌水；這條曲線和 RTT 並排，才分得出是 Client 還是 Server 慢（W5 drift）。"""
+    while True:
+        t = time.perf_counter()
+        if t >= until:
+            return
+        await asyncio.sleep(interval)
+        late = time.perf_counter() - t - interval
+        if st.counted(t):
+            st.loop_lag.append((t, max(0.0, late)))
 
 
 def by_minute(samples: list[tuple[float, float]], start: float) -> list:
@@ -912,6 +1034,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fake-ai", choices=["off", "fast", "timeout", "saturate"], default=None,
                     help="lab：FakeAI 模式（AC-SYNC-41 用 saturate）。只對 --launch-server 啟動的 Server 生效"
                          "（FEYNRUTA_FAKE_AI）；對外部 Server 只會警告")
+    ap.add_argument("--w4-traffic", action="store_true",
+                    help="lab：加 W4 P1-A 動作：draft、draft_view、continue_solo、role_yield、EXP_GUIDE（模式與求助）、"
+                         "實驗完成後的追問卡。Server 要開 lab_roles、lab_continue_solo、strategy_registry_enabled")
     ap.add_argument("--launch-server", action="store_true",
                     help="lab：由本工具在另一個程序啟動 tools/loadserver.py（埠取自 --server；不限 CPU，"
                          "§11.1 的正式量測仍用 Docker --cpus 0.5 --memory 512m）")
