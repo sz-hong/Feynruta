@@ -639,3 +639,23 @@ def test_pm8_observation_without_activity_uses_point_template(seasons):
 def test_pm8_no_lookup_keeps_original(seasons):
     """沒有做迷思對應查詢（文字路徑只有 verdict）時照舊用原題（AC-AI-08 不退化）。"""
     assert cand({}, seasons, verdict="wrong").intent == "original"
+
+
+def test_pm7_request_never_records_evidence_shown(seasons):
+    """PM-7：任何階段的求助請求本身都不寫 evidence_shown／answer，也不改存檔；只有 on_display 帶著它們。"""
+    a: dict = {}
+    teach(a, seasons)
+    before = copy.deepcopy(a)
+    for stage in ("idle", "predicting", "question", "variant", "evidence", "done", "retry_later"):
+        h = ap.on_help(a, seasons, concept_id=SA, point_id="p2", stage=stage, hint_text="h", fallback_text="f")
+        blob = json.dumps([h.assistance, [e.fields for e in h.events], h.kind], ensure_ascii=False)
+        assert "evidence_shown" not in blob and h.assistance != "answer"
+    assert a == before
+
+
+def test_pm7_apply_display_marks_assist_once():
+    """PM-7：lab-engine 在示範實際展示時呼叫 apply_display；重複展示不重複記，其他協助保留。"""
+    d = ap.DisplayIntent()
+    assert ap.apply_display(["hint"], d) == ["evidence_shown", "hint"]
+    assert ap.apply_display(["evidence_shown", "hint"], d) == ["evidence_shown", "hint"]
+    assert ap.apply_display([], None) == []                                 # 沒有展示意圖：不變
