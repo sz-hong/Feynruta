@@ -440,6 +440,14 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 - `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
 - `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
 
+### 追問、示範與私人欄位（W4 整合裁定 I-12～I-16）
+
+- **追問（學徒與村民共用）**：沿用 `EXP_TALK` 的 `stage = "followup"`，不另開訊息。`EXP_STATE.talk` 在這一步多帶 `followup`：companion `Followup.public()` 的欄位 `{intent, asker: "apprentice" | "villager", card, prompt, modality: "text" | "choice", point_name, bonus_eligible, choices?: [{choice_id, text}]}`，**不得**含答案卡、正解、更正或迷思 ID。C→S `EXP_TALK` 在 `modality = "choice"` 時以 `choice_id: str` 取代 `text`（兩者擇一，都缺或都給 → `INVALID_MESSAGE`；`choice_id` 不在本題選項內 → `INVALID_MESSAGE`）；`skip: true` 照舊。`talk_result` 在略過、離開或答錯時多帶 `correction: {correction, source}`（SPEC-EXP-AI §3.1：略過也呈現更正與出處）。只送本人。
+- **示範**：探索中學徒（可示範狀態）的示範句走 `EXP_GUIDE.line`，`intent_id = "demo"`，另加 `cite: str | null`（出處；`line.source` 仍是 `template`／`ai` 生成來源）。實驗 P18 的證據示範沿用 `EXP_LAB` 回覆的 `demo`；只有示範出現在本人收到的回覆裡才記 `evidence_shown`（PM-7）。
+- **離組續做入口**：`EXP_LAB` 本人回覆／推播的 `private.can_continue_solo: bool`。`lab_continue_solo` 開啟、本人已 `locked`、仍在原組且尚未進私人副本時為 `true`；其他情況 `false` 或不出現。Client 只在 `true` 時顯示按鈕。
+- **`draft`／`draft_view` 的 `RESULT.private`**：只有 `{draft: {author, role, text}}`，不是完整的私人快照；Client 不得以它取代實驗快照。
+- **`LabView.notice`**：`{label, text} | null`（content-pack §1.11 的虛構練習標示，`fictional: true` 的包才有）。`LabView` 不含 `current`（目前值看 `controls[control_id].value_id`）。
+
 ### Hub 路由與限次（W4b）
 
 `EXP_GUIDE`、`EXP_IDLE`（C→S）照一般探險訊息的路徑交給狀態機（`game.handle` → `_on_exp_guide`／`_on_exp_idle`，
