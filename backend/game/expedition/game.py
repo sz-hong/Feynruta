@@ -818,9 +818,30 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
         if key in given:
             return {"landmark": None}, []
         given.add(key)
-        enc = next((e for e in sorted(self.world.encounters.values(), key=lambda e: e.encounter_id)
-                    if e.zone == zone and e.encounter_id not in p.done), None)
-        return {"landmark": {"landmark_id": enc.encounter_id, "zone": zone} if enc else None}, []
+        enc = self._idle_target(p, zone)
+        return {"landmark": {"landmark_id": enc.encounter_id, "zone": enc.zone} if enc else None}, []
+
+    IDLE_FIRST = ("flower",)                       # SPEC-JOURNEY §1：奇花或可操作教具優先
+    IDLE_THEN = ("cliff", "chest", "monster")      # 無候選改指遺跡、寶箱或教材迷霧
+
+    def _idle_target(self, p: Player, zone: int):
+        """G08 §G.8：可續做 → 本區可達、已解鎖、免打字、未完成（奇花／教具 → 遺跡／寶箱／迷霧）→ 沒有（None）。
+        要打字的村民、學者、關主不指；只回已在 EXP_WORLD 的遭遇 ID 與區號，不帶座標。"""
+        encs = sorted(self.world.encounters.values(), key=lambda e: e.encounter_id)
+        for e in encs:                                       # 1. 可續做（本島已有首答、未完成的活動）
+            item = self.world.activities.get(e.encounter_id)
+            if item and self._unlocked(p, e) and e.encounter_id not in p.done \
+                    and self._rec_ro(p, self._pkey(), item).get("stage") in ("locked", "evidence", "variant",
+                                                                            "retry_later"):
+                return e
+        here = [e for e in encs if e.zone == zone and self._unlocked(p, e) and e.encounter_id not in p.done
+                and e.encounter_id not in self.busy]
+        for tier in (lambda e: e.kind in self.IDLE_FIRST or e.encounter_id in self.world.activities,
+                     lambda e: e.kind in self.IDLE_THEN):
+            hit = next((e for e in here if tier(e)), None)
+            if hit is not None:
+                return hit
+        return None
 
     def reload_player(self, user: str, save: dict) -> list[Outbound]:
         """I-5：對帳失敗、房間已變時，Hub 以已提交的存檔重建本人：存檔欄位以存檔為準，位置與這一趟的暫態保留；
