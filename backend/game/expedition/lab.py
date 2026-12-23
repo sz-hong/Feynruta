@@ -50,6 +50,8 @@ def check_followup_answer(fu, text, choice_id) -> Optional[str]:
     """I-12（protocol 追問段）：choice 用 choice_id、text 用 text，兩者擇一；不合 → INVALID_MESSAGE。
     choice 回 grade_choice 的判定；text 回 None（呼叫端判定）。"""
     has_text = bool(text and text.strip())
+    if fu.modality == "choice" and getattr(fu, "allow_text", False) and has_text and choice_id is None:
+        return None                                   # G08 §C：迷霧追問的點選卡也可改用文字（呼叫端判定）
     if fu.modality == "choice":
         if choice_id is None or has_text:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer a choice follow-up with choice_id only")
@@ -388,7 +390,7 @@ class LabMixin:
             eid = make_event_id(verb, attempt_id=row["attempt_id"], seq=f["_seq"])
         elif verb in ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
                       "manipulated", "observed", "probe_offered", "taught", "followup_offered",
-                      "suggested"):
+                      "suggested", "unanswered", "boss_material_shortage"):   # W5 G08：每趟序號
             c.event_seq += 1
             eid = make_event_id(verb, visit_id=c.visit_id, seq=c.event_seq)
         else:
