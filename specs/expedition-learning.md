@@ -237,7 +237,7 @@ PM 在開啟 `lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`（�
 | `compose` | 組句作答（`answer_kind = compose`）的筆數與判定；與講解分開，算操作推理 | `answered` |
 | `unanswered.skipped`、`.timeout`、`.disconnected` | 各原因的筆數，與 `mode_open_ms` 的中位數、p90（有值者），供看出還在讀就被跳過的人 | `unanswered` |
 | `material_shortage` | `boss_material_shortage` 筆數與涉及的 `encounter_id` | `boss_material_shortage` |
-| `typing_free` | 原樣帶入 content-model 的開局檢查 `{ok, gaps: [{zone, reason, scope ∈ {seed, pack}}]}`；形狀不符就拒收；沒有提供為 `null`（未知，不當作支援） | 開局紀錄 |
+| `typing_free` | 原樣帶入開局檢查 `{ok, gaps: [{zone（-1 = 山頂關主）, reason, scope ∈ {seed, pack}}], teacher_notes?: [str]}`；形狀不符就拒收；沒有提供為 `null`（未知，不當作支援）。只給教材報告與老師頁，不送玩家 | `sessions.settings_json["typing_free"]`（backend-core，開局時寫一次） |
 
 - 未作答不是答錯：不進 §3.2 任何分母、錯題、D1／D7、校準、掌握或題型雷達。
 - 組句只算操作推理：在 §3.2 依作答方式分列時落在 `operate`；報告 `stats`（§5.1）的 `by_qtype.talk` 不計組句，只計 `by_concept`。
