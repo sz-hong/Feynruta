@@ -653,6 +653,11 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 | `lab_continue_solo` | `false` | W4 P1-A：組員離開後一人續做（`continue_solo`） |
 | `strategy_registry_enabled` | `false` | W4 P1-A：導演／學徒改走策略登錄器（`EXP_DIRECTOR`、`EXP_GUIDE`） |
 | `port_cards` | `false` | W5 G10：回港卡、登島目標與回顧（protocol「EAI W5（G10）」）；放進 `game.flags`。關閉時不出卡、不送 `EXP_PORT_CARD`，`EXP_PORT_CHOICE` 回 `WRONG_STEP` |
+| `boss_explain_modes` | `false` | W5 G08：關主「講」回合的作答方式（`mode_offer`、`EXP_BOSS_MODE`、組句題）；放進 `game.flags` |
+| `boss_phases` | `false` | W5 G08：關主選題階段（提取 → 矛盾 → 應用）；放進 `game.flags` |
+| `fog_followups` | `false` | W5 G08：迷霧怪證據追問（`asker: monster`）；放進 `game.flags` |
+| `boss_mode_timeout_s` | 30 | W5 G08：多人房選擇作答方式的時限（每人各自；單人不限時）；放進 `game.lab_cfg` |
+| `boss_mode_ready_grace_s` | 5 | W5 G08：送出 `mode_offer` 後這麼久仍沒收到 `ready`，Server 自行起算；放進 `game.lab_cfg` |
 | `trial_teams_path` | 未設定 | W5-7：試玩隊伍登錄表（protocol「固定分組」）；未設定時所有場次都是未登錄 |
 
 **跨包回想的讀取（W4 P1-A，`cross_pack_recall`）。** 只讀不寫。登島前（房鎖外，同 §2.6）Hub 依內容包的跨包映射
@@ -661,6 +666,6 @@ P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有�
 別包分區、`pending` 與其他欄位一律不讀），把其中仍在目前來源包裡的活動換成它們的 `effect_id`（核可成果 ID），放進
 `learning_ctx[user]["travel_sources"] = {story_id: [成果 ID…]}`（排序、去重）。來源存檔不存在（從沒玩過，或以 `fresh`
 清除過）或沒有任何有效成果 → **沒有這個 `story_id`**（目的包用初見台詞）。開關關閉時不讀任何來源存檔，
-`travel_sources` 鍵不存在。開關也傳給狀態機：建立探險狀態機時 Hub 設 `game.flags`（§12 的四個 W4 鍵）。
+`travel_sources` 鍵不存在。開關也傳給狀態機：建立探險狀態機時 Hub 設 `game.flags`（§12 的四個 W4 鍵、`port_cards` 與三個 G08 鍵）。
 
 所有鍵照 `backend/config.py` 的慣例，可用 `FEYNRUTA_<名稱大寫>` 覆寫；布林鍵接受 `1`／`true`／`yes`／`on`（不分大小寫），其他值都是 `false`。

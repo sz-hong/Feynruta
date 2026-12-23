@@ -246,7 +246,8 @@ class Connection:
 
 
 W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
-            "port_cards")                                                                             # SYNC §12（W5：port_cards）
+            "port_cards", "boss_explain_modes", "boss_phases", "fog_followups")                      # SYNC §12（W5：port_cards、G08）
+BOSS_MODE_CFG = ("boss_mode_timeout_s", "boss_mode_ready_grace_s")                                   # SYNC §12（W5 G08）→ game.lab_cfg
 
 
 def _active_travels(packs, settings) -> dict:
@@ -502,7 +503,7 @@ class Hub:
         if isinstance(game, ExpeditionGame):
             game.clock = self.mono_clock
             game.wall_clock = self.clock                                        # 事件的 occurred_at（SYNC §1）
-            game.lab_cfg = {k: getattr(self.settings, k) for k in LAB_DEFAULTS}   # SYNC §13
+            game.lab_cfg = {k: getattr(self.settings, k) for k in (*LAB_DEFAULTS, *BOSS_MODE_CFG)}   # SYNC §13；G08 計時
             game.flags = {k: bool(getattr(self.settings, k)) for k in W4_FLAGS}   # SYNC §12 W4 開關
             game.trial = dict(TRIAL_DEFAULT)                 # W5-7：有人登島時由 _assign_trial 改寫
             pack_id = room.pack_id

@@ -53,3 +53,19 @@ def test_w4_flags_env_override(monkeypatch):
         for raw, want in (("1", True), ("TRUE", True), ("on", True), ("0", False), ("no", False), ("", False)):
             monkeypatch.setenv("FEYNRUTA_" + name.upper(), raw)
             assert getattr(get_settings(), name) is want, (name, raw)
+
+
+G08_FLAGS = ("boss_explain_modes", "boss_phases", "fog_followups")
+
+
+def test_g08_flags_default_off_and_env_override(monkeypatch):
+    """SYNC §12（W5 G08）：三個開關預設關；FEYNRUTA_<名稱> 可覆寫。計時設定的預設值。"""
+    for name in G08_FLAGS:
+        monkeypatch.delenv("FEYNRUTA_" + name.upper(), raising=False)
+        assert getattr(Settings(), name) is False and getattr(get_settings(), name) is False, name
+        for raw, want in (("1", True), ("on", True), ("0", False), ("", False)):
+            monkeypatch.setenv("FEYNRUTA_" + name.upper(), raw)
+            assert getattr(get_settings(), name) is want, (name, raw)
+    assert Settings().boss_mode_timeout_s == 30 and Settings().boss_mode_ready_grace_s == 5
+    monkeypatch.setenv("FEYNRUTA_BOSS_MODE_TIMEOUT_S", "12.5")
+    assert get_settings().boss_mode_timeout_s == 12.5
