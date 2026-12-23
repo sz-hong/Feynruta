@@ -240,6 +240,14 @@ class Player:
             self.talk_bonus = set()                     # 新的一趟（另一座島）：反問加成重新計算
 
 
+def ask_slot(*, probe: bool, fog: bool, apprentice: bool) -> Optional[str]:
+    """X-1：一次回饋最多一個追問。順序：探針 → 迷霧追問 → 學徒／村民。回選中的來源或 None。"""
+    for name, ok in (("probe", probe), ("fog", fog), ("apprentice", apprentice)):
+        if ok:
+            return name
+    return None
+
+
 class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
