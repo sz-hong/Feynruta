@@ -38,7 +38,7 @@ from shared.protocol import (
     check_lab_result,
     check_talk_result,
     check_log_result,
-    check_port_check_result,
+    check_boss_mode_result, check_port_check_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -384,14 +384,16 @@ class MoveHold:
 
 # SPEC-EXP-SYNC §4.3：計入每場次動作上限的訊息（EXP_PEER_* 另外以前綴判斷）；EXP_MOVE 不算
 SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP",
-                            "EXP_GUIDE", "EXP_IDLE"})
-EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
+                            "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"})
+EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"})     # 一般房回 WRONG_STEP
+FLAG_ONLY = {"EXP_BOSS_MODE": "boss_explain_modes"}                # W5 G08：旗標關 → WRONG_STEP，不交給狀態機
 IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
 RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
                  "EXP_TALK": check_talk_result,                                 # I-12：talk_result.correction
                  "EXP_LOG": check_log_result,                                   # W5：recap
-                 "EXP_PORT_CHECK": check_port_check_result}                     # W5-4：學徒檢查的畫面
-RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK"})                                         # 上表中是函式而非模型的
+                 "EXP_PORT_CHECK": check_port_check_result,                     # W5-4：學徒檢查的畫面
+                 "EXP_BOSS_MODE": check_boss_mode_result}                       # W5 G08：作答方式
+RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK", "EXP_BOSS_MODE"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)
@@ -1586,6 +1588,9 @@ class Hub:
         if msg.type in EAI_ONLY or lab_entry:
             if not self.exp_ai_of(room):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        flag = FLAG_ONLY.get(msg.type)
+        if flag is not None and not getattr(self.settings, flag):
+            raise ProtocolError(ErrorCode.WRONG_STEP, f"{flag} is off")
         if lab_entry and self.storage_low:
             raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
 
