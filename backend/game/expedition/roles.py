@@ -2,14 +2,16 @@
 
 - 角色清單由模型給（ActivityLab.roles；日影 operator／observer／verifier／explainer）。
 - 依加入順序分派；人數少於角色數時連續合併（後面的人多兼）：4 角色 2 人 → `operator+observer`、
-  `verifier+explainer`；3 人 → 第三人兼 `verifier+explainer`；1 人全部。人數多於角色數時多出的人沒有角色（None），
-  仍各自提交私人證據（角色只分配公用操作）。
+  `verifier+explainer`；3 人 → 第三人兼 `verifier+explainer`；1 人全部。人數多於角色數時多出的人共同擔任查證者
+  （`verifier`，w4-rulings §6；模型角色已含查證者時才是 None），仍各自提交私人證據。
 - `rotate`：下一次同一組人再開組時輪換首位。
 - 控制項 → 擁有角色（CONTROL_ROLE）；模型的控制項不在表上時沒有擁有者（沿用 P0 的單一控制權規則）。
 """
 from __future__ import annotations
 
 from typing import Optional, Sequence
+
+SHARED_ROLE = "verifier"      # 人數多於角色數：多出的人共同查證（SPEC-EXP-AI §4.1 第 4 步；w4-rulings §6 港口角色）
 
 CONTROL_ROLE = {"sun": "operator", "mark": "observer", "compare": "verifier", "reason_draft": "explainer",
                 "page": "reader"}
@@ -21,7 +23,8 @@ def labels(roles: Sequence[str], n: int) -> list[Optional[str]]:
     if n <= 0 or k == 0:
         return [None] * max(n, 0)
     if n >= k:
-        return list(roles) + [None] * (n - k)
+        extra = SHARED_ROLE if SHARED_ROLE not in roles else None
+        return list(roles) + [extra] * (n - k)
     base, extra = divmod(k, n)
     out, i = [], 0
     for slot in range(n):

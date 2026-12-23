@@ -724,8 +724,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
         if pl.action in self.GUIDE_MODES:
             w = _Work(self)
             c = w.p(user)
+            before = apprentice.load(c.eai).mode
             apprentice.set_mode(c.eai, pl.action)
-            w.save(user)
+            if apprentice.load(c.eai).mode != before:      # W4-SEC-7：模式沒變就不寫存檔
+                w.save(user)
             return self._plan(w, {"guide": self._guide_msg(p, c.eai)}, lambda: [])
         return self._guide_help(p)
 
