@@ -120,6 +120,9 @@
         else if (st.naval && st.naval.start && (ev.type === "SEA_SHIP" || ev.type === "SEA_CREW" || ev.type === "SEA_EVENT")) keep(st.naval.start, ev);
         call("onNaval", ev);
         break;
+      case "voice":                    // G11：語音能力與狀態（只在島上）
+        if (APP.expVoice) APP.expVoice.onEvent(ev);
+        break;
       case "toast":
         ui.toast(ev.text, ev.level);
         break;

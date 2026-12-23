@@ -259,10 +259,53 @@
         score: { brightness: 17, max: 24, stars: 2 } };
     }
 
+    // ------------------------------------------------------------------ 語音（G11）：?voice=fake 才有「轉寫器」與 zh-TW 朗讀
+    // 與 client/voice/controller.py 同樣的狀態；轉寫結果可用 &voicetext= 指定（測試純文字顯示）
+    const voice = (() => {
+      const fake = params.get("voice") === "fake";
+      const caps = { stt: fake, tts: fake && params.get("tts") !== "none" };
+      const v = { on: false, read: false, state: "idle", text: "", error: null, sent: 0, said: [], presses: 0 };
+      const ERR = { unclear: "沒聽清楚，請改用打字或再試一次。" };
+      const out = () => emit({ kind: "voice", caps, on: v.on, read_aloud: v.read, state: v.state, text: v.state === "preview" ? v.text : "",
+        error: v.error, error_text: ERR[v.error] || "" });
+      const TARGET = { EXP_TALK: "text", EXP_ANSWER: "answer" };
+      return {
+        v, out,
+        voiceEnable(on) { v.on = !!on && caps.stt; if (!v.on && v.state !== "idle") { v.state = "cancelled"; v.text = ""; } out(); },
+        voicePress() { if (!v.on || v.state === "listening" || v.state === "transcribing") return; v.presses++; v.state = "listening"; v.error = null; out(); },
+        voiceRelease() {
+          if (v.state !== "listening") return;
+          v.state = "transcribing"; out();
+          later(300, () => {
+            if (v.state !== "transcribing") return;
+            const t = params.get("voicetext");
+            v.text = t === null ? "影子在中午最短，因為太陽最高。" : t;
+            if (!v.text) { v.state = "idle"; v.error = "unclear"; } else v.state = "preview";
+            out();
+          });
+        },
+        voiceCancel(reason) {
+          if (v.state === "preview" && reason === "blur") return;
+          if (["listening", "transcribing", "preview"].includes(v.state)) { v.state = "cancelled"; v.text = ""; out(); }
+        },
+        voiceConfirm(action, json) {
+          if (v.state !== "preview" || !TARGET[action]) return "沒有可以送出的語音，請再按住說一次或改用打字。";
+          const err = send(action, json);
+          if (err) return err;
+          v.sent++; v.last = { action, payload: JSON.parse(json || "{}") }; v.state = "sent"; v.text = ""; out();
+          return "";
+        },
+        readAloud(on) { v.read = !!on && caps.tts; out(); },
+        say(text) { if (v.read) v.said.push(String(text)); },
+      };
+    })();
+    APP.mockVoice = voice.v;
+
     // ------------------------------------------------------------------ 介面（與 GameBridge 同名）
     const api = {
       ready() {
         push(["screen", "all"]);
+        voice.out();
         if (st.user) emit({ kind: "packs", packs: PACKS });
         const user = params.get("user") || (params.get("screen") || params.get("mode") ? "小明" : null);
         if (user && !st.user) autoplay(user);
@@ -328,6 +371,8 @@
       startGame() { if (st.lobby && st.lobby.mode === "naval") startNaval(); else startFib(st.lobby); },
       leaveRoom() { if (exp) { exp.leave(); exp = null; if (port) port.leave(); } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
       send,
+      voiceEnable: voice.voiceEnable, voicePress: voice.voicePress, voiceRelease: voice.voiceRelease, voiceCancel: voice.voiceCancel,
+      voiceConfirm: voice.voiceConfirm, readAloud: voice.readAloud, say: voice.say,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },
       loadLearning: learning,
       replay(id) { emit({ kind: "replay", data: replayData(id) }); },

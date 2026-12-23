@@ -1040,25 +1040,28 @@
         oninput: ev => { enc.talkDraft = ev.target.value; },
         onkeydown: ev => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); skipTalk(); } } });
       card.append(el("label", "你的回答"), input);
+      const vb = APP.expVoice && APP.expVoice.bar(text => { enc.talkDraft = text; input.value = text; return send(APP.api.voiceConfirm); });
+      if (vb) card.append(vb);
       setTimeout(() => input.focus(), 50);
     }
-    const send = () => {
+    const send = via => {
       let payload;
       if (choice) {
         const c = f.choices.find(x => x.choice_id === enc.talkChoice);
-        if (!c) { problem.textContent = "請先選一個答案。"; return; }
+        if (!c) { problem.textContent = "請先選一個答案。"; return Promise.resolve(problem.textContent); }
         enc.talkText = c.text;
         payload = { encounter_id: t.encounter_id, stage: t.stage, choice_id: c.choice_id };
       } else {
         const text = (enc.talkDraft || "").trim();
-        if (!text || text.length > 160) { problem.textContent = "請先寫下你的說法（1–160 字）。"; return; }
+        if (!text || text.length > 160) { problem.textContent = "請先寫下你的說法（1–160 字）。"; return Promise.resolve(problem.textContent); }
         enc.talkText = text;
         payload = { encounter_id: t.encounter_id, stage: t.stage, text };
       }
       enc.phase = "talkwait";
       renderPanel();
-      APP.api.send("EXP_TALK", payload).then(err => {
+      return (typeof via === "function" ? via : APP.api.send)("EXP_TALK", payload).then(err => {
         if (err && enc && enc.phase === "talkwait") { enc.phase = "talk"; renderPanel(); ui.toast(err, "error"); }
+        return err;
       });
     };
     const go = button("回答 ▸", send, "small");
@@ -1077,16 +1080,20 @@
       value: enc.talkDraft || "", oninput: ev => { enc.talkDraft = ev.target.value; },
       onkeydown: ev => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); skipTalk(); } } });      // Esc：先不回答（R13）
     card.append(el("label", retell ? "你現在說的" : "你的回答"), ta);
+    const vb = APP.expVoice && APP.expVoice.bar(text => { enc.talkDraft = text; ta.value = text; return send(APP.api.voiceConfirm); });
+    if (vb) card.append(vb);
+    if (!retell && APP.expVoice) APP.expVoice.say(t.question);     // 朗讀開著才唸；字幕（上面的文字）永遠都在
     setTimeout(() => ta.focus(), 50);
     if (!retell && t.peer_hint) card.append(el("div.muted", { style: { marginTop: "6px" } }, "🧭 也可以找隊友互問"));
-    const send = () => {
+    const send = via => {
       const text = (enc.talkDraft || "").trim();
-      if (!text || text.length > 160) { problem.textContent = "請先寫下你的說法（1–160 字）。"; return; }
+      if (!text || text.length > 160) { problem.textContent = "請先寫下你的說法（1–160 字）。"; return Promise.resolve(problem.textContent); }
       enc.talkText = text;
       enc.phase = "talkwait";
       renderPanel();
-      APP.api.send("EXP_TALK", { encounter_id: t.encounter_id, stage: t.stage, text }).then(err => {
+      return (typeof via === "function" ? via : APP.api.send)("EXP_TALK", { encounter_id: t.encounter_id, stage: t.stage, text }).then(err => {
         if (err && enc && enc.phase === "talkwait") { enc.phase = "talk"; renderPanel(); ui.toast(err, "error"); }
+        return err;
       });
     };
     card.append(problem, nav(button("先不回答", skipTalk, "small ghost"), button(retell ? "再講一次 ▸" : "回答 ▸", send, "small")));
@@ -1188,7 +1195,10 @@
     const zt = kind === "talk" && world.zones[enc.e.data.zone] ? world.zones[enc.e.data.zone].title : "";
     card.append(head(zt && q.point_name ? `${QTYPE[kind].name}・〈${zt}〉・${q.point_name}` : QTYPE[kind].name, title));
     if (q.origin === "ai") card.append(aiTag(q.origin));
-    if (enc.pub.line && e_kind() !== "boss" && !enc.battle) card.append(el("div.exp-say", enc.pub.line));
+    if (enc.pub.line && e_kind() !== "boss" && !enc.battle) {
+      card.append(el("div.exp-say", enc.pub.line));
+      if (APP.expVoice) APP.expVoice.say(enc.pub.line);       // 朗讀開著才唸；字幕永遠都在
+    }
     if (q.original) card.append(el("label", "你之前的說法"), el("div.cracked", q.original));
     const problem = el("div.problem");
     let body;
@@ -1203,7 +1213,9 @@
         m.lastChild.textContent = `${n} / 160`;
       };
       meter();
-      body = el("div.cardbody", [ta, m]);
+      // G11：語音列（有轉寫器才出現）；確認後走同一個 submitAnswer，只是改由 Python 送一次
+      const vb = APP.expVoice && APP.expVoice.bar(text => { enc.answer = text; ta.value = text; meter(); return submitAnswer(problem, APP.api.voiceConfirm); });
+      body = el("div.cardbody", vb ? [ta, m, vb] : [ta, m]);
       setTimeout(() => ta.focus(), 50);
     } else if (kind === "fog") {
       enc.answer = enc.answer || { sentence_id: null, choice: null };
@@ -1274,15 +1286,16 @@
     return Number.isInteger(a) ? null : "請選一個答案。";
   }
 
-  function submitAnswer(problem) {
+  function submitAnswer(problem, via) {
     const why = answerReady();
-    if (why) { problem.textContent = why; return; }
+    if (why) { problem.textContent = why; return Promise.resolve(why); }
     const a = enc.q.type === "talk" ? enc.answer.trim() : enc.answer;
     const payload = { encounter_id: enc.id, level: enc.level, answer: a, use_charm: !!enc.charm };
     flag("bet");                                // 信心的提示只說一次（C4）
     enc.phase = "wait";
     renderPanel();
-    APP.api.send("EXP_ANSWER", payload).then(err => { if (err && enc) { enc.phase = "question"; renderPanel(); ui.toast(err, "error"); } });
+    return (typeof via === "function" ? via : APP.api.send)("EXP_ANSWER", payload)
+      .then(err => { if (err && enc) { enc.phase = "question"; renderPanel(); ui.toast(err, "error"); } return err; });
   }
 
   function useItem(item) {
