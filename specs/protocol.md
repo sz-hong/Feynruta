@@ -439,7 +439,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 - `members[].has_draft: bool`（`lab_roles` 開啟時出現）：只表示該員已送出草稿，任何時候都不含內容；只看到有草稿不算受助。草稿內容只經 `draft`／`draft_view` 的 `RESULT.private` 送給單一收件人，**不得**出現在 `EXP_LAB` 推播、`EXP_STATE`、重連快照或重播；重連後作者本人的草稿放在 `EXP_LAB` 回覆的 `private.draft`。
 - `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
 - `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
-- `view.notice: {label, text, kind?}`（PM-3 虛構練習標示；`label` ≤ 20 字、`text` 1–80 字、`kind` 只能是 `fictional_practice`）：主題包帶 `practice_notice` 時出現，Client 在進場、卡片與回顧顯示。
+- `view.notice: {label, text} | null`（PM-3 虛構練習標示；`label` 1–20 字、`text` 1–80 字；I-16）：主題包帶 `practice_notice` 時出現，Client 在進場、卡片與回顧顯示。
 - `members[]` 白名單（`LabMember`）：只有 `{user, status, online, role?, has_draft?}`。`server_message` 建立 `EXP_LAB`、`EXP_STATE`、`EXP_WORLD`、`EXP_SCENE` 時，payload 任何層級出現名稱含 `draft` 的鍵（`has_draft` 除外）一律拋例外不送；草稿內容只能走 `RESULT`。
 
 ### 追問、示範與私人欄位（W4 整合裁定 I-12～I-16）
@@ -449,6 +449,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 - **離組續做入口**：`EXP_LAB` 本人回覆／推播的 `private.can_continue_solo: bool`。`lab_continue_solo` 開啟、本人已 `locked`、仍在原組且尚未進私人副本時為 `true`；其他情況 `false` 或不出現。Client 只在 `true` 時顯示按鈕。
 - **`draft`／`draft_view` 的 `RESULT.private`**：只有 `{draft: {author, role, text}}`，不是完整的私人快照；Client 不得以它取代實驗快照。
 - **`LabView.notice`**：`{label, text} | null`（content-pack §1.11 的虛構練習標示，`fictional: true` 的包才有）。`LabView` 不含 `current`（目前值看 `controls[control_id].value_id`）。
+- **模型（`shared/protocol.py`，W4c）**：`FollowupView`（含 `FollowupChoice`；`modality = "choice"` 時 `choices` 2–8 個、`text` 時不得帶）；`ExpTalkPayload.choice_id`（`text`／`choice_id` 擇一，`choice_id` 只在 `followup`）；`TalkCorrection {correction, source}`（`check_talk_result`，Hub 在 `EXP_TALK` 的 `RESULT` 送出前驗證；狀態機改完前仍接受舊的字串 `correction`＋`source`）；`GuideLine.cite: str | null`（未帶視同 null）；`private.can_continue_solo` 必須是 bool；`check_lab_result(reply, action)` 在 `draft`／`draft_view` 時要求 `private` 只有 `{draft}`；`PracticeNoticeView {label, text}`。`server_message` 建立 `EXP_LAB`、`EXP_STATE`、`EXP_WORLD`、`EXP_SCENE` 時，任何層級出現 `answer_card`、`answer_choice`、`wrongs`、`misconception_id(s)`、`misconception_candidates` 一律拋例外；名為 `followup` 的物件必須符合 `FollowupView`；`talk.stage = "followup"` 時 `talk` 不得帶 `correction`、`source`。
 
 ### Hub 路由與限次（W4b）
 

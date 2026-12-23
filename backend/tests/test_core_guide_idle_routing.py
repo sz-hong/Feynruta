@@ -23,11 +23,16 @@ class GuideStub(TimedExpedition):
         self.idle_reply = {"landmark": {"landmark_id": "lm1", "zone": 0}}
         self.guide_reply = {"guide": dict(GUIDE)}
         self.guide_out = None
+        self.talk_reply = {"talk_result": {"stage": "followup", "verdict": "wrong",
+                                           "correction": {"correction": "竿影越短太陽越高", "source": "課本"}}}
 
     def _on_exp_guide(self, user, pl):
         self.seen.append(("EXP_GUIDE", user, pl.action))
         out = self.guide_out(user) if self.guide_out else [Outbound(to_user(user), server_message("EXP_GUIDE", GUIDE))]
         return self.guide_reply, out
+
+    def _on_exp_talk(self, user, pl):                    # W4c I-12：talk_result 送出前驗證
+        return self.talk_reply, []
 
     def _on_exp_idle(self, user, pl):
         self.seen.append(("EXP_IDLE", user))
@@ -132,3 +137,18 @@ async def test_guide_push_to_all_is_dropped(make):
     h.room("alice").game.guide_out = lambda user: [Outbound(ALL, server_message("EXP_GUIDE", GUIDE))]
     await h.send("alice", "EXP_GUIDE", {"action": "follow"})
     assert "EXP_GUIDE" not in [m["type"] for m in h.sent("bob")[n_bob:]]
+
+
+@pytest.mark.parametrize("correction,ok", [({"correction": "竿影越短太陽越高", "source": "課本"}, True),
+                                           ({"correction": "x", "source": "s", "answer_card": "CANARY"}, False),
+                                           ({"correction": ""}, False)])
+async def test_talk_result_correction_is_validated(make, caplog, correction, ok):
+    """I-12：talk_result.correction = {correction, source}；不符 → 記 ERROR、WRONG_STEP，不送內容。"""
+    h = await make()
+    h.room("alice").game.talk_reply = {"talk_result": {"stage": "followup", "verdict": "wrong", "correction": correction}}
+    r = await h.send("alice", "EXP_TALK", {"encounter_id": "z1-v1", "stage": "followup", "choice_id": "c1"})
+    if ok:
+        assert r["type"] == "RESULT" and r["payload"]["talk_result"]["correction"] == correction, r
+    else:
+        assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP" and "CANARY" not in str(r), r
+        assert any(rec.levelname == "ERROR" for rec in caplog.records)

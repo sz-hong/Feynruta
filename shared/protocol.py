@@ -9,7 +9,7 @@ import re
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer, model_validator
 
 MAX_FRAME_BYTES = 64 * 1024
 
@@ -256,15 +256,25 @@ class ExpAnswerPayload(_Strict):
 
 
 class ExpTalkPayload(_Strict):
-    """村民的再講一次與反問（expedition §4.2，v12）：text 是 1–2 句回應；skip＝先不回答。"""
+    """村民的再講一次與反問（expedition §4.2，v12）：text 是 1–2 句回應；skip＝先不回答。
+    I-12：追問 modality = "choice" 時以 choice_id 取代 text（只在 followup；兩者擇一）。選項是否屬於本題由狀態機查。"""
     encounter_id: str = Field(min_length=1, max_length=40)
     stage: Literal["retell", "followup"]
     text: Optional[str] = None
+    choice_id: Optional[str] = Field(None, pattern=_ID)
     skip: bool = False
 
     @model_validator(mode="after")
     def _check(self):
-        if not self.skip and not (self.text and 1 <= len(self.text.strip()) <= 160):
+        if self.skip:
+            return self
+        if self.choice_id is not None:
+            if self.text is not None:
+                raise ValueError("send either text or choice_id, not both")
+            if self.stage != "followup":
+                raise ValueError("choice_id is only for a followup")
+            return self
+        if not (self.text and 1 <= len(self.text.strip()) <= 160):
             raise ValueError("text must be 1-160 characters")
         return self
 
@@ -391,6 +401,14 @@ class GuideLine(_Exact):
     template_id: str = Field(pattern=_ID)
     text: str = Field(max_length=200)
     source: Literal["template", "ai"]
+    cite: Optional[str] = Field(None, max_length=120)      # I-13：示範（intent_id = "demo"）的出處，str 或 null
+
+    @model_serializer(mode="wrap")
+    def _omit_null_cite(self, handler):
+        out = handler(self)
+        if out.get("cite") is None:
+            out.pop("cite", None)                          # 未帶與 null 同義：輸出時省略，舊的訊息原樣不變
+        return out
 
 
 class ExpGuideMsg(_Exact):
@@ -430,10 +448,9 @@ class LabCard(_Exact):
 
 
 class PracticeNoticeView(_Exact):
-    """PM-3 虛構練習標示（view.notice）。"""
+    """PM-3 虛構練習標示（view.notice，I-16：只有 {label, text}）。"""
     label: str = Field(min_length=1, max_length=20)
     text: str = Field(min_length=1, max_length=80)
-    kind: Optional[Literal["fictional_practice"]] = None
 
 
 class LabView(_Exact):
@@ -460,6 +477,48 @@ class ExpLabDraft(_Exact):
     text: str = Field(min_length=1, max_length=DRAFT_MAX)
 
 
+class FollowupChoice(_Exact):
+    choice_id: str = Field(pattern=_ID)
+    text: str = Field(min_length=1, max_length=200)
+
+
+class FollowupView(_Exact):
+    """I-12：companion Followup.public()（EXP_STATE.talk.followup、實驗 result.followup）。不含答案卡、正解、更正、迷思 ID。"""
+    intent: str = Field(pattern=_ID)
+    asker: Literal["apprentice", "villager"]
+    card: str = Field(pattern=_ID)
+    prompt: str = Field(min_length=1, max_length=300)
+    modality: Literal["text", "choice"]
+    point_name: str = Field(max_length=80)
+    bonus_eligible: bool
+    choices: Optional[list[FollowupChoice]] = Field(None, min_length=2, max_length=8)
+
+    @model_validator(mode="after")
+    def _choices_iff_choice(self):
+        if (self.modality == "choice") != (self.choices is not None):
+            raise ValueError("choices go with modality 'choice' only")
+        return self
+
+
+class TalkCorrection(_Exact):
+    """I-12：talk_result.correction（略過、離開或答錯時；只送本人）。"""
+    correction: str = Field(min_length=1, max_length=600)
+    source: str = Field(max_length=120)
+
+
+def check_talk_result(payload: dict) -> None:
+    """EXP_TALK 的 RESULT（talk_result）或 S→C EXP_TALK：correction 是物件時以 TalkCorrection 驗證。
+    舊的字串形式（correction: str＋source: str）在狀態機改完之前仍接受。"""
+    res = payload.get("talk_result", payload) if isinstance(payload, dict) else None
+    if isinstance(res, dict) and isinstance(res.get("correction"), dict):
+        TalkCorrection.model_validate(res["correction"])
+
+
+def _check_lab_private(private) -> None:
+    if isinstance(private, dict) and "can_continue_solo" in private and type(private["can_continue_solo"]) is not bool:
+        raise ValueError("private.can_continue_solo must be a bool")       # I-14
+
+
 def check_lab_members(lab) -> None:
     """lab.members[] 白名單（LabMember）；不合格拋 ValueError。Hub 在送出 EXP_LAB 推播與 RESULT 前呼叫。"""
     if isinstance(lab, dict):
@@ -467,12 +526,20 @@ def check_lab_members(lab) -> None:
             LabMember.model_validate(m)
 
 
-def check_lab_result(payload: dict) -> None:
-    """EXP_LAB 的 RESULT：members 白名單；帶 private.draft 時驗證形狀（錯了拋 ValueError）。"""
+DRAFT_ACTIONS = frozenset({"draft", "draft_view"})
+
+
+def check_lab_result(payload: dict, action: Optional[str] = None) -> None:
+    """EXP_LAB 的 RESULT：members 白名單；private.draft 的形狀；I-14 can_continue_solo 是 bool；
+    I-15 draft／draft_view 的 private 只有 {draft}；追問（followup）以 FollowupView 驗證。錯了拋 ValueError。"""
     check_lab_members(payload.get("lab"))
     private = payload.get("private")
+    if action in DRAFT_ACTIONS and not (isinstance(private, dict) and set(private) == {"draft"}):
+        raise ValueError(f"{action} RESULT.private must hold only the draft")
     if isinstance(private, dict) and "draft" in private:
         ExpLabDraft.model_validate(private["draft"])
+    _check_lab_private(private)
+    _check_followups(payload)
 
 
 _DRAFT_FREE_TYPES = frozenset({"EXP_LAB", "EXP_STATE", "EXP_WORLD", "EXP_SCENE"})   # 推播與重連快照
@@ -495,6 +562,52 @@ def _draft_key(obj, depth: int = 0) -> Optional[str]:
             if hit:
                 return hit
     return None
+
+
+# I-12：追問的答案欄位。推播與快照（_DRAFT_FREE_TYPES）任何層級都不得出現。
+FOLLOWUP_SECRET_KEYS = frozenset({"answer_card", "answer_choice", "wrongs", "misconception_id", "misconception_ids",
+                                  "misconception_candidates"})
+
+
+def _secret_key(obj, depth: int = 0) -> Optional[str]:
+    if depth > 12:
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in FOLLOWUP_SECRET_KEYS:
+                return k
+            hit = _secret_key(v, depth + 1)
+            if hit:
+                return hit
+    elif isinstance(obj, list):
+        for v in obj:
+            hit = _secret_key(v, depth + 1)
+            if hit:
+                return hit
+    return None
+
+
+def _check_followups(obj, depth: int = 0) -> None:
+    """任何層級名為 followup 的物件都是 Followup.public()（FollowupView）。"""
+    if depth > 12:
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "followup" and isinstance(v, dict):
+                FollowupView.model_validate(v)
+            else:
+                _check_followups(v, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            _check_followups(v, depth + 1)
+
+
+def _check_talk_state(talk) -> None:
+    """EXP_STATE.talk 在追問這一步：更正與出處在作答（或略過）之前不得出現（SPEC-EXP-AI §3.1、I-12）。"""
+    if isinstance(talk, dict) and talk.get("stage") == "followup":
+        for k in ("correction", "source"):
+            if k in talk:
+                raise ValueError(f"EXP_STATE.talk must not carry {k} before the followup is answered")
 
 
 PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE"})
@@ -521,7 +634,15 @@ def _check_server_payload(msg_type: str, payload: dict) -> None:
         hit = _draft_key(payload)
         if hit:
             raise ValueError(f"{msg_type} must not carry draft content (key {hit!r}); drafts go only in RESULT")
+        hit = _secret_key(payload)
+        if hit:
+            raise ValueError(f"{msg_type} must not carry followup answer fields (key {hit!r})")
+        _check_followups(payload)
+        _check_talk_state(payload.get("talk"))
+    if msg_type == "EXP_TALK":
+        check_talk_result(payload)
     if msg_type == "EXP_LAB":
+        _check_lab_private(payload.get("private"))
         lab = payload.get("lab")
         if isinstance(lab, dict):
             if "view" in lab:

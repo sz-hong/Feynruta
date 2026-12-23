@@ -35,6 +35,7 @@ from shared.protocol import (
     error,
     check_lab_members,
     check_lab_result,
+    check_talk_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -338,7 +339,9 @@ SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_
                             "EXP_GUIDE", "EXP_IDLE"})
 EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
 IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
-RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult}     # RESULT 送出前驗證
+RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
+                 "EXP_TALK": check_talk_result}                                 # I-12：talk_result.correction
+RESULT_CHECKS = frozenset({"EXP_TALK"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)
@@ -1464,7 +1467,7 @@ class Hub:
                 model = RESULT_MODELS.get(msg.type)
                 if model is not None:
                     try:
-                        model.model_validate(data)
+                        model(data) if msg.type in RESULT_CHECKS else model.model_validate(data)
                     except ValueError as exc:
                         log.error("room %s: %s result from the game is invalid; not sent: %s", room.code, msg.type,
                                   str(exc).splitlines()[0])
@@ -1530,14 +1533,14 @@ class Hub:
             return
         if not isinstance(handled, LabPlan):
             raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
-        self._check_lab_reply(room, handled)
+        self._check_lab_reply(room, handled, msg.payload.action)
         await self._run_action_plan(conn, room, msg, handled, digest)
 
     @staticmethod
-    def _check_lab_reply(room: Room, plan: LabPlan) -> None:
+    def _check_lab_reply(room: Room, plan: LabPlan, action: Optional[str] = None) -> None:
         """EXP_LAB 的 RESULT 在交易前驗證（members 白名單、private.draft 形狀）；不合格記 ERROR、WRONG_STEP，不提交。"""
         try:
-            check_lab_result(plan.reply)
+            check_lab_result(plan.reply, action)
         except ValueError as exc:
             log.error("room %s: EXP_LAB reply outside the whitelist; not committed: %s", room.code,
                       str(exc).splitlines()[0])
@@ -1592,7 +1595,7 @@ class Hub:
                 if not isinstance(handled, LabPlan):
                     raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
                 if msg.type == "EXP_LAB":
-                    self._check_lab_reply(room, handled)
+                    self._check_lab_reply(room, handled, pl.action)
                 await self._run_action_plan(conn, room, msg, handled, digest, redo=False)
                 return
         if not ok:
