@@ -32,6 +32,8 @@ from shared.protocol import (
     ExpIdleResult,
     ProtocolError,
     error,
+    check_lab_members,
+    check_lab_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -532,6 +534,13 @@ class Hub:
 
     async def _deliver(self, room: Room, outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         for ob in outbound:
+            if ob.message.get("type") == "EXP_LAB":
+                try:
+                    check_lab_members((ob.message.get("payload") or {}).get("lab"))
+                except ValueError as exc:                                   # protocol EAI P1-A：members 白名單
+                    log.error("privacy: dropped EXP_LAB with members outside the whitelist: %s",
+                              str(exc).splitlines()[0])
+                    continue
             if ob.audience.kind != "user" and is_private_only(ob.message):
                 log.error("privacy: dropped %s addressed to %s (only to_user allowed)",
                           ob.message.get("type"), ob.audience.kind)              # protocol §3 W4 X-8
@@ -1484,7 +1493,18 @@ class Hub:
             return
         if not isinstance(handled, LabPlan):
             raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
+        self._check_lab_reply(room, handled)
         await self._run_action_plan(conn, room, msg, handled, digest)
+
+    @staticmethod
+    def _check_lab_reply(room: Room, plan: LabPlan) -> None:
+        """EXP_LAB 的 RESULT 在交易前驗證（members 白名單、private.draft 形狀）；不合格記 ERROR、WRONG_STEP，不提交。"""
+        try:
+            check_lab_result(plan.reply)
+        except ValueError as exc:
+            log.error("room %s: EXP_LAB reply outside the whitelist; not committed: %s", room.code,
+                      str(exc).splitlines()[0])
+            raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available") from None
 
     async def _reload_learning(self, room: Room, user: str) -> None:
         """Conflict 之後、重新規劃之前：遊戲有 reload_learning 就交給它，否則 Hub 直接重讀 learning_ctx。"""
@@ -1534,6 +1554,8 @@ class Hub:
                 handled = room.game.handle(user, msg.type, pl)        # 記憶體未改：重讀後重做一次（§2.6）
                 if not isinstance(handled, LabPlan):
                     raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
+                if msg.type == "EXP_LAB":
+                    self._check_lab_reply(room, handled)
                 await self._run_action_plan(conn, room, msg, handled, digest, redo=False)
                 return
         if not ok:

@@ -144,10 +144,11 @@ class ExpInteractPayload(_Exact):
 # ---------- EAI：同島實驗（specs/protocol.md「EAI 草案」、specs/expedition-sync.md §4） ----------
 
 LAB_ACTIONS = ("join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer")  # P0
-LAB_ACTIONS_P1A = ("continue_solo", "role_yield")                   # W4 P1-A：一人續做、讓出角色
+LAB_ACTIONS_P1A = ("continue_solo", "role_yield", "draft", "draft_view")   # W4 P1-A：一人續做、讓出角色、草稿
 LAB_ACTIONS_ALL = LAB_ACTIONS + LAB_ACTIONS_P1A                     # 伺服器接受的全部 action
 _ID = r"^[A-Za-z0-9_-]{1,64}$"
 _ID_RE = re.compile(_ID)
+_ROLE = r"^[A-Za-z0-9_+-]{1,64}$"          # 角色（可組合，如 operator+observer）
 
 # move/take 的 control_id 只接受登錄過的控制項（protocol「EAI P1-A」）。
 # 預設是 P0 日影的 sun 加上 W4 證據卡實驗的四個；內容包登錄器在啟動時用 register_lab_control_ids 擴充。
@@ -175,8 +176,17 @@ _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {      # action -> (必填
     "transfer": (frozenset({"item_id", "choice_ids"}), frozenset()),
     "continue_solo": (frozenset(), frozenset()),
     "role_yield": (frozenset(), frozenset()),
+    "draft": (frozenset({"text"}), frozenset()),
+    "draft_view": (frozenset({"user"}), frozenset()),
 }
 _LAB_COMMON = frozenset({"lab_id", "action_id", "action"})
+DRAFT_MAX = 200
+_MARKUP = re.compile(r"<[^<>]*>")
+
+
+def clean_draft(text: str) -> str:
+    """草稿文字（protocol「EAI P1-A」draft）：strip_unsafe 刪控制字元、刪 <…> 標記、去頭尾空白；保留換行。"""
+    return _MARKUP.sub("", strip_unsafe(text)).strip()
 
 
 class ExpLabPayload(_Exact):
@@ -187,7 +197,7 @@ class ExpLabPayload(_Exact):
     lab_id: str = Field(pattern=_ID)
     action_id: str = Field(pattern=_ID)
     action: Literal["join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer",
-                    "continue_solo", "role_yield"]
+                    "continue_solo", "role_yield", "draft", "draft_view"]
     choice_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
     level: Optional[int] = Field(default=None, ge=1, le=3)
     use_charm: Optional[bool] = None
@@ -196,6 +206,13 @@ class ExpLabPayload(_Exact):
     rev: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
     item_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
     choice_ids: Optional[list[str]] = Field(default=None, min_length=1, max_length=8)
+    text: Optional[str] = Field(default=None, min_length=1, max_length=DRAFT_MAX)   # draft：清理後 1–200 字
+    user: Optional[str] = Field(default=None, min_length=1, max_length=40)          # draft_view：草稿作者
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _clean_text(cls, v):
+        return clean_draft(v) if isinstance(v, str) else v       # 先清理再檢查長度（清完變空 → INVALID_MESSAGE）
 
     @model_validator(mode="after")
     def _check(self):
@@ -412,11 +429,72 @@ class LabCard(_Exact):
     source: Optional[str] = Field(default=None, max_length=80)
 
 
+class PracticeNoticeView(_Exact):
+    """PM-3 虛構練習標示（view.notice）。"""
+    label: str = Field(min_length=1, max_length=20)
+    text: str = Field(min_length=1, max_length=80)
+    kind: Optional[Literal["fictional_practice"]] = None
+
+
 class LabView(_Exact):
     """EXP_LAB.lab.view 白名單：不可帶正解、排序答案、排除判定等欄位。"""
     model: str = Field(pattern=_ID)
     cards: Optional[list[LabCard]] = Field(default=None, max_length=32)
     seen: Optional[list[str]] = Field(default=None, max_length=32)
+    notice: Optional[PracticeNoticeView] = None
+
+
+class LabMember(_Exact):
+    """EXP_LAB.lab.members[] 白名單：has_draft 只表示已送出草稿，永遠不帶內容。"""
+    user: str = Field(min_length=1, max_length=40)
+    status: str = Field(pattern=_ID)
+    online: bool
+    role: Optional[str] = Field(default=None, pattern=_ROLE)
+    has_draft: Optional[bool] = None
+
+
+class ExpLabDraft(_Exact):
+    """RESULT.private.draft（draft／draft_view 的回覆，只給單一請求者）。"""
+    author: str = Field(min_length=1, max_length=40)
+    role: str = Field(pattern=_ROLE)
+    text: str = Field(min_length=1, max_length=DRAFT_MAX)
+
+
+def check_lab_members(lab) -> None:
+    """lab.members[] 白名單（LabMember）；不合格拋 ValueError。Hub 在送出 EXP_LAB 推播與 RESULT 前呼叫。"""
+    if isinstance(lab, dict):
+        for m in lab.get("members") or ():
+            LabMember.model_validate(m)
+
+
+def check_lab_result(payload: dict) -> None:
+    """EXP_LAB 的 RESULT：members 白名單；帶 private.draft 時驗證形狀（錯了拋 ValueError）。"""
+    check_lab_members(payload.get("lab"))
+    private = payload.get("private")
+    if isinstance(private, dict) and "draft" in private:
+        ExpLabDraft.model_validate(private["draft"])
+
+
+_DRAFT_FREE_TYPES = frozenset({"EXP_LAB", "EXP_STATE", "EXP_WORLD", "EXP_SCENE"})   # 推播與重連快照
+
+
+def _draft_key(obj, depth: int = 0) -> Optional[str]:
+    """payload 裡名稱含 draft 的鍵（has_draft 除外）；沒有回 None。"""
+    if depth > 12:
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and "draft" in k and k != "has_draft":
+                return k
+            hit = _draft_key(v, depth + 1)
+            if hit:
+                return hit
+    elif isinstance(obj, list):
+        for v in obj:
+            hit = _draft_key(v, depth + 1)
+            if hit:
+                return hit
+    return None
 
 
 PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE"})
@@ -439,10 +517,15 @@ def _check_server_payload(msg_type: str, payload: dict) -> None:
     elif msg_type == "EXP_BATTLE":
         if payload.get("pick_reason") is not None:
             PickReason.model_validate(payload["pick_reason"])
-    elif msg_type == "EXP_LAB":
+    if msg_type in _DRAFT_FREE_TYPES:
+        hit = _draft_key(payload)
+        if hit:
+            raise ValueError(f"{msg_type} must not carry draft content (key {hit!r}); drafts go only in RESULT")
+    if msg_type == "EXP_LAB":
         lab = payload.get("lab")
-        if isinstance(lab, dict) and "view" in lab:
-            LabView.model_validate(lab["view"])
+        if isinstance(lab, dict):
+            if "view" in lab:
+                LabView.model_validate(lab["view"])
 
 
 CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {

@@ -439,6 +439,8 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 - `members[].has_draft: bool`（`lab_roles` 開啟時出現）：只表示該員已送出草稿，任何時候都不含內容；只看到有草稿不算受助。草稿內容只經 `draft`／`draft_view` 的 `RESULT.private` 送給單一收件人，**不得**出現在 `EXP_LAB` 推播、`EXP_STATE`、重連快照或重播；重連後作者本人的草稿放在 `EXP_LAB` 回覆的 `private.draft`。
 - `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
 - `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
+- `view.notice: {label, text, kind?}`（PM-3 虛構練習標示；`label` ≤ 20 字、`text` 1–80 字、`kind` 只能是 `fictional_practice`）：主題包帶 `practice_notice` 時出現，Client 在進場、卡片與回顧顯示。
+- `members[]` 白名單（`LabMember`）：只有 `{user, status, online, role?, has_draft?}`。`server_message` 建立 `EXP_LAB`、`EXP_STATE`、`EXP_WORLD`、`EXP_SCENE` 時，payload 任何層級出現名稱含 `draft` 的鍵（`has_draft` 除外）一律拋例外不送；草稿內容只能走 `RESULT`。
 
 ### Hub 路由與限次（W4b）
 

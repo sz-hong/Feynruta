@@ -126,6 +126,6 @@ def test_private_only_types():
 def test_lab_action_lists():
     """P0 清單不變（客戶端 SPEC-UI §7.1 依它檢查）；W4 新增的另列，伺服器接受兩者的聯集。"""
     assert "continue_solo" not in P.LAB_ACTIONS and "role_yield" not in P.LAB_ACTIONS
-    assert P.LAB_ACTIONS_P1A == ("continue_solo", "role_yield")
+    assert P.LAB_ACTIONS_P1A == ("continue_solo", "role_yield", "draft", "draft_view")
     assert P.LAB_ACTIONS_ALL == P.LAB_ACTIONS + P.LAB_ACTIONS_P1A
     assert set(P.LAB_ACTIONS_ALL) == set(P._LAB_FIELDS)
