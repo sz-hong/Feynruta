@@ -5,10 +5,10 @@
 const path = require("path");
 
 const REPO = process.argv[2];
-const URL = preset => "file://" + path.join(REPO, "client/web/index.html") + "?mock&user=alice&mode=explore" + (preset ? "&preset=" + preset : "");
+const URL = (preset, extra = "") => "file://" + path.join(REPO, "client/web/index.html") + "?mock&user=alice&mode=explore" + (preset ? "&preset=" + preset : "") + extra;
 
-async function island(page, preset = "lab") {
-  await page.goto(URL(preset), { timeout: 30000 });
+async function island(page, preset = "lab", extra = "") {
+  await page.goto(URL(preset, extra), { timeout: 30000 });
   await page.waitForFunction(() => { const d = APP.screens.explore && APP.screens.explore.debug(); return d && d.world && d.isle && !d.cutscene; }, null, { timeout: 15000 });
   await page.evaluate(() => { document.querySelectorAll(".bubble").forEach(n => n.remove()); });
 }
@@ -54,6 +54,20 @@ async function toFollowup(page) {
   await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "talk");
   return label;
 }
+
+// ---------------------------------------------------------------- W5（G10）回港卡、登島目標、檢查學徒、回顧（protocol「EAI W5（G10）」、W5-1..W5-13、AC-JNY-07／08）
+const PORT = ["EXP_PORT_CHOICE", "EXP_PORT_CHECK"];
+const portSends = async page => (await sends(page)).filter(s => PORT.includes(s.action)).map(s => ({ msg: s.action, ...s.payload }));
+async function toHarbor(page, extra) {
+  await island(page, "lab", extra);
+  await spy(page);
+  await page.evaluate(() => APP.api.leaveRoom());
+  await page.waitForFunction(() => document.body.classList.contains("harbor-top"));
+}
+const cardText = page => page.evaluate(() => { const n = document.querySelector(".port-card"); return n ? n.textContent : null; });
+const nextText = page => page.evaluate(() => { const n = document.querySelector(".nextstep"); return n ? n.textContent : ""; });
+const NUDGE = /連續|每日|過期|失去|分數|積分|排名|獎勵|掌握度|\+\d/;
+
 
 const CASES = {
   async chooser_three_paths_and_esc(page) {
@@ -502,6 +516,172 @@ const CASES = {
     const closed = await page.evaluate(() => !document.querySelector(".exp-panel"));
     return [t.length === 1 && t[0].skip === true && r.t.includes("不扣分") && r.t.includes("出處：") && r.t.includes("正確說法") && r.hp === hp0 && closed,
       { t, r: r.t.slice(0, 300), hp0, hp: r.hp, closed }];
+  },
+  async w5_1_port_card_accept_sends_explicit_choice(page) {       // W5-1、W5-2：一張私人卡，「去做這個」＝accept
+    await toHarbor(page, "&port=xss");
+    await page.waitForSelector(".port-card");
+    const r = await page.evaluate(() => ({ t: document.querySelector(".port-card").textContent, img: !!document.querySelector(".port-card img"),
+      btn: [...document.querySelectorAll(".port-card [data-port]")].map(b => b.textContent), n: document.querySelectorAll(".port-card").length }));
+    await page.evaluate(() => APP.api.harborEnter());                // HARBOR_ENTER 補送同一張：不重複
+    await page.waitForTimeout(600);
+    const n2 = await page.evaluate(() => document.querySelectorAll(".port-card").length);
+    await page.click(".port-card [data-port=accept]");
+    await page.waitForFunction(() => APP.expPort.debug().phase === "done");
+    const after = await cardText(page);
+    const s = await portSends(page);
+    const raw = (await sends(page)).filter(x => x.action === "EXP_PORT_CHOICE").map(x => x.payload);
+    const xss = await page.evaluate(() => !!window.__xss);
+    return [r.n === 1 && n2 === 1 && !r.img && !xss && r.t.includes("<img src=x") && JSON.stringify(r.btn) === JSON.stringify(["去做這個", "先不要這個", "回大廳"])
+      && s.length === 1 && s[0].msg === "EXP_PORT_CHOICE" && JSON.stringify(raw) === JSON.stringify([{ card_id: "pc_try", action: "accept" }]) && !NUDGE.test(r.t + after),
+      { r, n2, raw, after }];
+  },
+  async w5_2_back_to_lobby_sends_nothing_decline_is_explicit(page) {  // W5-2：回大廳不送；只有「先不要這個」才是拒絕
+    await toHarbor(page, "&port=try");
+    await page.waitForSelector(".port-card");
+    await page.click(".port-card [data-port=close]");
+    const gone = await page.evaluate(() => !document.querySelector(".port-card"));
+    const s0 = await portSends(page);
+    await page.evaluate(() => APP.expPort.onCard({ pack_id: "astro", card_id: "pc_two", kind: "transfer", template_id: "port_transfer",
+      text: "船匠留下兩張影子的照片，能推回拍攝時刻嗎？", target: { concept_id: "shadow", point_id: "p1" }, reason_key: "port_transfer" }));
+    await page.waitForSelector(".port-card");
+    await page.evaluate(() => APP.expPort.onReply({ action: "EXP_PORT_CHOICE", ok: true, payload: { card_id: "pc_try", state: "chosen" } }));   // 別張卡的遲到回覆
+    const still = await cardText(page);
+    await page.evaluate(() => { window.__sent = []; });
+    await page.click(".port-card [data-port=decline]");
+    const s1 = (await sends(page)).filter(x => x.action === "EXP_PORT_CHOICE").map(x => x.payload);
+    return [gone && s0.length === 0 && still.includes("船匠") && s1.length === 1 && s1[0].card_id === "pc_two" && s1[0].action === "decline",
+      { gone, s0, still, s1 }];
+  },
+  async w5_1_kind_none_shows_no_card(page) {                      // kind none：不顯示卡（不假裝有）
+    await toHarbor(page, "&port=none");
+    await page.waitForTimeout(1500);
+    const n = await page.evaluate(() => document.querySelectorAll(".port-card").length);
+    return [n === 0 && (await portSends(page)).length === 0, { n }];
+  },
+  async w5_3_landing_goal_landed_points_without_moving(page) {    // W5-3：原目標，只指方向（下一步＋地圖金色圈），不自動移動
+    await island(page, "lab", "&landing=landed");
+    await page.waitForFunction(() => APP.screens.explore.debug().landing);
+    const d = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t = await nextText(page);
+    const p0 = await me(page);
+    await page.waitForTimeout(2000);
+    const p1 = await me(page);
+    const lab = await labVillager(page);
+    return [d.state === "landed" && d.encounter_id === lab && t.includes("自己試一次") && t.includes("金色圈") && Math.hypot(p1.x - p0.x, p1.z - p0.z) < 0.01,
+      { d, t, p0, p1 }];
+  },
+  async w5_3_landing_goal_swapped_and_frozen(page) {              // W5-3：換成同重點任務；同趟凍結，後來的狀態不改目標
+    await island(page, "lab", "&landing=swapped");
+    await page.waitForFunction(() => APP.screens.explore.debug().landing);
+    const d = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t = await nextText(page);
+    const st = await page.evaluate(() => APP.screens.explore.debug().state);
+    await inject(page, "EXP_STATE", { ...st, private: { landing_goal: { goal_id: "other", kind: "transfer", encounter_id: d.encounter_id, zone: 0,
+      template_id: "x", text: "完全不同的目標", from_card: true } } });
+    await inject(page, "EXP_STATE", { ...st, private: null });
+    const d2 = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t2 = await nextText(page);
+    return [d.state === "swapped" && t.includes("換成同一個重點") && d2.goal_id === d.goal_id && t2 === t && !t2.includes("完全不同"), { d, t, d2, t2 }];
+  },
+  async w5_3_free_after_accepted_card_without_task(page) {        // W5-3：接受了卡、新島上沒有可行任務 → 自由探索
+    await toHarbor(page, "&port=try&landing=free");
+    await page.waitForSelector(".port-card");
+    await page.click(".port-card [data-port=accept]");
+    await page.waitForFunction(() => APP.expPort.debug().phase === "done");
+    await page.evaluate(() => APP.api.expedition({}));
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d && d.world && d.state && !d.cutscene; });
+    const d = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t = await nextText(page);
+    const card = await page.evaluate(() => !!document.querySelector(".port-card"));
+    return [d && d.state === "free" && t.includes("自由探索") && !card, { d, t, card }];
+  },
+  async w5_3_no_card_no_goal_plain_quest(page) {                  // 一般登島：沒有目標，下一步照舊
+    await island(page, "lab");
+    await page.waitForTimeout(500);
+    const d = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t = await nextText(page);
+    return [!d && !t.includes("自由探索") && !t.includes("🎯"), { d, t }];
+  },
+  async w5_4_teach_card_in_harbour_is_only_a_choice(page) {      // 學徒檢查在島上做；港口只選「去做這個／先不要這個」
+    await toHarbor(page, "&port=teach");
+    await page.waitForSelector(".port-card");
+    await page.click(".port-card [data-port=accept]");
+    await page.waitForFunction(() => APP.expPort.debug().phase === "done");
+    const r = await page.evaluate(() => ({ t: document.querySelector(".port-card").textContent, tc: !!document.querySelector(".port-card [data-tc]") }));
+    const s = (await sends(page)).filter(x => PORT.includes(x.action)).map(x => x.action);
+    return [!r.tc && JSON.stringify(s) === JSON.stringify(["EXP_PORT_CHOICE"]), { r, s }];
+  },
+  async w5_4_teach_check_change_pick_finish(page) {               // W5-4、W5-12：開始、換條件、指出缺少的證據、結束；沒有分數或掌握的字
+    await island(page, "lab", "&landing=teach");
+    await spy(page);
+    await page.waitForSelector(".port-check [data-tc=start]");
+    const goal = await nextText(page);
+    await page.click(".port-check [data-tc=start]");
+    await page.waitForSelector(".port-check [data-tc=change_condition]");
+    const v0 = await page.evaluate(() => document.querySelector(".port-check").textContent);
+    await page.click(".port-check [data-tc=change_condition]");
+    await page.waitForFunction(() => { const n = document.querySelector(".port-check .tc-note"); return n && n.textContent.includes("沒有別的條件"); });
+    const r1 = await page.evaluate(() => ({ dis: document.querySelector(".port-check [data-tc=change_condition]").disabled,
+      miss: document.querySelector(".port-check [data-tc=missing_evidence]").disabled }));
+    await page.click(".port-check [data-tc-choice=k_wind]");
+    await page.click(".port-check [data-tc=missing_evidence]");
+    await page.waitForSelector(".port-check .tc-result");
+    const r2 = await page.evaluate(() => ({ t: document.querySelector(".port-check .tc-result").textContent,
+      pick: !!document.querySelector(".port-check [data-tc=missing_evidence]") }));
+    await page.click(".port-check [data-tc=finish]");
+    await page.waitForFunction(() => { const n = document.querySelector(".port-check"); return n && n.textContent.includes("檢查完了"); });
+    const end = await page.evaluate(() => document.querySelector(".port-check").textContent);
+    const s = (await sends(page)).filter(x => x.action === "EXP_PORT_CHECK").map(x => x.payload);
+    const all = v0 + r2.t + end;
+    return [goal.includes("學徒想幫村民搭棚") && v0.includes("太陽越高影子越短") && v0.includes("學徒想幫村民搭棚") && v0.includes("中午影子最短") && v0.includes("中午太陽最高")
+      && r1.dis && r1.miss === true
+      && r2.t.includes("兩次量的是同一根桿子") && r2.t.includes("正確說法") && r2.t.includes("出處：") && !r2.pick
+      && JSON.stringify(s) === JSON.stringify([{}, { action: "change_condition" }, { action: "missing_evidence", choice_id: "k_wind" }, { action: "finish" }])
+      && !NUDGE.test(all), { goal, v0: v0.slice(0, 200), r1, r2, s, end }];
+  },
+  async w5_13_teach_check_null_shows_no_panel_keeps_goal(page) {  // W5-13：teach_check null → 不開面板、目標不變
+    await island(page, "lab", "&landing=teach&tc=none");
+    await spy(page);
+    await page.waitForSelector(".port-check [data-tc=start]");
+    const g0 = await page.evaluate(() => APP.screens.explore.debug().landing);
+    await page.click(".port-check [data-tc=start]");
+    await page.waitForFunction(() => !document.querySelector(".port-check"));
+    await page.waitForTimeout(500);
+    const g1 = await page.evaluate(() => APP.screens.explore.debug().landing);
+    const t = await nextText(page);
+    const panel = await page.evaluate(() => !!document.querySelector(".port-check, .tc-rule"));
+    return [!panel && g1 && g1.goal_id === g0.goal_id && t.includes("學徒想幫村民搭棚"), { g0, g1, t, panel }];
+  },
+  async ac_jny_08_recap_text_only_and_late_result_ignored(page) {  // AC-JNY-08：回顧只有文字；遲到的結果不換畫面
+    await island(page);
+    const base = { log: [], mistakes: [], exploration: { done: 0, total: 3 }, lights: 0, level: 1, stars: 0 };
+    await page.evaluate(b => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: { ...b,
+      recap: { facts: [{ fact_id: "f1", text: "<img src=x onerror=window.__xss=1>你選對了同高的桿子" }, { fact_id: "f2", text: "你改正了先後" }], source: "ai" } } }), base);
+    await page.waitForSelector("#modal .exp-recap");
+    const r = await page.evaluate(() => ({ li: [...document.querySelectorAll("#modal .exp-recap li")].map(n => n.textContent),
+      img: !!document.querySelector("#modal .exp-recap img"), html: document.querySelector("#modal .exp-recap").innerHTML }));
+    await page.evaluate(b => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: { ...b,
+      recap: { facts: [{ fact_id: "f9", text: "遲到的另一句" }], source: "ai" } } }), base);
+    await page.waitForTimeout(300);
+    const r2 = await page.evaluate(() => [...document.querySelectorAll("#modal .exp-recap li")].map(n => n.textContent));
+    await page.keyboard.press("Escape");
+    await page.evaluate(b => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: { ...b, recap: null } }), base);
+    await page.waitForSelector("#modal .exp-logstats");
+    const none = await page.evaluate(() => document.querySelectorAll("#modal .exp-recap").length);
+    const xss = await page.evaluate(() => !!window.__xss);
+    return [r.li.length === 2 && r.li[0].startsWith("<img") && !r.img && !xss && !/<button|<a |<input/.test(r.html) && JSON.stringify(r2) === JSON.stringify(r.li) && none === 0,
+      { r, r2, none }];
+  },
+  async ac_jny_08_recap_on_clear_and_late_clear_ignored(page) {
+    await island(page);
+    const clear = recap => ({ stars: 2, exploration: { done: 3, total: 3 }, lights: 4, level: 2, log: [], mistakes: [], feedback: [], recap });
+    await inject(page, "EXP_CLEAR", clear({ facts: [{ fact_id: "f1", text: "你點亮了燈塔前的最後一題" }], source: "rule" }));
+    await page.waitForSelector("#modal .exp-recap", { timeout: 30000 });
+    const t1 = await page.evaluate(() => document.querySelector("#modal .exp-recap").textContent);
+    await inject(page, "EXP_CLEAR", clear({ facts: [{ fact_id: "f2", text: "遲到的回顧" }], source: "ai" }));
+    await page.waitForTimeout(8000);
+    const t2 = await page.evaluate(() => [...document.querySelectorAll("#modal .exp-recap")].map(n => n.textContent));
+    return [t1.includes("最後一題") && t2.length === 1 && t2[0] === t1, { t1, t2 }];
   },
   async w4b_guide_demo_shows_citation(page) {                     // I-13：探索中的示範走 EXP_GUIDE.line（intent_id demo，cite）
     await island(page);
