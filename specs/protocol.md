@@ -439,6 +439,8 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 - `members[].has_draft: bool`（`lab_roles` 開啟時出現）：只表示該員已送出草稿，任何時候都不含內容；只看到有草稿不算受助。草稿內容只經 `draft`／`draft_view` 的 `RESULT.private` 送給單一收件人，**不得**出現在 `EXP_LAB` 推播、`EXP_STATE`、重連快照或重播；重連後作者本人的草稿放在 `EXP_LAB` 回覆的 `private.draft`。
 - `controls` 以 `control_id` 為鍵：`{holder, holder_role?, value_id, rev, idle_ms, idle_limit_ms, noon_any?}`。
 - `view`：模型專屬的公開投影，欄位白名單 `{model, cards?, seen?}`；`cards[]` 只有 `{card_id, title, seen, text?, date?, source?}`（content §1.2：`predict` 只有標題、`operate` 只有翻過的卡含內容、`revealed` 全部）。**不得**含判準、正解、`order`、`exclude`、任何人的選項或判定；`shared/protocol.py` 的 `LabView` 模型強制白名單。
+- `view.notice: {label, text} | null`（PM-3 虛構練習標示；`label` 1–20 字、`text` 1–80 字；I-16）：主題包帶 `practice_notice` 時出現，Client 在進場、卡片與回顧顯示。
+- `members[]` 白名單（`LabMember`）：只有 `{user, status, online, role?, has_draft?}`。`server_message` 建立 `EXP_LAB`、`EXP_STATE`、`EXP_WORLD`、`EXP_SCENE` 時，payload 任何層級出現名稱含 `draft` 的鍵（`has_draft` 除外）一律拋例外不送；草稿內容只能走 `RESULT`。
 
 ### 追問、示範與私人欄位（W4 整合裁定 I-12～I-16）
 
@@ -447,6 +449,7 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 - **離組續做入口**：`EXP_LAB` 本人回覆／推播的 `private.can_continue_solo: bool`。`lab_continue_solo` 開啟、本人已 `locked`、仍在原組且尚未進私人副本時為 `true`；其他情況 `false` 或不出現。Client 只在 `true` 時顯示按鈕。
 - **`draft`／`draft_view` 的 `RESULT.private`**：只有 `{draft: {author, role, text}}`，不是完整的私人快照；Client 不得以它取代實驗快照。
 - **`LabView.notice`**：`{label, text} | null`（content-pack §1.11 的虛構練習標示，`fictional: true` 的包才有）。`LabView` 不含 `current`（目前值看 `controls[control_id].value_id`）。
+- **模型（`shared/protocol.py`，W4c）**：`FollowupView`（含 `FollowupChoice`；`modality = "choice"` 時 `choices` 2–8 個、`text` 時不得帶）；`ExpTalkPayload.choice_id`（`text`／`choice_id` 擇一，`choice_id` 只在 `followup`）；`TalkCorrection {correction, source}`（`check_talk_result`，Hub 在 `EXP_TALK` 的 `RESULT` 送出前驗證；狀態機改完前仍接受舊的字串 `correction`＋`source`）；`GuideLine.cite: str | null`（未帶視同 null）；`private.can_continue_solo` 必須是 bool；`check_lab_result(reply, action)` 在 `draft`／`draft_view` 時要求 `private` 只有 `{draft}`；`PracticeNoticeView {label, text}`。`server_message` 建立 `EXP_LAB`、`EXP_STATE`、`EXP_WORLD`、`EXP_SCENE` 時，任何層級出現 `answer_card`、`answer_choice`、`wrongs`、`misconception_id(s)`、`misconception_candidates` 一律拋例外；名為 `followup` 的物件必須符合 `FollowupView`；`talk.stage = "followup"` 時 `talk` 不得帶 `correction`、`source`。
 
 ### Hub 路由與限次（W4b）
 
@@ -457,6 +460,15 @@ P0 **刪除** `split`（揭曉前不能分流）。舊稿的 `role` 欄位改為
 2. 連線上限（每條連線的訊息額度）照舊；兩者都算 SYNC §4.3 的每場次動作上限。
 3. `EXP_IDLE` 每條連線至少間隔 10 秒（Client 45 秒送一次）；太快回 `RATE_LIMITED`，不交給狀態機。
 4. RESULT 送出前以嚴格模型驗證（`ExpIdleResult`、`ExpGuideResult`）；不符記 ERROR、回 `WRONG_STEP`，不送出內容。
+
+### 未預期的例外（W4c）
+
+Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出非 `ProtocolError` 的例外，**不得**讓該連線的處理迴圈結束：
+
+1. 記 ERROR：房號、訊息類型、例外類別與最內層的程式位置；**不記** payload 或例外訊息文字（pydantic 的錯誤訊息會帶輸入值）。
+2. 這則請求還沒回覆 → 回 `ERROR WRONG_STEP`，`message` 固定為 `server could not complete the request`，不帶 `detail`（協定沒有通用的伺服器錯誤碼）。已回覆（例如交易提交後才失敗）→ 不再回第二則。
+3. 同一條連線的下一則訊息照常處理。
+4. 交易已提交後才失敗（`outbound()` 或推送）：`RESULT` 與已處理動作都已寫入，不撤回；這次的推送略過，房間的變動序號照樣遞增（SYNC §4.2）。Hub 立刻給房內每位成員（含請求者）各送一份目前的快照（`lab_resync`：`EXP_LAB` → `EXP_STATE`，只送本人），所以每個人都看到已提交的狀態；某人的快照也失敗 → 記 ERROR 並記下，在他下一則訊息處理之前（持有房鎖）先補送，補成功後清除。同 `action_id` 重送照帳本回 `duplicate: true`，不會重複套用。
 
 ### 私人性的驗收（金絲雀）
 

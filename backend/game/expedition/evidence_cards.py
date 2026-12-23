@@ -218,7 +218,7 @@ class CardsLab:
         if current not in self._ids:
             raise InvalidChoice(f"card {current!r} is not in this item")
         flipped = set(seen) | {current}
-        return {"current": current, "cards": [self._card_view(c, c.card_id in flipped) for c in self.params.cards]}
+        return {"cards": [self._card_view(c, c.card_id in flipped) for c in self.params.cards]}   # I-16：不回 current（由 controls 表示）
 
     def public_item(self, revealed: bool) -> dict:
         """EXP_STATE.private.item：題目、卡片標題、預測選項與證據的公開部分。卡片內容只走 view。"""

@@ -11,6 +11,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import os
 import random
 import time
 from contextlib import asynccontextmanager
@@ -32,6 +33,9 @@ from shared.protocol import (
     ExpIdleResult,
     ProtocolError,
     error,
+    check_lab_members,
+    check_lab_result,
+    check_talk_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -206,6 +210,7 @@ class Connection:
         self.dropped = 0                                   # 累計（統計用）
         self._drops: collections.deque = collections.deque()   # 最近 WS_DROP_WINDOW_S 秒內每次丟棄的時刻
         self.flooding = False                              # 已達斷線門檻（pump 看到就以 1008 關閉）
+        self.replied = None                                # 最近一則已回覆（RESULT／ERROR）的 req_id
 
     def drop(self) -> bool:
         """丟掉一則訊息（protocol §2「訊息頻率」）；回傳 True 表示 60 秒內已丟 WS_DROP_LIMIT 則以上，該以 1008 斷線。"""
@@ -219,6 +224,8 @@ class Connection:
         return self.flooding
 
     async def send(self, message: dict) -> None:
+        if message.get("type") in ("RESULT", "ERROR"):
+            self.replied = message.get("req_id")          # protocol「未預期的例外」：這則請求已回覆
         async with self.lock:
             with contextlib.suppress(Exception):
                 await self.ws.send_json(message)
@@ -279,6 +286,24 @@ def _epoch(room) -> int:
     return getattr(room, "_epoch", 0)
 
 
+def _where(exc: BaseException) -> str:
+    """例外最內層的程式位置（檔名:行號）；不含例外訊息，以免把 payload 寫進記錄。"""
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    if tb is None:
+        return "?"
+    return f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
+
+
+def _stale_members(room) -> set:
+    """推送失敗後、快照還沒成功送到的成員（protocol「未預期的例外」第 4 點）。"""
+    d = getattr(room, "_stale_members", None)
+    if d is None:
+        d = room._stale_members = set()
+    return d
+
+
 def _bump_epoch(room) -> None:
     room._epoch = _epoch(room) + 1
 
@@ -314,7 +339,9 @@ SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_
                             "EXP_GUIDE", "EXP_IDLE"})
 EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
 IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
-RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult}     # RESULT 送出前驗證
+RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
+                 "EXP_TALK": check_talk_result}                                 # I-12：talk_result.correction
+RESULT_CHECKS = frozenset({"EXP_TALK"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)
@@ -532,6 +559,13 @@ class Hub:
 
     async def _deliver(self, room: Room, outbound: list[Outbound], exclude: Optional[str] = None) -> None:
         for ob in outbound:
+            if ob.message.get("type") == "EXP_LAB":
+                try:
+                    check_lab_members((ob.message.get("payload") or {}).get("lab"))
+                except ValueError as exc:                                   # protocol EAI P1-A：members 白名單
+                    log.error("privacy: dropped EXP_LAB with members outside the whitelist: %s",
+                              str(exc).splitlines()[0])
+                    continue
             if ob.audience.kind != "user" and is_private_only(ob.message):
                 log.error("privacy: dropped %s addressed to %s (only to_user allowed)",
                           ob.message.get("type"), ob.audience.kind)              # protocol §3 W4 X-8
@@ -1369,10 +1403,23 @@ class Hub:
     async def handle(self, conn: Connection, raw) -> None:
         req_id = raw.get("req_id") if isinstance(raw, dict) else None
         token = _actor.set(conn.user)
+        conn.replied = None
         try:
             await self._handle(conn, raw, req_id)
+        except Exception as exc:                          # noqa: BLE001  protocol「未預期的例外（W4c）」
+            await self._unexpected(conn, raw, req_id, exc)
         finally:
             _actor.reset(token)
+
+    async def _unexpected(self, conn: Connection, raw, req_id, exc: Exception) -> None:
+        """記 ERROR（房號、類型、例外類別與位置，不記 payload 或例外文字）；還沒回覆就回 WRONG_STEP（不帶 detail）。
+        處理迴圈不結束：下一則照常處理。"""
+        room = self.lobby.room_of(conn.user)
+        msg_type = raw.get("type") if isinstance(raw, dict) and isinstance(raw.get("type"), str) else "?"
+        log.error("room %s: unexpected %s while handling %s from %s at %s; worker kept",
+                  room.code if room is not None else "-", type(exc).__name__, msg_type[:40], conn.user, _where(exc))
+        if isinstance(req_id, int) and conn.replied != req_id:
+            await conn.send(error(req_id, ErrorCode.WRONG_STEP, "server could not complete the request"))
 
     async def _handle(self, conn: Connection, raw, req_id) -> None:
         try:
@@ -1399,6 +1446,8 @@ class Hub:
             self._check_idle_interval(conn, msg.type)
             self._check_session_cap(room, user, msg.type)
             async with self._room_lock(room):
+                if user in _stale_members(room):           # 推送失敗後的快照還沒送到：先補
+                    await self._resync_members(room, [user])
                 if msg.type == "EXP_LAB":
                     await self._handle_lab(conn, room, msg)
                     return
@@ -1418,7 +1467,7 @@ class Hub:
                 model = RESULT_MODELS.get(msg.type)
                 if model is not None:
                     try:
-                        model.model_validate(data)
+                        model(data) if msg.type in RESULT_CHECKS else model.model_validate(data)
                     except ValueError as exc:
                         log.error("room %s: %s result from the game is invalid; not sent: %s", room.code, msg.type,
                                   str(exc).splitlines()[0])
@@ -1484,7 +1533,18 @@ class Hub:
             return
         if not isinstance(handled, LabPlan):
             raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
+        self._check_lab_reply(room, handled, msg.payload.action)
         await self._run_action_plan(conn, room, msg, handled, digest)
+
+    @staticmethod
+    def _check_lab_reply(room: Room, plan: LabPlan, action: Optional[str] = None) -> None:
+        """EXP_LAB 的 RESULT 在交易前驗證（members 白名單、private.draft 形狀）；不合格記 ERROR、WRONG_STEP，不提交。"""
+        try:
+            check_lab_result(plan.reply, action)
+        except ValueError as exc:
+            log.error("room %s: EXP_LAB reply outside the whitelist; not committed: %s", room.code,
+                      str(exc).splitlines()[0])
+            raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available") from None
 
     async def _reload_learning(self, room: Room, user: str) -> None:
         """Conflict 之後、重新規劃之前：遊戲有 reload_learning 就交給它，否則 Hub 直接重讀 learning_ctx。"""
@@ -1534,6 +1594,8 @@ class Hub:
                 handled = room.game.handle(user, msg.type, pl)        # 記憶體未改：重讀後重做一次（§2.6）
                 if not isinstance(handled, LabPlan):
                     raise ProtocolError(ErrorCode.WRONG_STEP, "lab action not available")
+                if msg.type == "EXP_LAB":
+                    self._check_lab_reply(room, handled, pl.action)
                 await self._run_action_plan(conn, room, msg, handled, digest, redo=False)
                 return
         if not ok:
@@ -1543,10 +1605,31 @@ class Hub:
         if msg.type == "EXP_LAB":
             room.game.action_ledger.record(user, action_id, digest, plan.reply)
         await conn.send(result(msg.req_id, plan.reply))          # 請求者的 RESULT 不合併（§4.3）
-        out = plan.outbound()
-        if msg.type == "EXP_LAB" and pl.action == "move" and self._hold_move(room, user, out):
-            out = []
-        await self.dispatch(room, out)
+        try:
+            out = plan.outbound()
+            if msg.type == "EXP_LAB" and pl.action == "move" and self._hold_move(room, user, out):
+                out = []
+            await self.dispatch(room, out)
+        except Exception as exc:                          # noqa: BLE001  已提交：不撤回、不重回，推送略過
+            _bump_epoch(room)                             # SYNC §4.2：房間照樣算有變動
+            log.error("room %s: %s committed but its pushes failed (%s at %s); pushes skipped, resyncing members",
+                      room.code, msg.type, type(exc).__name__, _where(exc))
+            await self._resync_members(room, sorted(room.members()))
+
+    async def _resync_members(self, room: Room, users) -> None:
+        """protocol「未預期的例外」第 4 點：推送失敗後每位成員各收一份目前的快照（lab_resync：EXP_LAB → EXP_STATE）。
+        某人的快照也失敗 → 記下，在他的下一則訊息之前再補（持有房鎖）。"""
+        stale = _stale_members(room)
+        for u in users:
+            try:
+                out = room.game.lab_resync(u)
+                await self._deliver(room, out)
+            except Exception as exc:                      # noqa: BLE001
+                stale.add(u)
+                log.error("room %s: resync of %s failed (%s at %s); retried before their next message",
+                          room.code, u, type(exc).__name__, _where(exc))
+            else:
+                stale.discard(u)
 
     async def _harbor_out(self, out) -> None:
         for users, message in out:

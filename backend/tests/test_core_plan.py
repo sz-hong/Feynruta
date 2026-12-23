@@ -112,4 +112,5 @@ def test_payload_hash_is_over_the_default_filled_dump():
         "lab_id": "lab_1", "action_id": "a1", "action": "take", "control_id": "sun", "rev": 2}}).payload
     full = pl.model_dump(mode="json")
     assert full["choice_id"] is None and full["level"] is None
+    full = {k: v for k, v in full.items() if not (k in ("text", "user") and v is None)}   # W4c：null 的新欄位不進雜湊
     assert payload_hash(pl) == hashlib.sha256(jcs(full).encode("utf-8")).hexdigest()

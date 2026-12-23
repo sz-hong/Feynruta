@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
+import logging
 import math
 import random
 import time
@@ -22,13 +24,16 @@ from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
-from .lab import LabMixin
+from .directing import DirectorMixin
+from .lab import LabMixin, check_followup_answer, followup_from
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
 from . import apprentice, villagers
 from .questions import LINES, followup_question, grade, make_question
 from .world import World, build_world, new_seed
 from ...learning.stats import SUMMARY_VERSION, build_stats
+
+log = logging.getLogger(__name__)
 
 START_HP = 10
 LIGHTS_OK = {1: 1, 2: 2, 3: 3}
@@ -248,7 +253,7 @@ def ask_slot(*, probe: bool, fog: bool, apprentice: bool) -> Optional[str]:
     return None
 
 
-class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
@@ -504,8 +509,12 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         fr = self.frontier(p)
         north_limit = self.world.zones[fr].north + 1.0 if fr < len(self.world.zones) else b["z0"]
         z = max(north_limit, min(b["z1"], pl.z))
+        zone_before = self.world.zone_of_z(p.z)
         p.x, p.z, p.heading = x, z, math.remainder(pl.heading, 2 * math.pi)
-        return {}, [self._broadcast_pos(p)]
+        out = [self._broadcast_pos(p)]
+        if self.world.zone_of_z(p.z) != zone_before:          # 導演觸發點：進區（SPEC-EXP-AI §3.4）
+            out += self.direct_for(p, "zone_entered")
+        return {}, out
 
     def _boss_ready(self, p: Player, zone: int) -> bool:
         """全隊一起算（§3）：島上在線的人在這一區完成的遭遇（聯集）≥ 3，或在這一區拿到的燈火合計 ≥ 6。"""
@@ -650,13 +659,28 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
 
     def _on_exp_leave_encounter(self, user, pl):
         p = self._player(user)
-        p.talk = None
+        t, p.talk = p.talk, None
+        talk_left = None
+        if t and t.get("followup") and not t.get("lab_followup"):   # I-12：村民反問未答就離開
+            self._close_talk_followup(p, t, "left")
+            self._saves.append((p.user, p.save()))
+            talk_left = {"encounter_id": t["encounter_id"], "stage": "followup", "left": True,
+                         "correction": followup_from(t["followup"]).correction()}
         lab = self._lab_of(user) if self.exp_ai else None
-        if lab is not None:
-            return self._lab_leave(p, lab)              # P07、P09、L05、L15、L19
+        if talk_left is not None and lab is None:
+            out = self._release(p) if p.current is not None else []
+            return {"talk_result": talk_left}, out + [self._state_msg(p)]
+        if lab is not None:                             # P07、P09、L05、L15、L19；之後回到自由探索（導演觸發點）
+            return self.direct_after(self._lab_leave(p, lab), user, "free_explore", self._concept_of(lab.encounter_id))
         if p.current is None:
             return {}, []
-        return {}, self._release(p)
+        enc_id = p.current.get("encounter_id")
+        out = self._release(p)
+        return {}, out + self.direct_for(p, "free_explore", self._concept_of(enc_id))
+
+    def _concept_of(self, encounter_id: Optional[str]) -> Optional[str]:
+        enc = self.world.encounters.get(encounter_id) if encounter_id else None
+        return enc.concept_id if enc is not None else None
 
     def _on_exp_chat(self, user, pl) -> tuple[dict, list[Outbound]]:
         """聊天（§7）：廣播給島上所有在線的玩家（含自己）；每人每 CHAT_INTERVAL 秒最多一則。"""
@@ -718,8 +742,44 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             return dataclasses.replace(plan, reply={"guide": self._guide_msg(p, p.eai, line)})
         if h.kind == "evidence_demo":
             return self._guide_evidence_demo(p, lab)
-        line = {"intent_id": "demo", "template_id": "apprentice_demo", "text": h.text[:200], "source": "template"}
-        return {"guide": self._guide_msg(p, p.eai, line)}, []
+        return {"guide": self._guide_msg(p, p.eai, self._demo_line("apprentice_demo", h.text, self._cite(h.basis)))}, []
+
+    def _cite(self, basis) -> Optional[str]:
+        if not basis:
+            return None
+        try:
+            src = self.pack.concept(basis[0]).point(basis[1]).source
+        except Exception:
+            return None
+        return (src or None) and src[:120]
+
+    def _demo_line(self, template_id: str, text: str, cite: Optional[str]) -> dict:
+        """I-13：示範句走 EXP_GUIDE.line（intent_id demo）；cite＝出處。protocol 的 GuideLine 還沒有 cite 時不帶（橋接）。"""
+        from .lab import _proto_has
+        line = {"intent_id": "demo", "template_id": template_id, "text": text[:200], "source": "template"}
+        if _proto_has("GuideLine", "cite"):
+            line["cite"] = cite
+        return line
+
+    def _explore_demo(self, p: Player, cur: dict, key: dict) -> list[Outbound]:
+        """I-13／H-8：探索中文字遭遇判定後，學徒（可示範、沒關閉主動示範）主動示範；只送本人，
+        實際送出才記 answer_seen {apprentice_demo}（PM-7 同理）。"""
+        cid, pid = key.get("concept_id"), key.get("point_id")
+        if not (self.exp_ai and cid and pid):
+            return []
+        try:
+            res = apprentice.on_answer_result(p.eai, self.pack, concept_id=cid, point_id=pid,
+                                              pending_steps=p.talk is not None, is_probe=bool(cur.get("probe")),
+                                              covers_item_ids=[key["item_id"]] if key.get("item_id") else [])
+        except Exception:
+            log.exception("apprentice: demo failed")
+            return []
+        if res.demo is None:
+            return []
+        for ev in res.events:
+            self._buffer_event(p, ev.verb, encounter_id=cur.get("encounter_id"), **ev.fields)
+        line = self._demo_line("apprentice_demo", res.demo.text, (res.demo.source or None) and res.demo.source[:120])
+        return [Outbound(to_user(p.user), server_message("EXP_GUIDE", self._guide_msg(p, p.eai, line)))]
 
     def _guide_evidence_demo(self, p: Player, lab):
         """PM-7：證據階段求助立即進 P18 示範模式，不另確認；示範隨這則 RESULT 送到本人（實際展示）才記 evidence_shown。"""
@@ -731,8 +791,7 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             r["demo"] = self._model(lab.item_id).demo(r.get("kept_pair"))
             r["assist"] = sorted(set(r.get("assist", [])) | {"evidence_shown"})
             w.save(p.user)
-        line = {"intent_id": "demo", "template_id": "apprentice_evidence_demo",
-                "text": apprentice.EVIDENCE_HELP_LABEL, "source": "template"}
+        line = self._demo_line("apprentice_evidence_demo", apprentice.EVIDENCE_HELP_LABEL, None)   # P18：示範在 EXP_LAB.demo
         return self._plan(w, {"guide": self._guide_msg(p, c.eai, line)},
                           lambda: [self._state_msg(self.players[p.user])])
 
@@ -949,6 +1008,11 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
         public, fkey = followup_question(self.pack.concept(key["concept_id"]), key["point_id"])
         p.talk = {**base, "stage": "followup", "point_name": name, "original": None, "question": public["prompt"],
                   "card": public["card"], "key": fkey, "wrongs": fkey["wrongs"], "ai_original": fkey["original"]}
+        if self.exp_ai:                                  # I-12：村民反問也是 Followup（原題，可領加成 G-7）
+            fu = apprentice.Followup("original", asker="villager", card=public["card"], prompt=public["prompt"],
+                                     key=fkey, bonus_eligible=True, concept_id=key["concept_id"],
+                                     point_id=key["point_id"])
+            p.talk["followup"] = dataclasses.asdict(fu)
 
     def _talk_public(self, p: Player) -> Optional[dict]:
         t = p.talk
@@ -959,18 +1023,45 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             pub["card"] = t["card"]
         if t.get("awaiting"):
             pub["awaiting"] = True
+        if t.get("followup"):                            # I-12：Followup.public()（不含答案卡、正解、更正）
+            pub["followup"] = followup_from(t["followup"]).public()
         return pub
+
+    def _close_talk_followup(self, p: Player, t: dict, outcome: str) -> None:
+        """I-12／H-6：村民反問關閉 → 學徒文字略過計數、followup_offered（只本人；舊路徑，事件併入下一筆交易）。"""
+        if not t.get("followup"):
+            return
+        ev = apprentice.close_followup(p.eai, followup_from(t["followup"]), outcome)
+        self._buffer_event(p, ev.verb, encounter_id=t["encounter_id"], **ev.fields)
 
     def _on_exp_talk(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
         t = p.talk
         if t is None or t["encounter_id"] != pl.encounter_id or t["stage"] != pl.stage:
             raise ProtocolError(ErrorCode.WRONG_STEP, "not at this step")
+        if t.get("lab_followup"):                       # I-12：實驗的學徒追問卡（LabPlan）
+            return self._lab_talk_followup(p, t, pl)
+        fu = followup_from(t["followup"]) if t.get("followup") else None
+        choice_id = getattr(pl, "choice_id", None)      # G01 的 ExpTalkPayload.choice_id（I-12）
         if pl.skip:                                     # 先不回答；判定中也可以先離開（uxredesign R3），之後回來的 AI 結果丟掉
             p.talk = None
-            return {}, [self._state_msg(p)]
+            if fu is None:
+                return {}, [self._state_msg(p)]
+            self._close_talk_followup(p, t, "skipped")
+            self._saves.append((p.user, p.save()))
+            return {"talk_result": {"encounter_id": t["encounter_id"], "stage": t["stage"], "skipped": True,
+                                    "point_name": t["point_name"], "correction": fu.correction(), "lights": 0,
+                                    "talk": None}}, [self._state_msg(p)]
         if t.get("awaiting"):
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
+        if fu is not None:
+            choice_verdict = check_followup_answer(fu, pl.text, choice_id)
+            if choice_verdict is not None:              # 點選式：grade_choice，不走 AI
+                t["text"] = next(ch["text"] for ch in fu.choices if ch["choice_id"] == choice_id)
+                res, out = self._talk_apply(p, choice_verdict, {"judge": "choice"})
+                return {"talk_result": res}, out
+        elif choice_id is not None:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "choice_id only answers a choice follow-up")
         t["text"] = pl.text.strip()
         key = t["key"]
         if self.judge == "ai":
@@ -1030,6 +1121,9 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
                   "repaired": repaired}
         if leveled:
             result["level_up"] = p.level
+        if stage == "followup" and t.get("followup"):   # I-12：答錯才帶更正物件；關閉時寫 followup_offered
+            result["correction"] = followup_from(t["followup"]).correction() if verdict != "ok" else None
+            self._close_talk_followup(p, t, "answered")
         if stage == "retell":
             enc = self.world.encounters[t["encounter_id"]]
             self._talk_start(p, enc, key, t["text"], retell=False)
@@ -1110,8 +1204,14 @@ class ExpeditionGame(LabMixin, CoopMixin, PeerMixin, BaseGame):
             # 探針優先，提供探針時這次不再插入反問
             self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
             result["talk"] = self._talk_public(p)
+        if "battle" not in cur and not cur.get("lab_text") and p.hp > 0:   # I-13／H-8：學徒主動示範（只本人）
+            out += self._explore_demo(p, cur, key)
         if p.hp <= 0:
             out += self._knock_out(p, result)
+        elif "battle" not in cur and result.get("completed"):          # 導演觸發點：完成遭遇
+            out += self.direct_for(p, "encounter_done", enc.concept_id)
+        elif "battle" not in cur and p.current is None and p.talk is None:   # 沒完成、已放開：回到自由探索
+            out += self.direct_for(p, "free_explore", enc.concept_id)
         out.append(self._state_msg(p))
         self._saves.append((p.user, p.save()))
         return result, out

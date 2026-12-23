@@ -9,7 +9,7 @@ import re
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer, model_validator
 
 MAX_FRAME_BYTES = 64 * 1024
 
@@ -144,10 +144,11 @@ class ExpInteractPayload(_Exact):
 # ---------- EAI：同島實驗（specs/protocol.md「EAI 草案」、specs/expedition-sync.md §4） ----------
 
 LAB_ACTIONS = ("join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer")  # P0
-LAB_ACTIONS_P1A = ("continue_solo", "role_yield")                   # W4 P1-A：一人續做、讓出角色
+LAB_ACTIONS_P1A = ("continue_solo", "role_yield", "draft", "draft_view")   # W4 P1-A：一人續做、讓出角色、草稿
 LAB_ACTIONS_ALL = LAB_ACTIONS + LAB_ACTIONS_P1A                     # 伺服器接受的全部 action
 _ID = r"^[A-Za-z0-9_-]{1,64}$"
 _ID_RE = re.compile(_ID)
+_ROLE = r"^[A-Za-z0-9_+-]{1,64}$"          # 角色（可組合，如 operator+observer）
 
 # move/take 的 control_id 只接受登錄過的控制項（protocol「EAI P1-A」）。
 # 預設是 P0 日影的 sun 加上 W4 證據卡實驗的四個；內容包登錄器在啟動時用 register_lab_control_ids 擴充。
@@ -175,8 +176,17 @@ _LAB_FIELDS: dict[str, tuple[frozenset, frozenset]] = {      # action -> (必填
     "transfer": (frozenset({"item_id", "choice_ids"}), frozenset()),
     "continue_solo": (frozenset(), frozenset()),
     "role_yield": (frozenset(), frozenset()),
+    "draft": (frozenset({"text"}), frozenset()),
+    "draft_view": (frozenset({"user"}), frozenset()),
 }
 _LAB_COMMON = frozenset({"lab_id", "action_id", "action"})
+DRAFT_MAX = 200
+_MARKUP = re.compile(r"<[^<>]*>")
+
+
+def clean_draft(text: str) -> str:
+    """草稿文字（protocol「EAI P1-A」draft）：strip_unsafe 刪控制字元、刪 <…> 標記、去頭尾空白；保留換行。"""
+    return _MARKUP.sub("", strip_unsafe(text)).strip()
 
 
 class ExpLabPayload(_Exact):
@@ -187,7 +197,7 @@ class ExpLabPayload(_Exact):
     lab_id: str = Field(pattern=_ID)
     action_id: str = Field(pattern=_ID)
     action: Literal["join", "start", "predict", "observe", "leave", "move", "yield", "take", "evidence", "transfer",
-                    "continue_solo", "role_yield"]
+                    "continue_solo", "role_yield", "draft", "draft_view"]
     choice_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
     level: Optional[int] = Field(default=None, ge=1, le=3)
     use_charm: Optional[bool] = None
@@ -196,6 +206,13 @@ class ExpLabPayload(_Exact):
     rev: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
     item_id: Optional[str] = Field(default=None, min_length=1, max_length=40)
     choice_ids: Optional[list[str]] = Field(default=None, min_length=1, max_length=8)
+    text: Optional[str] = Field(default=None, min_length=1, max_length=DRAFT_MAX)   # draft：清理後 1–200 字
+    user: Optional[str] = Field(default=None, min_length=1, max_length=40)          # draft_view：草稿作者
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _clean_text(cls, v):
+        return clean_draft(v) if isinstance(v, str) else v       # 先清理再檢查長度（清完變空 → INVALID_MESSAGE）
 
     @model_validator(mode="after")
     def _check(self):
@@ -239,15 +256,25 @@ class ExpAnswerPayload(_Strict):
 
 
 class ExpTalkPayload(_Strict):
-    """村民的再講一次與反問（expedition §4.2，v12）：text 是 1–2 句回應；skip＝先不回答。"""
+    """村民的再講一次與反問（expedition §4.2，v12）：text 是 1–2 句回應；skip＝先不回答。
+    I-12：追問 modality = "choice" 時以 choice_id 取代 text（只在 followup；兩者擇一）。選項是否屬於本題由狀態機查。"""
     encounter_id: str = Field(min_length=1, max_length=40)
     stage: Literal["retell", "followup"]
     text: Optional[str] = None
+    choice_id: Optional[str] = Field(None, pattern=_ID)
     skip: bool = False
 
     @model_validator(mode="after")
     def _check(self):
-        if not self.skip and not (self.text and 1 <= len(self.text.strip()) <= 160):
+        if self.skip:
+            return self
+        if self.choice_id is not None:
+            if self.text is not None:
+                raise ValueError("send either text or choice_id, not both")
+            if self.stage != "followup":
+                raise ValueError("choice_id is only for a followup")
+            return self
+        if not (self.text and 1 <= len(self.text.strip()) <= 160):
             raise ValueError("text must be 1-160 characters")
         return self
 
@@ -374,6 +401,14 @@ class GuideLine(_Exact):
     template_id: str = Field(pattern=_ID)
     text: str = Field(max_length=200)
     source: Literal["template", "ai"]
+    cite: Optional[str] = Field(None, max_length=120)      # I-13：示範（intent_id = "demo"）的出處，str 或 null
+
+    @model_serializer(mode="wrap")
+    def _omit_null_cite(self, handler):
+        out = handler(self)
+        if out.get("cite") is None:
+            out.pop("cite", None)                          # 未帶與 null 同義：輸出時省略，舊的訊息原樣不變
+        return out
 
 
 class ExpGuideMsg(_Exact):
@@ -412,11 +447,167 @@ class LabCard(_Exact):
     source: Optional[str] = Field(default=None, max_length=80)
 
 
+class PracticeNoticeView(_Exact):
+    """PM-3 虛構練習標示（view.notice，I-16：只有 {label, text}）。"""
+    label: str = Field(min_length=1, max_length=20)
+    text: str = Field(min_length=1, max_length=80)
+
+
 class LabView(_Exact):
     """EXP_LAB.lab.view 白名單：不可帶正解、排序答案、排除判定等欄位。"""
     model: str = Field(pattern=_ID)
     cards: Optional[list[LabCard]] = Field(default=None, max_length=32)
     seen: Optional[list[str]] = Field(default=None, max_length=32)
+    notice: Optional[PracticeNoticeView] = None
+
+
+class LabMember(_Exact):
+    """EXP_LAB.lab.members[] 白名單：has_draft 只表示已送出草稿，永遠不帶內容。"""
+    user: str = Field(min_length=1, max_length=40)
+    status: str = Field(pattern=_ID)
+    online: bool
+    role: Optional[str] = Field(default=None, pattern=_ROLE)
+    has_draft: Optional[bool] = None
+
+
+class ExpLabDraft(_Exact):
+    """RESULT.private.draft（draft／draft_view 的回覆，只給單一請求者）。"""
+    author: str = Field(min_length=1, max_length=40)
+    role: str = Field(pattern=_ROLE)
+    text: str = Field(min_length=1, max_length=DRAFT_MAX)
+
+
+class FollowupChoice(_Exact):
+    choice_id: str = Field(pattern=_ID)
+    text: str = Field(min_length=1, max_length=200)
+
+
+class FollowupView(_Exact):
+    """I-12：companion Followup.public()（EXP_STATE.talk.followup、實驗 result.followup）。不含答案卡、正解、更正、迷思 ID。"""
+    intent: str = Field(pattern=_ID)
+    asker: Literal["apprentice", "villager"]
+    card: str = Field(pattern=_ID)
+    prompt: str = Field(min_length=1, max_length=300)
+    modality: Literal["text", "choice"]
+    point_name: str = Field(max_length=80)
+    bonus_eligible: bool
+    choices: Optional[list[FollowupChoice]] = Field(None, min_length=2, max_length=8)
+
+    @model_validator(mode="after")
+    def _choices_iff_choice(self):
+        if (self.modality == "choice") != (self.choices is not None):
+            raise ValueError("choices go with modality 'choice' only")
+        return self
+
+
+class TalkCorrection(_Exact):
+    """I-12：talk_result.correction（略過、離開或答錯時；只送本人）。"""
+    correction: str = Field(min_length=1, max_length=600)
+    source: str = Field(max_length=120)
+
+
+def check_talk_result(payload: dict) -> None:
+    """EXP_TALK 的 RESULT（talk_result）或 S→C EXP_TALK：correction 是物件時以 TalkCorrection 驗證。
+    舊的字串形式（correction: str＋source: str）在狀態機改完之前仍接受。"""
+    res = payload.get("talk_result", payload) if isinstance(payload, dict) else None
+    if isinstance(res, dict) and isinstance(res.get("correction"), dict):
+        TalkCorrection.model_validate(res["correction"])
+
+
+def _check_lab_private(private) -> None:
+    if isinstance(private, dict) and "can_continue_solo" in private and type(private["can_continue_solo"]) is not bool:
+        raise ValueError("private.can_continue_solo must be a bool")       # I-14
+
+
+def check_lab_members(lab) -> None:
+    """lab.members[] 白名單（LabMember）；不合格拋 ValueError。Hub 在送出 EXP_LAB 推播與 RESULT 前呼叫。"""
+    if isinstance(lab, dict):
+        for m in lab.get("members") or ():
+            LabMember.model_validate(m)
+
+
+DRAFT_ACTIONS = frozenset({"draft", "draft_view"})
+
+
+def check_lab_result(payload: dict, action: Optional[str] = None) -> None:
+    """EXP_LAB 的 RESULT：members 白名單；private.draft 的形狀；I-14 can_continue_solo 是 bool；
+    I-15 draft／draft_view 的 private 只有 {draft}；追問（followup）以 FollowupView 驗證。錯了拋 ValueError。"""
+    check_lab_members(payload.get("lab"))
+    private = payload.get("private")
+    if action in DRAFT_ACTIONS and not (isinstance(private, dict) and set(private) == {"draft"}):
+        raise ValueError(f"{action} RESULT.private must hold only the draft")
+    if isinstance(private, dict) and "draft" in private:
+        ExpLabDraft.model_validate(private["draft"])
+    _check_lab_private(private)
+    _check_followups(payload)
+
+
+_DRAFT_FREE_TYPES = frozenset({"EXP_LAB", "EXP_STATE", "EXP_WORLD", "EXP_SCENE"})   # 推播與重連快照
+
+
+def _draft_key(obj, depth: int = 0) -> Optional[str]:
+    """payload 裡名稱含 draft 的鍵（has_draft 除外）；沒有回 None。"""
+    if depth > 12:
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and "draft" in k and k != "has_draft":
+                return k
+            hit = _draft_key(v, depth + 1)
+            if hit:
+                return hit
+    elif isinstance(obj, list):
+        for v in obj:
+            hit = _draft_key(v, depth + 1)
+            if hit:
+                return hit
+    return None
+
+
+# I-12：追問的答案欄位。推播與快照（_DRAFT_FREE_TYPES）任何層級都不得出現。
+FOLLOWUP_SECRET_KEYS = frozenset({"answer_card", "answer_choice", "wrongs", "misconception_id", "misconception_ids",
+                                  "misconception_candidates"})
+
+
+def _secret_key(obj, depth: int = 0) -> Optional[str]:
+    if depth > 12:
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in FOLLOWUP_SECRET_KEYS:
+                return k
+            hit = _secret_key(v, depth + 1)
+            if hit:
+                return hit
+    elif isinstance(obj, list):
+        for v in obj:
+            hit = _secret_key(v, depth + 1)
+            if hit:
+                return hit
+    return None
+
+
+def _check_followups(obj, depth: int = 0) -> None:
+    """任何層級名為 followup 的物件都是 Followup.public()（FollowupView）。"""
+    if depth > 12:
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "followup" and isinstance(v, dict):
+                FollowupView.model_validate(v)
+            else:
+                _check_followups(v, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            _check_followups(v, depth + 1)
+
+
+def _check_talk_state(talk) -> None:
+    """EXP_STATE.talk 在追問這一步：更正與出處在作答（或略過）之前不得出現（SPEC-EXP-AI §3.1、I-12）。"""
+    if isinstance(talk, dict) and talk.get("stage") == "followup":
+        for k in ("correction", "source"):
+            if k in talk:
+                raise ValueError(f"EXP_STATE.talk must not carry {k} before the followup is answered")
 
 
 PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE"})
@@ -439,10 +630,23 @@ def _check_server_payload(msg_type: str, payload: dict) -> None:
     elif msg_type == "EXP_BATTLE":
         if payload.get("pick_reason") is not None:
             PickReason.model_validate(payload["pick_reason"])
-    elif msg_type == "EXP_LAB":
+    if msg_type in _DRAFT_FREE_TYPES:
+        hit = _draft_key(payload)
+        if hit:
+            raise ValueError(f"{msg_type} must not carry draft content (key {hit!r}); drafts go only in RESULT")
+        hit = _secret_key(payload)
+        if hit:
+            raise ValueError(f"{msg_type} must not carry followup answer fields (key {hit!r})")
+        _check_followups(payload)
+        _check_talk_state(payload.get("talk"))
+    if msg_type == "EXP_TALK":
+        check_talk_result(payload)
+    if msg_type == "EXP_LAB":
+        _check_lab_private(payload.get("private"))
         lab = payload.get("lab")
-        if isinstance(lab, dict) and "view" in lab:
-            LabView.model_validate(lab["view"])
+        if isinstance(lab, dict):
+            if "view" in lab:
+                LabView.model_validate(lab["view"])
 
 
 CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {

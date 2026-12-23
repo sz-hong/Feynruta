@@ -38,7 +38,34 @@ LAB_DEFAULTS = {
     "lab_variant_max_per_island": 2, "boss_invite_timeout_s": 30.0,
 }
 P0_VIEW_KEYS = ("shadows", "observations")             # ActivityLab.view 的 P0 頂層欄位（日影）
-LAB_VIEW_KEYS = ("cards",)                                # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
+LAB_VIEW_KEYS = ("cards", "notice")                      # 進 EXP_LAB.lab.view 的欄位（protocol LabView；current 由 controls 表示）
+
+
+def followup_from(d: dict):
+    """存檔裡的 Followup（dataclasses.asdict）→ apprentice.Followup。"""
+    return apprentice.Followup(**{**d, "choices": tuple(d.get("choices") or ())})
+
+
+def check_followup_answer(fu, text, choice_id) -> Optional[str]:
+    """I-12（protocol 追問段）：choice 用 choice_id、text 用 text，兩者擇一；不合 → INVALID_MESSAGE。
+    choice 回 grade_choice 的判定；text 回 None（呼叫端判定）。"""
+    has_text = bool(text and text.strip())
+    if fu.modality == "choice":
+        if choice_id is None or has_text:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer a choice follow-up with choice_id only")
+        try:
+            return apprentice.grade_choice(fu, choice_id)
+        except ValueError:
+            raise ProtocolError(ErrorCode.INVALID_MESSAGE, "choice_id is not one of the choices") from None
+    if choice_id is not None or not has_text:
+        raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer a text follow-up with text only")
+    return None
+
+
+def _proto_has(model: str, field: str) -> bool:
+    """橋接（W4 步驟 5）：protocol 的 S→C 嚴格模型已有這個欄位才帶，G01 的模型合併前不讓送出驗證失敗。"""
+    from shared import protocol
+    return field in getattr(protocol, model).model_fields
 VISIT_FEATURES = ("cross_pack_recall", "lab_continue_solo", "lab_roles", "strategy_registry_enabled")
 PERSIST_STAGES = ("locked", "observing", "evidence", "variant", "done", "retry_later")   # SYNC §3.1
 ACTIVE_PHASES = ("forming", "predict", "operate")
@@ -350,7 +377,8 @@ class LabMixin:
         if verb == "provided_evidence":
             eid = make_event_id(verb, attempt_id=row["attempt_id"], seq=f["_seq"])
         elif verb in ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
-                      "manipulated", "observed", "probe_offered", "taught", "followup_offered"):
+                      "manipulated", "observed", "probe_offered", "taught", "followup_offered",
+                      "suggested"):
             c.event_seq += 1
             eid = make_event_id(verb, visit_id=c.visit_id, seq=c.event_seq)
         else:
@@ -431,7 +459,7 @@ class LabMixin:
         for k in P0_VIEW_KEYS:                               # 日影 P0：shadows（＋revealed 的 observations）照舊在頂層
             if k in view:
                 pub[k] = view[k]
-        lv = {k: view[k] for k in LAB_VIEW_KEYS if k in view}
+        lv = {k: view[k] for k in LAB_VIEW_KEYS if k in view and _proto_has("LabView", k)}
         if lv:                                               # 其他模型：LabView 白名單 {model, cards?, seen?}
             pub["view"] = {"model": s.activity.model, **lv, "seen": list(lab.seen)}
         if lab.phase == "predict" and lab.group_size >= 2 and lab.predict_deadline is not None:
@@ -474,8 +502,11 @@ class LabMixin:
         recs = (p.eai.get("pending") or {}).get(self._pkey()) or {}
         return next(iter(recs), None)
 
-    def private_of(self, p) -> Optional[dict]:
-        """EXP_STATE.private（SPEC-PROTO EAI §2）：只送本人。"""
+    def private_of(self, p, with_draft: bool = False) -> Optional[dict]:
+        """EXP_STATE.private（SPEC-PROTO EAI §2）：只送本人。
+
+        protocol「EAI P1-A」：草稿內容不得進 EXP_STATE、推播、重連快照或重播；with_draft 只給本人
+        EXP_LAB 回覆（RESULT）用，把作者本人的草稿放進 private.draft。"""
         if not self.exp_ai:
             return None
         item = self._current_item(p)
@@ -496,9 +527,6 @@ class LabMixin:
             out["variant"] = s.public_variant(rec["variant_id"])
         if rec.get("demo"):
             out["demo"] = rec["demo"]
-        own = next((g.drafts[p.user] for g in self.labs.values() if p.user in g.drafts and g.item_id == item), None)
-        if own is not None:                                  # PM-4：作者本人的草稿只在本人的 private
-            out["draft"] = {"author": p.user, "role": own["role"], "text": own["text"]}
         if rec.get("probe") and not rec["probe"].get("outcome"):
             out["probe"] = rec["probe"]["public"]
         notices = []
@@ -508,7 +536,24 @@ class LabMixin:
             notices.append(NOTICE_KNOCK)
         if notices:
             out["notices"] = notices
+        if with_draft:                                       # PM-4：作者本人的草稿只在本人的 EXP_LAB 回覆
+            own = self._own_draft(p.user, item)
+            if own is not None:
+                out["draft"] = own
+        if self.flags.get("lab_continue_solo"):              # I-14：離組續做入口（旗標關時不出現）
+            out["can_continue_solo"] = self._can_continue_solo(p, rec, item)
         return out
+
+    def _own_draft(self, user: str, item: str) -> Optional[dict]:
+        d = next((g.drafts[user] for g in self.labs.values() if user in g.drafts and g.item_id == item), None)
+        return {"author": user, "role": d["role"], "text": d["text"]} if d is not None else None
+
+    def _can_continue_solo(self, p, rec: dict, item: str) -> bool:
+        """已 locked、仍在原組（揭曉前、不是續做實例）、尚未進私人副本 → 可以 continue_solo。"""
+        cur = p.current or {}
+        g = self.labs.get(cur.get("lab")) if cur.get("lab") else None
+        return (rec.get("stage") == "locked" and g is not None and g.item_id == item and g.path == "group_lab"
+                and not g.continues and g.phase in PRE_REVEAL and p.user in g.members)
 
     # ------------------------------------------------------------------ plan 組裝
 
@@ -720,7 +765,7 @@ class LabMixin:
             lab = self.labs.get(cur.get("lab")) if cur.get("lab") else None
             if lab is not None and lab.encounter_id == enc.encounter_id:      # 已在這個實例：回目前快照
                 w = _Work(self)
-                return self._plan(w, {"lab": self._lab_public(lab), "private": self.private_of(p)}, lambda: [])
+                return self._plan(w, {"lab": self._lab_public(lab), "private": self.private_of(p, with_draft=True)}, lambda: [])
             raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
         if not self._unlocked(p, enc):
             raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
@@ -882,7 +927,7 @@ class LabMixin:
         """工作副本上的 private（回覆用；與 private_of 相同格式）。"""
         saved = c.current
         try:
-            return self.private_of(c)
+            return self.private_of(c, with_draft=True)
         finally:
             c.current = saved
 
@@ -932,7 +977,7 @@ class LabMixin:
             if lab.phase != "forming":
                 raise ProtocolError(ErrorCode.BUSY, "the group already started; try it yourself")   # L03
             if user in lab.members:
-                return self._plan(_Work(self), {"lab": self._lab_public(lab), "private": self.private_of(p)}, lambda: [])
+                return self._plan(_Work(self), {"lab": self._lab_public(lab), "private": self.private_of(p, with_draft=True)}, lambda: [])
             if p.current is not None:
                 raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
             if self.in_peer(user):
@@ -1232,8 +1277,8 @@ class LabMixin:
         g = w.lab(lab.lab_id)
         rg = g if root.lab_id == g.lab_id else w.lab(root.lab_id)
         rg.drafts = {**rg.drafts, p.user: {"role": role, "text": text}}
-        reply = {"lab": self._lab_public(g), "private": {**(self._w_private(c, g.item_id) or {}),
-                                                         "draft": {"author": p.user, "role": role, "text": text}}}
+        reply = {"lab": self._lab_public(g),                 # I-15：RESULT.private 只有 {draft}
+                 "private": {"draft": {"author": p.user, "role": role, "text": text}}}
         return self._plan(w, reply, lambda: self._members_msgs(self.labs[rg.lab_id], skip=p.user)
                           if rg.lab_id in self.labs else [])
 
@@ -1244,7 +1289,8 @@ class LabMixin:
         author = getattr(pl, "user", None)
         root = self._draft_root(lab)
         d = root.drafts.get(author) if root is not None else None
-        if root is None or not root.joint or author not in root.roster or d is None:
+        own = author == p.user                               # 作者取回自己的草稿（例如重連後）：不必等共同揭曉
+        if root is None or (not root.joint and not own) or author not in root.roster or d is None:
             raise ProtocolError(ErrorCode.WRONG_STEP, "no draft to open")
         w = _Work(self)
         c = w.p(p.user)
@@ -1253,9 +1299,8 @@ class LabMixin:
             if r.get("stage") in ("evidence", "variant"):
                 r["draft_peer"] = True
                 w.save(p.user)
-        reply = {"lab": self._lab_public(lab), "private": {**(self._w_private(c, lab.item_id) or {}),
-                                                           "draft": {"author": author, "role": d["role"],
-                                                                     "text": d["text"]}}}
+        reply = {"lab": self._lab_public(lab),               # I-15：RESULT.private 只有 {draft}
+                 "private": {"draft": {"author": author, "role": d["role"], "text": d["text"]}}}
         return self._plan(w, reply, lambda: [])
 
     def _lab_take(self, p, lab: LabGroup, pl) -> LabPlan:
@@ -1543,6 +1588,8 @@ class LabMixin:
         reply = {"lab": None, "private": self._w_private(c, g.item_id)}
         if result:
             reply["result"] = result
+        if getattr(w, "talk_left", None):                    # I-12：追問卡未答就離開
+            reply["talk_result"] = w.talk_left
 
         def out():
             msgs: list[Outbound] = []
@@ -1701,6 +1748,8 @@ class LabMixin:
                                                             verdict=verdict))
         if r.get("stage") != "done" or before == "done":
             return
+        user, cid = c.user, f["concept_id"]
+        w.post.append(lambda: self.direct_for(self.players.get(user), "encounter_done", cid))   # 導演觸發點
         self._w_teach(w, c, g.encounter_id, apprentice.Fact(
             "item_done", f["concept_id"], f["point_id"], row["event_id"], verdict="ok",
             assisted=assisted or not self._independent(c, r), evidence_demo=demo or "evidence_shown" in r.get("assist", []),
@@ -1712,6 +1761,11 @@ class LabMixin:
         if slot == "apprentice":
             r["followup"] = dataclasses.asdict(fu)
             result["followup"] = fu.public()                                 # 只在本人的 result
+            c.talk = {"encounter_id": g.encounter_id, "zone": self.world.encounters[g.encounter_id].zone,  # I-12
+                      "concept_id": fu.concept_id, "point_id": fu.point_id, "stage": "followup",
+                      "point_name": fu.key.get("point_name", ""), "original": None, "question": fu.prompt,
+                      "card": fu.card, "peer_hint": False, "awaiting": None, "lab_followup": True,
+                      "followup": r["followup"]}
 
     def _lab_followup(self, c, r: dict, g: LabGroup, f: dict):
         """H-4＋PM-8：首答錯時以 predict_diagnosis 給候選；沒有或多種合理錯因 → 只描述觀察（observe）。"""
@@ -1731,10 +1785,49 @@ class LabMixin:
         d = r.pop("followup", None)
         if not d:
             return
-        fu = apprentice.Followup(**{**d, "choices": tuple(d.get("choices") or ())})
+        fu = followup_from(d)
         ev = apprentice.close_followup(c.eai, fu, outcome)
         self._event(w, c, ev.verb, encounter_id=g.encounter_id, **ev.fields)
+        if (c.talk or {}).get("lab_followup"):                 # I-12：追問卡也在 talk.followup，一起關
+            c.talk = None
+        if outcome == "left":                                  # I-12：離開也呈現更正與出處（SPEC-EXP-AI §3.1）
+            w.talk_left = {"encounter_id": g.encounter_id, "stage": "followup", "left": True,
+                           "correction": fu.correction()}
         w.save(c.user)
+
+    def _lab_talk_followup(self, p, t: dict, pl) -> LabPlan:
+        """I-12：實驗 done 後的學徒追問卡經 EXP_TALK stage=followup 作答（choice_id／text／skip）。
+        文字以自動比對判定（不走 AI）；略過、答錯回 correction；關閉時寫一筆 followup_offered。"""
+        from ..judge import judge_followup
+        item = self.world.activities.get(t["encounter_id"])
+        rec = self._rec_ro(p, self._pkey(), item) if item else {}
+        d = rec.get("followup")
+        if not d:
+            raise ProtocolError(ErrorCode.WRONG_STEP, "no follow-up card")
+        fu = followup_from(d)
+        choice_id = getattr(pl, "choice_id", None)
+        verdict = None
+        if not pl.skip:
+            verdict = check_followup_answer(fu, getattr(pl, "text", None), choice_id)
+            if verdict is None:
+                verdict, _ = judge_followup(pl.text.strip(), fu.key["answer_card"], fu.key.get("wrongs", []))
+        w = _Work(self)
+        c = w.p(p.user)
+        r = self._rec(c, item)
+        enc_id = t["encounter_id"]
+        r.pop("followup", None)
+        outcome = "skipped" if pl.skip else "answered"
+        ev = apprentice.close_followup(c.eai, fu, outcome)
+        self._event(w, c, ev.verb, encounter_id=enc_id, **ev.fields)
+        c.talk = None
+        w.save(c.user)
+        tr = {"encounter_id": enc_id, "stage": "followup", "point_name": fu.key.get("point_name", ""),
+              "correction": fu.correction() if pl.skip or verdict != "ok" else None, "lights": 0, "talk": None}
+        if pl.skip:
+            tr["skipped"] = True
+        else:
+            tr["verdict"] = verdict
+        return self._plan(w, {"talk_result": tr}, lambda: [self._state_msg(self.players[p.user])])
 
     def _independent(self, c, r: dict) -> bool:
         return not (set(r.get("assist", [])) & {"hint", "seen_solution", "peer"})

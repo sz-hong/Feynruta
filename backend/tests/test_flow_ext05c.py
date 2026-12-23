@@ -25,10 +25,7 @@ from backend.tests.flow_05c import (FLAGS, apprentice_state, assert_nothing_priv
 from backend.tests.flow_harness import (EV_OK, LAB_ENC, PREDICT_OK, PREDICT_WRONG, FlowUser, Oracle, land,
                                         play_encounter, to_lab_zone, walk_to)
 
-PENDING = ("lab-engine g04-w4 not merged: lab_roles / lab_continue_solo behaviour (roles, continue_solo private copy, "
-           "PM-4 drafts) is not implemented at 989a016 (SPEC-EXP-AI 4.1 steps 3-4, w4-rulings PM-2/PM-4)")
-ON_XFAIL = pytest.mark.xfail(strict=True, raises=AssertionError, reason=PENDING)
-FLAG_SIDES = [pytest.param("off", id="flags-off"), pytest.param("on", id="flags-on", marks=ON_XFAIL)]
+FLAG_SIDES = [pytest.param("off", id="flags-off"), pytest.param("on", id="flags-on")]
 NAMES = ("amy01", "ben02", "cal03", "dee04")
 
 
@@ -214,8 +211,8 @@ SMALL_GROUP_CASES = [
     pytest.param("off", 2, id="flags-off-2"),
     pytest.param("off", 3, id="flags-off-3"),
     pytest.param("on", 1, id="flags-on-1"),
-    pytest.param("on", 2, id="flags-on-2", marks=ON_XFAIL),
-    pytest.param("on", 3, id="flags-on-3", marks=ON_XFAIL),
+    pytest.param("on", 2, id="flags-on-2"),
+    pytest.param("on", 3, id="flags-on-3"),
 ]
 
 

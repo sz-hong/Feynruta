@@ -170,7 +170,7 @@ def test_view_does_not_leak_before_flip():
                              {"card_id": "drawing_c", "title": "插畫丙", "seen": False}]}
     assert lab.view("forming") == pre
     op = lab.view("operate", "log_b", frozenset({"log_a"}))
-    assert op["current"] == "log_b"
+    assert "current" not in op                         # I-16（w4-rulings）：view 不回 current，由 controls 表示
     assert [c["seen"] for c in op["cards"]] == [True, True, False]
     assert op["cards"][0] == {"card_id": "log_a", "title": "工程簿甲", "seen": True, "text": "港口工程完工。",
                               "date": "1898-05-03", "source": "虛構港史練習資料"}
