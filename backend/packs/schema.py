@@ -54,12 +54,122 @@ class Chapter(_Model):
     order: int = 1
 
 
+# ---------------------------------------------------------------------- 組句判準（§1.13；w5-g08-contract §A.4、§G.2）
+
+def _no_markup(v: str) -> str:
+    if any(ch in v for ch in "{}<>$%"):
+        raise ValueError("text must be plain text without placeholders or markup")
+    return v
+
+
+ComposeText = Annotated[str, StringConstraints(min_length=1, max_length=60), AfterValidator(_no_markup)]
+ComposeSource = Annotated[str, StringConstraints(min_length=1, max_length=120)]
+ComposeId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
+
+
+class ComposeEvidence(_Model):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    evidence_id: ComposeId
+    text: ComposeText
+    source: ComposeSource
+    distractor_reason: Optional[Annotated[str, StringConstraints(min_length=1, max_length=80),
+                                          AfterValidator(_no_markup)]] = None
+
+
+class ComposeExamples(_Model):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    ok: list[list[ComposeId]] = Field(min_length=1)
+    wrong: list[list[ComposeId]] = Field(min_length=1)
+
+
+class Compose(_Model):
+    """重點的組句判準。answers 是等價的正確順序（任一即 ok）；有 distractor_reason 的是干擾卡，不得出現在答案。
+    每個答案都是全部非干擾卡的一種排列。只有 approved（且有 reviewer、包為 reviewed）才生效。"""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    goal: ComposeText
+    evidence: list[ComposeEvidence] = Field(min_length=3, max_length=8)
+    answers: list[list[ComposeId]] = Field(min_length=1, max_length=6)
+    examples: ComposeExamples
+    status: Literal["approved", "pending"] = "pending"
+    reviewer: Optional[Annotated[str, StringConstraints(min_length=1, max_length=40)]] = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        ids = [e.evidence_id for e in self.evidence]
+        if _dups(ids):
+            raise ValueError(f"evidence: duplicate evidence_id {_dups(ids)[0]!r}")
+        known = set(ids)
+        decoys = {e.evidence_id for e in self.evidence if e.distractor_reason is not None}
+        cards = [i for i in ids if i not in decoys]
+        if not decoys:
+            raise ValueError("evidence: needs at least one distractor (a card with distractor_reason)")
+        if len(cards) < 2:
+            raise ValueError("evidence: needs at least two non-distractor cards")
+
+        def check_ids(seq, at):
+            for k, x in enumerate(seq):
+                if x not in known:
+                    raise ValueError(f"{at}[{k}]: unknown evidence_id {x!r}")
+
+        for i, ans in enumerate(self.answers):
+            at = f"answers[{i}]"
+            check_ids(ans, at)
+            bad = [x for x in ans if x in decoys]
+            if bad:
+                raise ValueError(f"{at}: distractor {bad[0]!r} may not appear in an answer")
+            if _dups(ans):
+                raise ValueError(f"{at}: evidence_id {_dups(ans)[0]!r} used more than once")
+            if len(ans) != len(self.answers[0]):
+                raise ValueError(f"{at}: every answer must have the same length ({len(self.answers[0])})")
+            if ans in self.answers[:i]:
+                raise ValueError(f"{at}: duplicate of an earlier answer")
+        unused = [x for x in cards if x not in self.answers[0]]
+        if unused:
+            raise ValueError(f"evidence: card {unused[0]!r} is neither in the answers nor marked as a distractor")
+        for i, ex in enumerate(self.examples.ok):
+            check_ids(ex, f"examples.ok[{i}]")
+            if ex not in self.answers:
+                raise ValueError(f"examples.ok[{i}]: ok example is not one of the answers")
+        for i, ex in enumerate(self.examples.wrong):
+            check_ids(ex, f"examples.wrong[{i}]")
+            if ex in self.answers:
+                raise ValueError(f"examples.wrong[{i}]: wrong example is one of the answers")
+        if self.status == "approved" and not self.reviewer:
+            raise ValueError("reviewer: approved compose needs a reviewer")
+        return self
+
+    @property
+    def slots(self) -> int:
+        return len(self.answers[0])
+
+    def distractors(self) -> list[ComposeEvidence]:
+        return [e for e in self.evidence if e.distractor_reason is not None]
+
+    def grade(self, answer) -> str:
+        """ok：等於任一答案；partial：恰好選了全部非干擾卡、沒有干擾卡，但順序不在答案中；其餘 wrong。"""
+        if not isinstance(answer, list) or not all(isinstance(x, str) for x in answer):
+            return "wrong"
+        if answer in self.answers:
+            return "ok"
+        if len(answer) == self.slots and set(answer) == set(self.answers[0]):
+            return "partial"
+        return "wrong"
+
+
 class Point(_Model):
     point_id: str
     name: str
     content: str
     source: str = ""
     hint: str = ""
+    compose: Optional[Compose] = None          # §1.13；pending 驗證後移除；沒有時不序列化
+
+    @model_serializer(mode="wrap")
+    def _omit_compose(self, handler):
+        out = handler(self)
+        if isinstance(out, dict) and out.get("compose") is None:
+            out.pop("compose", None)
+        return out
 
 
 class Misconception(_Model):
@@ -87,7 +197,12 @@ class FogSegment(_Model):
     origin: Literal["pack", "ai"] = "pack"
     review: Optional[Literal["approved", "pending"]] = None
     source: str = ""
-    elite: bool = False
+    elite: StrictBool = False
+
+    @property
+    def followup_limit(self) -> int:
+        """§C：精英怪證據追問最多 2 次，其餘 1 次。"""
+        return 2 if self.elite else 1
 
     @model_validator(mode="after")
     def _check(self):
@@ -690,6 +805,16 @@ class Pack(_Model):
                                                   text=DEFAULT_PRACTICE_TEXT)
         if self.fictional and self.status == "reviewed" and self.review_record is None:
             raise ValueError("review_record: a fictional-practice pack can only load as reviewed with a reviewer record")
+        # §1.13：組句判準只有 reviewed 包能核可；pending 驗證後視為不存在（不序列化、不改 pack_revision）
+        for ci, c in enumerate(self.concepts):
+            for pi, pt in enumerate(c.points):
+                if pt.compose is None:
+                    continue
+                if pt.compose.status == "approved" and self.status != "reviewed":
+                    raise ValueError(f"concepts[{ci}].points[{pi}].compose.status: approved compose needs a "
+                                     f"reviewed pack (pack status is {self.status!r})")
+                if pt.compose.status != "approved":
+                    pt.compose = None
         # PM-8：未核可的錯因對應驗證後視為不存在
         for _, a in self.activities():
             if any(d.approval != "approved" for d in a.diagnoses):
@@ -768,6 +893,22 @@ class Pack(_Model):
             if v.variant_id == variant_id:
                 return v
         raise KeyError(variant_id)
+
+    def compose_for(self, concept_id: str, point_id: str) -> Optional[Compose]:
+        """§1.13：該重點已核可的組句判準；沒有（含未知概念、重點）回 None。lab-engine 改抽與免打字檢查共用這個閘門。"""
+        for c in self.concepts:
+            if c.concept_id == concept_id:
+                for p in c.points:
+                    if p.point_id == point_id:
+                        return p.compose
+        return None
+
+    def fog_followup_limit(self, concept_id: str, fog_id: str) -> int:
+        """§C：迷霧怪證據追問上限（elite 2、其餘 1）。未知段落丟 KeyError。"""
+        for f in self.concept(concept_id).fog:
+            if f.fog_id == fog_id:
+                return f.followup_limit
+        raise KeyError(fog_id)
 
     def transfer_contexts(self, concept_id: str, point_id: str, seen: Iterable[str] = ()) -> list[TransferContext]:
         """W5-5：該重點可當遷移卡的未見第二情境（§1.12）。只取已審核包、由該重點活動引用的實質變式；
