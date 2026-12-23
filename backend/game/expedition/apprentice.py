@@ -49,9 +49,9 @@ SAVE_KEY = "companion"
 SAVE_VERSION = 1
 
 INTENTS = ("new_condition", "causal_link", "counterexample", "original", "observe")
-# observe（PM-8：只描述觀察並邀請驗證）在 SPEC-EVENT 的 followup_kind 沒有獨立值，記為 new_condition
+# observe（PM-8：只描述觀察並邀請驗證）依 I-8 記為 SPEC-EVENT 的獨立 followup_kind observe
 EVENT_FOLLOWUP_KIND = {"new_condition": "new_condition", "causal_link": "causal_link",
-                       "counterexample": "counterexample", "original": "original", "observe": "new_condition"}
+                       "counterexample": "counterexample", "original": "original", "observe": "observe"}
 OBSERVE_TEMPLATE = "換個條件再觀察「{name}」，看看會怎麼變？"   # 沒有教具活動時的觀察邀請（只含重點名稱）
 OUTCOMES = ("answered", "skipped", "left")                              # rulings learning 3：只有 skipped 算略過
 
