@@ -85,6 +85,11 @@ def test_c_real_play_monster_followup_after_settlement_without_reward(srv_of, n)
                 other.barrier()
                 assert fu["prompt"] not in raw_text(other.frames[marks[other.name]:])
     assert all(mon in oracle.player(u.name).done for u in us)
+    srv.advance(2)                                       # 舊路徑事件併入下一筆交易（SYNC §1）
+    srv.settle()
+    rows = srv.rows("SELECT username, point_id, concept_id FROM expedition_evidence WHERE verb = 'followup_offered'")
+    assert sorted(r[0] for r in rows) == sorted(u.name for u in us)                 # 每人一筆、真的寫進資料庫
+    assert all(r[1] == "" and r[2] for r in rows)
 
 
 def test_flags_off_real_play_has_no_monster_followup(srv_of):
@@ -96,3 +101,7 @@ def test_flags_off_real_play_has_no_monster_followup(srv_of):
     us[0].ok("EXP_INTERACT", {"encounter_id": mon})
     r = us[0].ok("EXP_ANSWER", {"encounter_id": mon, "level": 1, "answer": oracle.answer_for(us[0].name)})
     assert r["result"].get("talk") is None and oracle.player(us[0].name).talk is None
+    srv.advance(2)
+    srv.settle()
+    assert srv.rows("SELECT COUNT(*) FROM expedition_evidence WHERE verb IN "
+                    "('followup_offered', 'unanswered', 'boss_material_shortage')")[0][0] == 0

@@ -260,6 +260,9 @@ class CoopMixin:
                        "last_type": b["last_type"]}
                 self.__dict__.setdefault("material_shortages", []).append(row)
                 log.warning("boss_material_shortage %s", row)
+                for u in b["alive"]:                     # SPEC-EVENT boss_material_shortage（每人本趟一筆；不評量）
+                    self._buffer_event(self.players[u], "boss_material_shortage", encounter_id=b["encounter_id"],
+                                       concept_id=cid, round=min(99, b["round"]))
                 return False
             if phase is not None:
                 b["phase"] = phase
@@ -286,7 +289,8 @@ class CoopMixin:
                 cur["pick_reason"] = {"reason_key": reason, "point_id": key.get("point_id")}
             else:
                 cur.pop("pick_reason", None)
-            for k in ("free_question", "compose_question", "compose_answers", "boss_mode"):
+            for k in ("free_question", "compose_question", "compose_answers", "boss_mode", "answer_kind", "answered_at",
+                      "input_mode"):
                 cur.pop(k, None)
         if mode_round:
             self._boss_mode_setup(b, cid)

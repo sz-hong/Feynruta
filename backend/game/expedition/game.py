@@ -635,6 +635,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         composed = self.boss_check_answer(p, cur, pl.answer) if self.exp_ai and "battle" in cur else None
         qtype, answer = cur["qtype"], pl.answer
         cur.update(level=pl.level, use_charm=pl.use_charm)
+        if cur.get("boss_mode"):                        # G08：answered 的 occurred_at 與輸入方式
+            cur["answered_at"] = self._iso()
+            cur["input_mode"] = getattr(pl, "input_mode", "text")
         if composed is not None:                        # G08 A.3：組句（不需要 AI；記操作推理）
             result, out = self._apply(p, cur, *composed)
             return {"result": result}, out
@@ -1108,7 +1111,6 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             pub["awaiting"] = True
         if t.get("followup"):                            # I-12：Followup.public()（不含答案卡、正解、更正）
             pub["followup"] = followup_from(t["followup"]).public()
-            pub["followup"].pop("allow_text", None)      # FollowupView 尚未收 allow_text（G01）；文字回應照收
         return pub
 
     def _close_talk_followup(self, p: Player, t: dict, outcome: str) -> None:
@@ -1264,6 +1266,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
                  "correction": key.get("correction"), "source": key.get("source", "")}
         if origin is not None:                             # SPEC-AI §1.1 第 1 條：來源跟著段落進日誌與本趟紀錄
             entry["origin"] = origin
+        if cur.get("answer_kind") == "compose":            # G08 A.3：組句只算操作推理（stats 只進 by_concept）
+            entry["answer_kind"] = "compose"
         p.log.append(entry)
         p.visit.append({**entry, "calibration": calibration_points(level, success)})
         result = {"encounter_id": enc.encounter_id, "verdict": verdict, "detail": detail, "lights": gained,
@@ -1280,6 +1284,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
                             "correction": key.get("correction"), "source": key.get("source", ""), "level": level})
         out: list[Outbound] = list(shared_out)
         if "battle" in cur:
+            if self.exp_ai and cur.get("boss_mode"):
+                self.boss_answered_event(p, cur, verdict, detail)      # G08：answered {path: boss}
             out += self._battle_round(p, cur, verdict, level, result)
         else:
             out += self._encounter_outcome(p, cur, enc, verdict, first_try, result)
@@ -1441,14 +1447,15 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     def _visit_report(self, p: Player) -> dict:
         by_concept: dict[str, list] = {}
         for v in p.visit:
-            if v["qtype"] not in ("talk", "peer") or not v.get("concept_id"):
-                continue
+            if v["qtype"] not in ("talk", "peer") or not v.get("concept_id") or v.get("answer_kind") == "compose":
+                continue                                 # G08：組句不算講解的重點掌握
             by_concept.setdefault(v["concept_id"], []).append({
                 "point_id": v["point_id"], "bet": v["level"], "success": v["verdict"] == "ok",
                 "wrong_text": v["answer"], "correction": v["correction"], **self._point_extra(v)})
         # 非重點題（拆、因果、快問、應用）押 2–3 答錯：也進錯題本（對應到最接近的重點）
         for v in p.visit:
-            if v["qtype"] not in ("talk", "peer") and v["verdict"] == "wrong" and v["level"] >= 2 and v.get("concept_id"):
+            if ((v["qtype"] not in ("talk", "peer") or v.get("answer_kind") == "compose")
+                    and v["verdict"] == "wrong" and v["level"] >= 2 and v.get("concept_id")):
                 by_concept.setdefault(v["concept_id"], []).append({
                     "point_id": v["point_id"], "bet": v["level"], "success": False,
                     "wrong_text": v["prompt"][:120], "correction": v["correction"], **self._point_extra(v)})

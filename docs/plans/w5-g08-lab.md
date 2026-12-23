@@ -66,3 +66,18 @@ lab-engine 先保留房間層紀錄供取用。
 〔裁讀〕略過或離開會結束整串追問（不再給精英的第 2 則）。
 〔待辦〕`FollowupView` 尚未收 `allow_text`（G01）：先從公開檢視拿掉，文字回應照收。`followup_offered {asker: monster}`
 沒有 `point_id`，事件模型（G03）未放行前會被丟棄並記錄。
+
+## 5. 事件（SPEC-EVENT §2–3、SPEC-EXP-LEARN §7.8；g03-w5g）
+
+旗標關沒有任何新事件。舊路徑 `_buffer_event`（經 validate_event，併入下一筆交易）。
+
+- `answered {path: boss, qtype: talk}`：講的回合選 free（`answer_kind: explain`、`modality: text`、`input_mode`）或 compose
+  （`answer_kind: compose`、`modality: operate`，不帶 `input_mode`）後作答時寫一筆；`attempt_id` 每次作答新發。
+  〔裁讀〕關主題沒有情境（w4-rulings §1.3），而 `answered` 必填 `context_id`：先以 `item_id` 代，待 learning 確認。
+- `unanswered {round, unanswered_reason, mode_open_ms}`：skip／逾時／到期離線，每人每回合一筆（狀態改變時寫）；
+  `mode_open_ms` 算到截止（計時器晚跑不多算）；單人或尚未起算時不帶。
+- `boss_material_shortage {round}`：每次教材不足，每位在場參戰者本趟一筆（房間層 `material_shortages` 保留）。
+- `followup_offered {asker: monster, point_id: ""}`：companion 的 `close_followup`。
+- 本趟紀錄：組句的作答列 `qtype: talk`＋`answer_kind: compose`（build_stats 只進 by_concept；`_visit_report` 不當講解重點，
+  押 2–3 答錯進錯題本）。〔裁讀〕未作答**不**寫本趟作答列（不影響校準、作答數、星等、回饋句）；事件已足以報告。
+- 重啟：關主戰在記憶體，重啟即結束，不補寫事件（backend-core 裁定）。

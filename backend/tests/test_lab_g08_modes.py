@@ -122,7 +122,8 @@ def test_a2_a3_compose_question_shape_hides_answers_and_any_equivalent_order_is_
     assert _code(_answer, b, "amy", ["e-a", "e-b", "zz"]) == ErrorCode.INVALID_MESSAGE  # 不在題面
     res = _answer(b, "amy", ANSWERS[1])                                                  # 第二種等價順序
     assert res["result"]["verdict"] == "ok"
-    assert b.p("amy").log[-1]["qtype"] == "compose" and b.p("amy").log[-1]["answer"].startswith("影子最短")
+    lg = b.p("amy").log[-1]
+    assert lg["qtype"] == "talk" and lg["answer_kind"] == "compose" and lg["answer"].startswith("影子最短")
 
 
 def test_a3_compose_same_cards_wrong_order_is_partial_and_distractor_is_wrong(talk_rounds):

@@ -178,14 +178,25 @@ class BossModeMixin:
     def _boss_open_ms(self, b: dict, m: dict) -> int:
         start = self._boss_start_at(b, m)               # 倒數起算時刻（尚未起算：送出時刻）
         start = m["sent_at"] if start is None else start
-        return max(0, int(round((self.clock() - start) * 1000)))
+        end = self.clock()
+        dl = self._boss_deadline(b, m)
+        if dl is not None:                               # 計時器晚跑也只算到截止（只有一個結果）
+            end = min(end, dl)
+        return max(0, int(round((end - start) * 1000)))
 
     def _boss_unanswered(self, user: str, b: dict, state: str, to_me: bool = False) -> list[Outbound]:
         """本人本回合未作答：不算錯、不扣血、不給燈火；所有在場的人都定了就結算。"""
         m = b["modes"][user]
+        started = self._boss_multi(b) and self._boss_start_at(b, m) is not None
+        row = {"user": user, "round": b["round"] + 1, "reason": REASON[state], "mode_open_ms": self._boss_open_ms(b, m)}
         m["state"] = state
-        b.setdefault("unanswered_log", []).append({"user": user, "round": b["round"] + 1, "reason": REASON[state],
-                                                   "mode_open_ms": self._boss_open_ms(b, m)})
+        b.setdefault("unanswered_log", []).append(row)
+        p = self.players.get(user)
+        if p is not None:                                # SPEC-EVENT：unanswered（每人每回合一筆；不評量）
+            key = (p.current or {}).get("key") or {}
+            self._buffer_event(p, "unanswered", encounter_id=b["encounter_id"], concept_id=key.get("concept_id"),
+                               round=min(99, b["round"] + 1), unanswered_reason=REASON[state],
+                               mode_open_ms=row["mode_open_ms"] if started else None)
         b["answered"][user] = {"user": user, "verdict": None, "level": None, "damage": 0, "unanswered": REASON[state]}
         out: list[Outbound] = []
         if to_me and user in self.players:
@@ -194,6 +205,26 @@ class BossModeMixin:
         if all(u in b["answered"] for u in b["alive"]):
             return out + self._battle_resolve(b)
         return out + self._battle_push(b, [u for u in b["alive"] if u != user])
+
+    def boss_answered_event(self, p, cur: dict, verdict: str, detail: dict) -> None:
+        """SPEC-EVENT answered {path: boss}：講的回合的作答（free → explain／text；compose → operate）。"""
+        mode = cur.get("boss_mode")
+        if mode not in ("free", "compose"):
+            return
+        key = cur.get("key") or {}
+        att = self._new_id("att")
+        compose = mode == "compose"
+        self._buffer_event(p, "answered", occurred_at=cur.get("answered_at"), settled_at=self._iso(), path="boss",
+                           encounter_id=cur["encounter_id"], item_id=key.get("item_id"),
+                           # 關主題沒有情境（w4-rulings §1.3）；answered 要 context_id → 以題號代（待 G03 確認）
+                           context_id=key.get("context_id") or key.get("item_id"), origin="pack", attempt_id=att, root_id=att,
+                           qtype="talk", modality="operate" if compose else "text", stage="idle", stage_after="done",
+                           choice_ids=[], confidence=cur.get("level", 1),
+                           assistance=["hint"] if cur.get("hint_used") else [], verdict=verdict,
+                           judge="ai" if detail.get("judge") == "ai" else "auto", repair_offered=False,
+                           answer_kind="compose" if compose else "explain",
+                           input_mode=None if compose else cur.get("input_mode", "text"),
+                           concept_id=key.get("concept_id"), point_id=key.get("point_id"))
 
     def boss_check_answer(self, p, cur: dict, answer) -> Optional[tuple]:
         """EXP_ANSWER 進方式回合：還沒選 → WRONG_STEP；compose → (verdict, detail)；free → None（照現行）。"""
@@ -211,7 +242,7 @@ class BossModeMixin:
         verdict = grade_compose(cur["compose_answers"], ids)
         texts = {e["evidence_id"]: e["text"] for e in cur["question"]["evidence"]}
         cur["answer_text"] = " → ".join(texts[i] for i in ids)
-        cur["qtype"] = "compose"                       # A.3：記操作推理，不算講解掌握（log／visit／報表）
+        cur["answer_kind"] = "compose"                 # A.3：記操作推理，不算講解掌握（log／visit／報表）
         return verdict, {"mode": "compose"}
 
     # ------------------------------------------------------------------ 計時

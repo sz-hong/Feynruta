@@ -71,6 +71,7 @@ def test_c_followup_comes_after_settlement_with_monster_asker_and_no_reward():
     fu = res["talk"]["followup"]
     assert fu["asker"] == "monster" and fu["intent"] == "counterexample" and fu["bonus_eligible"] is False
     P.FollowupView.model_validate(fu)
+    assert fu.get("allow_text") is True or fu["modality"] == "text"               # 點選卡也可改用文字（G01 c6db2d4）
     st = b.got("amy", "EXP_STATE")[-1]["payload"]
     assert st["talk"]["followup"]["asker"] == "monster"
     dump = json.dumps(st, ensure_ascii=False)

@@ -390,7 +390,7 @@ class LabMixin:
             eid = make_event_id(verb, attempt_id=row["attempt_id"], seq=f["_seq"])
         elif verb in ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
                       "manipulated", "observed", "probe_offered", "taught", "followup_offered",
-                      "suggested"):
+                      "suggested", "unanswered", "boss_material_shortage"):   # W5 G08：每趟序號
             c.event_seq += 1
             eid = make_event_id(verb, visit_id=c.visit_id, seq=c.event_seq)
         else:
