@@ -101,11 +101,12 @@ def validate(raw, req: RecapRequest) -> tuple[Optional[dict], Optional[str]]:
     tpl = next((t for t in req.data["templates"] if t["template_id"] == out.template_id), None)
     if tpl is None or tpl["kind"] != req.kinds[out.fact_id]:
         return None, "bad_template"
-    if sorted(out.slots) != tpl["slots"]:
+    slots = out.slots.model_dump()
+    if sorted(slots) != tpl["slots"]:
         return None, "bad_slots"
     allowed = req.phrases.get(out.fact_id, {})
     texts = {}
-    for slot, pid in out.slots.items():
+    for slot, pid in slots.items():
         if pid not in allowed.get(slot, {}):
             return None, "unknown_phrase"
         texts[slot] = allowed[slot][pid]

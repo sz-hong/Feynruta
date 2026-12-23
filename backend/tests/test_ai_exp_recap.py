@@ -114,8 +114,8 @@ def test_w5_16_valid_output_maps_back_for_lab_engine(seasons):
      "unknown_fact"),                                                                    # 直接寫事件 ID
     ({"fact_id": "f1", "template_id": "recap.free", "slots": {"point": "pt1"}}, "bad_template"),
     ({"fact_id": "f1", "template_id": "recap.repair.1", "slots": {"point": "pt1"}}, "bad_template"),  # 類別不符
-    ({"fact_id": "f1", "template_id": "recap.success.1", "slots": {}}, "bad_slots"),
-    ({"fact_id": "f1", "template_id": "recap.success.1", "slots": {"point": "pt1", "x": "pt1"}}, "bad_slots"),
+    ({"fact_id": "f1", "template_id": "recap.success.1", "slots": {}}, "schema"),
+    ({"fact_id": "f1", "template_id": "recap.success.1", "slots": {"point": "pt1", "x": "pt1"}}, "schema"),
     ({"fact_id": "f1", "template_id": "recap.success.1", "slots": {"point": "你答對了 3 題"}}, "unknown_phrase"),
     ({"fact_id": "f1", "template_id": "recap.success.1", "slots": {"point": "pt2"}}, "unknown_phrase"),
 ])

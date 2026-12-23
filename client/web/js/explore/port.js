@@ -213,10 +213,15 @@
     return r;
   }
 
+  /** AI 版只換說法：事實 ID（含趟次）要和規則回顧一模一樣，否則是別趟或別則的，不換。 */
+  function sameFacts(ids, recap) {
+    return ids.length === recap.facts.length && recap.facts.every((f, i) => String(f.fact_id || "") === ids[i]);
+  }
+
   /** W5-16：就地換掉開著的回顧框裡的句子（只換 li 的文字；框、視窗、焦點、捲動都不動）。 */
   function replaceRecap(box, recap) {
     const ul = box && box.querySelector("ul");
-    if (!ul) return false;
+    if (!ul || !sameFacts([...ul.children].map(li => li.dataset.fact), recap)) return false;
     const sc = box.closest(".scroll"), top = sc ? sc.scrollTop : 0, focus = document.activeElement;
     ul.replaceChildren(...recap.facts.map(f => ui().el("li", { "data-fact": String(f.fact_id || "") }, String(f.text))));
     box.dataset.source = "ai";
@@ -225,6 +230,6 @@
     return true;
   }
 
-  APP.expPort = { NAMES, onCard, attach, detach, onReply, landing, landingText, recapBox, aiRecap, replaceRecap, createIsleCheck,
+  APP.expPort = { NAMES, onCard, attach, detach, onReply, landing, landingText, recapBox, aiRecap, sameFacts, replaceRecap, createIsleCheck,
     debug: () => ({ card, phase, sending }) };
 })();

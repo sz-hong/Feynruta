@@ -705,6 +705,7 @@ const CASES = {
     const li = () => page.evaluate(() => [...document.querySelectorAll("#modal.open .exp-recap li")].map(n => n.textContent));
     await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: [{ fact_id: "f1", text: "格式不對" }], source: "rule" } });
     await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: "x", source: "ai" } });
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_0", recap: { facts: [{ fact_id: "f9", text: "別趟的事實" }], source: "ai" } });   // 事實不同＝不是這一則
     await page.clock.runFor(200);
     const a = await li();
     await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: [{ fact_id: "f1", text: "AI 句" }], source: "ai" } });

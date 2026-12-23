@@ -2174,12 +2174,9 @@ def _make_ai(settings: Settings) -> Optional[AIRunner]:
     if settings.ai == "claude":
         import anthropic
 
-        from .ai import claude as claude_mod
         from .ai.claude import ClaudeAI
-        if p1:                        # P1_SCHEMAS 只在旗標開時給 Claude 後端（不改 schemas.SCHEMAS 本身）
-            claude_mod.SCHEMAS = {**claude_mod.SCHEMAS, **P1_SCHEMAS}
-            claude_mod.EFFORT = {**claude_mod.EFFORT, ai_recap.KIND: ai_recap.EFFORT}
-        return AIRunner(ClaudeAI(anthropic.AsyncAnthropic(max_retries=0), settings.ai_model))
+        extra = {"schemas": P1_SCHEMAS, "effort": {ai_recap.KIND: ai_recap.EFFORT}} if p1 else {}   # 只在旗標開時
+        return AIRunner(ClaudeAI(anthropic.AsyncAnthropic(max_retries=0), settings.ai_model, **extra))
     return None
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Optional
 
 import anthropic
 
@@ -30,12 +31,16 @@ def _redacted(value):
 
 
 class ClaudeAI:
-    def __init__(self, client: anthropic.AsyncAnthropic, model: str = "claude-opus-5-5") -> None:
+    def __init__(self, client: anthropic.AsyncAnthropic, model: str = "claude-opus-5-5",
+                 schemas: Optional[dict] = None, effort: Optional[dict] = None) -> None:
+        """schemas、effort：這個實例另外支援的 kind（例如旗標開啟時的 P1_SCHEMAS）；不改模組的表。"""
         self.client = client
         self.model = model
+        self.schemas = {**SCHEMAS, **(schemas or {})}
+        self.effort = {**EFFORT, **(effort or {})}
 
     async def call(self, kind: str, data: dict, timeout: float) -> dict:
-        schema = SCHEMAS.get(kind)
+        schema = self.schemas.get(kind)
         if schema is None:
             raise FatalAIError(f"unknown kind {kind}")
         data = _redacted(data)
@@ -52,7 +57,7 @@ class ClaudeAI:
                 max_tokens=16000,
                 system=system,
                 messages=[{"role": "user", "content": json.dumps(rest, ensure_ascii=False)}],
-                output_config={"effort": EFFORT[kind]},
+                output_config={"effort": self.effort[kind]},
                 output_format=schema,
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",

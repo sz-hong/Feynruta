@@ -73,3 +73,47 @@ async def test_connection_error_is_retryable():
 
     with pytest.raises(RetryableAIError):
         await ClaudeAI(_client(handler)).call("generate_fog", FOG_IN, 5)
+
+
+# ---------------------------------------------------------------- W5-16：exp_recap 走真的 ClaudeAI
+
+RECAP_IN = {"facts": [{"fact_id": "f1", "kind": "success", "rule_text": "你自己完成了「一天中的變化」。",
+                       "phrases": {"point": [{"phrase_id": "pt1", "text": "一天中的變化"}]}}],
+            "templates": [{"template_id": "recap.success.1", "kind": "success", "text": "你自己完成了「{point}」。",
+                           "slots": ["point"]}]}
+
+
+async def test_exp_recap_schema_lets_the_model_fill_every_template_slot():
+    """結構化輸出不支援任意鍵的物件（會變成只能是空物件）→ 每個句框槽位都要是明列的必填欄位。"""
+    from backend.ai import recap
+    from backend.ai.schemas import P1_SCHEMAS
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx2.Response(200, json=_message({"fact_id": "f1", "template_id": "recap.success.1",
+                                                   "slots": {"point": "pt1"}}))
+
+    ai = ClaudeAI(_client(handler), schemas=P1_SCHEMAS, effort={recap.KIND: recap.EFFORT})
+    out = await ai.call(recap.KIND, RECAP_IN, 5)
+    assert out == {"fact_id": "f1", "template_id": "recap.success.1", "slots": {"point": "pt1"}}
+    schema = seen["output_config"]["format"]["schema"]
+    slots = schema["properties"]["slots"]
+    if "$ref" in slots:
+        slots = schema["$defs"][slots["$ref"].rsplit("/", 1)[1]]
+    want = {s for t in recap.TEMPLATES.values() for s in recap._slots(t["text"])}
+    assert set(slots["properties"]) == set(slots["required"]) == want
+    assert seen["output_config"]["effort"] == "low"
+
+
+def test_exp_recap_is_registered_per_server_not_for_the_whole_process(monkeypatch):
+    """旗標開才有 exp_recap；只影響那一台 Hub 的後端，不改 claude 模組的表（AC-AI-09）。"""
+    from backend import main
+    from backend.ai import claude
+    from backend.config import Settings
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    before = (dict(claude.SCHEMAS), dict(claude.EFFORT))
+    on = main._make_ai(Settings(ai="claude", exp_ai_enabled=True, port_cards=True)).backend
+    off = main._make_ai(Settings(ai="claude")).backend
+    assert (claude.SCHEMAS, claude.EFFORT) == before
+    assert "exp_recap" in on.schemas and on.effort["exp_recap"] == "low" and "exp_recap" not in off.schemas

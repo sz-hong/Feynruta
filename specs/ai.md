@@ -220,7 +220,7 @@ SPEC-EXP-AI §3.1 原本要依「缺哪個因果環節、命中哪張迷思卡�
 - **觸發**：本人回顧已用規則句展示後，且至少有 1 項事實。沒有事實不呼叫、不扣額度。kind `exp_recap`，`low`、5 秒、3 次嘗試（§8.5）。
 - **輸入只含本人本趟、已在規則回顧中的事實**：每項給本次請求內的代號（`f1`、`f2`…）、類別（`success`／`repair`）、規則句與可用詞句。事件 ID 含趟次，不送模型；Server 留代號 → 事件 ID 的對照。另附可用句框（`template_id`、類別、含 `{slot}` 的文字、槽位）。不送帳號、名稱、房間、趟次、隊友、聊天或玩家原文。
 - **句框與詞句**：每類 3 個已核可句框（列入 PM 內容審核清單），唯一槽 `point` 只能填該事實的重點名稱（主題包字串）。模型只能選事實、句框與詞句 ID，不能寫字。
-- **嚴格輸出** `{fact_id, template_id, slots}`，`extra="forbid"`。依序拒絕：格式不符 `schema`；代號不在本次請求 `unknown_fact`；句框不存在或類別不符 `bad_template`；槽位不一一對應 `bad_slots`；值不是該事實可用的詞句 ID（含自由文字）`unknown_phrase`；組句 > 80 字 `too_long`；組句含規則句沒有的數字 `changed_numbers`。逾時或無法呼叫 `timeout`。被拒時規則回顧不變。
+- **嚴格輸出** `{fact_id, template_id, slots}`，`extra="forbid"`；`slots` 的槽名在輸出模型逐一明列（目前只有 `point`），缺槽或多槽即格式不符。依序拒絕：格式不符 `schema`；代號不在本次請求 `unknown_fact`；句框不存在或類別不符 `bad_template`；槽位不一一對應 `bad_slots`；值不是該事實可用的詞句 ID（含自由文字）`unknown_phrase`；組句 > 80 字 `too_long`；組句含規則句沒有的數字 `changed_numbers`。逾時或無法呼叫 `timeout`。被拒時規則回顧不變。
 - **交給 lab-engine**：代號換回事件 ID，槽位換成詞句文字，加上本人與趟次，連同本次句框表一起交給 `port_recap_result`。
 - **FakeAI**：取第一項事實、該類第一個句框、第一個詞句。案例至少涵蓋正常、逾時、格式錯誤與越權（新事實、改數字、自由文字、他人代號）。
 - AC-AI-09 的 P0 清單不變：`exp_recap` 的輸出模型另列 `P1_SCHEMAS`，旗標開啟時才由 backend-core 註冊。

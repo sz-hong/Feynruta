@@ -553,7 +553,9 @@
       head.push(el("div.bigstars", Array.from({ length: 3 }, (_, i) => el("span", { style: { animationDelay: `${i * 0.25}s`, opacity: i < p.stars ? 1 : 0.2 } }, "★"))));
       head.push(el("p.sub", { style: { textAlign: "center" } }, "★ 通關　★ 探索度 ≥ 70%　★ 信心選得準（信心校準平均 ≥ 1.5）"));
     }
-    const recap = APP.expPort && APP.expPort.recapBox(opts.clear && clearAiRecap ? clearAiRecap : p.recap);   // AC-JNY-08：回顧只有文字，每行是本人的一件事
+    const held = opts.clear && clearAiRecap && p.recap && Array.isArray(p.recap.facts)
+      && APP.expPort.sameFacts(p.recap.facts.map(f => String(f.fact_id || "")), clearAiRecap);
+    const recap = APP.expPort && APP.expPort.recapBox(held ? clearAiRecap : p.recap);   // AC-JNY-08：回顧只有文字，每行是本人的一件事
     if (recap) { recap.dataset.visit = String(visitSeq); head.push(recap); }
     head.push(el("div.exp-logstats", [
       el("div", [el("b", `${p.exploration.done}/${p.exploration.total}`), el("small", "探索度")]),
