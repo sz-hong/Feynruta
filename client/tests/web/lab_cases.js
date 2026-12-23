@@ -725,6 +725,20 @@ const CASES = {
     return [notMine.length === 0 && early.length === 0 && JSON.stringify(ready) === JSON.stringify([["乙", false]]) && req.action === "draft_view" && req.user === "乙"
       && !none.includes("LEAK") && shown.t.includes("乙的草稿：<b>日期先後</b>") && !shown.b && !push.includes("LEAK-push"), { notMine, early, ready, req, shown: shown.t.slice(0, 300) }];
   },
+  async w4b_continue_solo_only_when_private_flag(page) {          // I-14：private.can_continue_solo === true 才有「離組續做」
+    const snap = flag => ({ lab: lab({ phase: "predict" }), priv: priv({ stage: "locked", locked: { choice_id: "inside", level: 2 }, ...(flag === undefined ? {} : { can_continue_solo: flag }) }), hp: 10, items: {} });
+    await setup(page, snap(undefined));
+    const none = await page.evaluate(() => !!document.querySelector("#root [data-tab=continue_solo]"));
+    await page.evaluate(s => window.ctl.update(s), snap(false));
+    const off = await page.evaluate(() => !!document.querySelector("#root [data-tab=continue_solo]"));
+    await page.evaluate(s => window.ctl.update(s), snap(true));
+    const on = await page.evaluate(() => (document.querySelector("#root [data-tab=continue_solo]") || {}).textContent || null);
+    await page.click("#root [data-tab=continue_solo]");
+    const s = await sent(page);
+    const p = s[0] && s[0].payload;
+    return [!none && !off && on === "離組續做" && s.length === 1 && p.action === "continue_solo"
+      && JSON.stringify(Object.keys(p).sort()) === JSON.stringify(["action", "action_id", "lab_id"]), { none, off, on, s }];
+  },
   async destroy_cleans_timers(page) {
     await setup(page, { lab: lab({ phase: "operate", controls: { sun: sun({ holder: "alice", idle_ms: 0 }) } }), priv: priv({ stage: "locked" }), hp: 10, items: {} });
     await key(page, "ArrowRight");

@@ -173,3 +173,30 @@ def test_w4_draft_marker_notice_and_draft_only_in_replies(win):
     r = [e for e in win.bridge.sent if e["kind"] == "reply" and e["action"] == "EXP_LAB"][-1]
     assert r["payload"]["private"]["draft"] == {"author": "alice", "role": "reader", "text": "日期先後"}
     assert "draft" not in (win.exp["EXP_STATE"].get("private") or {})       # 不進快取（重連快照不得帶草稿）
+
+
+FOLLOWUP = {"intent": "counterexample", "asker": "apprentice", "card": "why", "prompt": "如果太陽更低，影子會怎樣？",
+            "modality": "choice", "point_name": "一天中的變化", "bonus_eligible": True,
+            "choices": [{"choice_id": "c_yes", "text": "變長"}, {"choice_id": "c_no", "text": "變短"}]}
+
+
+def test_w4b_followup_whitelisted_and_continue_flag_and_demo_cite(win):
+    """protocol「追問、示範與私人欄位」：talk.followup 只留 Followup.public() 欄位（不帶答案或更正）；
+    private.can_continue_solo 只收布林；EXP_GUIDE.line.cite 保留（字串或 null）。"""
+    on_island(win)
+    talk = {"encounter_id": "z1-v1", "stage": "followup", "point_name": "一天中的變化", "question": "q",
+            "followup": {**FOLLOWUP, "answer_choice": "c_yes", "correction": "LEAK-C", "choices": FOLLOWUP["choices"] + [{"choice_id": "c_x", "text": "x", "correct": True}]}}
+    priv = {"lab_id": "L1", "stage": "locked", "can_continue_solo": True}
+    win._on_message({"type": "EXP_STATE", "payload": {**win.exp.get("EXP_STATE", {}), "talk": talk, "private": priv}})
+    st = exp_events(win, "EXP_STATE")[-1]
+    f = st["talk"]["followup"]
+    assert "answer_choice" not in f and "LEAK-C" not in json.dumps(st, ensure_ascii=False) and "correct" not in json.dumps(f["choices"])
+    assert f["choices"][:2] == FOLLOWUP["choices"] and f["asker"] == "apprentice" and f["modality"] == "choice"
+    assert st["private"]["can_continue_solo"] is True
+    win._on_message({"type": "EXP_STATE", "payload": {**st, "private": {**priv, "can_continue_solo": "yes"}}})
+    assert exp_events(win, "EXP_STATE")[-1]["private"]["can_continue_solo"] is False
+    g = {**GUIDE, "line": {**GUIDE["line"], "intent_id": "demo", "cite": "國中自然 第三冊"}}
+    win._on_message({"type": "EXP_GUIDE", "payload": g})
+    assert exp_events(win, "EXP_GUIDE")[-1]["line"]["cite"] == "國中自然 第三冊"
+    win._on_message({"type": "EXP_GUIDE", "payload": {**g, "line": {**g["line"], "cite": 3}}})
+    assert exp_events(win, "EXP_GUIDE")[-1]["line"]["cite"] is None

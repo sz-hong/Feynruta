@@ -968,17 +968,100 @@
       if (t.awaiting) { enc.phase = "talkwait"; renderPanel(); }
       return;
     }
-    enc.talk = t; enc.talkDraft = ""; enc.talkResult = null;
+    enc.talk = t; enc.talkDraft = ""; enc.talkResult = null; enc.talkChoice = null; enc.talkSkipping = false;
     enc.phase = t.awaiting ? "talkwait" : "talk";
     renderPanel();
   }
   function skipTalk() {
+    if (enc && enc.talk && enc.talk.stage === "followup") {     // I-12、SPEC-EXP-AI §3.1：略過（或判定中離開）也要看到更正與出處
+      const t = enc.talk;
+      enc.talkSkipping = true;
+      enc.phase = "talkwait";
+      renderPanel();
+      APP.api.send("EXP_TALK", { encounter_id: t.encounter_id, stage: t.stage, skip: true }).then(err => {
+        if (err && enc && enc.talkSkipping) closeEncounter(false);
+      });
+      return;
+    }
     if (enc && enc.talk) APP.api.send("EXP_TALK", { encounter_id: enc.talk.encounter_id, stage: enc.talk.stage, skip: true });
     closeEncounter(false);
+  }
+  // 追問的類型（companion apprentice.INTENTS；I-12）與發問者：學徒只在單人時出現（SPEC-EXP-AI §5），多人一律是村民
+  const FOLLOWUP_KIND = { new_condition: "換個條件", causal_link: "補上原因", counterexample: "找反例", original: "回到原題", observe: "觀察看看" };
+  const byApprentice = f => !!(f && f.asker === "apprentice" && others.size === 0);
+  const askerShort = f => (byApprentice(f) ? "學徒" : "村民");
+  /** talk_result 的更正：I-12 的 {correction, source} 物件，或舊版平鋪的 correction／source 字串。 */
+  function correctionOf(r) {
+    const c = r && r.correction;
+    if (c && typeof c === "object") return typeof c.correction === "string" ? { correction: c.correction, source: typeof c.source === "string" ? c.source : "" } : null;
+    return typeof c === "string" && c ? { correction: c, source: typeof r.source === "string" ? r.source : "" } : null;
+  }
+  function renderFollowup(card, head, nav) {
+    const { el, button } = ui;
+    const t = enc.talk, f = t.followup;
+    const who = byApprentice(f) ? "🐣 學徒" : `🧑‍🌾 ${enc.e.name}`;
+    card.append(head(`被問・${FOLLOWUP_KIND[f.intent] || "追問"}`, `關於〈${f.point_name || t.point_name}〉，${askerShort(f)}想問你`));
+    card.append(el("div.exp-say", [el("b", who), "：", f.prompt || ""]));
+    card.append(el("div.muted", f.bonus_eligible ? "答對 +1 燈火・跳過不扣分" : "這一題不加燈火・跳過不扣分"));
+    const problem = el("div.problem");
+    const choice = f.modality === "choice" && Array.isArray(f.choices) && f.choices.length;
+    let input;
+    if (choice) {
+      const pick = id => { enc.talkChoice = id; renderPanel(); };
+      const btns = f.choices.map((c, i) => {
+        const on = enc.talkChoice === c.choice_id;
+        const b = el("button.btn.small" + (on ? "" : ".ghost"), { type: "button", role: "radio", onclick: () => pick(c.choice_id) }, c.text);
+        b.dataset.fchoice = c.choice_id;
+        b.setAttribute("aria-checked", on ? "true" : "false");
+        b.tabIndex = on || (!enc.talkChoice && i === 0) ? 0 : -1;
+        return b;
+      });
+      input = el("div.exp-fchoices", { role: "radiogroup", "aria-label": "你的答案", onkeydown: ev => {      // 方向鍵在選項間移動並選取
+        const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[ev.key];
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); skipTalk(); return; }
+        if (!d) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const i = Math.max(0, f.choices.findIndex(c => c.choice_id === enc.talkChoice));
+        const n = f.choices[(i + d + f.choices.length) % f.choices.length];
+        pick(n.choice_id);
+        setTimeout(() => { const x = hud.panel && hud.panel.querySelector(`[data-fchoice="${CSS.escape(n.choice_id)}"]`); if (x) x.focus(); }, 0);
+      } }, btns);
+      card.append(el("label", "你的答案"), input);
+      setTimeout(() => { const x = input.querySelector("[tabindex='0']"); if (x && !card.contains(document.activeElement)) x.focus(); }, 50);
+    } else {
+      input = el("textarea", { rows: 3, maxLength: 160, placeholder: "用 1–2 句回答……", value: enc.talkDraft || "",
+        oninput: ev => { enc.talkDraft = ev.target.value; },
+        onkeydown: ev => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); skipTalk(); } } });
+      card.append(el("label", "你的回答"), input);
+      setTimeout(() => input.focus(), 50);
+    }
+    const send = () => {
+      let payload;
+      if (choice) {
+        const c = f.choices.find(x => x.choice_id === enc.talkChoice);
+        if (!c) { problem.textContent = "請先選一個答案。"; return; }
+        enc.talkText = c.text;
+        payload = { encounter_id: t.encounter_id, stage: t.stage, choice_id: c.choice_id };
+      } else {
+        const text = (enc.talkDraft || "").trim();
+        if (!text || text.length > 160) { problem.textContent = "請先寫下你的說法（1–160 字）。"; return; }
+        enc.talkText = text;
+        payload = { encounter_id: t.encounter_id, stage: t.stage, text };
+      }
+      enc.phase = "talkwait";
+      renderPanel();
+      APP.api.send("EXP_TALK", payload).then(err => {
+        if (err && enc && enc.phase === "talkwait") { enc.phase = "talk"; renderPanel(); ui.toast(err, "error"); }
+      });
+    };
+    const go = button("回答 ▸", send, "small");
+    go.dataset.talkSend = "1";
+    card.append(problem, nav(button("先跳過（不扣分）", skipTalk, "small ghost"), go));
   }
   function renderTalk(card, head, nav) {
     const { el, button } = ui;
     const t = enc.talk, retell = t.stage === "retell";
+    if (!retell && t.followup && typeof t.followup === "object") return renderFollowup(card, head, nav);
     card.append(head(retell ? "修・再講一次" : "被問・村民反問", retell ? `再講一次「${t.point_name}」` : `關於〈${t.point_name}〉，村民想問你`));
     if (retell) card.append(el("label", "你原本說的"), el("div.cracked", t.original || "（沒有寫）"));
     else card.append(el("div.exp-say", `🧑‍🌾 ${t.question}`));
@@ -1018,8 +1101,16 @@
   function renderTalkResult(card, head, nav) {
     const { el, button } = ui;
     const r = enc.talkResult, v = VERDICT[r.verdict] || VERDICT.wrong, retell = r.stage === "retell";
+    const corr = correctionOf(r);
+    if (r.skipped) {                                         // 略過或離開：不扣分，仍呈現更正與出處（SPEC-EXP-AI §3.1）
+      card.classList.add("x");
+      card.append(head("被問・先跳過", "沒關係，跳過不扣分。"));
+      if (corr) card.append(el("label", "正確說法"), el("div.item.static.fix-in", [corr.correction, corr.source ? el("div.muted", `出處：${corr.source}`) : null]));
+      card.append(nav(el("span.muted", "Esc 也可以關閉"), button("繼續探索", () => closeEncounter(false), "small")));
+      return;
+    }
     card.classList.add(r.verdict === "ok" ? "gold" : r.verdict === "wrong" ? "crack" : "x");
-    card.append(head(retell ? "修・再講一次" : "被問・村民反問", villagerLine(r.verdict, r.correction)));
+    card.append(head(retell ? "修・再講一次" : "被問・村民反問", villagerLine(r.verdict, corr && corr.correction)));
     if (r.repaired) card.append(el("div.exp-fixbanner", `✨ 你把〈${r.point_name}〉講對了・記進探險紀錄（已修正）`));
     if (r.lights > 0) card.append(el("div.exp-minor", [el("span.exp-gain.pop", `${signed(r.lights)} 🏮`), " 回答得好"]));
     if (retell) {
@@ -1027,15 +1118,15 @@
         el("div", [el("label", "你原本說的"), el("div.cracked", r.original || "（沒有寫）")]),
         el("div", [el("label", "你現在說的"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), r.text)]),
       ]));
-    } else card.append(el("label", "你的回答"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), r.text));
+    } else card.append(el("label", "你的回答"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), r.text || enc.talkText || ""));
     const d = r.detail || {};
     card.append(el("div.exp-judge", d.judge === "ai" ? "🤖 AI 判定" : `🔎 自動比對${d.feedback ? "：" + d.feedback : ""}`));
-    if (r.correction) card.append(el("label", "村民記下的重點"), el("div.item.static" + (r.verdict === "ok" ? "" : ".fix-in"), [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
+    if (corr) card.append(el("label", r.verdict === "ok" ? "村民記下的重點" : "正確說法"), el("div.item.static" + (r.verdict === "ok" ? "" : ".fix-in"), [corr.correction, corr.source ? el("div.muted", `出處：${corr.source}`) : null]));
     const pending = !doneSet().has(r.encounter_id);         // 委託還沒完成：要再正式講一次（規則不變）
     if (retell && r.repaired) card.append(el("div.muted", { style: { marginTop: "6px" } }, "委託要再找村民正式講一次才算完成。"));
     if (!retell && r.verdict !== "ok") card.append(el("div.muted", { style: { marginTop: "6px" } }, "反問答錯不扣體力，看看重點就好。"));
     let left = el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next;
-    if (r.talk) next = button("村民想問你 ▸", () => openTalk(r.talk), "small");
+    if (r.talk) { next = button(r.talk.stage === "retell" ? "再講一次 ▸" : `${askerShort(r.talk.followup)}想問你 ▸`, () => openTalk(r.talk), "small"); next.dataset.talkOpen = "1"; }
     else if (pending) {                                      // R4：主按鈕直接開同一位村民的正式題
       left = button("先去別處", () => closeEncounter(false), "small ghost");
       next = button("正式講一次 ▸", () => formalTalk(r.encounter_id), "small");
@@ -1269,7 +1360,8 @@
       next.disabled = true;
     }
     else if (r.talk) {                                                   // 村民的下一步：再講一次或反問（expedition §4.2）
-      next = button(r.talk.stage === "retell" ? "再講一次 ▸" : "村民想問你 ▸", () => openTalk(r.talk), "small");
+      next = button(r.talk.stage === "retell" ? "再講一次 ▸" : `${askerShort(r.talk.followup)}想問你 ▸`, () => openTalk(r.talk), "small");
+      next.dataset.talkOpen = "1";
     }
     else if (r.next_question) next = button("下一回合 ▸", () => { enc.q = r.next_question; enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.phase = "question"; renderPanel(); }, "small");
     else next = button("繼續探索", () => closeEncounter(false), "small");
@@ -2116,6 +2208,12 @@
       else if (p.result) showResult(p.result);
     } else if (ev.action === "EXP_TALK") {
       if (!enc || enc.phase !== "talkwait") return;
+      if (enc.talkSkipping) {                                                 // 略過的回覆：有更正就顯示，沒有就關卡
+        enc.talkSkipping = false;
+        if (ev.ok && p.talk_result && p.talk_result.encounter_id === enc.id) showTalkResult({ ...p.talk_result, skipped: true });
+        else closeEncounter(false);
+        return;
+      }
       if (!ev.ok) { enc.phase = "talk"; renderPanel(); return; }
       if (p.talk_result) showTalkResult(p.talk_result);
     } else if (ev.action === "EXP_LOG" && ev.ok) {

@@ -19,7 +19,7 @@ _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 VIEW_CARD_KEYS = {"card_id": 64, "title": 80, "text": 600, "date": 40, "source": 80}   # LabCard 白名單（字串上限）
 SCENE_LAB_KEYS = ("lab_id", "encounter_id", "path", "members", "joinable")
 PRIVATE_KEYS = ("lab_id", "attempt_id", "stage", "item", "locked", "result", "assist", "variant_left", "guide",
-                "variant", "demo", "probe", "notices")       # 後四個依 Server private_of（lab.py）的實際位置
+                "variant", "demo", "probe", "notices", "can_continue_solo")       # 後四個依 Server private_of（lab.py）的實際位置
 PROBE_KEYS = ("item_id", "prompt", "choices")                # public_probe：不含答案
 EFFECT_ID = re.compile(r"^[a-z0-9_-]{1,48}$")                # SPEC-EXP-SYNC §1
 
@@ -152,6 +152,8 @@ def sanitize_private(priv: Any) -> dict | None:
     if "probe" in out:                    # 探針只留題面（SPEC-PACK §1.10），即使 Server 誤送答案也不轉
         pr = out["probe"]
         out["probe"] = {k: pr[k] for k in PROBE_KEYS if k in pr} if isinstance(pr, dict) else None
+    if "can_continue_solo" in out:        # I-14：只收布林；不是 true 一律當 false
+        out["can_continue_solo"] = out["can_continue_solo"] is True
     if "notices" in out:
         out["notices"] = [n for n in out["notices"] or [] if _s(n)] if isinstance(out["notices"], list) else []
     return out
@@ -183,9 +185,42 @@ def sanitize_guide(payload: Any) -> dict | None:
     p = dict(payload)
     if isinstance(p.get("memory"), list):
         p["memory"] = [m for m in (_model_whitelist(GuideMemory, x) for x in p["memory"]) if m]
+    has_cite, cite = False, None
     if isinstance(p.get("line"), dict):
-        p["line"] = _model_whitelist(GuideLine, p["line"])
-    return _model_whitelist(ExpGuideMsg, p)
+        raw = p["line"]
+        has_cite = "cite" in raw                         # I-13：示範的出處（shared GuideLine 加 cite 前先在這裡補）
+        cite = raw["cite"][:200] if _s(raw.get("cite")) else None
+        p["line"] = _model_whitelist(GuideLine, raw)
+    out = _model_whitelist(ExpGuideMsg, p)
+    if out and out.get("line") and (has_cite or "cite" in out["line"]):
+        out["line"]["cite"] = cite
+    return out
+
+
+FOLLOWUP_KEYS = ("intent", "asker", "card", "prompt", "modality", "point_name", "bonus_eligible")
+
+
+def sanitize_followup(f: Any) -> dict | None:
+    """EXP_STATE.talk.followup（I-12，companion Followup.public()）：只留公開欄位；選項只留 {choice_id, text}。
+    答案卡、正解、更正、迷思 ID 一律不轉（縱深防禦）。"""
+    if not isinstance(f, dict) or not _s(f.get("prompt")):
+        return None
+    out = {k: f[k] for k in FOLLOWUP_KEYS if k in f and (_s(f[k]) if k != "bonus_eligible" else isinstance(f[k], bool))}
+    out["modality"] = "choice" if out.get("modality") == "choice" else "text"
+    out["asker"] = out.get("asker") if out.get("asker") in ("apprentice", "villager") else "villager"
+    if isinstance(f.get("choices"), list):
+        out["choices"] = [{"choice_id": c["choice_id"], "text": c["text"]} for c in f["choices"][:8]
+                          if isinstance(c, dict) and _s(c.get("choice_id")) and _ID.fullmatch(c["choice_id"]) and _s(c.get("text"))]
+    if out["modality"] == "choice" and not out.get("choices"):
+        return None
+    return out
+
+
+def sanitize_talk(talk: Any) -> Any:
+    """EXP_STATE.talk：只在帶 followup 時把它換成白名單版本，其餘欄位照舊。"""
+    if not isinstance(talk, dict) or "followup" not in talk:
+        return talk
+    return {**talk, "followup": sanitize_followup(talk["followup"])}
 
 
 def sanitize_pick_reason(v: Any) -> dict | None:

@@ -36,7 +36,10 @@
     const villager = o.multi || guide.mode === "hidden";            // 隱藏＝同樣內容改由村民說；多人沒有學徒實體（SPEC-EXP-AI §5）
     const parts = [];
     if (guide.line && guide.line.text && !o.lineHidden) {
-      parts.push(el("div.exp-guideline", [el("b.exp-speaker", villager ? "🧑‍🌾 村民" : "🐣 學徒"), "：", guide.line.text,
+      const demo = guide.line.intent_id === "demo";                  // I-13：探索中的示範句，附出處（cite）
+      parts.push(el("div.exp-guideline", [demo ? el("span.tag.exp-demo", "示範") : null, demo ? " " : null,
+        el("b.exp-speaker", villager ? "🧑‍🌾 村民" : "🐣 學徒"), "：", guide.line.text,
+        demo && typeof guide.line.cite === "string" && guide.line.cite ? el("small.exp-cite", `出處：${guide.line.cite}`) : null,
         " ", el("button.btn.small.ghost", { type: "button", onclick: () => o.onSkip() }, "略過")]));
     }
     if (!o.multi) {

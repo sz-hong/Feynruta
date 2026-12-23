@@ -38,6 +38,23 @@ async function nudge(page) {                 // 一次移動＝互動，閒置�
   await page.keyboard.down("w"); await page.clock.runFor(100); await page.keyboard.up("w"); await page.clock.runFor(100);
 }
 
+// W4b（protocol「追問、示範與私人欄位」I-12、I-13）：文字入口答對 → 追問卡
+async function toFollowup(page) {
+  await island(page);
+  await spy(page);
+  await approach(page, await labVillager(page));
+  await page.click(".exp-panel [data-labpath=talk]");
+  await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question" && d.enc.type === "talk"; });
+  await page.fill(".exp-panel textarea", "太陽越高影子越短，正午太陽最高所以影子最短");
+  await page.click(".exp-panel >> text=大概懂");
+  await page.click(".exp-panel >> text=\"送出 ▸\"");
+  await page.waitForSelector(".exp-panel [data-talk-open]", { timeout: 10000 });
+  const label = await page.evaluate(() => document.querySelector(".exp-panel [data-talk-open]").textContent);
+  await page.click(".exp-panel [data-talk-open]");
+  await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "talk");
+  return label;
+}
+
 const CASES = {
   async chooser_three_paths_and_esc(page) {
     await island(page);
@@ -458,6 +475,43 @@ const CASES = {
     await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: { ...base.battle, round: 2 }, pick_reason: null });
     const cleared = await page.evaluate(() => !document.querySelector(".exp-pickreason"));
     return [!leak && own.includes("換了新情境") && cleared, { leak, own, cleared }];
+  },
+
+  async w4b_followup_choice_by_type(page) {                       // I-12：追問卡依類型、選擇題送 choice_id（不帶 text）
+    const label = await toFollowup(page);
+    const a = await page.evaluate(() => { const c = document.querySelector(".exp-panel");
+      return { text: c.textContent, choices: [...c.querySelectorAll("[data-fchoice]")].map(n => [n.dataset.fchoice, n.getAttribute("role")]), ta: !!c.querySelector("textarea") }; });
+    await page.click(".exp-panel [data-fchoice=c_yes]");
+    await page.click(".exp-panel [data-talk-send]");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "talkresult", null, { timeout: 10000 });
+    const r = await page.evaluate(() => document.querySelector(".exp-panel").textContent);
+    const t = (await sends(page)).filter(x => x.action === "EXP_TALK").map(x => x.payload);
+    return [label.includes("學徒") && a.text.includes("🐣 學徒") && a.text.includes("找反例") && a.text.includes("答對 +1 燈火") && !a.ta
+      && JSON.stringify(a.choices.map(x => x[0])) === JSON.stringify(["c_yes", "c_no"]) && a.choices.every(x => x[1] === "radio")
+      && t.length === 1 && JSON.stringify(t[0]) === JSON.stringify({ encounter_id: t[0].encounter_id, stage: "followup", choice_id: "c_yes" }) && /答對|講到重點/.test(r),
+      { label, a, t, r: r.slice(0, 200) }];
+  },
+  async w4b_followup_skip_free_shows_correction_and_source(page) {  // SPEC-EXP-AI §3.1：略過也呈現更正與出處，不扣分
+    await toFollowup(page);
+    const hp0 = await page.evaluate(() => APP.screens.explore.debug().state.hp);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "talkresult"; }, null, { timeout: 10000 });
+    const r = await page.evaluate(() => ({ t: document.querySelector(".exp-panel").textContent, hp: APP.screens.explore.debug().state.hp }));
+    const t = (await sends(page)).filter(x => x.action === "EXP_TALK").map(x => x.payload);
+    await page.keyboard.press("Escape");
+    const closed = await page.evaluate(() => !document.querySelector(".exp-panel"));
+    return [t.length === 1 && t[0].skip === true && r.t.includes("不扣分") && r.t.includes("出處：") && r.t.includes("正確說法") && r.hp === hp0 && closed,
+      { t, r: r.t.slice(0, 300), hp0, hp: r.hp, closed }];
+  },
+  async w4b_guide_demo_shows_citation(page) {                     // I-13：探索中的示範走 EXP_GUIDE.line（intent_id demo，cite）
+    await island(page);
+    await inject(page, "EXP_GUIDE", { turn_id: 2, mode: "follow", memory: [],
+      line: { intent_id: "demo", template_id: "d1", text: "看我把竿子插直，影子比較短。", source: "template", cite: "<i>國中自然 第三冊</i>" } });
+    const r = await page.evaluate(() => { const g = document.querySelector(".exp-guide");
+      return g && { t: g.textContent, i: !!g.querySelector("i"), tag: !!g.querySelector(".exp-demo") }; });
+    await inject(page, "EXP_GUIDE", { turn_id: 3, mode: "follow", memory: [], line: { intent_id: "demo", template_id: "d2", text: "再看一次。", source: "ai", cite: null } });
+    const n = await page.evaluate(() => document.querySelector(".exp-guide").textContent);
+    return [r && r.tag && r.t.includes("示範") && r.t.includes("出處：<i>國中自然 第三冊</i>") && !r.i && !n.includes("出處"), { r, n }];
   },
 };
 

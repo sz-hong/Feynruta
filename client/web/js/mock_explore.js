@@ -74,11 +74,17 @@
     function talkStart(id, name, original, correction, source, retell) {
       p.talk = retell
         ? { encounter_id: id, stage: "retell", point_name: name, original, question: `再講一次「${name}」給村民聽。`, peer_hint: !solo, correction, source }
-        : { encounter_id: id, stage: "followup", point_name: name, original: null, question: `為什麼「${name}」會是這樣？`, card: "why", peer_hint: !solo, correction, source };
+        : { encounter_id: id, stage: "followup", point_name: name, original: null, question: `為什麼「${name}」會是這樣？`, card: "why", peer_hint: !solo, correction, source,
+            // I-12：EXP_STATE.talk.followup（companion Followup.public()）；擴充房預覽用選擇題、學徒發問，其餘文字題、村民發問
+            followup: labMode
+              ? { intent: "counterexample", asker: "apprentice", card: "why", prompt: `如果條件反過來，「${name}」還成立嗎？`, modality: "choice",
+                  point_name: name, bonus_eligible: true, choices: [{ choice_id: "c_yes", text: "還是成立" }, { choice_id: "c_no", text: "就不成立了" }] }
+              : { intent: "causal_link", asker: "villager", card: "why", prompt: `為什麼「${name}」會是這樣？`, modality: "text", point_name: name, bonus_eligible: true },
+            answer: "c_yes" };
     }
     function talkPub() {
       if (!p || !p.talk) return null;
-      const { correction, source, awaiting, ...pub } = p.talk;
+      const { correction, source, awaiting, answer, ...pub } = p.talk;      // 答案與更正只在 Server
       return awaiting ? { ...pub, awaiting: true } : pub;
     }
     function talkFinish(t, text, verdict, detail) {
@@ -675,7 +681,19 @@
       EXP_TALK(pl) {
         const t = p.talk;
         if (!t || t.encounter_id !== pl.encounter_id || t.stage !== pl.stage) return "現在還不能做這件事。";
-        if (pl.skip) { p.talk = null; pushState(); return {}; }      // 判定中也可以先離開（uxredesign R3）
+        if (pl.skip) {                                               // 判定中也可以先離開（uxredesign R3）
+          p.talk = null; pushState();
+          // I-12：追問略過也回更正與出處（SPEC-EXP-AI §3.1）
+          return t.stage === "followup" ? { talk_result: { encounter_id: t.encounter_id, stage: t.stage, point_name: t.point_name,
+            correction: { correction: t.correction || "", source: t.source || "" } } } : {};
+        }
+        if (pl.choice_id != null) {                                    // I-12：選擇題追問，立即判定
+          const ch = ((t.followup && t.followup.choices) || []).find(c => c.choice_id === pl.choice_id);
+          if (!ch || t.stage !== "followup") return "這個答案不在選項裡。";
+          const res = talkFinish(t, ch.text, pl.choice_id === t.answer ? "ok" : "wrong", { judge: "auto", feedback: pl.choice_id === t.answer ? "講到重點了。" : "再想想看。" });
+          res.correction = { correction: res.correction || "", source: res.source || "" };
+          return { talk_result: res };
+        }
         if (t.awaiting) return "這一步你已經送出過了。";
         const text = String(pl.text || "").trim();
         const v = text.length >= 14 ? "ok" : text.length >= 6 ? "partial" : "wrong";
