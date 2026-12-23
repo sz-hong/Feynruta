@@ -55,7 +55,7 @@ from .config import Settings, get_settings, load_trial_teams
 from .game.expedition import ExpeditionGame
 from .game.expedition.lab import LAB_DEFAULTS
 from .game.harbor import Harbor
-from .game.base import AIRequest, BaseGame, Outbound
+from .game.base import AIRequest, BaseGame, Outbound, to_user
 from .game.lobby import Lobby, Room, default_machine
 from .game.naval import NavalGame
 from .game.plan import LabPlan, payload_hash
@@ -66,6 +66,8 @@ from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Conflict, Database, Duplicate, StorageError, port_state
 from .game.expedition import port as port_mod
+from .ai import recap as ai_recap
+from .ai.schemas import P1_SCHEMAS
 from .game.expedition.lab import event_log_payload
 
 log = logging.getLogger("feynruta.hub")
@@ -458,7 +460,12 @@ class Hub:
         self._report_drain = asyncio.Lock()
         self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（每日一橋的題目）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
+        if self.ai is not None and _recap_flags(settings):
+            self.ai.timeouts.setdefault(ai_recap.KIND, ai_recap.TIMEOUT_S)      # SPEC-AI §8.5：5 秒、3 次
         self.ai_tasks: set[asyncio.Task] = set()
+        self._recap_tasks: set[asyncio.Task] = set()           # W5-16：進行中的 exp_recap
+        self._recap_asked: collections.OrderedDict = collections.OrderedDict()   # (user, visit_id)：每趟 1 次
+        self._private_calls: collections.OrderedDict = collections.OrderedDict() # (user, visit_id) → 已用次數
         self.db = db if db is not None else Database(settings.db_path)   # AC-EXT-07b：可替換儲存（測試替身）
         self.tokens = TokenStore(ttl=settings.token_ttl_sec or None)
         self.ai_budget = AIBudget(settings.ai_per_user_hour, settings.ai_global_hour)
@@ -631,6 +638,8 @@ class Hub:
             text = encode(ob.message)                   # 每則推送只序列化一次，所有收件人送同一份文字
             for c in conns:
                 await c.send_text(text)
+            if ob.message.get("type") == "EXP_CLEAR" and ob.audience.kind == "user":   # W5-16：規則回顧已送到本人
+                self._recap_shown(room, ob.audience.key, (ob.message.get("payload") or {}).get("recap"))
 
     # ------------------------------------------------------------ §4.3 轉動合併（持有房鎖）
 
@@ -1552,6 +1561,8 @@ class Hub:
                                   str(exc).splitlines()[0])
                         raise ProtocolError(ErrorCode.WRONG_STEP, f"{msg.type} not available") from None
                 await conn.send(result(msg.req_id, data))
+                if msg.type == "EXP_LOG" and isinstance(data, dict):             # W5-16：規則回顧已送到本人
+                    self._recap_shown(room, user, data.get("recap"))
                 if room.session_id is not None:
                     self.db.submit_event(room.session_id, user, msg.type,      # W4-SEC-3：不存草稿文字
                                          event_log_payload(msg.type, msg.payload.model_dump(mode="json")))
@@ -1776,17 +1787,114 @@ class Hub:
         conn.port_cards_sent.add(c["card_id"])
         await conn.send(msg)
 
-    async def on_recap_result(self, room_code: str, user: str, result: Optional[dict],
-                              templates: dict) -> Optional[dict]:
-        """AI 佇列的 exp_recap 結果回呼（AC-JNY-08）：房鎖內交給 lab-engine 的 port_recap_result
-        （它檢查已展示、未遲到、合法、分組不是 control、每趟一次）。房間或本人已不在 → None（丟棄）。"""
+    # ------------------------------------------------------------ W5-16：AI 改寫的回顧（SPEC-PROTOCOL「AI 改寫的回顧」）
+
+    def _recap_reject(self, room: Room, reason: str, adopted: bool = False) -> None:
+        self.stats.reject_reason[reason] = self.stats.reject_reason.get(reason, 0) + 1
+        if room.session_id is not None:
+            self.db.submit_event(room.session_id, None, "AI_FALLBACK",
+                                 {"kind": ai_recap.KIND, "reject_reason": reason, "adopted": adopted})
+
+    @staticmethod
+    def _remember(d: collections.OrderedDict, key, value) -> None:
+        d[key] = value
+        d.move_to_end(key)
+        while len(d) > 4096:
+            d.popitem(last=False)
+
+    def _recap_shown(self, room: Room, user: Optional[str], recap) -> None:
+        """本人的規則回顧剛送到（呼叫端持有房鎖，同步）：只做快照與檢查，AI 呼叫交給房鎖外的背景 task。"""
+        st = self.settings
+        if (user is None or self.ai is None or not _recap_flags(st) or not self.exp_ai_of(room)
+                or ai_recap.KIND not in self.ai.timeouts or not isinstance(recap, dict) or recap.get("source") != "rule"):
+            return
+        game = room.game
+        p = (getattr(game, "players", None) or {}).get(user)
+        visit = getattr(p, "visit_id", None)
+        if p is None or not visit or (user, visit) in self._recap_asked:
+            return
+        group = getattr(game, "recap_group", None)
+        if group is not None and group(user) == "control":            # 對照組只用規則句，不呼叫
+            return
+        req = ai_recap.build_request(recap, list(p.events_mem), game.pack, user=user, visit_id=visit)
+        if req is None:                                               # 沒有可用事實：不呼叫、不扣額度
+            return
+        self._remember(self._recap_asked, (user, visit), True)
+        if len(self._ai_jobs) + len(self._recap_tasks) >= st.ai_queue_max:
+            self._recap_reject(room, "queue_full")
+            return
+        task = asyncio.create_task(self._recap_job(room, game, user, req))
+        for bag in (self._recap_tasks, self.ai_tasks):
+            bag.add(task)
+            task.add_done_callback(bag.discard)
+
+    def _take_private_call(self, user: str, visit: str) -> Optional[str]:
+        """一次私人 AI 嘗試（含重試）：每趟上限 → 本人額度 → 全站額度。可以 → None；否則 reject_reason。"""
+        key = (user, visit)
+        if self._private_calls.get(key, 0) >= self.settings.exp_private_calls_per_visit:
+            return "budget_visit"
+        b = self.ai_budget
+        if b.user is not None and b.user.retry_after(user) > 0:
+            b.denied += 1
+            return "budget_user"
+        if not b.allow(user):
+            return "budget_global"
+        self._remember(self._private_calls, key, self._private_calls.get(key, 0) + 1)
+        return None
+
+    async def _recap_job(self, room: Room, game: BaseGame, user: str, req) -> None:
+        """房鎖外：build_request 的請求 → produce（AIRunner：5 秒、3 次；每次嘗試扣額度）→ on_recap_result。"""
+        _actor.set(None)
+        why = self._take_private_call(user, req.visit_id)
+        if why is not None:
+            self._recap_reject(room, why)
+            return
+        stop: list[str] = []
+        hub = self
+
+        class _Runner:                                                # 每次重試先扣額度，不夠就放棄
+            async def run(self, kind, data):
+                async def on_retry(attempt: int) -> None:
+                    w = hub._take_private_call(user, req.visit_id)
+                    if w is not None:
+                        stop.append(w)
+                        raise AIUnavailable(w)
+                return await hub.ai.run(kind, data, on_retry=on_retry)
+
+        result, why = await ai_recap.produce(_Runner(), req)
+        if result is None:
+            self._recap_reject(room, stop[0] if stop else (why or "timeout"))
+            return
+        out = await self.on_recap_result(room.code, user, result, req.templates(), visit_id=req.visit_id, game=game)
+        if out is None:
+            self._recap_reject(room, "late")
+        elif not out.get("adopted"):
+            self._recap_reject(room, out.get("reject_reason") or "validation")
+        elif room.session_id is not None:
+            self.db.submit_event(room.session_id, None, "AI_RESULT",
+                                 {"kind": ai_recap.KIND, "reject_reason": None, "adopted": True})
+
+    async def on_recap_result(self, room_code: str, user: str, result: Optional[dict], templates: dict,
+                              visit_id: Optional[str] = None, game=None) -> Optional[dict]:
+        """exp_recap 結果回呼（AC-JNY-08）：房鎖內交給 lab-engine 的 port_recap_result（已展示、未遲到、合法、
+        非 control、每趟一次）。房間、本人、同一局或同一趟（visit_id）已不在 → None（丟棄）。
+        採用 → 只送本人 EXP_RECAP；dispatch 之後照一般流程存檔。"""
         room = self.lobby.rooms.get(room_code)
-        game = getattr(room, "game", None)
-        fn = getattr(game, "port_recap_result", None)
-        if fn is None or self.lobby.room_of(user) is not room:
+        g = getattr(room, "game", None)
+        fn = getattr(g, "port_recap_result", None)
+        if fn is None or self.lobby.room_of(user) is not room or (game is not None and g is not game):
             return None
         async with self._room_lock(room):
-            return fn(user, result, templates)
+            if room.game is not g or self.lobby.room_of(user) is not room:
+                return None
+            p = (getattr(g, "players", None) or {}).get(user)
+            if visit_id is not None and getattr(p, "visit_id", None) != visit_id:
+                return None
+            out = fn(user, result, templates)
+            if out.get("adopted") and out.get("recap") is not None and p is not None:
+                await self.dispatch(room, [Outbound(to_user(user), server_message(
+                    "EXP_RECAP", {"visit_id": p.visit_id, "recap": out["recap"]}))])
+            return out
 
     @staticmethod
     def _port_teach_check(room: Room, user: str, pl):
@@ -2053,14 +2161,24 @@ def _decode(text: str):
         raise ValueError("invalid JSON") from exc
 
 
+def _recap_flags(settings: Settings) -> bool:
+    """W5-16：exp_recap 只在 exp_ai_enabled 與 port_cards 都開時註冊（P1，預設關；AC-AI-09 的 P0 清單不變）。"""
+    return bool(settings.exp_ai_enabled and settings.port_cards)
+
+
 def _make_ai(settings: Settings) -> Optional[AIRunner]:
+    p1 = _recap_flags(settings)
     if settings.ai == "fake":
         from .ai.fake import FakeAI
-        return AIRunner(FakeAI())
+        return AIRunner(FakeAI(responses={ai_recap.KIND: ai_recap.fake_output} if p1 else None))
     if settings.ai == "claude":
         import anthropic
 
+        from .ai import claude as claude_mod
         from .ai.claude import ClaudeAI
+        if p1:                        # P1_SCHEMAS 只在旗標開時給 Claude 後端（不改 schemas.SCHEMAS 本身）
+            claude_mod.SCHEMAS = {**claude_mod.SCHEMAS, **P1_SCHEMAS}
+            claude_mod.EFFORT = {**claude_mod.EFFORT, ai_recap.KIND: ai_recap.EFFORT}
         return AIRunner(ClaudeAI(anthropic.AsyncAnthropic(max_retries=0), settings.ai_model))
     return None
 

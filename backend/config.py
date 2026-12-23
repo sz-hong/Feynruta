@@ -19,6 +19,7 @@ class Settings:
     ai_model: str = "claude-opus-5-5"
     # 防濫用（specs/deployment.md「資安」）：0 表示不限。這裡的預設是「不限」，給測試直接建 Settings 用；
     # 正式啟動走 get_settings()，套用 PRODUCTION_LIMITS，可用環境變數 FEYNRUTA_<名稱大寫> 覆寫。
+    exp_private_calls_per_visit: int = 6   # SPEC-AI §8.6：每人每趟私人 AI 呼叫（含重試；目前只有 exp_recap）
     ai_per_user_hour: int = 0            # 每位玩家每小時最多觸發幾次 AI 呼叫，超過改用規則判定
     ai_global_hour: int = 0              # 整台伺服器每小時最多幾次 AI 呼叫
     login_per_min: int = 0               # 每個來源 IP 每分鐘最多登入幾次（不論成功失敗）
@@ -89,7 +90,7 @@ def get_settings() -> Settings:
     s.packs_dir = os.environ.get("FEYNRUTA_PACKS_DIR", s.packs_dir)
     s.ai = os.environ.get("FEYNRUTA_AI") or ("claude" if os.environ.get("ANTHROPIC_API_KEY") else "off")
     s.ai_model = os.environ.get("FEYNRUTA_AI_MODEL", s.ai_model)
-    for name in ("ai_per_user_hour", "ai_global_hour", "login_per_min", "login_fail_per_user",
+    for name in ("exp_private_calls_per_visit", "ai_per_user_hour", "ai_global_hour", "login_per_min", "login_fail_per_user",
                  "register_per_hour", "register_global_hour"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, int(os.environ["FEYNRUTA_" + name.upper()]))
