@@ -117,7 +117,7 @@ def test_idle_and_guide_results_have_models():
 
 
 def test_private_only_types():
-    assert P.PRIVATE_ONLY_TYPES == {"EXP_DIRECTOR", "EXP_GUIDE"}
+    assert P.PRIVATE_ONLY_TYPES == {"EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD"}   # W5：回港卡
     assert P.is_private_only({"type": "EXP_BATTLE", "payload": {"pick_reason": None}})
     assert not P.is_private_only({"type": "EXP_BATTLE", "payload": {"battle": {}}})
     assert P.is_private_only({"type": "EXP_DIRECTOR", "payload": DIRECTOR})

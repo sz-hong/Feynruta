@@ -470,6 +470,95 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 3. 同一條連線的下一則訊息照常處理。
 4. 交易已提交後才失敗（`outbound()` 或推送）：`RESULT` 與已處理動作都已寫入，不撤回；這次的推送略過，房間的變動序號照樣遞增（SYNC §4.2）。Hub 立刻給房內每位成員（含請求者）各送一份目前的快照（`lab_resync`：`EXP_LAB` → `EXP_STATE`，只送本人），所以每個人都看到已提交的狀態；某人的快照也失敗 → 記 ERROR 並記下，在他下一則訊息處理之前（持有房鎖）先補送，補成功後清除。同 `action_id` 重送照帳本回 `duplicate: true`，不會重複套用。
 
+## EAI W5（G10）　回港卡、登島目標與回顧
+
+依據 `docs/plans/w5-g10.md`、`docs/plans/w4-rulings.md` §5（W5-1、3、4、7、8、9、12、13）。旗標 `port_cards`（SYNC §12，預設關；Hub 放進 `game.flags`）。
+一般房（`exp_ai = 0`）與旗標關：不出卡、不寫 `port`、不送下列任何訊息；`EXP_PORT_CHOICE`、`EXP_PORT_CHECK` 回 `WRONG_STEP`。
+模型在 `shared/protocol.py`（全部 `extra="forbid"`、嚴格型別）。卡片、選擇、登島目標、學徒檢查、回顧的內容由 lab-engine
+（`backend/game/expedition/port.py`）算；Hub 只負責投遞、路由與驗證。
+
+### 新增 Server → Client 訊息（只送本人）
+
+| 訊息 | payload（模型） | 何時 |
+| --- | --- | --- |
+| `EXP_PORT_CARD` | `PortCard {pack_id, card_id, kind, template_id, text, target: {concept_id, point_id, zone?, context_id?, variant_id?} \| null, reason_key}` | 見下方「投遞」 |
+
+- `kind ∈ {lesson_due, sure_wrong, supported_retry, try_yourself, transfer, teach_check, none}`；`kind = none` 時 `target = null`、`text` 可以是空字串（只顯示「回大廳」）；其他種類 `text` 1–200 字。
+- `card_id`、`target.*` 是 ID 格式；`template_id`、`reason_key` 是句框鍵（ID 格式外加 `.`，如 `next.try_yourself`、`port.none`）；`zone` ≥ 0。
+- `target` 只帶概念／重點、區域提示，遷移卡另帶所選的反推情境 `context_id`、`variant_id`（W5-11）；**不帶** `encounter_id`（再登島是新島）。不含分數、排名、隊友資訊、`basis`、`visit_id`、`state`。
+- `EXP_PORT_CARD` 屬 `PRIVATE_ONLY_TYPES`：Hub 只直接送給本人的連線，絕不以 `ALL`／`team` 送出；它不是房間訊息（玩家已離房）。
+
+### 新增 Client → Server 訊息
+
+| 訊息 | payload（模型） | 規則 |
+| --- | --- | --- |
+| `EXP_PORT_CHOICE` | `ExpPortChoicePayload {card_id, action: "accept" \| "decline"}` | 只在港口（不在任何房間）有效；在房內 → `WRONG_STEP`。`card_id` 不是本人任何存檔裡目前的卡 → `WRONG_STEP` |
+| `EXP_PORT_CHECK` | `ExpPortCheckPayload {action?: change_condition \| missing_evidence \| finish, choice_id?}` | 只在房內（登島目標是學徒檢查時）；在港口 → `WRONG_STEP`。見「學徒檢查」 |
+
+`EXP_PORT_CHOICE`：Hub 在本人的使用者鎖內讀存檔，呼叫 lab-engine 的純函式 `port.apply_choice(eai_v1, card_id, action)`：
+
+- `accept` → `chosen`；`decline` → `declined`，且（`kind ≠ none` 時）`[kind, concept_id, point_id 或 ""]` 加進 `port.declined`（最多 16 筆，W5-2：只有明確的「先不要這個」才算拒絕）。
+- 卡已不是 `offered`（選過、或已登島）→ 不改存檔（冪等）；回應照樣是 `RESULT {card_id, state}`，`state` 是卡目前的狀態。
+
+### 學徒檢查（`kind = teach_check`，W5-4、W5-12）
+
+玩家在港口接受學徒檢查卡 → 下次登島 `landing_goal.kind = teach_check`。檢查在房內進行：
+
+- `EXP_PORT_CHECK` 由 Hub 在房鎖內交給 `ExpeditionGame.port_teach_check(user, action, choice_id)`：`action` 省略＝開始（已開始就重送同一畫面，不再寫事件）；
+  其餘交給 companion 的 `teach_check_act`。本趟沒有學徒檢查目標、companion 拒絕這一步、或沒有 `port_teach_check` 的局 → `WRONG_STEP`。
+  `choice_id` 只有 `missing_evidence` 帶、而且必帶。展示事件由 lab-engine 照一般流程寫（PM-7）；不加分、不加掌握。
+- 與 `EXP_PORT_CHOICE` 分開的理由：選擇是港口的一次性決定；檢查是房內同一個目標上可重複的步驟，狀態在局裡。
+- `RESULT {teach_check: TeachCheckView | null}`（`null`：新島上已沒有可示範的新場景，目標不變，W5-13）。送出前以 `PortCheckResult` 驗證，
+  不合格 → 記 ERROR（只記驗證錯誤的第一行）、`WRONG_STEP`。只回本人。
+- `TeachCheckView` 欄位照 companion `apprentice.TeachCheck.public()`：
+  `{concept_id, point_id, speaker: "apprentice", rule: {name, content, source}, scene: {variant_id, prompt}, claim: {choice_id, text},
+  shown: [{card_id, text}] (1–8), evidence_choices: [{card_id, text}] (2–8), actions, result, no_more_conditions, done}`。
+- `result` 只在玩家指出證據之後才有：`actions` 仍含 `missing_evidence` 時 `result` 必須是 null；有值時是
+  `{verdict: ok | wrong, picked, missing: {card_id, text}, correction, source}`，`picked` 必須是 `evidence_choices` 之一。
+  `done` 時 `actions` 是空的；沒 `done` 時一定有 `finish`；`no_more_conditions` 時沒有 `change_condition`；動作不重複。
+
+### 投遞（W5-1）
+
+1. lab-engine 在 `remove_player` 算卡並寫進本人存檔 `eai_v1.port.card`（`state = "offered"`）。
+2. 主動離開：Hub 寫完存檔、回 `LEAVE_ROOM` 的 `RESULT` 之後，從**資料庫裡的存檔**以剛離開那局的 `port_card_of(user, save)` 取卡（只有 `offered` 才有），送 `EXP_PORT_CARD`。
+3. 斷線寬限期滿離島、或錯過第 2 步：下次 `HARBOR_ENTER` 時，Hub 讀本人所有主題包的存檔，以 port 模組的同一個 `port_card_of`（只讀存檔）取卡，每張送一次（在 `HARBOR_ENTER` 的 `RESULT` 之後）。
+4. 冪等：同一條連線每張卡（`card_id`）最多送一次；重連後的新連線在第 3 步再送同一張（同 `card_id`、同內容），Client 以 `card_id` 去重。卡一旦不是 `offered` 就不再送。
+5. 卡不合 `PortCard` → 記 ERROR（只記例外類別名）、不送。
+
+### `EXP_STATE.private.landing_goal`（W5-3）
+
+`LandingGoal {goal_id, kind, encounter_id: str | null, zone: int | null, template_id, text, from_card: bool} | null`。`kind` 同卡片；
+綁遭遇時一定有 `zone`；學徒檢查目標不綁遭遇（`encounter_id = null`，`zone` 可為 null）。每趟登島算一次後凍結，同趟重連照 SYNC §6.1 送同一份。只在本人的 `EXP_STATE.private`。
+
+### 回顧 `recap`（`EXP_CLEAR` 推送、`EXP_LOG` 的 `RESULT`）
+
+`Recap {facts: [{fact_id, kind?: success | repair | next, text}] (0–3 筆), source: "rule" | "ai"} | null`；`fact_id` 是本人本趟的事件 ID
+（ID 格式外加 `:`、`.`，至多 128 字），`text` 1–200 字。本趟沒有可說的事實時 `facts` 是空的（不創造沒做過的事）。只本人。
+
+`exp_recap` 生成結果（P1，旗標預設關）：AI 佇列拿到結果後呼叫 `Hub.on_recap_result(room_code, user, result, templates)`，
+Hub 在房鎖內交給 lab-engine 的 `port_recap_result(user, result, templates)`（已展示、未遲到、合法、分組不是 `control`、每趟一次才採用）；
+房間或本人已不在 → 丟棄。
+
+### 私人性
+
+`server_message` 建立 `EXP_LAB`、`EXP_WORLD`、`EXP_SCENE` 時，任何層級出現 `port`、`port_card`、`landing_goal`、`recap`、`declined`、
+`last_context`、`recap_used`、`seen_variants`、`teach_check` 鍵一律拋例外（`EXP_STATE` 是本人的，`landing_goal` 只能在 `private`）。
+
+### 固定分組（W5-7，AC-AI-19、AC-JNY-08）
+
+- 試玩隊伍預先登錄在 `trial_teams_path`（SYNC §12；JSON `{"teams": [{"team_key", "members": [username…], "dialogue_arm": "ai" | "template"}]}`，
+  `team_key` 是 ID 格式的假名隊號，一個帳號只能屬於一隊）。啟動時嚴格驗證，不合格不啟動。
+- Hub 在每次有人登島（`_expedition_join`，`add_player` 之前）重算本場次的分組並寫進資料表 `session_trial`（每場次一列）：
+  本場次到目前為止登島過的人全部屬於同一支登錄隊伍 → `{team_key, dialogue_arm, registered: true, mixed: false}`；
+  有人不屬於任何隊伍 → `registered: false`；有人屬於不同隊伍 → `mixed: true`（一旦混隊，本場次之後一直是混隊）。
+  未登錄或混隊時 `dialogue_arm = "template"`、`team_key` 取第一位登錄者的隊號（沒有就 null），不進主要比較。
+- 分組由登錄表決定，所以同一隊跨趟（不同場次）得到同一個 `dialogue_arm`。
+- 狀態機只讀 `game.trial = {team_key, dialogue_arm, registered, mixed, team_size}`（`team_size` 是登錄隊伍人數，未登錄為 null）；
+  沒有登錄表時 `game.trial` 是 `{team_key: null, dialogue_arm: "template", registered: false, mixed: false, team_size: null}`。
+- lab-engine 讀的對照組鍵：`learning_ctx[user]["ai_group"]`。有登錄表時 `dialogue_arm = ai` → `"ai"`、`template` → `"control"`
+  （未登錄、混隊都是 `control`）；沒有登錄表（不是試玩）→ `null`，不分組。Hub 每次讀 `learning_ctx`（登島、`reload_learning`）都帶上，
+  分組改變（混隊）時同局每個人一起改。
+
 ### 私人性的驗收（金絲雀）
 
 每一種新訊息各一個測試：在本人的私人欄位放金絲雀字串，逐一檢查同島其他每位收件人收到的每一則訊息都不含它；Hub 對錯誤地址（`ALL`、`team`）的私人訊息一律不送。

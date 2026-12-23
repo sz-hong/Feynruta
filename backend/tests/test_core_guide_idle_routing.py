@@ -23,6 +23,7 @@ class GuideStub(TimedExpedition):
         self.idle_reply = {"landmark": {"landmark_id": "lm1", "zone": 0}}
         self.guide_reply = {"guide": dict(GUIDE)}
         self.guide_out = None
+        self.log_reply = {"log": [], "recap": {"facts": [{"fact_id": "f1", "text": "排對了順序。"}], "source": "rule"}}
         self.talk_reply = {"talk_result": {"stage": "followup", "verdict": "wrong",
                                            "correction": {"correction": "竿影越短太陽越高", "source": "課本"}}}
 
@@ -33,6 +34,9 @@ class GuideStub(TimedExpedition):
 
     def _on_exp_talk(self, user, pl):                    # W4c I-12：talk_result 送出前驗證
         return self.talk_reply, []
+
+    def _on_exp_log(self, user, pl):                     # W5：EXP_LOG 的 RESULT 可帶 recap
+        return self.log_reply, []
 
     def _on_exp_idle(self, user, pl):
         self.seen.append(("EXP_IDLE", user))
@@ -152,3 +156,19 @@ async def test_talk_result_correction_is_validated(make, caplog, correction, ok)
     else:
         assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP" and "CANARY" not in str(r), r
         assert any(rec.levelname == "ERROR" for rec in caplog.records)
+
+
+@pytest.mark.parametrize("recap,ok", [({"facts": [{"fact_id": "f1", "text": "排對了順序。"}], "source": "rule"}, True),
+                                      (None, True),
+                                      ({"facts": [{"fact_id": "f1", "text": "x", "user": "bob"}], "source": "rule"}, False),
+                                      ({"facts": [], "source": "rule"}, True),          # 本趟沒有可說的事實
+                                      ({"facts": [], "source": "teacher"}, False)])
+async def test_log_result_recap_is_validated(make, caplog, recap, ok):
+    """W5：EXP_LOG 的 RESULT.recap = Recap | null；不符 → 記 ERROR、WRONG_STEP，不送內容。"""
+    h = await make()
+    h.room("alice").game.log_reply = {"log": [], "recap": recap}
+    r = await h.send("alice", "EXP_LOG", {})
+    if ok:
+        assert r["type"] == "RESULT" and r["payload"]["recap"] == recap, r
+    else:
+        assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP" and "bob" not in str(r), r
