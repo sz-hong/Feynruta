@@ -1349,7 +1349,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
                    "feedback": self.feedback(p)}
         if self.exp_ai:                                   # SPEC-EXP-LEARN：EXP_CLEAR 帶本趟的 analysis
             payload["analysis"] = self.analysis_for(p)
-            recap = self.recap_for(p)
+            recap = self.recap_for(p, final=True)            # W5-19：EXP_CLEAR 才有下一步
             if recap is not None:                         # G10（AC-JNY-08）：本人事實的回顧
                 payload["recap"] = recap
         return [Outbound(to_user(p.user), server_message("EXP_CLEAR", payload))]

@@ -163,3 +163,5 @@ G10 設計見 `docs/plans/w5-g10.md`；G08 契約草案見 `docs/plans/w5-g08-co
 | W5-15 | 訊息名稱 | 定案：`EXP_PORT_CARD`、`EXP_PORT_CHOICE`、`EXP_PORT_CHECK`、`private.landing_goal`、`recap` | 全部 |
 | W5-16 | AI 回顧沒有產生端 | 目標是完整功能，要做：companion 出提示、結構與驗證；backend-core 接 AI 佇列。未採用或逾時維持規則版；採用後只在本人仍開著回顧時替換文字，遲到不換畫面 | companion → backend-core → client |
 | W5-17 | 登島目標沒有狀態欄，Client 用推的，重新整理會遺失「自由探索」 | `private.landing_goal` 加 `state: "landed" \| "swapped" \| "free"`（必填；`free` 時 `encounter_id`、`zone` 為 null，`text` 仍必填），由 lab-engine 依重查結果填，Client 只讀不推 | backend-core（模型）→ lab-engine → client |
+| W5-18 | 先開紀錄就把空回顧凍結整趟；EXP_CLEAR 也是空的、AI 不呼叫 | 空的回顧不凍結；已展示的事實保留 `fact_id`、順序與文字（含已採用的 AI 句）；之後每次展示（EXP_LOG／EXP_CLEAR）依一般順序接上尚未展示的種類，合計 ≤ 3。AI 每趟 ≤ 1 次，由第一次非空的規則回顧觸發，採用依 `fact_id` 套在當下回顧；採用後 `source` 維持 ai，不再觸發 | lab-engine |
+| W5-19 | 回顧的「下一步」與不實的「修正」 | `repair` 只在本趟該重點先有答錯／部分對時才有（任何結算動詞），移除「成功後另一筆做對」的退路。`next` 只在 `EXP_CLEAR`、且已有 success 或 repair 時才加；取自與回港卡同一個 §3.5 選擇與核可範本句，`fact_id = {visit_id}:next:{template_id}`；沒有或 `none` → 不加；與緊接著的回港卡不矛盾；不送 AI、不單獨觸發；`port_cards` 關時不變 | lab-engine |

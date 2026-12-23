@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
 from typing import Callable, Iterable, Mapping, Optional, Sequence
@@ -180,21 +181,58 @@ def apply_choice(eai: dict, card_id: str, action: str) -> bool:
 
 # ---------------------------------------------------------------------- 回顧（AC-JNY-08）
 
+RECAP_KINDS = ("success", "repair", "next")     # specs/protocol.md 回顧：一般順序
+RECAP_MAX = 3
+OK_VERBS = ("predicted", "answered", "provided_evidence", "variant")
+FIX_VERBS = ("provided_evidence", "variant")
+
+
 def rule_recap(analysis: Optional[Mapping], events: Sequence[Mapping], pack) -> dict:
     """規則句回顧：首屏「一項具體成功、一次修正和下一步」（client-ui §2）。事實只取本人本趟的結算事件，
-    fact_id 是事件 ID；沒有就不列（不創造沒做過的事）。"""
+    fact_id 是事件 ID；沒有就不列（不創造沒做過的事）。
+    success：無協助的合格結果，且該重點本趟沒有先答錯／部分對（W5-18：答錯後才做對不誇「自己完成」）。
+    repair：證據或變式做對，且該重點本趟**先有**答錯或部分對（任何結算動詞，W5-19）；全對的玩家沒有 repair。
+    next 不在這裡：只在 EXP_CLEAR 由 recap_for 加（W5-19）。"""
+    missed: set = set()
+    ok = fix = None
+    for e in events:
+        if not e.get("point_id") or e.get("verb") not in OK_VERBS:
+            continue
+        key = (e.get("concept_id"), e.get("point_id"))
+        verdict = e.get("verdict")
+        if verdict in ("wrong", "partial"):
+            missed.add(key)
+        elif verdict == "ok":
+            if key in missed:
+                if fix is None and e.get("verb") in FIX_VERBS:
+                    fix = e
+            elif ok is None and not e.get("assistance"):
+                ok = e
     facts = []
-    ok = next((e for e in events if e.get("verb") in ("predicted", "answered", "provided_evidence", "variant")
-               and e.get("verdict") == "ok" and e.get("point_id")), None)
     if ok is not None:
         facts.append({"fact_id": ok["event_id"], "kind": "success",
                       "text": f"你自己完成了「{_point_name(pack, ok)}」。"})
-    fix = next((e for e in events if e.get("verb") in ("variant", "provided_evidence") and e.get("verdict") == "ok"
-                and e is not ok and e.get("point_id")), None)
     if fix is not None:
         facts.append({"fact_id": fix["event_id"], "kind": "repair",
                       "text": f"你修正了「{_point_name(pack, fix)}」的做法。"})
     return {"facts": facts, "source": "rule"}
+
+
+def merge_recap(shown: Optional[Mapping], rule: Mapping) -> dict:
+    """W5-18：已展示的事實（含已採用的 AI 句）保留 fact_id、順序與文字；規則回顧裡尚未展示過的種類依一般順序
+    接在後面，合計 ≤ RECAP_MAX。source 照已展示的（採用後維持 ai）。"""
+    if not shown:
+        return {"facts": [dict(f) for f in rule["facts"]][:RECAP_MAX], "source": rule.get("source", "rule")}
+    facts = [dict(f) for f in shown["facts"]]
+    kinds = {f.get("kind") for f in facts}
+    ids = {f["fact_id"] for f in facts}
+    for f in sorted(rule["facts"], key=lambda f: RECAP_KINDS.index(f["kind"]) if f.get("kind") in RECAP_KINDS else 99):
+        if len(facts) >= RECAP_MAX:
+            break
+        if f.get("kind") not in kinds and f["fact_id"] not in ids:
+            facts.append(dict(f))
+            kinds.add(f.get("kind"))
+    return {"facts": facts, "source": shown.get("source", "rule")}
 
 
 def _point_name(pack, e: Mapping) -> str:
@@ -260,16 +298,33 @@ class PortMixin:
         try:
             st = port_state(p.eai)
             st["last_context"] = {**st["last_context"], **contexts_seen(p.events_mem)}
-            shown = [v for recs in (p.eai.get("pending") or {}).values() for r in recs.values()
-                     for v in (r.get("seen_variants") or [])]
-            st["seen_variants"] = list(dict.fromkeys(st["seen_variants"] + shown))[-SEEN_MAX:]
-            card = choose_card(self.analysis_for(p), self.pack, eai=p.eai, declined=st["declined"],
-                               visit_id=p.visit_id or "", created_at=round(self.clock(), 3), seen=seen_of(st),
-                               transfer_seam=self._port_transfer_seam, teach_seam=self._port_teach_seam)
-            st["card"] = card
+            st["card"] = self._port_card(p, st)
             p.eai[PORT_KEY] = st
         except Exception:                                   # 算卡失敗不影響離島與存檔（不記作答文字）
             log.exception("port: card failed")
+
+    def _port_card(self, p, st: dict) -> dict:
+        """回港卡（§3.5 選擇）。會把本趟展示過的變式併進 st["seen_variants"]；回顧的下一步用 st 的副本呼叫，
+        與離島時算的卡同一套輸入（W5-19：中間沒有新事件就不矛盾）。"""
+        shown = [v for recs in (p.eai.get("pending") or {}).values() for r in recs.values()
+                 for v in (r.get("seen_variants") or [])]
+        st["seen_variants"] = list(dict.fromkeys(st["seen_variants"] + shown))[-SEEN_MAX:]
+        return choose_card(self.analysis_for(p), self.pack, eai=p.eai, declined=st["declined"],
+                           visit_id=p.visit_id or "", created_at=round(self.clock(), 3), seen=seen_of(st),
+                           transfer_seam=self._port_transfer_seam, teach_seam=self._port_teach_seam)
+
+    def _recap_next(self, p) -> Optional[dict]:
+        """W5-19：回顧的下一步＝離島時會出的那張卡（不改存檔）；沒有或 none → None。"""
+        try:
+            st = port_state(copy.deepcopy(p.eai))
+            st["last_context"] = {**st["last_context"], **contexts_seen(p.events_mem)}
+            card = self._port_card(p, st)
+        except Exception:
+            log.exception("port: recap next failed")
+            return None
+        if not card or card.get("kind") in (None, "none") or not card.get("text"):
+            return None
+        return {"fact_id": f"{p.visit_id}:next:{card['template_id']}", "kind": "next", "text": card["text"][:200]}
 
     # 接縫（W5-4 companion、W5-5 G02）；測試可覆寫
     def _port_transfer_seam(self, pack, concept_id, point_id, seen):
@@ -383,16 +438,31 @@ class PortMixin:
         return getattr(p, "landing_goal", None) if self._port_on() else None
 
     # ------------------------------------------------------------ 回顧（AC-JNY-08）
-    def recap_for(self, p) -> Optional[dict]:
-        """EXP_CLEAR／EXP_LOG 的 recap。同趟第一次展示後凍結（回顧不能改寫已展示的事實）。"""
+    def recap_for(self, p, final: bool = False) -> Optional[dict]:
+        """EXP_CLEAR／EXP_LOG 的 recap（W5-18）：空的不凍結；已展示的事實同趟不改寫；之後每次展示接上
+        尚未展示過的種類（≤ 3），所以 EXP_CLEAR 涵蓋整趟。新的一趟（visit_id 不同）從空的開始。"""
         if not self._port_on():
             return None
         shown = getattr(p, "recap_shown", None)
-        if shown is not None and shown.get("visit_id") == p.visit_id:
-            return shown["recap"]
-        recap = rule_recap(self.analysis_for(p), list(p.events_mem), self.pack)
-        p.recap_shown = {"visit_id": p.visit_id, "recap": recap, "open": True}
-        return recap
+        if shown is not None and shown.get("visit_id") != p.visit_id:
+            shown = None
+        rule = rule_recap(self.analysis_for(p), list(p.events_mem), self.pack)
+        recap = merge_recap(shown["recap"] if shown else None, rule)
+        if not recap["facts"]:
+            return copy.deepcopy(recap)                      # 空的回顧不凍結（不記為已展示）
+        kinds = {f.get("kind") for f in recap["facts"]}
+        if final and "next" not in kinds and kinds & {"success", "repair"} and len(recap["facts"]) < RECAP_MAX:
+            nxt = self._recap_next(p)                        # W5-19：只在 EXP_CLEAR
+            if nxt is not None:
+                recap["facts"].append(nxt)
+        if shown is None:
+            p.recap_shown = {"visit_id": p.visit_id, "recap": recap, "open": True}
+        else:
+            shown["recap"] = recap
+        out = copy.deepcopy(recap)
+        if not final:                                        # EXP_LOG 永遠不帶下一步
+            out["facts"] = [f for f in out["facts"] if f.get("kind") != "next"]
+        return out
 
     def recap_group(self, user: str) -> Optional[str]:
         """W5-7：固定分組由 Hub（G01）放進 learning_ctx；lab-engine 只讀，不自行分組。鍵名暫定。"""
