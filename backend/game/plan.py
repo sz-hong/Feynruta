@@ -99,12 +99,17 @@ def jcs(value: Any) -> str:
     raise TypeError(f"not JSON: {type(value).__name__}")
 
 
+# W2d 之後才加的選填欄位：沒帶（None）就不進雜湊，既有 action 的雜湊不變（帳本裡的舊列仍能去重）
+HASH_IF_PRESENT = frozenset({"text", "user"})
+
+
 def payload_hash(payload: Any) -> str:
     """SPEC-EXP-SYNC §4.1 第 3 點：pydantic 模型先 model_dump(mode="json")（補齊預設值），剔除 req_id，
     再取 JCS 的 SHA-256 十六進位。"""
     if hasattr(payload, "model_dump"):
         payload = payload.model_dump(mode="json")
-    data = {k: v for k, v in dict(payload).items() if k != "req_id"}
+    data = {k: v for k, v in dict(payload).items()
+            if k != "req_id" and not (k in HASH_IF_PRESENT and v is None)}
     return hashlib.sha256(jcs(data).encode("utf-8")).hexdigest()
 
 

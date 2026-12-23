@@ -69,3 +69,27 @@ async def test_broadcast_refuses_private_messages(real_lab, caplog):
     for u in USERS:
         assert leaked(h, u) == []
     assert any(r.levelno == logging.ERROR for r in caplog.records)
+
+
+# ---------------------------------------------------------------- W4c：members 白名單與草稿（Hub 端）
+
+async def test_lab_push_with_members_outside_the_whitelist_is_dropped(real_lab, caplog):
+    h = await real_lab()
+    room, g, _ = await island(h, USERS)
+    bad = server_message("EXP_LAB", {"lab": {"lab_id": "lab_1", "members": [
+        {"user": "alice", "status": "working", "online": True, "text": CANARY}]}})
+    ok = server_message("EXP_LAB", {"lab": {"lab_id": "lab_1", "members": [
+        {"user": "alice", "status": "working", "online": True, "role": "operator+observer", "has_draft": True}]}})
+    with caplog.at_level(logging.ERROR, logger="feynruta.hub"):
+        await h.hub._deliver(room, [Outbound(ALL, bad), Outbound(to_user("bob"), bad), Outbound(ALL, ok)])
+    for u in USERS:
+        assert leaked(h, u) == [], u
+        assert h.sent(u)[-1]["payload"]["lab"]["members"][0]["has_draft"] is True
+    assert any(r.levelno == logging.ERROR and "members" in r.getMessage() for r in caplog.records)
+
+
+def test_game_cannot_build_a_draft_push():
+    """草稿內容走推播：server_message 直接拋例外（狀態機的錯誤，不送出）。"""
+    with pytest.raises(ValueError, match="draft"):
+        server_message("EXP_LAB", {"lab": {"lab_id": "lab_1", "members": [
+            {"user": "alice", "status": "working", "online": True, "draft": CANARY}]}})

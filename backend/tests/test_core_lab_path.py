@@ -27,12 +27,19 @@ class LabStub(TimedExpedition):
         self.conflicts = 0          # 前幾次 plan 的 writes 以 require 失敗（模擬 lesson_attempts 撞鍵）
         self.apply_raises = False
         self.bad_write = False      # plan.writes 內一條語句失敗（驗證 Hub 寫的帳本與事件和 plan 同一筆交易）
+        self.reply_extra: dict = {}  # W4c：併進 predict 的 RESULT（驗 Hub 的 RESULT 白名單）
+        self.handle_raises = False   # W4c：狀態機拋出非 ProtocolError（驗 Hub 不讓處理迴圈結束）
+        self.outbound_raises = False # W4c：交易提交後 outbound() 才失敗
+        self.resync_raises: set = set()  # W4c：這些人的 lab_resync 失敗一次
+        self.draft_private_extra: dict = {}  # W4c I-15：併進 draft 的 RESULT.private
 
     def handle(self, user, msg_type, payload):
         if msg_type == "EXP_INTERACT" and payload.path:
             return self._plan(user, {"lab": {"lab_id": "lab_1", "phase": "forming"}}, lambda: None)
         if msg_type != "EXP_LAB":
             return super().handle(user, msg_type, payload)
+        if self.handle_raises:
+            raise RuntimeError("CANARY-W4C-handle")
         self.handled += 1
         if payload.action == "take":
             if payload.rev != self.rev:
@@ -50,8 +57,11 @@ class LabStub(TimedExpedition):
                 if self.apply_raises:
                     raise RuntimeError("apply must not raise")
                 self.locked[user] = choice
-            return self._plan(user, {"lab": {"phase": "predict"}, "private": {"stage": "locked"}}, lock,
+            return self._plan(user, {"lab": {"phase": "predict"}, "private": {"stage": "locked"}, **self.reply_extra}, lock,
                               save={"eai_v1": {"v": 1, "pending": {"k": {"stage": "locked"}}}})
+        if payload.action == "draft":                                  # W4c I-15：private 只有 {draft}
+            private = {"draft": {"author": user, "role": "verifier", "text": payload.text}, **self.draft_private_extra}
+            return self._plan(user, {"private": private}, lambda: None)
         raise ProtocolError(ErrorCode.WRONG_STEP)
 
     def _plan(self, user, reply, apply, save=None):
@@ -69,12 +79,19 @@ class LabStub(TimedExpedition):
                 tx.execute("INSERT INTO no_such_table VALUES (1)")
 
         def outbound():
-            return [Outbound(to_user(u), server_message("EXP_LAB", {"lab": {"members": sorted(self.locked)}}))
+            if self.outbound_raises:
+                raise ValueError("CANARY-W4C-outbound")
+            members = [{"user": m, "status": "locked", "online": True} for m in sorted(self.locked)]
+            return [Outbound(to_user(u), server_message("EXP_LAB", {"lab": {"members": members}}))
                     for u in sorted(self.players) if u != user]
         return LabPlan(reply=reply, writes=writes, apply=apply, outbound=outbound)
 
     def lab_resync(self, user):
-        return [Outbound(to_user(user), server_message("EXP_LAB", {"lab": {"rev": self.rev}})),
+        if user in self.resync_raises:
+            self.resync_raises.discard(user)
+            raise ValueError("CANARY-W4C-resync")
+        members = [{"user": m, "status": "locked", "online": True} for m in sorted(self.locked)]
+        return [Outbound(to_user(user), server_message("EXP_LAB", {"lab": {"rev": self.rev, "members": members}})),
                 Outbound(to_user(user), server_message("EXP_STATE", {"private": {"stage": "locked" if user in self.locked else "predicting"}}))]
 
 
@@ -343,3 +360,46 @@ async def test_lab_message_without_lab_engine_is_wrong_step(tmp_path, packs_dir,
     r = await h.send("alice", "EXP_LAB", predict())
     assert r["payload"]["code"] == "WRONG_STEP"
     await hub.shutdown()
+
+
+# ---------------------------------------------------------------- W4c：RESULT 的 members 白名單、private.draft
+
+async def test_lab_reply_outside_the_whitelist_is_refused_before_commit(lab, caplog):
+    room = await lab.island()
+    room.game.reply_extra = {"lab": {"lab_id": "lab_1", "members": [
+        {"user": "bob", "status": "locked", "online": True, "choice_id": "inside"}]}}
+    with caplog.at_level(logging.ERROR):
+        r = await lab.send("alice", "EXP_LAB", predict("w1"))
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP"
+    assert "choice_id" not in str(r)
+    assert room.game.locked == {} and await count(lab, "exp_lab_actions") == 0
+    assert any(rec.levelno == logging.ERROR for rec in caplog.records)
+
+
+async def test_lab_reply_may_carry_the_requesters_draft(lab):
+    room = await lab.island()
+    room.game.reply_extra = {"private": {"stage": "locked",
+                                         "draft": {"author": "alice", "role": "explainer", "text": "先建成"}}}
+    r = await lab.send("alice", "EXP_LAB", predict("w2"))
+    assert r["type"] == "RESULT" and r["payload"]["private"]["draft"]["text"] == "先建成"
+    room.game.reply_extra = {"private": {"draft": {"author": "alice", "role": "explainer", "text": "x", "to": "bob"}}}
+    r = await lab.send("bob", "EXP_LAB", predict("w3"))
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP"
+
+
+@pytest.mark.parametrize("extra,ok", [({}, True), ({"stage": "locked"}, False), ({"can_continue_solo": "yes"}, False)])
+async def test_draft_reply_private_holds_only_the_draft(lab, caplog, extra, ok):
+    """I-15：draft／draft_view 的 RESULT.private 只有 {draft}；多帶任何鍵 → 交易前 WRONG_STEP、不提交。"""
+    room = await lab.island()
+    room.game.draft_private_extra = extra
+    with caplog.at_level(logging.ERROR):
+        r = await lab.send("alice", "EXP_LAB", {"lab_id": "lab_1", "action_id": "d1", "action": "draft",
+                                                "text": "竿影越短太陽越高"})
+    if ok:
+        assert r["type"] == "RESULT" and r["payload"]["private"] == {
+            "draft": {"author": "alice", "role": "verifier", "text": "竿影越短太陽越高"}}, r
+        assert await count(lab, "exp_lab_actions") == 1
+    else:
+        assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP", r
+        assert await count(lab, "exp_lab_actions") == 0
+        assert any("outside the whitelist" in x.getMessage() for x in caplog.records)

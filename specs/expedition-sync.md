@@ -284,7 +284,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 
 1. **格式**：pydantic `extra="forbid"`。失敗回 `INVALID_MESSAGE`（不查去重）。
 2. **房間版本**：一般房回 `WRONG_STEP`。
-3. **去重**：以 `(session_id, username, action_id)` 查 `game.action_ledger`。雜湊 = SHA-256（十六進位）of JCS（RFC 8785）正規化後的 `payload`；payload 先經 pydantic 驗證並以 `model_dump(mode="json")` **補齊預設值**，再剔除 `req_id`（若誤放在 payload 內）。外層的 `req_id` 本來就不在 payload，不影響雜湊。
+3. **去重**：以 `(session_id, username, action_id)` 查 `game.action_ledger`。雜湊 = SHA-256（十六進位）of JCS（RFC 8785）正規化後的 `payload`；payload 先經 pydantic 驗證並以 `model_dump(mode="json")` **補齊預設值**，再剔除 `req_id`（若誤放在 payload 內）。W4 之後新增的選填欄位（`draft` 的 `text`、`draft_view` 的 `user`）值為 null 時不進雜湊，既有 action 的雜湊因此不變（`backend/game/plan.py` 的 `HASH_IF_PRESENT`）。外層的 `req_id` 本來就不在 payload，不影響雜湊。
 4. **驗證**（依序，第一個失敗即回）：組存在且未關閉（否則 `WRONG_STEP`）→ 是名單成員（`NOT_YOUR_TURN`）→ 組階段允許這個 action（`WRONG_STEP`）→ 控制項版次（`move`、`take`：`rev` ≠ 目前值 → `STALE_REVISION`）→ 控制權（`move`：不是 holder 回 `NOT_YOUR_TURN`，但 `noon_any` 為真且移到正午值時任一組員皆可；`take`：holder 在線且未讓出、閒置未滿 `lab_control_idle_s` 回 `BUSY`，同 SPEC-EXP-LAB L09、L11）→ 值域（`INVALID_MESSAGE`）→ 首答（已鎖再 `predict` → `ALREADY_SUBMITTED`）→ 距離、占用、解鎖（`TOO_FAR`／`BUSY`／`LOCKED`）。
 5. **plan → commit → apply**（ADR-0001）。交易失敗回 `STORAGE_RETRY`。
 6. 送 `RESULT`，再送通知。
