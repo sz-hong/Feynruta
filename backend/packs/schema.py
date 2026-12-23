@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Iterable, Literal, Optional
 
 from pydantic import (AfterValidator, BaseModel, StrictBool, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo,
                       field_validator, model_serializer, model_validator)
@@ -589,6 +589,20 @@ class ContextSpec:
 
 
 @dataclass(frozen=True)
+class TransferContext:
+    """回港遷移卡可用的未見第二情境（W5-5；SPEC-PACK §1.12）。判準在 `rubric_id` 的 `variants[variant_id]`。
+    `context_key` 是 lab-engine 記「看過」用的鍵：變式有 context_id 用它，否則用 variant_id。"""
+    variant_id: str
+    context_key: str
+    concept_id: str
+    point_id: str
+    item_id: str
+    rubric_id: str
+    variant_kind: tuple[str, ...]
+    prompt: str
+
+
+@dataclass(frozen=True)
 class StoryLink:
     story_id: str
     npc_id: str
@@ -754,6 +768,29 @@ class Pack(_Model):
             if v.variant_id == variant_id:
                 return v
         raise KeyError(variant_id)
+
+    def transfer_contexts(self, concept_id: str, point_id: str, seen: Iterable[str] = ()) -> list[TransferContext]:
+        """W5-5：該重點可當遷移卡的未見第二情境（§1.12）。只取已審核包、由該重點活動引用的實質變式；
+        永不回傳探針；排除 `seen` 中的 variant_id 或 context_id；含 reverse 者在前，其餘依包內順序。
+        沒有（含未知概念、重點）就回空清單。"""
+        if self.status != "reviewed":
+            return []
+        seen = set(seen)
+        owner = {vid: a for c, a in self.activities() if (c.concept_id, a.point_id) == (concept_id, point_id)
+                 for vid in a.variant_ids}
+        out = []
+        for v in self.variants:
+            a = owner.get(v.variant_id)
+            if (v.probe or a is None or (v.concept_id, v.point_id) != (concept_id, point_id)
+                    or not set(v.variant_kind) & set(TRANSFER_KINDS)):
+                continue
+            key = v.context_id or v.variant_id
+            if v.variant_id in seen or key in seen or key == a.context_id:
+                continue
+            out.append(TransferContext(v.variant_id, key, concept_id, point_id, a.item_id, a.rubric_id,
+                                       tuple(v.variant_kind), v.prompt))
+        out.sort(key=lambda t: "reverse" not in t.variant_kind)   # 穩定排序
+        return out
 
 
 def _check_v2(pack: Pack, registry) -> None:
