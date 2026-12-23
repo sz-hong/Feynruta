@@ -463,7 +463,7 @@ class Hub:
         if self.ai is not None and _recap_flags(settings):
             self.ai.timeouts.setdefault(ai_recap.KIND, ai_recap.TIMEOUT_S)      # SPEC-AI §8.5：5 秒、3 次
         self.ai_tasks: set[asyncio.Task] = set()
-        self._recap_tasks: set[asyncio.Task] = set()           # W5-16：進行中的 exp_recap
+        self._recap_tasks: dict[asyncio.Task, Room] = {}       # W5-16：進行中的 exp_recap → 房（算進 AI 佇列的進行中）
         self._recap_asked: collections.OrderedDict = collections.OrderedDict()   # (user, visit_id)：每趟 1 次
         self._private_calls: collections.OrderedDict = collections.OrderedDict() # (user, visit_id) → 已用次數
         self.db = db if db is not None else Database(settings.db_path)   # AC-EXT-07b：可替換儲存（測試替身）
@@ -922,19 +922,25 @@ class Hub:
     # ------------------------------------------------------------ AI 佇列（SPEC-EXP-SYNC §10）
 
     def ai_queue_depth(self) -> tuple[int, int]:
-        """(進行中, 排隊中)。"""
-        running = sum(1 for j in self._ai_jobs if j.state == "running")
+        """(進行中, 排隊中)。進行中含 exp_recap（W5-16：不排隊，但佔 ai_concurrency）。"""
+        running = sum(1 for j in self._ai_jobs if j.state == "running") + len(self._recap_tasks)
         return running, len(self._ai_queue)
+
+    def _ai_pending(self, room: Optional[Room] = None) -> int:
+        """「進行中＋排隊」：全站，或某一房（ai_queue_max／ai_room_pending_max 用）。含 exp_recap。"""
+        if room is None:
+            return len(self._ai_jobs) + len(self._recap_tasks)
+        return sum(1 for j in self._ai_jobs if j.room is room) + sum(1 for r in self._recap_tasks.values() if r is room)
 
     async def _ai_admit(self, room: Room, game: BaseGame, req: AIRequest) -> None:
         """准入：本房達 ai_room_pending_max 或全站達 ai_queue_max → 立即備案（queue_full）；
         全站滿載時，玩家在等的請求可淘汰一個排隊中、尚未開始的背景請求。"""
         st = self.settings
         waiting = game.ai_request_user(req.request_id) is not None
-        if sum(1 for j in self._ai_jobs if j.room is room) >= st.ai_room_pending_max:
+        if self._ai_pending(room) >= st.ai_room_pending_max:
             await self._ai_reject(room, AIJob(room, game, req, waiting), "queue_full", room)
             return
-        if len(self._ai_jobs) >= st.ai_queue_max:
+        if self._ai_pending() >= st.ai_queue_max:
             victim = next((j for j in self._ai_queue if not j.waiting), None) if waiting else None
             if victim is None:
                 await self._ai_reject(room, AIJob(room, game, req, waiting), "queue_full", room)
@@ -1820,13 +1826,20 @@ class Hub:
         if req is None:                                               # 沒有可用事實：不呼叫、不扣額度
             return
         self._remember(self._recap_asked, (user, visit), True)
-        if len(self._ai_jobs) + len(self._recap_tasks) >= st.ai_queue_max:
+        if (self._ai_pending() >= st.ai_queue_max or self._ai_pending(room) >= st.ai_room_pending_max
+                or self.ai_queue_depth()[0] >= st.ai_concurrency):   # 不排隊：規則回顧已在畫面上，晚到的改寫沒有用
             self._recap_reject(room, "queue_full")
             return
         task = asyncio.create_task(self._recap_job(room, game, user, req))
-        for bag in (self._recap_tasks, self.ai_tasks):
-            bag.add(task)
-            task.add_done_callback(bag.discard)
+        self._recap_tasks[task] = room
+        self.ai_tasks.add(task)
+        task.add_done_callback(self.ai_tasks.discard)
+        task.add_done_callback(self._recap_done)
+
+    def _recap_done(self, task: asyncio.Task) -> None:
+        """回顧結束：讓出 ai_concurrency 的位子，排隊中的 AI 請求接著開始。"""
+        self._recap_tasks.pop(task, None)
+        self._ai_finish_queue()
 
     def _take_private_call(self, user: str, visit: str) -> Optional[str]:
         """一次私人 AI 嘗試（含重試）：每趟上限 → 本人額度 → 全站額度。可以 → None；否則 reject_reason。"""

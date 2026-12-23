@@ -554,8 +554,21 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
    AI 呼叫一律在房鎖外的背景 task（`produce`）。
 2. **不呼叫的情況**（不扣額度）：沒有可用事實（`build_request` 回 None）；本人分組是 `control`（`learning_ctx[user]["ai_group"]`）；
    本趟已呼叫過一次（每人每趟最多 1 次 `exp_recap`）；本人本趟私人 AI 呼叫已達 `exp_private_calls_per_visit`（預設 6，SPEC-AI §8.6）；
-   本人或全站的 AI 額度（`AIBudget`）不足；全站 AI 佇列已滿（`ai_queue_max`）。每一次嘗試（含重試）各算一次私人呼叫、各扣一次額度；
-   重試時額度不足就放棄（`budget_user`／`budget_global`），規則回顧不變。
+   本人或全站的 AI 額度（`AIBudget`）不足；AI 佇列滿了（見下）。每一次嘗試（含重試）各算一次私人呼叫、各扣一次額度；
+   重試時額度不足就放棄（`budget_visit`／`budget_user`／`budget_global`），規則回顧不變。
+   - **AI 佇列（SPEC-EXP-SYNC §10）**：進行中的 `exp_recap` 算進 `ai_concurrency`（`ai_queue_depth()` 的「進行中」）、
+     本房的 `ai_room_pending_max` 與全站的 `ai_queue_max`（「進行中＋排隊」）；其他 AI 請求的准入與開始也把它算進去，
+     回顧結束時排隊中的請求接著開始。回顧**不排隊**：開始時任一上限已滿就記 `queue_full`、不呼叫——規則回顧已經在畫面上，
+     晚到的改寫沒有用，排隊只會和玩家正在等的請求搶位子。
+   - **回顧的累加（W5-18，lab-engine `recap_for`）**：空的回顧不凍結——登島後先開 `EXP_LOG` 得到空回顧，之後玩完實驗再開就有事實。
+     已展示過的事實同趟保留 `fact_id`、順序與文字（含已採用的 AI 句子），不改寫；之後每次展示（`EXP_LOG` 或 `EXP_CLEAR`）
+     把**尚未展示過的種類**（`success`、`repair`、`next` 的順序）接在後面，合計至多 3 筆，所以 `EXP_CLEAR` 涵蓋整趟。
+     `repair` 只在本趟該重點**先有**答錯或部分對時才有（不創造沒做過的修正）；全部做對只有 `success`。
+     **`next`（W5-19）**：只在 `EXP_CLEAR`（`EXP_LOG` 永遠不帶），且已有 `success` 或 `repair` 時才加；取自與回港卡同一個
+     SPEC-EXP-LEARN §3.5 選擇、用回港卡的核可範本句，`fact_id` 為 `{visit_id}:next:{template_id}`；沒有下一步就不加。
+     `next` 不是本人事件：不送進 `exp_recap` 請求，也不會單獨觸發呼叫。
+     AI 仍是每人每趟至多 1 次，由**第一次非空**的規則回顧觸發；採用依 `fact_id` 套在當下已展示的回顧上（之後接上的事實保留規則句）。
+     採用後 `source` 一直是 `"ai"`，之後接上新事實也不再觸發第二次呼叫。新的一趟（新 `visit_id`）從空的開始。
 3. **結果**：AI 回來後 Hub 取房鎖，確認本人仍在同一房、同一趟（`visit_id` 相同），再呼叫 `Hub.on_recap_result(room_code, user, result, templates)`
    → lab-engine `port_recap_result`（已展示、未遲到、合法、非 `control`、每趟一次才採用）。房間或本人已不在、重連到另一趟、沒有採用 → 丟棄，不送任何訊息。
 4. **採用時**送 `EXP_RECAP` 給本人：
@@ -566,7 +579,10 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 
 - `EXP_RECAP` 屬 `PRIVATE_ONLY_TYPES`：只能 `to_user`，`ALL`／`team` 一律丟棄並記 ERROR。Client 收到後以它取代本人畫面上同一趟（`visit_id`）的回顧；`visit_id` 不是目前這一趟就忽略。
 - 之後同一趟的 `EXP_LOG`（含重連後）回的 `recap` 就是採用後的版本；`EXP_CLEAR` 已送出的不重送。
-- 採用時 lab-engine 把事實 ID 記進 `port.recap_used`（`p.eai`），Hub 在同一次 dispatch 之後照一般流程存檔；最晚在離島存檔時寫進資料庫。
+- 採用時 lab-engine 把事實 ID 記進 `port.recap_used`（`p.eai`）；採用本身不排存檔，`p.eai` 在下一次照一般流程的存檔（最晚離島）寫進資料庫。
+  **伺服器在採用後、存檔前當掉**：這一筆 `recap_used` 遺失。玩家看不到差別——`recap_used` 目前只寫不讀（沒有任何規則依它挑事實或擋重複）；
+  每趟一次靠的是記憶體裡的 `recap_shown` 與 `visit_id`，重啟後重新登島是新的一趟（新 `visit_id`、新事件），舊一趟的回顧不會再出現，
+  所以不會看到錯的或重複的回顧。`AI_RESULT` 事件照常寫入，稽核不缺。日後若有規則讀 `recap_used`（例如跨趟不重複），要先改成採用時立即存檔。
 - 結果記 `AI_RESULT`／`AI_FALLBACK` 事件（`kind: exp_recap`、`reject_reason`、`adopted`），不記句子內容。
 
 ### 私人性

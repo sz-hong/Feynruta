@@ -311,7 +311,7 @@ Opus 5.5 無法關閉思考，只能用 `effort` 控制；`exp_dialogue` 的 5 �
 | 每人每趟 `exp_dialogue` | 6 次（設定鍵 `exp_dialogue_per_visit`） |
 | 每人每趟私人 AI 呼叫（目前只有 `exp_recap`，含重試） | 6 次（設定鍵 `exp_private_calls_per_visit`）；超過走規則句，記 `budget_visit` |
 | 每人每趟 `exp_recap` | 1 次（第一次規則回顧展示後）；重試另算進上一列 |
-| 每房同時待處理 | 依 SPEC-ARCH 的 `ai_room_pending_max` |
+| 每房同時待處理 | 依 SPEC-ARCH 的 `ai_room_pending_max`；`exp_recap` 也算進去，並佔 `ai_concurrency`，滿了不排隊、記 `queue_full`（SPEC-PROTOCOL「AI 改寫的回顧」） |
 | 相同請求 | 合併為 1 次（快取鍵見 §9.2） |
 | 每房每趟增量（4 人） | ≤ 24 次，疊加在 §11 的 P0 數字上 |
 

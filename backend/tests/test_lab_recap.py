@@ -34,12 +34,41 @@ def test_ac_jny_08_recap_facts_map_to_own_events_only():
     assert ben["facts"] == []                                  # 乙沒做過 → 不創造事實
 
 
-def test_ac_jny_08_recap_is_frozen_once_shown_in_the_visit():
+def test_w5_18_shown_facts_are_kept_and_new_kinds_appended():
+    """W5-18：已展示的事實保留 fact_id、順序與文字；同種類的新事實不換；新種類接在後面，合計 ≤ 3。"""
     b = _solo_run(True)
     r1 = _log(b, "amy")["recap"]
-    b.p("amy").events_mem.append({"event_id": "x:predicted:99", "verb": "predicted", "verdict": "ok",
-                                  "concept_id": "solar-altitude", "point_id": "p2"})
-    assert _log(b, "amy")["recap"] == r1
+    p = b.p("amy")
+    p.events_mem.append({"event_id": "x:predicted:99", "verb": "predicted", "verdict": "ok",
+                         "concept_id": "solar-altitude", "point_id": "p2"})
+    p.events_mem.insert(0, {"event_id": "x:predicted:0", "verb": "predicted", "verdict": "ok",
+                            "concept_id": "solar-altitude", "point_id": "p1"})
+    r2 = _log(b, "amy")["recap"]
+    assert r2["facts"][:len(r1["facts"])] == r1["facts"] and len(r2["facts"]) <= 3
+
+
+def test_w5_18_empty_recap_never_freezes():
+    b = _box({})
+    assert _log(b, "amy")["recap"] == {"facts": [], "source": "rule"}
+    b.p("amy").events_mem.append({"event_id": f"{b.p('amy').visit_id}:predicted:1", "verb": "predicted",
+                                  "verdict": "ok", "concept_id": "solar-altitude", "point_id": "p2"})
+    r = _log(b, "amy")["recap"]
+    assert [f["fact_id"] for f in r["facts"]] == [f"{b.p('amy').visit_id}:predicted:1"]
+
+
+def test_w5_18_wrong_first_then_fixed_is_a_repair_not_a_success():
+    """W5-18：答錯後才做對的是修正，不誇「自己完成」；有協助的做對也不算 success。"""
+    from backend.game.expedition.port import rule_recap
+    from backend.tests.test_lab_kit import PACK
+    ev = [{"event_id": "v:predicted:1", "verb": "predicted", "verdict": "wrong", "concept_id": "solar-altitude",
+           "point_id": "p2"},
+          {"event_id": "v:provided_evidence:2", "verb": "provided_evidence", "verdict": "ok",
+           "concept_id": "solar-altitude", "point_id": "p2"}]
+    assert [(f["kind"], f["fact_id"]) for f in rule_recap(None, ev, PACK)["facts"]] == [
+        ("repair", "v:provided_evidence:2")]
+    helped = [{"event_id": "v:predicted:3", "verb": "predicted", "verdict": "ok", "assistance": ["hint"],
+               "concept_id": "solar-altitude", "point_id": "p2"}]
+    assert rule_recap(None, helped, PACK)["facts"] == []
 
 
 def test_ac_jny_08_only_shown_and_valid_result_is_adopted_once():
@@ -102,3 +131,77 @@ def test_w5_8_no_recap_with_flag_off_or_in_general_rooms():
     b2 = _box({})
     b2.g.exp_ai = 0
     assert "recap" not in _log(b2, "amy")
+
+
+# ---------------------------------------------------------------------- W5-19：真實的修正、下一步
+
+def test_w5_19_all_correct_gives_only_success_no_invented_repair():
+    from backend.game.expedition.port import rule_recap
+    from backend.tests.test_lab_kit import PACK
+    ev = [{"event_id": "v:predicted:1", "verb": "predicted", "verdict": "ok", "concept_id": "solar-altitude",
+           "point_id": "p2"},
+          {"event_id": "v:provided_evidence:2", "verb": "provided_evidence", "verdict": "ok",
+           "concept_id": "solar-altitude", "point_id": "p2"},
+          {"event_id": "v:variant:3", "verb": "variant", "verdict": "ok", "concept_id": "solar-altitude",
+           "point_id": "p2"}]
+    facts = rule_recap(None, ev, PACK)["facts"]
+    assert [f["kind"] for f in facts] == ["success"] and all("修正" not in f["text"] for f in facts)
+
+
+def test_w5_19_wrong_evidence_then_correct_variant_is_a_repair():
+    """W5-19：先答錯的不只預測，證據或變式答錯／部分對也算。"""
+    from backend.game.expedition.port import rule_recap
+    from backend.tests.test_lab_kit import PACK
+    ev = [{"event_id": "v:predicted:1", "verb": "predicted", "verdict": "ok", "concept_id": "solar-altitude",
+           "point_id": "p2"},
+          {"event_id": "v:provided_evidence:2", "verb": "provided_evidence", "verdict": "partial",
+           "concept_id": "solar-altitude", "point_id": "p2"},
+          {"event_id": "v:variant:3", "verb": "variant", "verdict": "ok", "concept_id": "solar-altitude",
+           "point_id": "p2"}]
+    assert [(f["kind"], f["fact_id"]) for f in rule_recap(None, ev, PACK)["facts"]] == [
+        ("success", "v:predicted:1"), ("repair", "v:variant:3")]
+
+
+def _clear_recap(b, user="amy"):
+    outs = b.g._clear(b.p(user))
+    return outs[0].message["payload"].get("recap")
+
+
+def test_w5_19_next_fact_only_on_exp_clear_and_matches_the_port_card():
+    b = _solo_run(True)                                          # 下一步：SA p2 try_yourself
+    visit = b.p("amy").visit_id
+    assert "next" not in [f["kind"] for f in _log(b, "amy")["recap"]["facts"]]
+    rec = _clear_recap(b)
+    nxt = [f for f in rec["facts"] if f["kind"] == "next"]
+    assert len(nxt) == 1 and nxt[0]["fact_id"] == f"{visit}:next:next.try_yourself"
+    assert rec["facts"][-1] is not None and rec["facts"][-1]["kind"] == "next" and len(rec["facts"]) <= 3
+    assert "next" not in [f["kind"] for f in _log(b, "amy")["recap"]["facts"]]   # EXP_LOG 永遠不帶
+    assert _clear_recap(b) == rec                                # 再送一次 EXP_CLEAR：同一份
+    card = _leave(b, "amy")["eai_v1"]["port"]["card"]
+    assert (card["template_id"], card["text"]) == ("next.try_yourself", nxt[0]["text"])   # 與回港卡一致
+
+
+def test_w5_19_no_next_without_success_or_repair_or_without_a_next_step():
+    b = _box({"solar-altitude": ("next.try_yourself", "p2")})   # 沒做事：沒有成功／修正 → 沒有下一步句
+    assert _clear_recap(b) == {"facts": [], "source": "rule"}
+    b2 = _solo_run(True, nexts={})                               # 有成功、沒有下一步 → 不加
+    assert "next" not in [f["kind"] for f in _clear_recap(b2)["facts"]]
+
+
+def test_w5_19_flag_off_clear_is_unchanged():
+    b = _solo_run(False)
+    assert _clear_recap(b) is None
+
+
+def test_w5_19_next_fact_never_reaches_the_ai_request():
+    """build_request 只收找得到本人事件的事實：next 不送，也不會單獨觸發呼叫。"""
+    from backend.ai import recap as ai_recap
+    b = _solo_run(True)
+    rec = _clear_recap(b)
+    req = ai_recap.build_request(rec, list(b.p("amy").events_mem), b.g.pack, user="amy",
+                                 visit_id=b.p("amy").visit_id)
+    nid = next(f["fact_id"] for f in rec["facts"] if f["kind"] == "next")
+    assert req is not None and nid not in req.fact_map.values()
+    only = {"source": "rule", "facts": [f for f in rec["facts"] if f["kind"] == "next"]}
+    assert ai_recap.build_request(only, list(b.p("amy").events_mem), b.g.pack, user="amy",
+                                  visit_id=b.p("amy").visit_id) is None
