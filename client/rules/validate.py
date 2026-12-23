@@ -95,8 +95,15 @@ def validate_expedition(action: str, payload: dict, on_island: bool) -> Optional
             return "沒有指定村民。"
         if payload.get("stage") not in ("retell", "followup"):
             return "現在不是回答村民的時候。"
-        if not payload.get("skip") and not (1 <= len((payload.get("text") or "").strip()) <= 160):
-            return "回答要 1–160 個字。"
+        if not payload.get("skip"):
+            has_text, has_choice = payload.get("text") is not None, payload.get("choice_id") is not None
+            if has_choice:                           # I-12：追問選擇題以 choice_id 取代 text，兩者擇一
+                if payload["stage"] != "followup" or has_text:
+                    return "請只選一個答案。"
+                if not isinstance(payload["choice_id"], str) or not 1 <= len(payload["choice_id"]) <= 40:
+                    return "請先選一個答案。"
+            elif not (1 <= len((payload.get("text") or "").strip()) <= 160):
+                return "回答要 1–160 個字。"
     if action == "EXP_USE_ITEM" and payload.get("item") not in EXP_ITEMS:
         return "沒有這個道具。"
     if action.startswith("EXP_PEER_"):

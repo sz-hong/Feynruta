@@ -219,3 +219,27 @@ def test_w4_draft_actions_pass(payload):
 @pytest.mark.parametrize("why,payload", DRAFT_BAD, ids=[b[0] for b in DRAFT_BAD])
 def test_w4_bad_draft_actions_rejected(why, payload):
     assert validate_expedition("EXP_LAB", payload, True), why
+
+
+# W4b（protocol「追問、示範與私人欄位」I-12）：追問選擇題以 choice_id 取代 text；兩者擇一，skip 照舊
+TALK_OK = [
+    {"encounter_id": "z1-v1", "stage": "followup", "choice_id": "c_yes"},
+    {"encounter_id": "z1-v1", "stage": "followup", "text": "因為太陽比較高"},
+    {"encounter_id": "z1-v1", "stage": "followup", "skip": True},
+]
+TALK_BAD = [
+    ("兩者都給", {"encounter_id": "z1-v1", "stage": "followup", "choice_id": "c_yes", "text": "x"}),
+    ("兩者都缺", {"encounter_id": "z1-v1", "stage": "followup"}),
+    ("choice_id 空字串", {"encounter_id": "z1-v1", "stage": "followup", "choice_id": ""}),
+    ("retell 不能用選項", {"encounter_id": "z1-v1", "stage": "retell", "choice_id": "c_yes"}),
+]
+
+
+@pytest.mark.parametrize("payload", TALK_OK, ids=[str(i) for i in range(len(TALK_OK))])
+def test_w4b_followup_talk_payloads_pass(payload):
+    assert validate_expedition("EXP_TALK", payload, True) is None
+
+
+@pytest.mark.parametrize("why,payload", TALK_BAD, ids=[b[0] for b in TALK_BAD])
+def test_w4b_bad_followup_talk_payloads_rejected(why, payload):
+    assert validate_expedition("EXP_TALK", payload, True), why

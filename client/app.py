@@ -15,7 +15,7 @@ from client.bridge import GameBridge
 from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
 from client.rules.lab import (sanitize_director, sanitize_draft, sanitize_effects, sanitize_guide, sanitize_idle_landmark, sanitize_lab, sanitize_pick_reason,
-                              sanitize_private, sanitize_scene, sanitize_world_encounters)
+                              sanitize_private, sanitize_scene, sanitize_talk, sanitize_world_encounters)
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
 from client.ui.common import error_text
@@ -446,6 +446,8 @@ class MainWindow(QMainWindow):
                 payload = {**payload, "encounters": sanitize_world_encounters(payload["encounters"])}
         if t == "EXP_STATE" and "private" in payload:
             payload = {**payload, "private": sanitize_private(payload["private"])}
+        if t == "EXP_STATE" and "talk" in payload:         # I-12：追問卡只留 Followup.public() 欄位
+            payload = {**payload, "talk": sanitize_talk(payload["talk"])}
         if t in ("EXP_WORLD", "EXP_STATE"):
             self.exp[t] = payload
         if t == "EXP_WORLD" and self.screen != "explore":

@@ -379,6 +379,8 @@
         parts.push(el("div.lab-note", "實驗準備中……"));
         nav.push(leaveBtn());
       }
+      // 離組續做（I-14）：只在 Server 的 private.can_continue_solo === true 時出現，不自行推斷
+      if (pv.can_continue_solo === true) nav.unshift(button("離組續做", "continue_solo", () => send("continue_solo", {}), { ghost: true }));
       body.append(...parts.filter(Boolean), el("div.cardnav.lab-nav", nav));
       if (k) { const n = body.querySelector(`[data-k="${CSS.escape(k)}"]`); if (n && !n.disabled) n.focus(); }
     }
