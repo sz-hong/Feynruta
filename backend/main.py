@@ -67,6 +67,7 @@ from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Conflict, Database, Duplicate, StorageError, port_state
 from .game.expedition import port as port_mod
 from .ai import recap as ai_recap
+from .packs import typing_free as typing_free_mod
 from .ai.schemas import P1_SCHEMAS
 from .game.expedition.lab import event_log_payload
 
@@ -514,6 +515,27 @@ class Hub:
                 return self._with_group(game, await self._load_learning_ctx(user, pack_id))
             game.learning_loader = loader
         return game
+
+    def _typing_free(self, room: Room) -> Optional[dict]:
+        """G08 D（AC-JNY-04、契約 §G.5）：島建好後，用實際主題包、種子與本房真的開啟的功能檢查免打字路徑。
+        回 {ok, gaps, teacher_notes}；只給開局紀錄與報告，不送給玩家。出錯只記錄，遊戲照常（回 None）。
+        純函式、只讀記憶體，很快，在建房流程裡直接算（不持房鎖）。"""
+        game = room.game
+        world = getattr(game, "world", None)
+        if room.mode != "expedition" or world is None:
+            return None
+        features = []
+        if self.exp_ai_of(room):
+            features.append(typing_free_mod.FEATURE_EXP_AI)
+            if (getattr(game, "flags", None) or {}).get("boss_explain_modes"):
+                features.append(typing_free_mod.FEATURE_COMPOSE)
+        try:
+            rep = typing_free_mod.typing_free(game.pack, world, features)
+            return {"ok": bool(rep["ok"]), "gaps": list(rep["gaps"]),
+                    "teacher_notes": list(typing_free_mod.teacher_notes(rep, world))}
+        except Exception:
+            log.exception("typing_free check failed for room %s pack %s; game continues", room.code, room.pack_id)
+            return None
 
     def _set_session(self, room: Room, session_id: int) -> None:
         """建立場次後：房間與狀態機都要知道 session_id（擴充房的事件列沒有它就不寫；SYNC §1）。"""
@@ -1995,8 +2017,11 @@ class Hub:
                 self._setup = {}
             await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
-                self._set_session(room, await self.db.create_session(
-                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode}, [(user, "A")]))
+                start = {"concept_ids": room.concept_ids, "mode": room.mode}
+                tf = self._typing_free(room)                            # G08 D：只進開局紀錄，不送玩家
+                if tf is not None:
+                    start["typing_free"] = tf
+                self._set_session(room, await self.db.create_session(room.code, room.pack_id, start, [(user, "A")]))
             await conn.send(result(msg.req_id, {"code": room.code, "exp_ai": self.exp_ai_of(room)}))
             await self.dispatch(room, out)
             if room.mode == "expedition":

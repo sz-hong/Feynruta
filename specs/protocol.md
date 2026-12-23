@@ -694,6 +694,14 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 迷霧怪遭遇結算之後，走 I-12 的追問通道：`EXP_STATE.talk.followup` 的 `asker` 加 `"monster"`（`FollowupView`），`intent: "counterexample"`。
 回應沿用 `EXP_TALK {stage: "followup", choice_id | text | skip}`。一般怪最多 1 次、`elite: true` 最多 2 次；不發燈火、不重算傷害，原遭遇只結算一次。
 
+### 開局免打字檢查（G08 D，AC-JNY-04；不新增訊息）
+
+探險房建房、島建好之後（擴充房以掛上活動的島），Hub 呼叫 `backend.packs.typing_free.typing_free(pack, world, features)`，
+`features` 只放本房真的開啟的功能：擴充房 `exp_ai`，再加上 `boss_explain_modes` 開啟時的 `boss_explain_modes`（一般房是空的；語音永遠不算）。
+結果 `{ok, gaps: [{zone, reason, scope}], teacher_notes: [str]}`（`teacher_notes` 是 `teacher_notes(report, world)`，通過時為 `[]`）
+寫進場次的開局紀錄 `sessions.settings_json.typing_free`，報告與教材頁由 learning 從這裡讀。**不送給任何玩家**；檢查出錯只記 ERROR，
+開局紀錄不帶這個鍵，遊戲照常。其他模式不檢查。
+
 ### 鍵入講解的輸入方式（G11 預留）
 
 `EXP_ANSWER`（`answer` 是文字時）與 `EXP_TALK`（帶 `text` 時）可帶 `input_mode: "text" | "voice"`，預設 `"text"`；其他值、或沒有文字卻帶
