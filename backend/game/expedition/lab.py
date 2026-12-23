@@ -480,8 +480,11 @@ class LabMixin:
         recs = (p.eai.get("pending") or {}).get(self._pkey()) or {}
         return next(iter(recs), None)
 
-    def private_of(self, p) -> Optional[dict]:
-        """EXP_STATE.private（SPEC-PROTO EAI §2）：只送本人。"""
+    def private_of(self, p, with_draft: bool = False) -> Optional[dict]:
+        """EXP_STATE.private（SPEC-PROTO EAI §2）：只送本人。
+
+        protocol「EAI P1-A」：草稿內容不得進 EXP_STATE、推播、重連快照或重播；with_draft 只給本人
+        EXP_LAB 回覆（RESULT）用，把作者本人的草稿放進 private.draft。"""
         if not self.exp_ai:
             return None
         item = self._current_item(p)
@@ -502,9 +505,6 @@ class LabMixin:
             out["variant"] = s.public_variant(rec["variant_id"])
         if rec.get("demo"):
             out["demo"] = rec["demo"]
-        own = next((g.drafts[p.user] for g in self.labs.values() if p.user in g.drafts and g.item_id == item), None)
-        if own is not None:                                  # PM-4：作者本人的草稿只在本人的 private
-            out["draft"] = {"author": p.user, "role": own["role"], "text": own["text"]}
         if rec.get("probe") and not rec["probe"].get("outcome"):
             out["probe"] = rec["probe"]["public"]
         notices = []
@@ -514,9 +514,17 @@ class LabMixin:
             notices.append(NOTICE_KNOCK)
         if notices:
             out["notices"] = notices
+        if with_draft:                                       # PM-4：作者本人的草稿只在本人的 EXP_LAB 回覆
+            own = self._own_draft(p.user, item)
+            if own is not None:
+                out["draft"] = own
         if self.flags.get("lab_continue_solo"):              # I-14：離組續做入口（旗標關時不出現）
             out["can_continue_solo"] = self._can_continue_solo(p, rec, item)
         return out
+
+    def _own_draft(self, user: str, item: str) -> Optional[dict]:
+        d = next((g.drafts[user] for g in self.labs.values() if user in g.drafts and g.item_id == item), None)
+        return {"author": user, "role": d["role"], "text": d["text"]} if d is not None else None
 
     def _can_continue_solo(self, p, rec: dict, item: str) -> bool:
         """已 locked、仍在原組（揭曉前、不是續做實例）、尚未進私人副本 → 可以 continue_solo。"""
@@ -735,7 +743,7 @@ class LabMixin:
             lab = self.labs.get(cur.get("lab")) if cur.get("lab") else None
             if lab is not None and lab.encounter_id == enc.encounter_id:      # 已在這個實例：回目前快照
                 w = _Work(self)
-                return self._plan(w, {"lab": self._lab_public(lab), "private": self.private_of(p)}, lambda: [])
+                return self._plan(w, {"lab": self._lab_public(lab), "private": self.private_of(p, with_draft=True)}, lambda: [])
             raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
         if not self._unlocked(p, enc):
             raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
@@ -897,7 +905,7 @@ class LabMixin:
         """工作副本上的 private（回覆用；與 private_of 相同格式）。"""
         saved = c.current
         try:
-            return self.private_of(c)
+            return self.private_of(c, with_draft=True)
         finally:
             c.current = saved
 
@@ -947,7 +955,7 @@ class LabMixin:
             if lab.phase != "forming":
                 raise ProtocolError(ErrorCode.BUSY, "the group already started; try it yourself")   # L03
             if user in lab.members:
-                return self._plan(_Work(self), {"lab": self._lab_public(lab), "private": self.private_of(p)}, lambda: [])
+                return self._plan(_Work(self), {"lab": self._lab_public(lab), "private": self.private_of(p, with_draft=True)}, lambda: [])
             if p.current is not None:
                 raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
             if self.in_peer(user):
@@ -1259,7 +1267,8 @@ class LabMixin:
         author = getattr(pl, "user", None)
         root = self._draft_root(lab)
         d = root.drafts.get(author) if root is not None else None
-        if root is None or not root.joint or author not in root.roster or d is None:
+        own = author == p.user                               # 作者取回自己的草稿（例如重連後）：不必等共同揭曉
+        if root is None or (not root.joint and not own) or author not in root.roster or d is None:
             raise ProtocolError(ErrorCode.WRONG_STEP, "no draft to open")
         w = _Work(self)
         c = w.p(p.user)

@@ -93,3 +93,34 @@ def test_pm4_draft_needs_roles_flag_and_a_verifier_or_explainer_role():
     assert b.err(_act, b, "ben", lab, "draft", text="x").code == ErrorCode.WRONG_STEP          # operator
     assert _act(b, "amy", lab, "draft", text="ok")["private"]["draft"]["role"] == "verifier"
     assert b.err(_act, b, "cal", lab, "draft", text="   ").code == ErrorCode.INVALID_MESSAGE    # 去空白後空
+
+
+def _draft_keys(obj):
+    """payload 裡名稱含 draft 的鍵（has_draft 與控制項 reason_draft 的鍵名除外）。"""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and "draft" in k and k not in ("has_draft", "reason_draft"):
+                yield k
+            yield from _draft_keys(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _draft_keys(v)
+
+
+def test_pm4_exp_state_never_carries_draft_text_for_any_recipient():
+    """protocol「EAI P1-A」：草稿內容不得出現在 EXP_STATE（推播、重連快照）、EXP_LAB 推播；任何收件人都一樣。
+    作者本人的草稿只在本人 EXP_LAB 回覆（RESULT）的 private.draft，重連後也是（回覆，不是推播）。"""
+    b, lab = _group()
+    b.clear_sent()
+    sid, r = _amy_private_draft(b, lab)
+    assert r["private"]["draft"]["text"] == SECRET                     # 作者的 RESULT
+    assert "draft" not in (b.g.private_of(b.p("amy")) or {})          # EXP_STATE.private
+    b.deliver(b.g.on_disconnect("amy"))
+    b.deliver(b.g.on_reconnect("amy"))
+    for u in FOUR:
+        for m in b.got(u):
+            if m["type"] in ("EXP_STATE", "EXP_LAB", "EXP_WORLD", "EXP_SCENE"):
+                assert not list(_draft_keys(m["payload"])), (u, m["type"])
+                assert SECRET not in json.dumps(m, ensure_ascii=False), (u, m["type"])
+    again = _act(b, "amy", sid, "draft_view", user="amy")             # 重連後：本人回覆取回自己的草稿
+    assert again["private"]["draft"] == {"author": "amy", "role": "verifier", "text": SECRET}
