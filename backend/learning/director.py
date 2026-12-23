@@ -67,6 +67,12 @@ def is_formal_first(e: Mapping) -> bool:
     return _first_candidate(e)
 
 
+def is_director_followup(e: Mapping) -> bool:
+    """導演第 3 列讀的追問：學徒與村民的文字反問。迷霧怪追問（asker monster）屬於概念、沒有重點可指，
+    不進第 3 列（不得產生 point_id 為空的建議目標，W5 G08 協調者裁定）。"""
+    return e["verb"] == "followup_offered" and e.get("asker") != "monster"
+
+
 def build_director_view(events: Iterable[Mapping], *, pack_id: str, concept_id: str, point_order: Sequence[str],
                         due_points: Iterable[str] = (), items: Optional[Mapping] = None) -> DirectorView:
     """全量參考實作：本人全部事件 → 一個概念的 DirectorView。due_points：本概念有到期錯題的重點。"""
@@ -79,7 +85,7 @@ def build_director_view(events: Iterable[Mapping], *, pack_id: str, concept_id: 
     firsts = tuple((e["event_id"], e["verdict"], e["flags"]["independent"], e["point_id"])
                    for e in derived if is_formal_first(e))[-2:]
     followups = tuple((e["event_id"], e["followup_outcome"], e["point_id"])
-                      for e in mine if e["verb"] == "followup_offered")[-2:]
+                      for e in mine if is_director_followup(e))[-2:]
     sw = []
     for pid in point_order:
         evp = [e for e in derived if e.get("point_id") == pid and not e["flags"]["ai_item"]]

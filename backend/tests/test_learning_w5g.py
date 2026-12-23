@@ -63,7 +63,7 @@ def test_new_shapes_validate_and_roundtrip():
            _unanswered(v, 12, "timeout", ms=30000), _unanswered(v, 13, "skipped", ms=1200, round=3),
            _unanswered(v, 14, "disconnected"),
            v.add("boss_material_shortage", 15, encounter_id="boss1", round=5),
-           v.add("followup_offered", 16, encounter_id="m1", concept_id="c1", point_id="p1", asker="monster",
+           v.add("followup_offered", 16, encounter_id="m1", concept_id="c1", point_id="", asker="monster",
                  followup_kind="counterexample", followup_outcome="skipped")]
     voice = v.answered(20, 3, "ok", 2, item_id="i9")
     voice["input_mode"] = "voice"
@@ -225,14 +225,14 @@ def test_monster_followup_is_not_a_second_settlement():
     v = Visit("amy", 1)
     v.predicted(5, 1, "wrong", 2, item_id="i1")
     before = personal_metrics(v.events)
-    v.add("followup_offered", 9, encounter_id="m1", concept_id="c1", point_id="p1", asker="monster",
+    v.add("followup_offered", 9, encounter_id="m1", concept_id="c1", point_id="", asker="monster",
           followup_kind="counterexample", followup_outcome="answered")
     v.answered(10, 2, "ok", 2, item_id="i1", qtype="followup", encounter_id="m1")
     for e in v.events:
         validate_event(e)
     assert personal_metrics(v.events) == before
     alone = Visit("ben", 2)
-    alone.add("followup_offered", 9, encounter_id="m1", concept_id="c1", point_id="p1", asker="monster",
+    alone.add("followup_offered", 9, encounter_id="m1", concept_id="c1", point_id="", asker="monster",
               followup_kind="counterexample", followup_outcome="answered")
     alone.answered(10, 2, "ok", 2, item_id="m-item", qtype="followup", encounter_id="m1")
     m = personal_metrics(alone.events)
@@ -242,3 +242,90 @@ def test_monster_followup_is_not_a_second_settlement():
 
 def test_items_fixture_still_shared():
     assert ITEMS["probe1"]["probe"] is True
+
+
+# ---------------------------------------------------------------- 迷霧怪追問：point_id 為空字串（協調者裁定）
+
+def _monster(v: Visit, t, outcome="answered", **kw):
+    base = dict(encounter_id="m1", concept_id="c1", point_id="", asker="monster", followup_kind="counterexample",
+                followup_outcome=outcome)
+    base.update(kw)
+    return v.add("followup_offered", t, **base)
+
+
+def test_monster_followup_with_empty_point_validates_and_roundtrips():
+    v = Visit("amy", 1)
+    e = _monster(v, 5)
+    assert validate_event(e)["point_id"] == ""
+    assert row_to_event(json.loads(json.dumps(event_to_row(e)))) == validate_event(e)
+
+
+@pytest.mark.parametrize("patch", [
+    {"concept_id": None},                         # 怪物追問一定要有概念
+    {"point_id": "p1"},                           # 迷霧段落沒有重點：不得對應到編出來的重點
+    {"point_id": None},
+    {"asker": "villager"},                        # 其他提問者仍要真正的 point_id
+    {"asker": "apprentice"},
+])
+def test_monster_empty_point_rules(patch):
+    v = Visit("amy", 1)
+    e = _monster(v, 5)
+    e.update(patch)
+    e = {k: x for k, x in e.items() if x is not None}
+    with pytest.raises(EventError):
+        validate_event(e)
+
+
+def test_empty_point_only_for_monster_followups():
+    v = Visit("amy", 1)
+    for e in (v.answered(5, 1, "ok", 2, point_id=""),
+              v.add("taught", 6, concept_id="c1", point_id="", state_from="unlearned", state_to="practicing")):
+        with pytest.raises(EventError):
+            validate_event(e)
+
+
+def test_monster_followups_counted_but_fold_into_no_point():
+    from backend.learning.director import build_director_view
+    from backend.learning.metrics import next_step
+    base = Visit("amy", 1)
+    base.predicted(5, 1, "wrong", 3)
+    base.answered(8, 2, "ok", 2, item_id="i2", point_id="p2")
+    mon = Visit("amy", 1)
+    mon.predicted(5, 1, "wrong", 3)
+    mon.answered(8, 2, "ok", 2, item_id="i2", point_id="p2")
+    for i, out in enumerate(("skipped", "skipped", "answered", "left")):
+        _monster(mon, 10 + i, out)
+    for e in mon.events:
+        validate_event(e)
+    po = {"c1": ["p1", "p2"]}
+    assert personal_metrics(mon.events) == personal_metrics(base.events)
+    assert review_outcome(mon.events) == review_outcome(base.events)
+    assert lesson_candidates_from_events(mon.events) == lesson_candidates_from_events(base.events)
+    a = build_analysis(mon.events, point_order=po, due_points={("c1", "p1")})
+    assert a == build_analysis(base.events, point_order=po, due_points={("c1", "p1")})
+    assert "" not in set(_all_point_ids(a))
+    assert next_step(["p1", "p2"], mon.events, due_points=set()) == next_step(["p1", "p2"], base.events,
+                                                                             due_points=set())
+    dv = build_director_view(mon.events, pack_id="pk", concept_id="c1", point_order=["p1", "p2"])
+    assert dv == build_director_view(base.events, pack_id="pk", concept_id="c1", point_order=["p1", "p2"])
+    r = boss_round_report(mon.events)
+    assert r["monster_followups"] == {"answered": 1, "skipped": 2, "left": 1}
+
+
+def _all_point_ids(obj):
+    if isinstance(obj, dict):
+        for k, x in obj.items():
+            if k == "point_id":
+                yield x
+            yield from _all_point_ids(x)
+    elif isinstance(obj, list):
+        for x in obj:
+            yield from _all_point_ids(x)
+
+
+def test_no_phantom_point_anywhere_in_analysis():
+    v = Visit("amy", 1)
+    _monster(v, 3)
+    v.predicted(5, 1, "ok", 2)
+    a = build_analysis(v.events, point_order={"c1": ["p1"]})
+    assert "" not in set(_all_point_ids(a))

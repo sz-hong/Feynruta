@@ -753,7 +753,7 @@ def _verdict_row() -> dict:
 
 def boss_round_report(events: Iterable[Mapping], typing_free: Optional[Mapping] = None) -> dict:
     """SPEC-EXP-LEARN §7.8：講解依輸入方式分列（缺 input_mode 讀 text）、組句（操作推理）另列、
-    未作答三種原因與選擇畫面開啟毫秒、關主缺題、免打字檢查（原樣帶入，形狀不符丟 ValueError）。
+    未作答三種原因與選擇畫面開啟毫秒、關主缺題、迷霧怪追問的結果次數、免打字檢查（原樣帶入，形狀不符丟 ValueError）。
     不進個人分析；未作答與缺題不影響任何個人指標。"""
     kept, _ = readable(events)
     explain = {m: _verdict_row() for m in INPUT_MODES}
@@ -761,8 +761,12 @@ def boss_round_report(events: Iterable[Mapping], typing_free: Optional[Mapping] 
     unanswered: dict[str, list] = {r: [] for r in UNANSWERED_REASONS}
     counts = {r: 0 for r in UNANSWERED_REASONS}
     shortage: list[str] = []
+    monster = {o: 0 for o in ("answered", "skipped", "left")}
     for e in sorted(kept, key=order_key):
         verb = e["verb"]
+        if verb == "followup_offered" and e.get("asker") == "monster":     # 追問次數；不進任何重點
+            monster[e["followup_outcome"]] += 1
+            continue
         if verb == "answered" and e.get("origin") != "ai" and e.get("qtype") not in NON_FIRST_QTYPES:
             if e.get("answer_kind") == "compose":
                 row = compose
@@ -781,4 +785,5 @@ def boss_round_report(events: Iterable[Mapping], typing_free: Optional[Mapping] 
     return {"explain": explain, "compose": compose,
             "unanswered": {r: {"n": counts[r], "mode_open_ms": quantiles(unanswered[r])} for r in UNANSWERED_REASONS},
             "material_shortage": {"n": len(shortage), "encounters": sorted(set(shortage))},
+            "monster_followups": monster,
             "typing_free": _check_typing_free(typing_free)}

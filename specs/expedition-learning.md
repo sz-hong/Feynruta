@@ -236,6 +236,7 @@ PM 在開啟 `lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`（�
 | `explain.text`、`explain.voice` | 講解的結算筆數與 `ok`／`partial`／`wrong`：`modality = text` 的 `answered`（排除 `retell`、`followup`、`origin = ai`），依 `input_mode` 分列，缺欄讀 `text` | `answered` |
 | `compose` | 組句作答（`answer_kind = compose`）的筆數與判定；與講解分開，算操作推理 | `answered` |
 | `unanswered.skipped`、`.timeout`、`.disconnected` | 各原因的筆數，與 `mode_open_ms` 的中位數、p90（有值者），供看出還在讀就被跳過的人 | `unanswered` |
+| `monster_followups` | 迷霧怪追問（`followup_offered {asker: monster}`）依 `followup_outcome` 分列的次數；只是次數，不歸到任何重點 | `followup_offered` |
 | `material_shortage` | `boss_material_shortage` 筆數與涉及的 `encounter_id` | `boss_material_shortage` |
 | `typing_free` | 原樣帶入開局檢查 `{ok, gaps: [{zone（-1 = 山頂關主）, reason, scope ∈ {seed, pack}}], teacher_notes?: [str]}`；形狀不符就拒收；沒有提供為 `null`（未知，不當作支援）。只給教材報告與老師頁，不送玩家 | `sessions.settings_json["typing_free"]`（backend-core，開局時寫一次） |
 

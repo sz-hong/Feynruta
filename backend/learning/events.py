@@ -281,8 +281,16 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
     strict_ids=False 只放寬 visit_id／lab_id／attempt_id 的「前綴 + 32 hex」格式（測試注入 id_factory）。"""
     if raw.get("verb") in P1_VERBS:
         raise EventError(f"{raw.get('verb')} is P1")
+    raw = dict(raw)
+    # 迷霧怪追問（協調者裁定，W5 G08 §C）：迷霧段落屬於概念，point_id 一律為空字串，不得對應到編出來的重點；
+    # 其他提問者與其他動詞照舊要真正的 point_id（空字串由欄位長度擋下）
+    monster = raw.get("verb") == "followup_offered" and raw.get("asker") == "monster"
+    if monster:
+        if raw.get("point_id") != "":
+            raise EventError("followup_offered: asker monster needs point_id \"\" (fog belongs to a concept)")
+        raw.pop("point_id")
     try:
-        e = _Event.model_validate(dict(raw)).model_dump()
+        e = _Event.model_validate(raw).model_dump()
     except ValidationError as exc:
         raise EventError(str(exc)) from None
     verb = e["verb"]
@@ -327,6 +335,8 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
         _require(e, ("encounter_id",))
     if verb in ("suggested",):
         _require(e, ("concept_id",))
+    elif verb == "followup_offered" and monster:
+        _require(e, ("concept_id",))
     elif verb in ("followup_offered", "taught"):
         _require(e, ("concept_id", "point_id"))
     if verb == "answer_seen" and e["answer_kind"] not in ("correction", "answer_card", "apprentice_demo"):
@@ -351,7 +361,10 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
     expected = _expected_event_id(e)
     if expected is not None and e["event_id"] != expected:
         raise EventError(f"event_id {e['event_id']!r} does not match keys ({expected!r})")
-    return {k: v for k, v in e.items() if v is not None}
+    out = {k: v for k, v in e.items() if v is not None}
+    if monster:
+        out["point_id"] = ""
+    return out
 
 
 # ---------------------------------------------------------------- 讀取端（SPEC-EVENT §1 版本、§2 去重）

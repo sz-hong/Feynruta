@@ -27,7 +27,7 @@ from typing import Iterable, Mapping, Optional
 from .analysis import ANALYSIS_MAX_BYTES, assemble_analysis, build_analysis, pack_items, point_order
 from .events import (FIRST_VERBS, NON_ASSESSED_VERBS, SCHEMA_VERSION, SETTLE_UNIQUE, SETTLE_VERBS, TRANSFER_VERBS, VERBS, order_key,
                      first_key, parse_time, readable, row_to_event)
-from .director import DirectorView, SureWrong, build_director_view
+from .director import DirectorView, SureWrong, build_director_view, is_director_followup
 from .metrics import BASIS_MAX, NON_FIRST_QTYPES, _RULES, _memberships, metrics_from_derived
 
 __all__ = ["LearningHistory", "UserHistory", "EvidenceRecorder"]
@@ -191,7 +191,7 @@ class _Partition:
         return _EMPTY_POINT
 
     def fold(self, e: Mapping, items: Mapping) -> None:
-        if e["verb"] == "followup_offered":          # 導演第 3 列（裁定 1、3）
+        if is_director_followup(e):                  # 導演第 3 列（裁定 1、3）；迷霧怪追問不進（W5 G08）
             self.fups = (self._attr("fups") + ((e["event_id"], e["followup_outcome"], e["point_id"]),))[-2:]
         if e["verb"] in NON_ASSESSED_VERBS:          # 不評量（SPEC-EVENT §3，X-7）：不影響旗標，也不是參與
             return
