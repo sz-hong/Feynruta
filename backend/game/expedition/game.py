@@ -25,6 +25,7 @@ from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
+from .port import PortMixin
 from .lab import LabMixin, check_followup_answer, followup_from
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
@@ -253,7 +254,7 @@ def ask_slot(*, probe: bool, fog: bool, apprentice: bool) -> Optional[str]:
     return None
 
 
-class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
@@ -317,6 +318,7 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
         self.players[user] = p
         if self.exp_ai:
             self._lab_on_add(p)
+            self._port_on_add(p)                         # G10：登島目標，同趟凍結（W5-3）
         self.humans.append(user)
         self.members.append(user)
         self.teams["A"].append(user)
@@ -337,6 +339,7 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
         p = self.players.pop(user)
         if self.exp_ai:
             self._lab_before_remove(p)
+            self._port_on_remove(p)                      # G10：回港卡存進本人存檔，Hub 投遞（W5-1）
         rel = self._release(p)
         self._saves.append((user, p.save()))
         if p.visit or (self.exp_ai and p.visit_id):   # 沒有作答的一趟不寫學習紀錄；擴充房寫參與紀錄（kind participation）
@@ -427,6 +430,9 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
                 "talk": self._talk_public(p), "understood": self._understood(p)}
         if self.exp_ai:                                   # SPEC-PROTO EAI：只送本人
             out["private"] = self.private_of(p)
+            goal = self.landing_goal_of(p)
+            if goal is not None:                          # G10（W5-3）：EXP_STATE.private.landing_goal
+                out["private"] = {**(out["private"] or {}), "landing_goal": goal}
         return out
 
     def _understood(self, p: Player) -> list[dict]:
@@ -836,7 +842,8 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
                 "lights": p.lights, "level": p.level, "exploration": self.exploration(p), "cleared": p.cleared,
                 "stars": p.counts.get("stars") if p.cleared else None,
                 "visit": {"answers": len(p.visit), "lights": p.visit_lights}, "feedback": self.feedback(p),
-                **({"analysis": self.analysis_for(p)} if self.exp_ai else {})}, []
+                **({"analysis": self.analysis_for(p)} if self.exp_ai else {}),
+                **({"recap": self.recap_for(p)} if self._port_on() else {})}, []
 
     def _on_exp_use_item(self, user, pl):
         p = self._player(user)
@@ -1340,6 +1347,9 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
                    "feedback": self.feedback(p)}
         if self.exp_ai:                                   # SPEC-EXP-LEARN：EXP_CLEAR 帶本趟的 analysis
             payload["analysis"] = self.analysis_for(p)
+            recap = self.recap_for(p)
+            if recap is not None:                         # G10（AC-JNY-08）：本人事實的回顧
+                payload["recap"] = recap
         return [Outbound(to_user(p.user), server_message("EXP_CLEAR", payload))]
 
     # ------------------------------------------------------------------ 學習紀錄（Hub 寫入資料庫）
