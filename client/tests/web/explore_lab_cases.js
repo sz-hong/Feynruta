@@ -658,6 +658,29 @@ const CASES = {
       && JSON.stringify(s) === JSON.stringify([{}, { action: "change_condition" }, { action: "missing_evidence", choice_id: "k_wind" }, { action: "finish" }])
       && !NUDGE.test(all), { goal, v0: v0.slice(0, 200), r1, r2, s, end }];
   },
+  async w5d_recap_modal_not_covered_by_bubble(page) {     // AC-JNY-08：回顧（紀錄視窗）開著時，長老的對話框不能蓋在上面
+    await island(page);
+    const out = {};
+    for (const w of [960, 600]) {
+      await page.setViewportSize({ width: w, height: 600 });
+      await page.evaluate(() => APP.ui.bubble("🧓 村長", "這裡有 3 位村民想聽你講〈季節成因〉，每人想聽一個重點。講給他們聽，就能挑戰北邊的巨蟹守衛。", { ok: "好", ms: 0 }));
+      await page.evaluate(() => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: { log: [], mistakes: [], exploration: { done: 0, total: 3 },
+        lights: 0, level: 1, stars: 0, recap: { facts: [{ fact_id: "f1", text: "你選對了同高的桿子" }], source: "rule" } } }));
+      await page.waitForSelector("#modal .exp-recap");
+      await page.clock.runFor(100);
+      out[w] = await page.evaluate(() => {
+        const b = document.querySelector(".bubble"), m = document.querySelector("#modal .scroll");
+        const shown = !!b && getComputedStyle(b).display !== "none" && b.getBoundingClientRect().width > 0;
+        const r = shown && b.getBoundingClientRect(), q = m.getBoundingClientRect();
+        return { shown, hit: !!shown && r.left < q.right && q.left < r.right && r.top < q.bottom && q.top < r.bottom };
+      });
+      await page.keyboard.press("Escape");
+      await page.clock.runFor(100);
+      out[w].after = await page.evaluate(() => { const b = document.querySelector(".bubble"); return !!b && getComputedStyle(b).display !== "none"; });
+      await page.evaluate(() => APP.ui.closeBubble());
+    }
+    return [Object.values(out).every(o => !o.hit && o.after), out];
+  },
   async w5b_check_panel_clear_of_bubble_wide_and_narrow(page) {  // 長老的登島對話框不能蓋住學徒檢查面板（960×600 與 600×600）
     const overlap = () => page.evaluate(() => {           // 對話框與按鍵提示（WASD）都不能蓋住面板
       const b = document.querySelector(".port-check");

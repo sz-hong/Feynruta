@@ -463,7 +463,8 @@
   /* 窄視窗（按鍵提示 .keyhint 會碰到面板）：邀請只留按鈕，目標文字已在「下一步」 */
   @media (max-width: 920px) { .port-check.invite { width: auto; }
     .port-check.invite .port-title, .port-check.invite .port-text { display: none; } }
-  body.tc-open .bubble, body.tc-open .keyhint { display: none; }   /* 檢查中：對話框與按鍵提示先收起，檢查完再顯示 */
+  body.tc-open .bubble, body.tc-open .keyhint { display: none; }
+  body:has(#modal.open) .bubble { display: none; }         /* 視窗（紀錄、回顧）開著：對話框先收起，關掉後恢復（W5d） */   /* 檢查中：對話框與按鍵提示先收起，檢查完再顯示 */
   body.exp-focus .port-check { display: none; }
   /* W4 P1-A：史料卡片（evidence_cards view）；矮視窗只捲卡片清單，不把按鈕推出畫面 */
   .lab-cardlist { display: grid; gap: 6px; margin: 6px 0; max-height: 40vh; overflow-y: auto; }
