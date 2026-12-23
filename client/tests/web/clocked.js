@@ -52,26 +52,44 @@ function clocked(page, opts = {}) {
   return page;
 }
 
+const START_MS = 1000;              // 案例開始時頁面的假時間
+const FAR_MS = 1e13;                // 暫停目標：遠大於任何真實延遲（約 300 年）
+
+/** 裝假時鐘並暫停在 START_MS，與真實經過的時間無關：
+ *  install 之後時鐘照真實時間走，pauseAt 只能往前，所以先暫停到遠方（空白頁，沒有計時器會被觸發），
+ *  再把系統時間撥回 START_MS（setSystemTime 不觸發計時器，暫停狀態不變）。 */
+async function setupClock(page) {
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(FAR_MS);
+  await page.clock.setSystemTime(START_MS);
+}
+
 /** 依序跑 CASES；每案全新頁面（假時鐘先裝好並暫停），opts.prepare(page) 在案例前執行。輸出 {名: {ok, detail, ms}}。 */
 async function run(CASES, opts = {}) {
   const only = process.env.ONLY;
   const browser = await chromium.launch({ args: opts.gl ? ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"] : [] });
   const out = {};
   if (opts.warmup) {                 // 瀏覽器、GPU 行程與第一次載入的一次性成本放在案例上限之外（不是案例本身的工作）
-    const w = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1 }), opts);
+    let w = null;
     try {
-      await w.clock.install({ time: 0 });
-      await w.clock.pauseAt(1000);
+      w = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1 }), opts);
+      await setupClock(w);
       await opts.warmup(w);
     } catch (e) { process.stderr.write(`warmup: ${String(e).slice(0, 300)}\n`); }
-    await w.close().catch(() => {});
+    if (w) await w.close().catch(() => {});
   }
   for (const [name, fn] of Object.entries(CASES)) {
     if (only && name !== only) continue;
-    const page = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1 }), opts);
-    page.setDefaultTimeout(10000);
-    await page.clock.install({ time: 0 });
-    await page.clock.pauseAt(1000);
+    let page = null;
+    try {                            // 設定失敗（開頁、裝時鐘）只算這一案失敗，不拖垮整個檔案
+      page = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1 }), opts);
+      page.setDefaultTimeout(10000);
+      await setupClock(page);
+    } catch (e) {
+      out[name] = { ok: false, detail: `案例設定失敗：${String(e).slice(0, 1000)}`, ms: 0 };
+      if (page) await page.close().catch(() => {});
+      continue;
+    }
     const errors = [];
     page.on("pageerror", e => errors.push(String(e)));
     const t0 = Date.now();
@@ -94,4 +112,4 @@ async function run(CASES, opts = {}) {
   process.stdout.write(JSON.stringify(out));
 }
 
-module.exports = { clocked, run, STEP_MS, CASE_CAP_MS };
+module.exports = { clocked, run, setupClock, STEP_MS, CASE_CAP_MS, START_MS };
