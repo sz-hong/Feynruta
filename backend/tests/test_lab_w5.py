@@ -114,3 +114,93 @@ def test_i14_solo_lab_is_never_offered():
     b.interact("amy", "solo_lab")
     r = b.lab("amy", "predict", choice_id="inside", level=1)
     assert r["private"]["can_continue_solo"] is False
+
+
+# ---------------------------------------------------------------- I-13
+
+class _SpecGuideLine(protocol._Exact):                 # I-13 規格形狀：line 加 cite: str | null
+    intent_id: str = Field(pattern=protocol._ID)
+    template_id: str = Field(pattern=protocol._ID)
+    text: str = Field(max_length=200)
+    source: protocol.Literal["template", "ai"]
+    cite: Optional[str] = Field(default=None, max_length=120)
+
+
+class _SpecGuideMsg(protocol._Exact):
+    turn_id: int = Field(ge=0)
+    mode: protocol.Literal["follow", "hidden", "muted"]
+    memory: list[protocol.GuideMemory] = Field(max_length=16)
+    line: Optional[_SpecGuideLine]
+
+
+@pytest.fixture
+def spec_guide(monkeypatch):
+    monkeypatch.setattr(protocol, "GuideLine", _SpecGuideLine)
+    monkeypatch.setattr(protocol, "ExpGuideMsg", _SpecGuideMsg)
+
+
+def _ready(b, user="amy"):
+    """學徒在本題重點可示範（H-1：本人獨立完成過）。"""
+    from backend.tests.test_lab_kit import EV_OK
+    b.interact(user, "solo_lab")
+    b.lab(user, "predict", choice_id="inside", level=2)
+    b.noon(user)
+    b.lab(user, "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)
+
+
+def test_i13_exploration_demo_goes_in_exp_guide_line_with_intent_demo_and_cite(spec_guide):
+    """I-13／H-8：探索中同概念文字遭遇判定後，可示範的學徒主動示範：EXP_GUIDE.line（intent_id demo、cite＝出處），
+    只送本人；寫 answer_seen {answer_kind apprentice_demo}，涵蓋該題 item_id。"""
+    from backend.game.expedition.questions import make_question
+    b = Box(("amy", "ben"))
+    _ready(b)
+    b.leave("amy")
+    p = b.p("amy")
+    concept = b.g.pack.concept(b.g._item_fields(b.item)["concept_id"])
+    enc = next(e for e in sorted(b.g.world.encounters.values(), key=lambda e: e.encounter_id)
+               if e.concept_id == concept.concept_id and e.kind == "monster")
+    q, key = make_question(b.g.pack, "quiz", concept.concept_id, {}, 0, b.g.rng)
+    cur = {"encounter_id": enc.encounter_id, "kind": enc.kind, "qtype": "quiz", "level": 1, "key": key,
+           "question": q, "public": {"question": q}}
+    p.current = cur
+    b.clear_sent()
+    res, outs = b.g._apply(p, cur, "ok", {})
+    b.deliver(outs)
+    g = b.got("amy", "EXP_GUIDE")
+    assert len(g) == 1
+    line = g[0]["payload"]["line"]
+    assert line["intent_id"] == "demo" and line["template_id"] == "apprentice_demo" and line["text"]
+    assert line["cite"] is not None and line["source"] == "template"
+    assert not b.got("ben", "EXP_GUIDE")
+    seen = [e for e in p.events_mem if e["verb"] == "answer_seen"]
+    assert [(e["answer_kind"], e["covers_item_ids"]) for e in seen] == [("apprentice_demo", [key["item_id"]])]
+
+
+def test_i13_no_demo_before_the_apprentice_can_demo(spec_guide):
+    """學徒還沒學會（new）→ 不示範，不送 EXP_GUIDE、不寫 answer_seen。"""
+    from backend.game.expedition.questions import make_question
+    b = Box(("amy",))
+    p = b.p("amy")
+    concept = b.g.pack.concept(b.g._item_fields(b.item)["concept_id"])
+    enc = next(e for e in sorted(b.g.world.encounters.values(), key=lambda e: e.encounter_id)
+               if e.concept_id == concept.concept_id and e.kind == "monster")
+    q, key = make_question(b.g.pack, "quiz", concept.concept_id, {}, 0, b.g.rng)
+    cur = {"encounter_id": enc.encounter_id, "kind": enc.kind, "qtype": "quiz", "level": 1, "key": key,
+           "question": q, "public": {"question": q}}
+    p.current = cur
+    b.clear_sent()
+    res, outs = b.g._apply(p, cur, "ok", {})
+    b.deliver(outs)
+    assert not b.got("amy", "EXP_GUIDE")
+    assert not [e for e in p.events_mem if e["verb"] == "answer_seen"]
+
+
+def test_i13_help_demo_after_done_carries_cite(spec_guide):
+    """H-7：已完成後求助的免費示範也走 line（intent demo），帶 cite；RESULT 通過規格形狀的 EXP_GUIDE。"""
+    b = Box(("amy",))
+    _ready(b)
+    from shared.protocol import ExpGuidePayload
+    reply, _ = b.g.handle("amy", "EXP_GUIDE", ExpGuidePayload(action="help"))
+    line = reply["guide"]["line"]
+    assert line["intent_id"] == "demo" and line["cite"] is not None
+    protocol.server_message("EXP_GUIDE", reply["guide"])

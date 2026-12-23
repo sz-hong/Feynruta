@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import logging
 import math
 import random
 import time
@@ -31,6 +32,8 @@ from . import apprentice, villagers
 from .questions import LINES, followup_question, grade, make_question
 from .world import World, build_world, new_seed
 from ...learning.stats import SUMMARY_VERSION, build_stats
+
+log = logging.getLogger(__name__)
 
 START_HP = 10
 LIGHTS_OK = {1: 1, 2: 2, 3: 3}
@@ -739,8 +742,44 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
             return dataclasses.replace(plan, reply={"guide": self._guide_msg(p, p.eai, line)})
         if h.kind == "evidence_demo":
             return self._guide_evidence_demo(p, lab)
-        line = {"intent_id": "demo", "template_id": "apprentice_demo", "text": h.text[:200], "source": "template"}
-        return {"guide": self._guide_msg(p, p.eai, line)}, []
+        return {"guide": self._guide_msg(p, p.eai, self._demo_line("apprentice_demo", h.text, self._cite(h.basis)))}, []
+
+    def _cite(self, basis) -> Optional[str]:
+        if not basis:
+            return None
+        try:
+            src = self.pack.concept(basis[0]).point(basis[1]).source
+        except Exception:
+            return None
+        return (src or None) and src[:120]
+
+    def _demo_line(self, template_id: str, text: str, cite: Optional[str]) -> dict:
+        """I-13：示範句走 EXP_GUIDE.line（intent_id demo）；cite＝出處。protocol 的 GuideLine 還沒有 cite 時不帶（橋接）。"""
+        from .lab import _proto_has
+        line = {"intent_id": "demo", "template_id": template_id, "text": text[:200], "source": "template"}
+        if _proto_has("GuideLine", "cite"):
+            line["cite"] = cite
+        return line
+
+    def _explore_demo(self, p: Player, cur: dict, key: dict) -> list[Outbound]:
+        """I-13／H-8：探索中文字遭遇判定後，學徒（可示範、沒關閉主動示範）主動示範；只送本人，
+        實際送出才記 answer_seen {apprentice_demo}（PM-7 同理）。"""
+        cid, pid = key.get("concept_id"), key.get("point_id")
+        if not (self.exp_ai and cid and pid):
+            return []
+        try:
+            res = apprentice.on_answer_result(p.eai, self.pack, concept_id=cid, point_id=pid,
+                                              pending_steps=p.talk is not None, is_probe=bool(cur.get("probe")),
+                                              covers_item_ids=[key["item_id"]] if key.get("item_id") else [])
+        except Exception:
+            log.exception("apprentice: demo failed")
+            return []
+        if res.demo is None:
+            return []
+        for ev in res.events:
+            self._buffer_event(p, ev.verb, encounter_id=cur.get("encounter_id"), **ev.fields)
+        line = self._demo_line("apprentice_demo", res.demo.text, (res.demo.source or None) and res.demo.source[:120])
+        return [Outbound(to_user(p.user), server_message("EXP_GUIDE", self._guide_msg(p, p.eai, line)))]
 
     def _guide_evidence_demo(self, p: Player, lab):
         """PM-7：證據階段求助立即進 P18 示範模式，不另確認；示範隨這則 RESULT 送到本人（實際展示）才記 evidence_shown。"""
@@ -752,8 +791,7 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
             r["demo"] = self._model(lab.item_id).demo(r.get("kept_pair"))
             r["assist"] = sorted(set(r.get("assist", [])) | {"evidence_shown"})
             w.save(p.user)
-        line = {"intent_id": "demo", "template_id": "apprentice_evidence_demo",
-                "text": apprentice.EVIDENCE_HELP_LABEL, "source": "template"}
+        line = self._demo_line("apprentice_evidence_demo", apprentice.EVIDENCE_HELP_LABEL, None)   # P18：示範在 EXP_LAB.demo
         return self._plan(w, {"guide": self._guide_msg(p, c.eai, line)},
                           lambda: [self._state_msg(self.players[p.user])])
 
@@ -1166,6 +1204,8 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
             # 探針優先，提供探針時這次不再插入反問
             self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
             result["talk"] = self._talk_public(p)
+        if "battle" not in cur and not cur.get("lab_text") and p.hp > 0:   # I-13／H-8：學徒主動示範（只本人）
+            out += self._explore_demo(p, cur, key)
         if p.hp <= 0:
             out += self._knock_out(p, result)
         elif "battle" not in cur and result.get("completed"):          # 導演觸發點：完成遭遇
