@@ -62,6 +62,16 @@ def check_followup_answer(fu, text, choice_id) -> Optional[str]:
     return None
 
 
+def event_log_payload(msg_type: str, payload: dict) -> dict:
+    """W4-SEC-3：Hub 寫 `events` 表時用的 EXP_LAB 內容。草稿文字（`text`）不存，只留有送出與清理後字數
+    `text_len`（與 draft 動作同一套清理）；其他訊息、沒有文字的動作原樣回傳。不改呼叫端的 dict。"""
+    if msg_type != "EXP_LAB" or not isinstance(payload, dict) or payload.get("text") is None:
+        return payload
+    out = {k: v for k, v in payload.items() if k != "text"}
+    out["text_len"] = len(strip_unsafe(str(payload["text"])).strip())
+    return out
+
+
 def _proto_has(model: str, field: str) -> bool:
     """橋接（W4 步驟 5）：protocol 的 S→C 嚴格模型已有這個欄位才帶，G01 的模型合併前不讓送出驗證失敗。"""
     from shared import protocol
@@ -765,7 +775,7 @@ class LabMixin:
             lab = self.labs.get(cur.get("lab")) if cur.get("lab") else None
             if lab is not None and lab.encounter_id == enc.encounter_id:      # 已在這個實例：回目前快照
                 w = _Work(self)
-                return self._plan(w, {"lab": self._lab_public(lab), "private": self.private_of(p, with_draft=True)}, lambda: [])
+                return self._plan(w, {"lab": self._lab_public(lab), "private": self.private_of(p)}, lambda: [])
             raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
         if not self._unlocked(p, enc):
             raise ProtocolError(ErrorCode.LOCKED, "this area is locked")
@@ -924,10 +934,11 @@ class LabMixin:
         return self._plan(w, reply, lambda: [self._scene_msg()])
 
     def _w_private(self, c, item: str) -> Optional[dict]:
-        """工作副本上的 private（回覆用；與 private_of 相同格式）。"""
+        """工作副本上的 private（回覆用；與 private_of 相同格式）。W4-SEC-4：不帶草稿——草稿內容只走
+        draft／draft_view 的 RESULT（I-15），其他 EXP_LAB 回覆與其帳本列都沒有。"""
         saved = c.current
         try:
-            return self.private_of(c, with_draft=True)
+            return self.private_of(c)
         finally:
             c.current = saved
 
@@ -977,7 +988,7 @@ class LabMixin:
             if lab.phase != "forming":
                 raise ProtocolError(ErrorCode.BUSY, "the group already started; try it yourself")   # L03
             if user in lab.members:
-                return self._plan(_Work(self), {"lab": self._lab_public(lab), "private": self.private_of(p, with_draft=True)}, lambda: [])
+                return self._plan(_Work(self), {"lab": self._lab_public(lab), "private": self.private_of(p)}, lambda: [])
             if p.current is not None:
                 raise ProtocolError(ErrorCode.BUSY, "already in an encounter")
             if self.in_peer(user):
