@@ -65,13 +65,13 @@ def test_ac_jny_07_removed_npc_swaps_to_same_goal_villager_or_free_explore():
         g.world.encounters.pop("z2-villager-1")
         g.world.activities.pop("z2-villager-1")
     b2 = _land(_chosen_save({SA: ("next.try_yourself", "p2")}), mutate=drop)
-    assert "landing_goal" not in _state_private(b2, "amy")
+    assert _state_private(b2, "amy")["landing_goal"]["state"] == "free"                 # W5-17
     assert b2.p("amy").eai["port"]["card"]["state"] == "free"
 
 
 def test_ac_jny_07_target_zone_not_open_means_free_explore():
     b = _land(_chosen_save({SA: ("next.try_yourself", "p2")}), opened=("z0-boss",))   # 第 3 區未開
-    assert "landing_goal" not in _state_private(b, "amy")
+    assert _state_private(b, "amy")["landing_goal"]["encounter_id"] is None              # W5-17：free
     assert b.p("amy").eai["port"]["card"]["state"] == "free"
 
 
@@ -201,3 +201,31 @@ def test_w5_4_teach_check_state_is_private_and_not_in_exp_state():
     b.deliver([b.g._state_msg(b.p("amy"))] if hasattr(b.g, "_state_msg") else [])
     blob = json.dumps([m for _, m in b.sent], ensure_ascii=False)
     assert BAMBOO not in blob and '"scene"' not in blob and '"claim"' not in blob
+
+
+# ---------------------------------------------------------------------- W5-17 landing_goal.state
+
+def test_w5_17_landing_goal_state_landed_swapped_free_and_frozen():
+    """W5-17：landing_goal.state ∈ landed／swapped／free，取自再登島的重新檢查；同趟凍結。
+    free 仍送目標（encounter、zone 為 null，短範本句），重新載入後也能顯示自由探索。沒有已接受的卡 → 沒有目標。"""
+    landed = _state_private(_land(_chosen_save({SA: ("next.try_yourself", "p2")})), "amy")["landing_goal"]
+    assert landed["state"] == "landed" and landed["encounter_id"] == "z2-villager-1"
+    swapped = _state_private(_land(_chosen_save({"seasons-cause": ("next.supported", "p2")})), "amy")["landing_goal"]
+    assert swapped["state"] == "swapped" and swapped["encounter_id"] == "z0-villager-1"
+    b = _land(_chosen_save({SA: ("next.try_yourself", "p2")}), opened=("z0-boss",))
+    free = _state_private(b, "amy")["landing_goal"]
+    assert (free["state"], free["encounter_id"], free["zone"], free["from_card"]) == ("free", None, None, True)
+    assert free["template_id"] == "port.free" and free["text"] and free["goal_id"].startswith("lg_")
+    b.g.opened = {"z0-boss", "z1-boss"}                      # 島況改變也不重算
+    b.deliver(b.g.on_disconnect("amy"))
+    b.deliver(b.g.on_reconnect("amy"))
+    b.clear_sent()
+    b.deliver(b.g.add_player("amy"))
+    assert _state_private(b, "amy")["landing_goal"] == free
+    save = _leave(_box({SA: ("next.try_yourself", "p2")}), "amy")            # 沒接受
+    assert "landing_goal" not in _state_private(_land(save), "amy")
+
+
+def test_w5_17_teach_check_goal_is_landed_with_null_encounter():
+    goal = _state_private(_teach_landed(), "amy")["landing_goal"]
+    assert (goal["state"], goal["kind"], goal["encounter_id"]) == ("landed", "teach_check", None)
