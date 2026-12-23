@@ -269,3 +269,223 @@ Reading:
 4. `events` retention is still open (S-5; SYNC §2.5).
 5. SYNC §11.4 asks for `--faults none`, `--fake-ai saturate`, disconnect and REST-kick fault injection. The
    `lab` scenario implements duplicate resend (5%) and stale `rev` (3%) only.
+
+## W4 acceptance review (integration `4e6c541`, branch `qa-w4-accept`)
+
+Scope: every W4 surface behind the four flags `lab_roles`, `lab_continue_solo`, `strategy_registry_enabled` and
+`cross_pack_recall`, plus the W4c Hub exception path and pack loading. Reviewer role: qa-security. I changed no
+product code. Each defect has a strict-xfail repro that turns green when it is fixed. Specs used: `specs/protocol.md`
+"EAI P1-A" (lines 414–466 at `4e6c541`), `docs/plans/w4-rulings.md` (PM-2, PM-3, PM-4, PM-6, I-12–I-19),
+`specs/content-pack.md` §1.8 and SYNC §12. The integration branch has W5 commits after `4e6c541`; they are
+flag-gated (`port_cards` off) or docs, and this review stays pinned to `4e6c541`.
+
+Repro files:
+
+- `backend/tests/test_flow_w4_security.py`: real Hub over WebSockets, FakeAI, fake clock.
+- `backend/tests/test_flow_w4_e2e.py`: end-to-end runs for 1–4 players, with flags off and on.
+- `backend/tests/flow_flags.py`: the flags-on sweep plugin.
+
+### W4 summary
+
+| Severity | Count | Items |
+| --- | --- | --- |
+| High | 1 | W4-E2E-1: nobody can finish the harbor evidence-cards lab. Every evidence step raises an exception, flags off and on. Dev and test islands only. |
+| Medium | 1 | W4-SEC-1: a production server loads and lists a `status: pending` pack if the pack is in `packs_dir`. |
+| Low | 7 | W4-SEC-2: nested or unclosed markup survives draft cleaning. W4-SEC-3: draft text is kept in `events`. W4-SEC-4: the author's draft is echoed on every one of their own `EXP_LAB` results. W4-SEC-5: invisible format characters pass the draft and chat cleaning. W4-SEC-6: the villager follow-up's answer is shown just before it is asked. W4-SEC-7: `EXP_GUIDE` mode toggles each commit a save. W4-SEC-9: the exception location in logs is ambiguous. |
+| Info | 1 | W4-SEC-8: boss `pick_reason` never fires with the reviewed pack, so the end-to-end leak checks on it pass vacuously. |
+
+### W4 verified controls (no finding)
+
+- **Drafts reach only the right people** (PM-4; protocol 424, 439). This is checked in
+  `test_draft_text_reaches_only_its_author_and_the_post_reveal_viewer`, the `test_w4_journey[flags-on-*]` cases, and
+  AC-EXT-05c.
+  - Before the joint reveal, a teammate's frames carry `has_draft` only.
+  - The author's reconnect `EXP_LAB` snapshot has no draft text.
+  - `draft_view` returns `WRONG_STEP` with no content until the original group has revealed together.
+  - Someone on the island who is not in the group gets `NOT_YOUR_TURN` for both `draft` and `draft_view`. The roster
+    check comes first, as in SYNC §4.1 step 4.
+  - No log line carries the canary.
+  - `draft` is refused before operate and for an operator seat.
+  - The 200-character limit is counted after cleaning.
+- **Follow-ups** (I-12).
+  - Text follow-ups: `EXP_STATE.talk.followup` is `Followup.public()`. It has no `answer_card`, `wrongs`,
+    `answer_choice` or misconception ids, and a teammate's frames never contain the prompt.
+  - Answering a text follow-up with `choice_id`, or with `choice_id` plus `text`, gets `INVALID_MESSAGE`. Nothing is
+    graded and no light is given.
+  - Skipping or leaving still returns the correction and its source.
+  - Choice follow-ups grade only against `choice_id`s in the card's own list (`grade_choice`), and protocol-level
+    strictness is in `test_core_protocol_i12`. I did not reach a lab choice follow-up end to end: it sits behind the
+    lab evidence step, which W4-E2E-1 breaks for the harbor pack.
+- **Registry control ids** (protocol 426). In the sun lab, `move` with a registered id the activity does not own
+  (`page`, `mark`) or an unknown id gets `ERROR`, and the controls are unchanged
+  (`test_registered_control_id_of_another_activity_cannot_move_this_lab`).
+- **`EXP_GUIDE` / `EXP_IDLE`**, checked by code review and `test_core_guide_idle_routing`.
+  - Both are refused with `WRONG_STEP` outside extension rooms.
+  - Both count against the per-connection message budget and the SYNC §4.3 session cap (20/s).
+  - `EXP_IDLE` is limited to one every 10 s per connection.
+  - Results are validated (`ExpIdleResult`, `ExpGuideResult`) before they are sent, and `EXP_GUIDE` pushes are
+    `to_user` only.
+- **Director and boss `pick_reason`** (X-8).
+  - The reason is stored only in the player's own `current` and copied only into their own `EXP_BATTLE` or `RESULT`
+    (`coop.py` 226, 250, 337).
+  - The transport guard `is_private_only` drops any `EXP_DIRECTOR`, `EXP_GUIDE` or `EXP_BATTLE` carrying a
+    `pick_reason` that is not addressed `to_user`, and logs an ERROR (`test_core_privacy_w4`).
+  - With the flag off, no `pick_reason` appears in any frame across the 1–4 player journeys.
+- **Cross-pack recall** (SYNC §12).
+  - `Hub._travel_sources(user, pack_id)` reads only `db.npc_memory(user, source_pack)`, so only the player's own save
+    for the source pack. It skips a source that is missing or is the same pack.
+  - With `cross_pack_recall` off, `learning_ctx` has no `travel_sources` and nothing is read
+    (`test_core_cross_pack_recall`).
+  - The flags-on sweep confirms the key appears only when the flag is on.
+- **Hub unexpected-exception path** (W4c). This was exercised by a real defect, W4-E2E-1, as well as
+  `test_core_hub_robust`.
+  - The worker survives, the requester gets `WRONG_STEP "server could not complete the request"` with no `detail`,
+    and the next request is answered.
+  - The ERROR line holds only the room, message type, user, exception class and a file:line. There is no payload and
+    no exception text.
+  - After a post-commit failure there is one RESULT, every member is resynced (`EXP_LAB` then `EXP_STATE`), and a
+    duplicate `action_id` gets `duplicate: true`.
+
+### W4 findings
+
+#### W4-E2E-1 (High, functional; owner lab-engine / apprentice): the harbor evidence-cards lab cannot be finished
+
+- **What happens.** `apprentice._choice_followup` reads `act.evidence.cards`. An `evidence_cards` activity has
+  `evidence.card_ids`, so every harbor `evidence` step raises `AttributeError` while the plan is being built
+  (`lab._w_after_step` → `_lab_followup` → `followup_candidate`).
+- **What the Hub does.** The W4c path catches it correctly: no commit, and the answer `WRONG_STEP` "server could not
+  complete the request".
+- **Impact.** The player can never get past evidence, so the step is stuck, and AC-EXT-08a cannot be completed
+  through the Hub. Only dev and test islands load this pack (PM-3), so production is not affected.
+- **Repro.** `test_w4_harbor_evidence_cards_lab[*]`, all 8 cases.
+- **Fix.** Build choice follow-ups from the model's own card list, or skip choice follow-ups for models without
+  `evidence.cards`.
+
+#### W4-SEC-1 (Medium; owner backend-core, `main.py` / `packs/loader.py`): pending packs are served in production
+
+- **What happens.** `load_packs` loads every pack it finds, whatever its `status`, and `GET /packs` lists them all.
+  The only thing that keeps `harbor-history` (`status: pending`) off production is that it sits in
+  `content/packs/dev/`, which has no `manifest.json`.
+- **Why it matters.** PM-3 says pending packs load only on test and dev islands, and content-pack §1.8 says only
+  `approved` content may go on a production island. In practice:
+  - The Docker image ships `content/` including `dev/`.
+  - Pointing `FEYNRUTA_PACKS_DIR` at it, or copying the file up one level, serves pending fictional practice data on
+    production islands with no error.
+- **Repro.** `test_pending_pack_is_not_served_by_a_production_server`: `get_settings()` with a pack directory that
+  contains the harbor pack. `/packs` then lists `harbor-history`.
+- **Fix.** Under production settings, refuse or skip packs whose `status` is not `reviewed` unless an explicit
+  dev-island switch is on. Also leave `content/packs/dev` out of the image.
+
+#### W4-SEC-2 (Low; owner backend-core, `shared/protocol.py clean_draft`): markup survives draft cleaning
+
+- **What happens.** `clean_draft` makes one pass of `<[^<>]*>`.
+  - `<scr<script>ipt>alert(1)</script>` comes out as `<script>alert(1)`.
+  - An unclosed `<img src=x onerror=alert(1)//` is kept as it is.
+- **Spec.** Protocol 424 says the server removes markup.
+- **Impact.** The client renders drafts with `textContent` (`lab.js` 233 and 439), so there is no XSS today. This is
+  defence in depth for any future renderer and for exports.
+- **Repro.** `test_draft_markup_never_survives_cleaning[*]`.
+- **Fix.** Strip repeatedly until nothing changes and drop a stray `<`, or escape it instead of stripping.
+
+#### W4-SEC-3 (Low; owner backend-core `main.py`; same class as S-5): draft text is kept in the `events` log
+
+- **What happens.** The Hub's `EXP_LAB` event row stores the whole client payload, including the draft `text`. The
+  `events` table keeps it for `session_event_keep_days` (30 days), against 24 h for `exp_lab_actions`.
+- **Spec.** Protocol 424 names `exp_lab_actions` as the only place a submitted draft is written. No API exposes
+  `events` to other players.
+- **Repro.** `test_draft_text_is_stored_only_in_the_action_ledger`: the canary is found in `events` for `ben02`.
+- **Fix.** Redact `text` from `draft` actions in the event row, as part of the S-5 decision.
+
+#### W4-SEC-4 (Low; owner lab-engine `lab.py private_of(with_draft=True)`): the author's draft rides on their own results
+
+- **What happens.** `_w_private` always calls `private_of(..., with_draft=True)`. So every `EXP_LAB` RESULT the author
+  gets (`leave`, `move`, `evidence`, and others) carries `private.draft`, and every such ledger row stores the text.
+- **Spec.** Protocol 439 and 450 say draft content travels only in the `draft` and `draft_view` RESULT, and that
+  after a reconnect the author fetches it again with `draft_view {user: self}`.
+- **Impact.** It goes only to the author, so it does not leak. It is a contract mismatch that widens where the text
+  is stored.
+- **Repro.** `test_draft_text_rides_only_on_draft_and_draft_view_results`: ledger rows `(ben02, leave)` contain the
+  canary.
+
+#### W4-SEC-5 (Low; owner backend-core `shared/protocol.py`; ambiguity): invisible format characters pass cleaning
+
+- **What happens.** `strip_unsafe` removes C0, C1 and the bidi embeddings and isolates. It does not remove:
+  - U+200B–U+200F (this includes LRM and RLM);
+  - U+2060;
+  - U+FEFF;
+  - U+061C.
+  
+  A draft made only of U+200B passes the 1–200 check and shows as an empty draft with `has_draft: true`. RLM and LRM
+  can also reorder chat text, which is the same class as S-7.
+- **Decision needed.** Is "控制字元" meant to cover Unicode format characters (Cf)?
+
+#### W4-SEC-6 (Low; owner content-model / learning; pre-existing P0 design): the follow-up answer is shown just before it is asked
+
+- **What happens.** For a point without a misconception, `followup_question` asks "為什麼「X」會是這樣？", and its
+  `answer_card.content` is the point content.
+  - The `EXP_RESULT` sent just before that follow-up already shows the same text as `correction`.
+  - Pasting it back gets `ok` and the +1 follow-up bonus. The bonus is capped at one per villager per visit and does
+    not count toward zone lights.
+- **Spec.** I-12's `Followup.public()` is correct. The leak comes from the P0 template design (AC-AI-08), so this
+  needs a PM call, not a code fix.
+- **Repro.** Steps from `_villager_followup` in `test_flow_w4_security.py`: talk to `z0-villager-0`, then answer the
+  follow-up with the shown correction.
+
+#### W4-SEC-7 (Low; owner lab-engine `game.py _on_exp_guide`): `EXP_GUIDE` mode toggles each commit a save
+
+- **What happens.**
+  - Each of `follow`, `hidden` and `muted` runs a `LabPlan` transaction that rewrites the player's save, even when the
+    mode does not change.
+  - The only limit is the 20/s session action cap, so one player can force about 20 save transactions per second.
+  - `EXP_IDLE`'s 10 s interval is per connection, so a reconnect resets it. That gains nothing, because the landmark
+    is given only once per zone per trip.
+- **Fix.** Make setting the same mode a no-op, or debounce mode writes.
+
+#### W4-SEC-8 (Info; owner learning / content-model): boss `pick_reason` never fires with `jh-science-seasons`
+
+- **What I saw.** In all 8 flags-on journeys, including one where amy first misses a zone-0 flower at confidence 3, no
+  `pick_reason` was produced.
+- **Likely cause.** `pick_boss_items` needs a candidate with a `context_id`, and the reviewed pack has one
+  `context_id` in total. The X-8 transport guard is covered by unit tests, but end-to-end the leak check passes
+  vacuously.
+- **Decision needed.** Is AC-EAI-07 meant to be reachable with the reviewed pack?
+
+#### W4-SEC-9 (Low; owner backend-core `main.py _where`): the logged exception location is ambiguous
+
+- **What happens.** `_where` logs only the basename of the innermost frame. For W4-E2E-1 the line reads
+  `at main.py:1042`. That is pydantic's `main.py`, not `backend/main.py`, which sends triage to the wrong file.
+- **Fix.** Log the path relative to the package root, or the innermost frame inside `backend/`.
+
+### W4 flags-on sweep
+
+The plugin is `backend/tests/flow_flags.py`. It is selected with `python -m pytest -p backend.tests.flow_flags
+--w4-flags-on`, or with `FEYNRUTA_W4_FLAGS_ON=1`. It forces all four flags on:
+
+- for every `Settings()` that does not pass the flag explicitly;
+- for every game's `flags` (`LabMixin._lab_init`), so lab tests that bypass the Hub are swept too;
+- through the `FEYNRUTA_*` environment, for `get_settings()`.
+
+CI runs a matrix of `w4-flags-off` and `w4-flags-on` (`.github/workflows/ci.yml`).
+
+Result at `4e6c541`: 19 tests differ, all by design. In the sweep they are strict xfail with a reason
+(`EXPECTED_OFF_ONLY`), and the sweep is otherwise green.
+
+| Class | Tests | Why it is by design |
+| --- | --- | --- |
+| L08 / L12 holder rule | `test_l12_disconnect_releases_holder_and_keeps_membership`, `test_l08_holder_is_the_earliest_online_locker_not_the_first_member`, `test_ac_lab_27_scenario_d_holder_disconnects_two_take_one_wins_one_transaction`, and 3 cases in `test_flow_resilience` | With roles on, the operator seat owns `sun`, and control goes to the new owner immediately (`_roles_refresh`). |
+| AC-LAB-13 members whitelist | `test_ac_lab_13_isolation_canary_choice_never_reaches_teammate_and_chat_is_held`, `test_ac_flow_01_full_p0_journey_matrix[2-4]`, `test_ac_flow_01_offline_takeover_and_reconnect_within_grace` | The members gain `role` and `has_draft` (protocol 443). |
+| Flag-off default asserts | 6 tests in strategies, villagers, config, cross-pack recall and lab villagers | They assert the default by building `Settings()` or a game with no flags. |
+| `visit_started.features` | `test_visit_started_carries_features_and_unknown_entry_source` | PM-2: the list names the room's P1 flags. |
+| `travel_sources` ctx key | `test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock` | `cross_pack_recall` adds the key, and the test pins the exact key set. This is a test assumption, not a defect. |
+
+No other failure was found, so the sweep produced no findings. One caveat: the journey and resilience flows that hit
+the members whitelist stop at that assertion, so their later steps are not swept. `test_flow_w4_e2e` covers those
+steps with flags on instead.
+
+### W4 spec ambiguities (reported, not decided)
+
+1. W4-SEC-5: whether "控制字元" includes Unicode format characters (Cf).
+2. With 3 or 4 players, harbor seats 3 and 4 get `role: null`. w4-lab §2.1 says "第三、四人共同查證". Is `null` the
+   ruled shape for those seats, or should they get a shared verifier seat?
+3. W4-SEC-6: should a follow-up repeat a point whose correction was just shown?
+4. W4-SEC-8: whether AC-EAI-07 is meant to be reachable with the reviewed pack.
