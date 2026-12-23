@@ -595,3 +595,179 @@ def guide_public(c: Companion, pack, turn_id: int) -> dict:
                 if st != NEW:
                     mem.append({"concept_id": concept.concept_id, "point_id": p.point_id, "state": st})
     return {"turn_id": turn_id, "mode": c.mode if c.frozen is None else "follow", "memory": mem}
+
+
+# ---------------------------------------------------------------------- W5-4 回港「已教會學徒」：學徒示範、玩家檢查
+
+TEACH_CHECK_VERSION = 1
+TEACH_CHECK_ACTIONS = ("change_condition", "missing_evidence", "finish")
+
+
+class TeachCheckError(ValueError):
+    """動作不合法或 state 已過期（主題包改了、已結束、已指過）。lab-engine 回 WRONG_STEP。"""
+
+
+@dataclass(frozen=True)
+class TeachCheck:
+    """一步的結果。`state` 可直接存 JSON；`display_events` 只在這個畫面實際展示給本人時寫（PM-7 同原則）；
+    `exposed_variant_ids` 要記為本人已見（之後不算未見首答、也不再當新場景）。永遠不加分、不加掌握。"""
+    state: dict
+    view: dict
+    display_events: tuple = ()
+    exposed_variant_ids: tuple = ()
+    bonus: int = 0
+    mastery: bool = False
+
+    def public(self) -> dict:
+        return copy.deepcopy(self.view)
+
+
+def _tc_material(pack, concept_id: str, point_id: str):
+    """(活動, 判準, 證據排序) 或 None。"""
+    act = pack.activity_for(concept_id, point_id)
+    if act is None:
+        return None
+    try:
+        rubric = pack.rubric(act.rubric_id)
+    except KeyError:
+        return None
+    seq = list(getattr(rubric.evidence, "sequence", None) or [])
+    cards = {c.card_id: c.text for c in (getattr(act.evidence, "cards", None) or [])}
+    if len(seq) < 2 or not all(s in cards for s in seq[:2]):
+        return None
+    return act, rubric, seq
+
+
+def _tc_scenes(pack, concept_id: str, point_id: str, act, rubric) -> list[str]:
+    """可當新場景的變式：活動 variant_ids 順序、非探針、同重點、判準有答案。"""
+    out = []
+    for vid in act.variant_ids:
+        try:
+            v = pack.variant(vid)
+        except KeyError:
+            continue
+        if v.probe or v.concept_id != concept_id or v.point_id != point_id or vid not in rubric.variants:
+            continue
+        ans = rubric.variants[vid].answer
+        if ans and any(ch.choice_id == ans[0] for ch in v.choices):
+            out.append(vid)
+    return out
+
+
+def _tc_pick_point(c: Companion, pack, concept_id: str, point_id: Optional[str], seen: set):
+    ready = _ready_points(c, pack, concept_id)
+    order = ([point_id] if point_id in ready else []) + [p for p in ready if p != point_id]
+    for pid in order:
+        m = _tc_material(pack, concept_id, pid)
+        if m is None:
+            continue
+        scenes = [v for v in _tc_scenes(pack, concept_id, pid, m[0], m[1]) if v not in seen]
+        if scenes:
+            return pid, m, scenes
+    return None
+
+
+def _tc_view(pack, st: dict, m) -> dict:
+    act, rubric, seq = m
+    concept = pack.concept(st["concept_id"])
+    p = concept.point(st["point_id"])
+    v = pack.variant(st["scene"])
+    ans = rubric.variants[st["scene"]].answer[0]
+    cards = [{"card_id": c.card_id, "text": c.text} for c in act.evidence.cards]
+    text = {c["card_id"]: c["text"] for c in cards}
+    result = None
+    if st["picked"] is not None:
+        ok_line = next((ln.text for ln in act.lines if ln.event == "ev_ok"), None)
+        result = {"verdict": "ok" if st["picked"] == seq[0] else "wrong",
+                  "picked": st["picked"], "missing": {"card_id": seq[0], "text": text[seq[0]]},
+                  "correction": ok_line or p.content, "source": act.source}
+    actions = []
+    if not st["done"]:
+        if not st["no_more"]:
+            actions.append("change_condition")
+        if st["picked"] is None:
+            actions.append("missing_evidence")
+        actions.append("finish")
+    return {"concept_id": st["concept_id"], "point_id": st["point_id"], "speaker": "apprentice",
+            "rule": {"name": p.name, "content": p.content, "source": p.source},
+            "scene": {"variant_id": v.variant_id, "prompt": v.prompt},
+            "claim": {"choice_id": ans, "text": next(ch.text for ch in v.choices if ch.choice_id == ans)},
+            "shown": [{"card_id": seq[1], "text": text[seq[1]]}],
+            "evidence_choices": cards, "actions": actions, "result": result,
+            "no_more_conditions": st["no_more"], "done": st["done"]}
+
+
+def _tc_exposure(st: dict) -> tuple:
+    return (EventIntent("answer_seen", {"concept_id": st["concept_id"], "point_id": st["point_id"],
+                                        "covers_item_ids": [st["item_id"]], "answer_kind": "apprentice_demo"}),)
+
+
+def teach_check_available(eai: Optional[dict], pack, *, concept_id: str, point_id: Optional[str] = None,
+                          seen_variant_ids: Iterable[str] = ()) -> bool:
+    """lab-engine 算回港卡時用：這張「已教會學徒」卡有沒有可玩的互動。純讀取。"""
+    return teach_check_start(eai, pack, concept_id=concept_id, point_id=point_id,
+                             seen_variant_ids=seen_variant_ids) is not None
+
+
+def teach_check_start(eai: Optional[dict], pack, *, concept_id: str, point_id: Optional[str] = None,
+                      seen_variant_ids: Iterable[str] = ()) -> Optional[TeachCheck]:
+    """W5-4：本人接受邀請後，學徒在本人未見的新場景依已教規則示範。沒有可示範重點、沒有未見非探針變式、
+    或沒有活動與判準 → None（不假裝有新內容）。不改 `eai`；「收起」與「關閉主動示範」都不擋。"""
+    c = load(eai, pack)
+    if c.frozen is not None:
+        return None
+    seen = set(seen_variant_ids)
+    picked = _tc_pick_point(c, pack, concept_id, point_id, seen)
+    if picked is None:
+        return None
+    pid, m, scenes = picked
+    st = {"v": TEACH_CHECK_VERSION, "concept_id": concept_id, "point_id": pid, "item_id": m[0].item_id,
+          "seen": sorted(seen), "used": [scenes[0]], "scene": scenes[0], "picked": None,
+          "no_more": False, "done": False}
+    return TeachCheck(st, _tc_view(pack, st, m), _tc_exposure(st), (scenes[0],))
+
+
+def _tc_restore(pack, state) -> tuple[dict, tuple]:
+    if not isinstance(state, dict) or state.get("v") != TEACH_CHECK_VERSION:
+        raise TeachCheckError("unknown teach-check state")
+    try:
+        st = {k: copy.deepcopy(state[k]) for k in ("concept_id", "point_id", "item_id", "seen", "used", "scene",
+                                                    "picked", "no_more", "done")}
+        st["v"] = TEACH_CHECK_VERSION
+        m = _tc_material(pack, st["concept_id"], st["point_id"])
+        if m is None or m[0].item_id != st["item_id"] or \
+                st["scene"] not in _tc_scenes(pack, st["concept_id"], st["point_id"], m[0], m[1]):
+            raise KeyError(st["scene"])
+    except (KeyError, TypeError) as exc:
+        raise TeachCheckError(f"stale teach-check state: {exc}") from None
+    return st, m
+
+
+def teach_check_act(pack, state: dict, action: str, *, choice_id: Optional[str] = None) -> TeachCheck:
+    """W5-4：玩家檢查學徒的做法。`change_condition` 換下一個未見、本次未用的變式（沒有就標 no_more_conditions，
+    不重用）；`missing_evidence` 從證據卡選一張（每個場景一次，正解為證據排序第一張，一律附更正與出處）；
+    `finish` 結束。不寫評量事件、不改存檔、不加分；只有新場景帶曝光事件。"""
+    st, m = _tc_restore(pack, state)
+    if st["done"] or action not in TEACH_CHECK_ACTIONS:
+        raise TeachCheckError(f"action {action!r} not allowed")
+    events, exposed = (), ()
+    if action == "finish":
+        st["done"] = True
+    elif action == "missing_evidence":
+        cards = {c.card_id for c in m[0].evidence.cards}
+        if st["picked"] is not None or choice_id not in cards:
+            raise TeachCheckError("missing_evidence needs one unused pick of a listed card")
+        st["picked"] = choice_id
+    else:
+        if st["no_more"]:
+            raise TeachCheckError("no other condition to change")
+        skip = set(st["seen"]) | set(st["used"])
+        nxt = next((v for v in _tc_scenes(pack, st["concept_id"], st["point_id"], m[0], m[1]) if v not in skip),
+                   None)
+        if nxt is None:
+            st["no_more"] = True
+        else:
+            st["scene"], st["picked"] = nxt, None
+            st["used"] = st["used"] + [nxt]
+            events, exposed = _tc_exposure(st), (nxt,)
+    return TeachCheck(st, _tc_view(pack, st, m), events, exposed)
