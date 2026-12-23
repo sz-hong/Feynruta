@@ -8,8 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import QLabel, QMainWindow
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtWidgets import QLabel, QMainWindow, QStackedWidget
 
 from client.bridge import GameBridge
 from client.net.rest import DEFAULT_SERVER, RestClient
@@ -68,6 +68,9 @@ class MainWindow(QMainWindow):
         self.conn = "disconnected"
         self.bridge = GameBridge(self)
         self.view = None
+        self.page_guard = None
+        self.stack = None
+        self.crash_label = None
         if load_page and WEBENGINE and INDEX_HTML.exists():
             self.view = QWebEngineView(self)
             s = self.view.settings()
@@ -78,7 +81,15 @@ class MainWindow(QMainWindow):
             url = QUrl.fromLocalFile(str(INDEX_HTML))
             url.setQuery("server=" + server)
             self.view.setUrl(url)
-            self.setCentralWidget(self.view)
+            from client.page_guard import CRASH_TEXT, PageGuard   # ADR-0002 §5.1：拿掉 Web Speech、拒絕網頁收音、renderer 當掉時重載
+            self.crash_label = QLabel(CRASH_TEXT)
+            self.crash_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.crash_label.setWordWrap(True)
+            self.stack = QStackedWidget(self)
+            self.stack.addWidget(self.view)
+            self.stack.addWidget(self.crash_label)
+            self.page_guard = PageGuard(self.view, lambda: self.stack.setCurrentWidget(self.crash_label))
+            self.setCentralWidget(self.stack)
         else:
             self.setCentralWidget(QLabel("此電腦無法顯示 3D 遊戲畫面（需要 QtWebEngine）。"))
         self.exp: dict = {}                     # 島嶼探險：最近一次的 EXP_WORLD／EXP_STATE（畫面重新載入時重送）
@@ -90,6 +101,11 @@ class MainWindow(QMainWindow):
         self.naval: dict = {}                   # 海上砲戰：最近一次的 SEA_START／SEA_END（畫面重新載入時重送）
         self.ws.message.connect(self._on_message)
         self.ws.status_changed.connect(self._on_status)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt)
+        if self.page_guard is not None:
+            self.page_guard.closing = True             # 關視窗時 renderer 結束不算當掉
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------ 推送給 3D 畫面
 
