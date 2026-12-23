@@ -25,7 +25,8 @@ ZONE_VERBS = ("gate_reached", "first_zone_submit")
 LAB_ONCE_VERBS = ("revealed", "skipped")
 MULTI_VERBS = ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
                "manipulated", "observed", "probe_offered")      # probe_offered：SYNC §1 {visit_id}:{verb}:{seq}
-NON_ASSESSED_VERBS = ("suggested", "followup_offered", "taught")   # W4（X-7）：讀取端認得，但不評量
+NON_ASSESSED_VERBS = ("suggested", "followup_offered", "taught",   # W4（X-7）：讀取端認得，但不評量
+                      "unanswered", "boss_material_shortage")       # W5 G08（contract §G.1、§G.3）
 SETTLE_UNIQUE = ("predicted", "answered", "revised")
 SETTLE_VERBS = SETTLE_UNIQUE + ("provided_evidence",)
 VERBS = frozenset(VISIT_VERBS + ZONE_VERBS + LAB_ONCE_VERBS + MULTI_VERBS + SETTLE_VERBS + NON_ASSESSED_VERBS)
@@ -48,14 +49,17 @@ def _cover_tag(e: Mapping) -> str:
 
 # ---------------------------------------------------------------- 列舉（SPEC-EVENT §2）
 ASSISTANCE = ("answer", "apprentice", "hint", "peer", "reveal")   # apprentice：W4 裁定 X-5
-PATHS = ("solo_lab", "group_lab", "talk")
+PATHS = ("solo_lab", "group_lab", "talk", "boss")                  # boss：W5 G08 關主「講」回合
 QTYPES = ("predict", "evidence", "variant", "talk", "retell", "followup")   # 其他題型 P0 不寫事件
 AID_QTYPES = ("predict", "evidence", "variant")
 STAGES = ("idle", "predicting", "locked", "observing", "evidence", "variant", "done", "retry_later")
 VERDICTS = ("ok", "partial", "wrong")
 JUDGES = ("rule", "auto", "ai")
 ORIGINS = ("pack", "ai")
-MODALITIES = ("operate", "text")                            # voice 保留給 P2
+MODALITIES = ("operate", "text")                            # 語音輸入仍是 text，另記 input_mode（G11）
+ANSWER_KINDS = ("explain", "compose")                        # W5 G08 contract §A.3：answered 的作答方式
+INPUT_MODES = ("text", "voice")                              # W5 G11 ADR-0002 §7：只在 modality = text
+UNANSWERED_REASONS = ("skipped", "timeout", "disconnected")  # W5 G08 contract §G.1
 FEATURES = ("cross_pack_recall", "lab_continue_solo", "lab_roles", "strategy_registry_enabled")   # PM-2 旗標分列
 TRIGGERS = ("zone_entered", "encounter_done", "peer_ended", "free_explore", "boss_round")   # suggested（W4）
 INTENTS = ("counterexample", "scaffold", "no_typing", "vary_context")                       # SPEC-EXP-AI §3.4
@@ -79,7 +83,8 @@ VERB_FIELDS: dict[str, dict[str, bool]] = {
     "revealed": {"revealed_as": True, "ready_at": False},
     "skipped": {"skip_reason": True},
     "probe_offered": {"probe_outcome": False},
-    "answered": {"repair_offered": True},
+    "answered": {"repair_offered": True, "answer_kind": False, "input_mode": False},
+    "revised": {"input_mode": False},
     "manipulated": {"control_id": True, "value_id": True},
     "observed": {"value_id": True},
     # W4（SPEC-EVENT §3）：不評量的動詞
@@ -87,6 +92,9 @@ VERB_FIELDS: dict[str, dict[str, bool]] = {
                   "basis": False},
     "followup_offered": {"asker": True, "followup_kind": True, "followup_outcome": True},
     "taught": {"state_from": True, "state_to": True, "basis": False},
+    # W5 G08
+    "unanswered": {"round": False, "unanswered_reason": True, "mode_open_ms": False},
+    "boss_material_shortage": {"round": False},
 }
 _VERB_ONLY = {f for spec in VERB_FIELDS.values() for f in spec}
 
@@ -151,7 +159,11 @@ class _Event(BaseModel):
     zone: Optional[int] = Field(default=None, ge=0, le=99)
     resume: Optional[bool] = None
     left_reason: Optional[Literal["close", "leave", "disconnect", "knocked_out", "visit_ended"]] = None
-    answer_kind: Optional[Literal["correction", "answer_card", "apprentice_demo"]] = None
+    answer_kind: Optional[Literal["correction", "answer_card", "apprentice_demo", "explain", "compose"]] = None
+    input_mode: Optional[Literal[INPUT_MODES]] = None  # type: ignore[valid-type]
+    unanswered_reason: Optional[Literal[UNANSWERED_REASONS]] = None  # type: ignore[valid-type]
+    mode_open_ms: Optional[int] = Field(default=None, ge=0, le=86_400_000)
+    round: Optional[int] = Field(default=None, ge=0, le=99)
     hint_source: Optional[Literal["card", "apprentice"]] = None
     revealed_as: Optional[Literal["locked", "observing"]] = None
     ready_at: Optional[str] = Field(default=None, pattern=_ISO_MS)
@@ -166,7 +178,7 @@ class _Event(BaseModel):
     intent: Optional[Literal[INTENTS]] = None  # type: ignore[valid-type]
     template_id: Optional[str] = _Short
     basis: Optional[list[str]] = Field(default=None, max_length=BASIS_EVENTS_MAX)
-    asker: Optional[Literal["apprentice", "villager"]] = None
+    asker: Optional[Literal["apprentice", "villager", "monster"]] = None
     followup_kind: Optional[Literal["original", "counterexample", "causal_link", "new_condition", "observe"]] = None
     followup_outcome: Optional[Literal["answered", "skipped", "left"]] = None
     state_from: Optional[Literal[APPRENTICE_STATES]] = None  # type: ignore[valid-type]
@@ -269,8 +281,16 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
     strict_ids=False 只放寬 visit_id／lab_id／attempt_id 的「前綴 + 32 hex」格式（測試注入 id_factory）。"""
     if raw.get("verb") in P1_VERBS:
         raise EventError(f"{raw.get('verb')} is P1")
+    raw = dict(raw)
+    # 迷霧怪追問（協調者裁定，W5 G08 §C）：迷霧段落屬於概念，point_id 一律為空字串，不得對應到編出來的重點；
+    # 其他提問者與其他動詞照舊要真正的 point_id（空字串由欄位長度擋下）
+    monster = raw.get("verb") == "followup_offered" and raw.get("asker") == "monster"
+    if monster:
+        if raw.get("point_id") != "":
+            raise EventError("followup_offered: asker monster needs point_id \"\" (fog belongs to a concept)")
+        raw.pop("point_id")
     try:
-        e = _Event.model_validate(dict(raw)).model_dump()
+        e = _Event.model_validate(raw).model_dump()
     except ValidationError as exc:
         raise EventError(str(exc)) from None
     verb = e["verb"]
@@ -311,10 +331,25 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
         raise EventError(f"{verb}: covers_item_ids not allowed")
     if verb in ("encounter_entered",):
         _require(e, ("encounter_id", "path"))
-    if verb in ("encounter_left", "probe_offered", "followup_offered"):
+    if verb in ("encounter_left", "probe_offered", "followup_offered", "unanswered", "boss_material_shortage"):
         _require(e, ("encounter_id",))
-    if verb in NON_ASSESSED_VERBS:
-        _require(e, ("concept_id",) if verb == "suggested" else ("concept_id", "point_id"))
+    if verb in ("suggested",):
+        _require(e, ("concept_id",))
+    elif verb == "followup_offered" and monster:
+        _require(e, ("concept_id",))
+    elif verb in ("followup_offered", "taught"):
+        _require(e, ("concept_id", "point_id"))
+    if verb == "answer_seen" and e["answer_kind"] not in ("correction", "answer_card", "apprentice_demo"):
+        raise EventError("answer_seen: bad answer_kind")
+    if verb == "answered" and e.get("answer_kind") is not None:            # SPEC-EVENT §3「作答方式」
+        if e["answer_kind"] not in ANSWER_KINDS:
+            raise EventError("answered: answer_kind must be explain or compose")
+        if e["answer_kind"] == "compose" and (e["modality"] != "operate" or e["qtype"] != "talk"):
+            raise EventError("answered: compose needs modality=operate and qtype=talk")
+        if e["answer_kind"] == "explain" and e["modality"] != "text":
+            raise EventError("answered: explain needs modality=text")
+    if e.get("input_mode") is not None and e.get("modality") != "text":
+        raise EventError(f"{verb}: input_mode only with modality=text")
     if e.get("strategy_id") is not None and verb != "suggested":
         raise EventError(f"{verb}: strategy_id only on suggested until strategy_registry_enabled")
     if verb == "probe_offered":
@@ -326,7 +361,10 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
     expected = _expected_event_id(e)
     if expected is not None and e["event_id"] != expected:
         raise EventError(f"event_id {e['event_id']!r} does not match keys ({expected!r})")
-    return {k: v for k, v in e.items() if v is not None}
+    out = {k: v for k, v in e.items() if v is not None}
+    if monster:
+        out["point_id"] = ""
+    return out
 
 
 # ---------------------------------------------------------------- 讀取端（SPEC-EVENT §1 版本、§2 去重）

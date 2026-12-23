@@ -151,9 +151,8 @@ def test_g08_c_deterministic_and_no_ai():
     assert a == b
 
 
-@pytest.mark.xfail(strict=True, reason="G03：SPEC-EVENT followup_offered 的 asker 尚無 monster，且 point_id 必填"
-                                       "（迷霧段落沒有重點）")
 def test_g08_c_close_event_passes_validate_event():
+    """G03 已支援（SPEC-EVENT followup_offered：asker monster、point_id 為空字串、concept_id 必填）。"""
     from backend.learning.events import make_event_id, validate_event
     f = ap.monster_followup(pack(), concept_id=SA, fog_id="f1")
     ev = ap.close_followup({}, f, "answered")
