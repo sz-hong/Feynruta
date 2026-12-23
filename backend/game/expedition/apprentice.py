@@ -385,6 +385,24 @@ def _observe_followup(concept, point) -> tuple[str, dict]:
     return prompt, key
 
 
+def _evidence_cards(act) -> list[tuple[str, str]]:
+    """活動證據可選的卡片 (card_id, 顯示文字)，依活動順序。
+    `solar` 類：`evidence.cards`；`evidence_cards`（史料）：`evidence.card_ids` 對到 `parameters.cards` 的標題。"""
+    ev = act.evidence
+    cards = getattr(ev, "cards", None)
+    if cards is not None:
+        return [(c.card_id, c.text) for c in cards]
+    ids = getattr(ev, "card_ids", None) or []
+    params = {c.card_id: c for c in (getattr(act.parameters, "cards", None) or [])}
+    return [(cid, params[cid].title) for cid in ids if cid in params]
+
+
+def _evidence_order(rubric) -> list[str]:
+    """判準的因果／時間順序：`sequence`（solar 類）或 `order`（史料卡片）。"""
+    ev = rubric.evidence
+    return list(getattr(ev, "sequence", None) or getattr(ev, "order", None) or [])
+
+
 def _choice_followup(pack, concept, point) -> Optional[tuple[str, dict, tuple, str]]:
     """點選式補因果：活動的證據排序卡與 `ev_sequence` 台詞（都已核可），正解是因果順序的第一張。"""
     act = next((a for a in concept.activities if a.point_id == point.point_id), None)
@@ -399,8 +417,12 @@ def _choice_followup(pack, concept, point) -> Optional[tuple[str, dict, tuple, s
     key = {**_base(concept, point), "answer_card": {"name": point.name, "content": content},
            "wrongs": [m.wrong for m in concept.misconceptions], "original": None,
            "correction": content, "source": act.source}
-    choices = tuple({"choice_id": c.card_id, "text": c.text} for c in act.evidence.cards)
-    return line.text, key, choices, rubric.evidence.sequence[0]
+    cards = _evidence_cards(act)
+    order = _evidence_order(rubric)
+    if len(cards) < 2 or not order or order[0] not in {cid for cid, _ in cards}:
+        return None
+    choices = tuple({"choice_id": cid, "text": text} for cid, text in cards)
+    return line.text, key, choices, order[0]
 
 
 def followup_candidate(eai: dict, pack, ctx: FollowupCtx, rules: Rules = DEFAULT_RULES) -> Optional[Followup]:
@@ -631,8 +653,8 @@ def _tc_material(pack, concept_id: str, point_id: str):
         rubric = pack.rubric(act.rubric_id)
     except KeyError:
         return None
-    seq = list(getattr(rubric.evidence, "sequence", None) or [])
-    cards = {c.card_id: c.text for c in (getattr(act.evidence, "cards", None) or [])}
+    seq = _evidence_order(rubric)
+    cards = dict(_evidence_cards(act))
     if len(seq) < 2 or not all(s in cards for s in seq[:2]):
         return None
     return act, rubric, seq
@@ -673,7 +695,7 @@ def _tc_view(pack, st: dict, m) -> dict:
     p = concept.point(st["point_id"])
     v = pack.variant(st["scene"])
     ans = rubric.variants[st["scene"]].answer[0]
-    cards = [{"card_id": c.card_id, "text": c.text} for c in act.evidence.cards]
+    cards = [{"card_id": cid, "text": t} for cid, t in _evidence_cards(act)]
     text = {c["card_id"]: c["text"] for c in cards}
     result = None
     if st["picked"] is not None:
@@ -754,7 +776,7 @@ def teach_check_act(pack, state: dict, action: str, *, choice_id: Optional[str] 
     if action == "finish":
         st["done"] = True
     elif action == "missing_evidence":
-        cards = {c.card_id for c in m[0].evidence.cards}
+        cards = {cid for cid, _ in _evidence_cards(m[0])}
         if st["picked"] is not None or choice_id not in cards:
             raise TeachCheckError("missing_evidence needs one unused pick of a listed card")
         st["picked"] = choice_id
