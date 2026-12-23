@@ -61,6 +61,8 @@
   let labProbeIntent = false;
   // W4 P1-A（protocol §3 EAI P1-A）：導演建議卡與本趟的選題原因、學徒、閒置指路；全部只來自本人的私人訊息
   let directorCard = null, directorLog = [], guide = null, guideLineHidden = null, guidePending = null, idle = null, idleHint = null;
+  // W5（G10）：再登島的目標（同趟凍結；只指方向，不自動移動）與「這次接受過的卡」（沒有目標時＝自由探索）
+  let landGoal = null, landingFrom = null, landingDone0 = 0, clearShown = false;
   let rallySkipping = null;                     // 剛送出「先不參戰」的集合；Server 拒絕（例如 RATE_LIMITED）時把小條放回來                   // 文字入口的「換個情境試試」：下一個開啟的實例直接顯示探針
   let effects = new Set(), effectObjs = [];     // 場景成果（SPEC-EXP-SYNC §1 effect_id）
   const EFFECT_ID = /^[a-z0-9_-]{1,48}$/;
@@ -543,13 +545,15 @@
     const log = (p.log || []).slice().reverse();
     const mistakes = p.mistakes || [];
     const counts = { all: log.length, miss: log.filter(r => r.verdict !== "ok").length, book: mistakes.length };
-    const body = el("div");
+    const body = el("div", { "data-logbook": opts.clear ? "clear" : "log" });
     const head = [];
     if (opts.clear) {
       head.push(visitSummary());                     // 通關總結第一行：講懂了幾個重點（M2）
       head.push(el("div.bigstars", Array.from({ length: 3 }, (_, i) => el("span", { style: { animationDelay: `${i * 0.25}s`, opacity: i < p.stars ? 1 : 0.2 } }, "★"))));
       head.push(el("p.sub", { style: { textAlign: "center" } }, "★ 通關　★ 探索度 ≥ 70%　★ 信心選得準（信心校準平均 ≥ 1.5）"));
     }
+    const recap = APP.expPort && APP.expPort.recapBox(p.recap);       // AC-JNY-08：回顧只有文字，每行是本人的一件事
+    if (recap) head.push(recap);
     head.push(el("div.exp-logstats", [
       el("div", [el("b", `${p.exploration.done}/${p.exploration.total}`), el("small", "探索度")]),
       el("div", [el("b", String(p.lights)), el("small", "燈火")]),
@@ -1787,7 +1791,20 @@
   }
 
   /** 下一步提示（client-ui §1.5 G3）：一句話，關主名稱另外加粗。 */
+  /** 「下一步」：再登島的目標（W5-3）先講，做完（或通關）後回到主線。 */
   function questText() {
+    const base = mainQuest(), L = activeLanding();
+    if (!L) return base;
+    const zn = world && world.zones && L.zone !== null && L.zone !== undefined ? (world.zones[L.zone] || {}).title : null;
+    return APP.expPort.landingText(L, zn, base);
+  }
+  function activeLanding() {
+    if (!landGoal || !st || st.cleared) return null;
+    const done = st.done || [];
+    if (landGoal.encounter_id) return done.includes(landGoal.encounter_id) ? null : landGoal;
+    return done.length > landingDone0 ? null : landGoal;             // 自由探索／學徒：做完第一件事就回到主線
+  }
+  function mainQuest() {
     if (!st || !world) return "";
     if (st.cleared) return "已通關！可以繼續逛逛";
     const fr = st.frontier, n = world.zones.length;
@@ -2047,6 +2064,12 @@
     });
     // 正在集合的地方（合作關主戰、拼圖遺跡）：一閃一閃的青色圈
     const pulse = 7 + 2 * Math.sin(performance.now() / 250);
+    const lg = activeLanding(), le = lg && lg.encounter_id && isle.encounters.get(lg.encounter_id);
+    if (le) {                                                               // W5-3：登島目標也是金色圈（只指方向）
+      const [px, py] = toMap(le.data.x, le.data.z);
+      c.strokeStyle = "#c98a12"; c.lineWidth = 2.5;
+      c.beginPath(); c.arc(px, py, pulse + 2, 0, Math.PI * 2); c.stroke();
+    }
     const gv = guideVillager() && isle.encounters.get(guideVillager());      // 下一步的村民：金色圈（C1）
     if (gv) {
       const [px, py] = toMap(gv.data.x, gv.data.z);
@@ -2093,6 +2116,10 @@
         break;
       case "EXP_STATE": {
         st = p;
+        if (!landGoal && APP.expPort && world) {                                     // W5-3：第一次就定下來，之後（含重連）不變
+          landGoal = APP.expPort.landing(p.private && p.private.landing_goal, world, landingFrom);
+          landingDone0 = (p.done || []).length;
+        }
         if (!visitStart) visitStart = new Set((p.understood || []).flatMap(u => u.points.map(pid => `${u.concept_id}|${pid}`)));
         applyState();
         if ("private" in p) labSnap.priv = p.private;
@@ -2135,6 +2162,8 @@
         showResult(p);
         break;
       case "EXP_CLEAR":
+        if (clearShown) break;                                             // 遲到的結果不換畫面（AC-JNY-08）
+        clearShown = true;
         clearCutscene(p);
         break;
       case "EXP_PEER":
@@ -2217,6 +2246,7 @@
       if (!ev.ok) { enc.phase = "talk"; renderPanel(); return; }
       if (p.talk_result) showTalkResult(p.talk_result);
     } else if (ev.action === "EXP_LOG" && ev.ok) {
+      if (document.querySelector("#modal.open [data-logbook]")) return;   // 紀錄已經開著：遲到的回覆不換畫面（AC-JNY-08）
       logbook(p);
     } else if (ev.action === "EXP_USE_ITEM" && ev.ok) {
       if (p.hint && enc) { enc.hint = p.hint; renderPanel(); }
@@ -2235,6 +2265,7 @@
       st = null;
       loadHudFlags();
       prevItems = null; chatWoke = false; walkFrom = null; results = 0; tipQueue = [];
+      landGoal = null; clearShown = false; landingFrom = APP.expPort ? APP.expPort.takeAccepted() : null;
       render();
       window.addEventListener("keydown", onKey);
       window.addEventListener("keyup", onKey);
@@ -2265,6 +2296,7 @@
       labSnap = { lab: null, priv: null }; sceneLabs = [];
       if (rallyChip) { rallyChip.remove(); rallyChip = null; }
       if (idle) { idle.destroy(); idle = null; }
+      landGoal = null; landingFrom = null; clearShown = false;
       dismissDirector(); directorLog = []; guide = null; guidePending = null; guideLineHidden = null; idleHint = null;
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
       peer = null; peerDraft = {}; peerShown = null;
@@ -2292,6 +2324,7 @@
         coop: enc && { rally: enc.rally || null, jigsaw: enc.jig || null, battle: enc.battle || null, result: enc.result || null }, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
           answered: peer.answered, graded: peer.graded, question: !!peer.question, to_grade: !!peer.to_grade, result: peer.result },
         world, isle, mapCanvas: isle && isle.mapImage.canvas, height: isle && isle.height,
+        landing: activeLanding() && { state: landGoal.state, encounter_id: landGoal.encounter_id, goal_id: landGoal.goal && landGoal.goal.goal_id },
       };
     },
     /** 測試用：直接邀請某人互問（不必走過去）。 */

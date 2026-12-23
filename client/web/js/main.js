@@ -97,10 +97,14 @@
         call("onReplay", ev.data);
         break;
       case "reply":
+        if (APP.expPort && APP.expPort.onReply(ev)) break;     // W5：EXP_PORT_CHOICE／EXP_PORT_CHECK
         call("onReply", ev);
         break;
       case "harbor":
         call("onHarbor", ev);
+        break;
+      case "port":                     // W5-1：回港卡（只給本人；港口裡才顯示）
+        if (APP.expPort) APP.expPort.onCard(ev.card);
         break;
       case "boat":
         call("onBoat", ev);

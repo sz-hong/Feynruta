@@ -1,0 +1,191 @@
+/* 回港與再登島（W5 G10；docs/plans/w5-g10.md、protocol「EAI W5（G10）」、w4-rulings W5-1..W5-13、SPEC-JOURNEY §3）。
+ *
+ *   APP.expPort.NAMES                 訊息名稱（暫定，G01 在 g01-w5 定案中）：網頁端只在這裡改；Python 端在 client/rules/port.py
+ *   APP.expPort.onCard(card)          收到回港卡（main.js 的 kind: "port"）；以 card_id 去重，kind none 不顯示
+ *   APP.expPort.attach() / detach()   進出港口（lobby.js）：只有在港口才顯示卡片
+ *   APP.expPort.onReply(ev)           EXP_PORT_CHOICE／EXP_PORT_CHECK 的回覆
+ *   APP.expPort.takeAccepted()        再登島時取出「接受過的卡」（explore.js 判斷「自由探索」）
+ *   APP.expPort.landing(goal, world, accepted)  登島目標的三種狀態：landed／swapped／free（＋學徒檢查 teach）
+ *   APP.expPort.recapBox(recap)       EXP_LOG／EXP_CLEAR 的回顧（只有文字，每行是本人的一件事）
+ *
+ * 一次只一張私人卡；只有明確按「先不要這個」才算拒絕，按「回大廳」什麼都不送。沒有每日登入、過期、分數之類的催促（SPEC-JOURNEY §3）。
+ * 所有 Server 文字一律 textContent（ui.el 的字串子節點）。
+ */
+(function () {
+  "use strict";
+  const APP = (window.APP = window.APP || {});
+
+  const NAMES = { CARD: "EXP_PORT_CARD", CHOICE: "EXP_PORT_CHOICE", CHECK: "EXP_PORT_CHECK" };
+  const TC_LABEL = { change_condition: "換個條件", missing_evidence: "指出缺少的證據", finish: "結束" };
+
+  let card = null;            // 眼前的卡（含 teach_check view）
+  let phase = "offer";        // offer → (accepted) → check → done
+  let attached = false, box = null, pick = null, sending = false, note = null;
+  let accepted = null;        // 這次接受的卡（再登島時判斷 free）
+  const closed = new Set();   // 這次開著畫面時已處理或收起的 card_id（Server 補送同一張不再跳出）
+
+  const ui = () => APP.ui;
+
+  function onCard(c) {
+    if (!c || typeof c !== "object" || c.kind === "none" || !c.card_id) return;   // 沒有卡：不假裝有
+    if (closed.has(c.card_id) || (card && card.card_id === c.card_id && phase !== "offer")) return;
+    if (!card || card.card_id !== c.card_id) { phase = "offer"; pick = null; note = null; }
+    card = c;
+    paint();
+  }
+
+  function attach() { attached = true; paint(); }
+  function detach() { attached = false; if (box) { box.remove(); box = null; } }
+
+  function close() {
+    if (card) closed.add(card.card_id);
+    card = null; phase = "offer"; pick = null; note = null;
+    if (box) { box.remove(); box = null; }
+  }
+
+  function send(action, payload) {
+    if (sending) return;
+    sending = true;
+    APP.api.send(action, payload).then(err => {
+      if (err) { sending = false; ui().toast(err, "error"); paint(); }
+    });
+    paint();
+  }
+
+  function onReply(ev) {
+    if (!ev || (ev.action !== NAMES.CHOICE && ev.action !== NAMES.CHECK)) return false;
+    sending = false;
+    const p = ev.payload || {};
+    if (!card || p.card_id !== card.card_id) { paint(); return true; }       // 遲到的回覆：不換畫面
+    if (!ev.ok) { paint(); return true; }
+    if (ev.action === NAMES.CHOICE) {
+      if (p.state === "declined") { close(); return true; }
+      if (p.state === "chosen") {
+        accepted = card;
+        if (card.kind === "teach_check" && card.teach_check) { phase = "check"; paint(); return true; }
+        phase = "done"; note = "好，下次登島時「下一步」會指出這個目標。";
+        paint();
+        return true;
+      }
+    } else if (p.teach_check && phase === "check") {
+      card = { ...card, teach_check: p.teach_check };
+      pick = null;
+      if (p.teach_check.done) { phase = "done"; note = "檢查完了。"; }
+    }
+    paint();
+    return true;
+  }
+
+  function takeAccepted() { const a = accepted; accepted = null; return a; }
+
+  // ------------------------------------------------------------------ 畫面
+  function paint() {
+    if (!attached || !card) { if (box) { box.remove(); box = null; } return; }
+    const { el } = ui();
+    const body = phase === "check" ? checkView(card.teach_check) : offerView();
+    const n = el("section.port-card.fade-in", { role: "region", "aria-label": "回港卡", "data-card": card.card_id }, body);
+    if (box) box.replaceWith(n); else document.body.appendChild(n);
+    box = n;
+  }
+
+  function offerView() {
+    const { el, button } = ui();
+    const out = [el("b.port-title", "🧭 回港卡"), el("p.port-text", card.text)];
+    if (phase === "done") {
+      out.push(el("p.port-note", { role: "status" }, note || ""));
+      out.push(el("div.row.end", [button("知道了", close, "small")]));
+      return out;
+    }
+    const acc = button("去做這個", () => send(NAMES.CHOICE, { card_id: card.card_id, action: "accept" }), "small");
+    const dec = button("先不要這個", () => send(NAMES.CHOICE, { card_id: card.card_id, action: "decline" }), "small ghost");
+    const back = button("回大廳", close, "small ghost");          // 只收起，不送任何選擇（W5-2）
+    acc.setAttribute("data-port", "accept"); dec.setAttribute("data-port", "decline"); back.setAttribute("data-port", "close");
+    if (sending) { acc.disabled = true; dec.disabled = true; }
+    out.push(el("div.row.port-actions", [acc, dec, back]));
+    return out;
+  }
+
+  /** 檢查學徒的做法（apprentice.TeachCheck.public()）：規則、情境、學徒的說法、學徒拿出的一張證據。 */
+  function checkView(v) {
+    const { el, button } = ui();
+    const can = a => (v.actions || []).includes(a);
+    const out = [el("b.port-title", "🧑‍🎓 檢查學徒的做法"),
+      el("div.tc-rule", [el("small", "學徒學過的規則"), el("div", [el("b", v.rule.name), "：", v.rule.content]),
+        v.rule.source ? el("small.exp-cite", `出處：${v.rule.source}`) : null]),
+      el("div.tc-scene", [el("small", "這次的情境"), el("div", v.scene.prompt)]),
+      el("div.tc-claim", [el("small", "學徒說"), el("div", `「${v.claim.text}」`)]),
+      el("div.tc-shown", [el("small", "學徒拿出的證據"), ...(v.shown || []).slice(0, 1).map(c => el("div.tc-card", c.text))]),
+    ];
+    if (v.result) {
+      out.push(el("div.tc-result", { role: "status" }, [
+        el("div", ["學徒缺少的證據：", el("b", v.result.missing.text)]),
+        el("div.exp-logfix", ["正確說法：", v.result.correction]),
+        v.result.source ? el("small.exp-cite", `出處：${v.result.source}`) : null,
+      ]));
+    }
+    if (can("missing_evidence")) {
+      const list = el("div.tc-choices", { role: "radiogroup", "aria-label": "缺少哪一張證據" }, (v.evidence_choices || []).map(c => {
+        const b = el("button.tc-choice" + (pick === c.card_id ? ".on" : ""), { type: "button", role: "radio",
+          "aria-checked": pick === c.card_id ? "true" : "false", "data-tc-choice": c.card_id,
+          onclick: () => { pick = c.card_id; paint(); } }, c.text);
+        return b;
+      }));
+      out.push(el("small", "學徒還缺哪一張證據？"), list);
+    }
+    const acts = [];
+    if (!v.done) {
+      const chg = button(TC_LABEL.change_condition, () => send(NAMES.CHECK, { card_id: card.card_id, action: "change_condition" }), "small ghost");
+      chg.setAttribute("data-tc", "change_condition");
+      if (!can("change_condition") || sending) chg.disabled = true;
+      acts.push(chg);
+      if (can("missing_evidence")) {
+        const miss = button(TC_LABEL.missing_evidence, () => send(NAMES.CHECK, { card_id: card.card_id, action: "missing_evidence", choice_id: pick }), "small");
+        miss.setAttribute("data-tc", "missing_evidence");
+        if (!pick || sending) miss.disabled = true;
+        acts.push(miss);
+      }
+      const fin = button(TC_LABEL.finish, () => send(NAMES.CHECK, { card_id: card.card_id, action: "finish" }), "small ghost");
+      fin.setAttribute("data-tc", "finish");
+      if (sending) fin.disabled = true;
+      acts.push(fin);
+    }
+    out.push(el("div.row.port-actions", acts));
+    if (v.no_more_conditions && !v.done) out.push(el("small.tc-note", "沒有別的條件可以換了。"));
+    return out;
+  }
+
+  // ------------------------------------------------------------------ 再登島：目標（W5-3，同趟凍結；只指方向，不自動移動）
+  /** goal：EXP_STATE.private.landing_goal；accepted：這次接受過的卡（沒有目標時＝自由探索）。
+   *  回傳 {state: landed|swapped|teach|free, goal, encounter_id, zone} 或 null。
+   *  landed／swapped 依 Server 的找法（port.py _port_find）：目標遭遇掛著原活動（encounters[].lab）＝原目標，否則是同重點的換任務。 */
+  function landing(goal, world, acceptedCard) {
+    if (goal && typeof goal === "object" && goal.text) {
+      if (goal.kind === "teach_check" || !goal.encounter_id) return { state: "teach", goal, encounter_id: null, zone: goal.zone };
+      const e = ((world && world.encounters) || []).find(x => x.encounter_id === goal.encounter_id);
+      return { state: e && e.lab === true ? "landed" : "swapped", goal, encounter_id: goal.encounter_id, zone: goal.zone };
+    }
+    if (acceptedCard && acceptedCard.kind !== "none") return { state: "free", goal: null, encounter_id: null, zone: null };
+    return null;
+  }
+
+  /** 「下一步」的文字（HTML，包在一個 span 裡，不被 flex 拆成好幾欄；Server 文字一律跳脫）。zoneName：區域名稱（學徒卡用）。 */
+  function landingText(L, zoneName, fallback) {
+    const esc = ui().esc;
+    if (!L) return fallback;
+    if (L.state === "free") return `<span>這次島上沒有同一個目標的任務，自由探索吧・${fallback}</span>`;
+    if (L.state === "swapped") return `<span>🎯 原活動不在，換成同一個重點的任務：<b>${esc(L.goal.text)}</b>・看地圖上的金色圈</span>`;
+    if (L.state === "teach") return `<span>🎯 <b>${esc(L.goal.text)}</b>${zoneName ? `・在〈${esc(zoneName)}〉` : ""}</span>`;
+    return `<span>🎯 <b>${esc(L.goal.text)}</b>・看地圖上的金色圈</span>`;
+  }
+
+  // ------------------------------------------------------------------ 回顧（AC-JNY-08）
+  function recapBox(recap) {
+    if (!recap || !Array.isArray(recap.facts) || !recap.facts.length) return null;
+    const { el } = ui();
+    return el("div.exp-feedback.exp-recap", [el("b", "🧭 這一趟你做到的"),
+      el("ul", recap.facts.slice(0, 3).map(f => el("li", { "data-fact": f.fact_id }, String(f.text || ""))))]);
+  }
+
+  APP.expPort = { NAMES, onCard, attach, detach, onReply, takeAccepted, landing, landingText, recapBox,
+    debug: () => ({ card, phase, accepted, sending }) };
+})();

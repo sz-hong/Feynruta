@@ -67,7 +67,25 @@
         return { zone: z.index, concept_id: z.concept_id, total: asked.length, points: asked.filter(x => ok.has(`${z.concept_id}|${x.point_id}`)).map(x => x.point_id), villagers };
       });
     }
-    const pushState = () => out("EXP_STATE", state());
+    const pushState = () => out("EXP_STATE", { ...state(), ...(landGoal ? { private: { landing_goal: landGoal } } : {}) });
+    // W5-3：再登島的目標（&landing=landed|swapped|teach|free；port.py _port_on_add 的三種結果）
+    let landGoal = null;
+    function makeLanding(kind) {
+      const vill = W.encounters.filter(e => e.kind === "villager" && e.zone === 0);
+      const text = "這次你看了大家量影子，要自己試一次嗎？";
+      if (kind === "landed" && LAB_VILLAGER) return { goal_id: "goal_landed", kind: "try_yourself", encounter_id: LAB_VILLAGER, zone: 0, template_id: "port_try", text, from_card: true };
+      if (kind === "swapped") { const e = vill.find(v => v.encounter_id !== LAB_VILLAGER); return e ? { goal_id: "goal_swapped", kind: "try_yourself", encounter_id: e.encounter_id, zone: 0, template_id: "port_try", text, from_card: true } : null; }
+      if (kind === "teach") return { goal_id: "goal_teach", kind: "teach_check", encounter_id: null, zone: 0, template_id: "port_teach_check", text: "學徒想幫村民搭棚，你要檢查牠的做法嗎？", from_card: true };
+      return null;                                         // free：沒有可行任務，自由探索（不假裝有新內容）
+    }
+    /** 回顧（AC-JNY-08，規則句）：每一行都是本人這一趟真的做過的事；沒有就不給。 */
+    function recap() {
+      const facts = [];
+      const ok = p.log.filter(r => r.verdict === "ok").slice(-1)[0], fix = p.log.filter(r => r.repaired).slice(-1)[0];
+      if (ok) facts.push({ fact_id: "f_ok", text: `你答對了：${String(ok.prompt || "").slice(0, 60)}` });
+      if (fix) facts.push({ fact_id: "f_fix", text: `你修正了：${String(fix.prompt || "").slice(0, 60)}` });
+      return facts.length ? { facts, source: "rule" } : null;
+    }
 
     // ------------------------------------------------------------------ 村民的「講 → 被問 → 修」（expedition §4.2）
     // 假伺服器沒有迷思資料：反問一律用「為什麼」的範本；判定照字數粗估（同 EXP_ANSWER）
@@ -400,7 +418,7 @@
         + (cal.length && cal.reduce((a, b) => a + b, 0) / cal.length >= 1.5 ? 1 : 0);
       later(300, () => out("EXP_CLEAR", { stars: p.stars, exploration: s.exploration,
                                           lights: p.lights, level: p.level, log: p.log, mistakes: p.mistakes.filter(m => !m.repaired),
-                                          feedback: feedback() }));
+                                          feedback: feedback(), recap: recap() }));
     }
 
     // ------------------------------------------------------------------ 互問：假玩家「小華」會接受、出題、回答、評分
@@ -477,7 +495,7 @@
       return out;
     }
     function labOut() { out("EXP_SCENE", { effects: [], labs: labRun && labRun.phase !== "closed" ? [{ lab_id: labRun.lab_id, encounter_id: labRun.encounter_id, path: labRun.path, members: [p.user], joinable: labRun.phase === "forming" }] : [] }); }
-    function labState() { out("EXP_STATE", { ...state(), private: labRun ? labPriv() : null }); }
+    function labState() { out("EXP_STATE", { ...state(), private: labRun ? { ...labPriv(), ...(landGoal ? { landing_goal: landGoal } : {}) } : (landGoal ? { landing_goal: landGoal } : null) }); }
     const labReply = () => { labState(); return { lab: labPub(), private: labPriv() }; };
     const LAB = {
       start() { const L = labRun; if (L.phase !== "forming") return "現在還不能做這件事。"; L.phase = "predict"; L.stage = "predicting"; L.status = "predicting"; labOut(); return labReply(); },
@@ -747,7 +765,7 @@
         const s = state();
         return { log: p.log.slice(-200), mistakes: p.mistakes.filter(m => !m.repaired), lights: p.lights, level: p.level,
                  exploration: s.exploration, cleared: p.cleared, stars: p.cleared ? p.stars : null, visit: { answers: p.log.length, lights: p.lights },
-                 feedback: feedback() };
+                 feedback: feedback(), recap: recap() };
       },
       EXP_USE_ITEM(pl) {
         if ((p.items[pl.item] || 0) <= 0) return "內容格式不正確，請檢查後再送出。";
@@ -775,6 +793,8 @@
         if (opts.preset === "boss") { W.encounters.filter(e => e.zone === 0 && e.kind !== "boss" && e.kind !== "scholar").slice(0, 3).forEach(e => p.done.add(e.encounter_id)); }
         if (opts.preset === "summit") W.zones.forEach(z => p.bosses.add(`z${z.index}-boss`));
         if (opts.preset === "shared") shared.total = SHARED_GOALS[0] - 3;
+        let lk = null; try { lk = new URLSearchParams(location.search).get("landing"); } catch (e) { /* 沒有網址 */ }
+        landGoal = makeLanding(lk);
         const npc = { user: "小華", x: 4, z: W.zones[0].south - 6, heading: 0 };
         rally = battle = jig = npcAt = null;
         const Wx = labMode ? { ...W, exp_ai: 1, labs: [], encounters: W.encounters.map(e => e.encounter_id === LAB_VILLAGER ? { ...e, lab: true } : e) } : W;

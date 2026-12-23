@@ -44,6 +44,7 @@
     let screen = "login", conn = "disconnected", st = blank(), fast = false, exp = null, naval = null;
     const opp = "小華", judge = params.get("judge") === "manual" ? "manual" : "ai";
     const later = (ms, fn) => (fast ? fn() : setTimeout(fn, ms));
+    const port = APP.createMockPort ? APP.createMockPort(emit, { later, kind: params.get("port") }) : null;   // W5：回港卡（&port=…）
     const clone = o => JSON.parse(JSON.stringify(o));
     const push = changed => {
       st.my_team = Object.keys(st.teams || {}).find(t => (st.teams[t] || []).includes(st.user)) || null;
@@ -186,6 +187,10 @@
       later(300, () => naval && naval.start(st.user));
     }
     function send(action, json) {
+      if (port && APP.expPort && (action === APP.expPort.NAMES.CHOICE || action === APP.expPort.NAMES.CHECK)) {
+        if (exp) return action === APP.expPort.NAMES.CHOICE ? "回到港口才能選回港卡。" : "回到港口才能檢查學徒的做法。";
+        return port.send(action, json);
+      }
       if (action.startsWith("EXP_")) return exp ? exp.send(action, json) : "你不在探險島上。";
       if (action.startsWith("SEA_")) return naval ? naval.send(action, JSON.parse(json || "{}")) : "砲戰沒有在進行。";
       const p = JSON.parse(json || "{}");
@@ -321,7 +326,7 @@
         later(600, () => startDaily());
       },
       startGame() { if (st.lobby && st.lobby.mode === "naval") startNaval(); else startFib(st.lobby); },
-      leaveRoom() { if (exp) { exp.leave(); exp = null; } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
+      leaveRoom() { if (exp) { exp.leave(); exp = null; if (port) port.leave(); } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
       send,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },
       loadLearning: learning,
@@ -334,6 +339,7 @@
         let h = 7; for (const ch of st.user || "") h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
         const me = { user: st.user, x: -14 + (h % 15) * 2, z: 15 + (Math.floor(h / 15) % 3) * 1.5, heading: Math.PI / 2 };
         later(300, () => emit({ kind: "harbor", me, boats: [me, ...npc] }));
+        if (port) port.harborEnter();                       // W5-1：offered 的卡在 HARBOR_ENTER 之後補送
         clearInterval(st._harborTimer);
         let t = 0;
         st._harborTimer = setInterval(() => {
