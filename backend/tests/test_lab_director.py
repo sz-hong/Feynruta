@@ -172,3 +172,19 @@ def test_ac_eai_08_peer_end_triggers_both_players_separately():
     for u in ("amy", "ben"):
         assert len(b.got(u, "EXP_DIRECTOR")) == 1, u
         assert [e["trigger"] for e in b.p(u).events_mem if e["verb"] == "suggested"] == ["peer_ended"]
+
+
+def test_ac_eai_08_leaving_with_an_open_villager_followup_still_offers_free_explore():
+    """I-12＋AC-EAI-08：帶著未答的村民反問離開，也是回到自由探索 → 本人收到 free_explore 建議（和 talk_result 一起）。"""
+    from backend.tests.test_lab_w5_followup import _villager_followup
+    b, _ = _box(view=_fallback)
+    enc = _villager_followup(b)
+    b.clear_sent()
+    r = b.leave("amy")
+    assert r["talk_result"]["left"] is True
+    d = b.got("amy", "EXP_DIRECTOR")
+    assert len(d) == 1 and d[0]["payload"]["reason_key"] == "director.fallback"
+    ev = [e for e in b.p("amy").events_mem if e["verb"] == "suggested"]
+    assert [e["trigger"] for e in ev] == ["free_explore"]
+    assert ev[0]["concept_id"] == enc.concept_id
+    assert not b.got("ben", "EXP_DIRECTOR")

@@ -667,8 +667,9 @@ class ExpeditionGame(DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
             talk_left = {"encounter_id": t["encounter_id"], "stage": "followup", "left": True,
                          "correction": followup_from(t["followup"]).correction()}
         lab = self._lab_of(user) if self.exp_ai else None
-        if talk_left is not None and lab is None:
+        if talk_left is not None and lab is None:       # 離開也回到自由探索（導演觸發點，AC-EAI-08）
             out = self._release(p) if p.current is not None else []
+            out += self.direct_for(p, "free_explore", self._concept_of(t["encounter_id"]))
             return {"talk_result": talk_left}, out + [self._state_msg(p)]
         if lab is not None:                             # P07、P09、L05、L15、L19；之後回到自由探索（導演觸發點）
             return self.direct_after(self._lab_leave(p, lab), user, "free_explore", self._concept_of(lab.encounter_id))
