@@ -140,6 +140,18 @@ def test_remove_deletes_off_the_main_thread_and_never_waits_for_a_transcription(
     assert not (tmp_path / "voice").exists() and last(r)["installed"] is False
 
 
+def test_done_is_shown_only_after_voice_can_be_used(qtbot, tmp_path):
+    """背景回報的最後一筆進度（done）先到、安裝還沒收尾：畫面不能先說裝好了（這時按語音還不會動）。"""
+    r = live_rig(qtbot, tmp_path)
+    r.pc.start = lambda job: None                                    # 不真的跑：自己照順序送訊號
+    r.pc.install()
+    r.pc._on_progress("extract", 5, 10)
+    r.pc._on_progress("done", 10, 10)
+    assert last(r)["phase"] != "done" and r.pc.running()
+    r.pc._on_finished("")
+    assert last(r)["phase"] == "done" and not r.pc.running()
+
+
 # ---------------------------------------------------------------------------- 2. 刪不掉（Windows 開著的檔）要說出來
 def test_a_file_that_cannot_be_deleted_is_reported_not_hidden(tmp_path, monkeypatch):
     blob = build_archive()

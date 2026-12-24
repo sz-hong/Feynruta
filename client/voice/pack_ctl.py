@@ -111,6 +111,8 @@ class PackController(QObject):
 
     # ------------------------------------------------------------ 背景回報（主執行緒）
     def _on_progress(self, phase: str, done: int, total: int) -> None:
+        if phase == "done":                        # 收尾（語音能力重新判斷）在 _on_finished；在那之前不能說裝好了
+            return
         changed = phase != self.phase
         self.phase, self.done, self.total = phase, done, total
         if changed or self.clock() - self._last_push >= PUSH_EVERY_S:
