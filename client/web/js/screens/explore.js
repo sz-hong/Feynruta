@@ -1519,7 +1519,8 @@
     card.classList.add(r.verdict === "ok" ? "gold" : r.verdict === "wrong" ? "crack" : "x");
     if (r.verdict === "wrong") card.classList.add("shake");
     const villager = q && q.type === "talk" && e_kind() === "villager";
-    card.append(head(`信心 ${enc.level}・${BETS[enc.level - 1].title}`, villager ? villagerLine(r.verdict, r.correction) : `${v.icon} ${v.text}`));
+    const bet = BETS[enc.level - 1];                     // 重新載入後才到的判定：這個畫面不知道當時選的信心，就不寫
+    card.append(head(bet ? `信心 ${enc.level}・${bet.title}` : "判定結果", villager ? villagerLine(r.verdict, r.correction) : `${v.icon} ${v.text}`));
     if (villager) lastVillager = enc.id;
     if (r.origin === "ai" || (r.origin === undefined && q && q.origin === "ai")) card.append(aiTag("ai"));
     const gains = [];
