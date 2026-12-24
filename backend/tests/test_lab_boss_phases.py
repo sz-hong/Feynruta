@@ -1,7 +1,7 @@
 """G08 §B、§G.3：關主選題階段（旗標 `boss_phases`；docs/plans/w5-g08-contract.md、docs/plans/w5-g08-lab.md §2）。
 
 quiz/talk → fog → scenario/chain 循環；同回合全隊同階段同題型；缺題跳階段；不連續同型；
-沒有合法輪替 → 停止抽題、記 boss_material_shortage、以撤退結束（不無限重抽）。旗標關照舊。
+沒有合法輪替 → 開戰時記 boss_material_shortage、這一場照原規則（不撤退、不無限重抽）。旗標關照舊。
 """
 from __future__ import annotations
 
@@ -72,31 +72,27 @@ def test_g3_missing_phase_is_skipped(monkeypatch):
     assert "fog" not in seq and [PHASE[t] for t in seq] == [0, 2, 0, 2, 0, 2]
 
 
-def test_g3_no_legal_rotation_stops_records_shortage_and_ends_as_retreat(monkeypatch):
-    """只有一種題型可用：第 2 回合沒有合法輪替 → 不重抽、記 shortage、撤退；不拋例外。"""
+def test_g3_no_legal_rotation_falls_back_to_the_original_rules_and_records_shortage_once(monkeypatch):
+    """只有一種題型可用（新規則不能輪替）：開戰時就判定，記 shortage（每人一筆），這一場照原規則出題
+    （原題型含 talk、不連續同型、不分階段），不撤退、不無限重抽。"""
     b = _box()
     _only(monkeypatch, "quiz")
     battle = _start(b)
-    assert b.p("amy").current["qtype"] == "quiz"
-    b.clear_sent()
-    b.deliver(b.g._battle_resolve(battle))
-    assert battle["over"] and BOSS not in b.g.battles and battle.get("shortage")
-    assert b.g.material_shortages == [{"encounter_id": BOSS, "round": 1, "concept_id": battle["concept_ids"][0],
-                                       "last_type": "quiz"}]
-    for u in ("amy", "ben"):
-        assert b.p(u).current is None
-        last = [m["payload"] for m in b.got(u, "EXP_BATTLE")][-1]
-        assert last["battle"].get("retreat") is True and "next_question" not in last
-    assert BOSS not in b.g.opened
+    assert battle["legacy"] is True
+    seq = _types(b, battle, BOSS_MAX_ROUNDS)
+    assert len(seq) == BOSS_MAX_ROUNDS and len(set(seq)) >= 2 and all(a != c for a, c in zip(seq, seq[1:]))
+    assert b.g.material_shortages == [{"encounter_id": BOSS, "round": 0, "concept_id": battle["concept_ids"][0],
+                                       "last_type": None}]
+    ev = [e for u in ("amy", "ben") for e in b.p(u).events_mem if e["verb"] == "boss_material_shortage"]
+    assert sorted(e["username"] for e in ev) == ["amy", "ben"]
 
 
-def test_g3_shortage_on_the_first_round_ends_at_once(monkeypatch):
+def test_g3_no_type_at_all_under_the_new_rules_still_fights_with_the_original_rules(monkeypatch):
     b = _box()
     _only(monkeypatch)
     battle = _start(b)
-    assert battle is None and BOSS not in b.g.busy
-    assert all(b.p(u).current is None for u in ("amy", "ben"))
-    assert b.g.material_shortages[0]["round"] == 0
+    assert battle is not None and battle["legacy"] and BOSS in b.g.busy
+    assert all(b.p(u).current["qtype"] for u in ("amy", "ben"))
 
 
 def test_g3_flag_off_keeps_the_original_rotation_and_rng():

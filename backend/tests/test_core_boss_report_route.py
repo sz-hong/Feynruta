@@ -25,7 +25,7 @@ def make(tmp_path):
         made.append(s)
         return s
     yield build
-    for s in made:
+    for s in reversed(made):                 # 後建的先關：FlowServer.close 還原的是建它之前的 new_seed
         s.close()
 
 

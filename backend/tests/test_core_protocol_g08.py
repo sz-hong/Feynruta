@@ -232,3 +232,10 @@ def test_interact_result_check_rejects_pick_reason_with_mode_offer():
     P.check_boss_entry_result({"encounter": enc, "mode_offer": OFFER})
     P.check_boss_entry_result({"encounter": enc, "pick_reason": PICK})
     P.check_boss_entry_result({})
+
+
+def test_owner_battle_after_the_choice_may_carry_pick_reason():
+    """lab-engine：選完 free／compose 後另送本人 EXP_BATTLE {encounter_id, battle, my_mode, next_question, pick_reason}。"""
+    for q, m in (({"type": "talk", "point_id": "p1"}, "free"), (COMPOSE, "compose")):
+        server_message("EXP_BATTLE", {"encounter_id": "z0-boss", "battle": BATTLE, "my_mode": m, "next_question": q,
+                                      "pick_reason": PICK})

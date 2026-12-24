@@ -23,15 +23,18 @@
   （同 `boss_round_type` 的可用性與洩答排除）或只剩上一回合的題型，就跳下一階段。
 - 同一回合全隊同階段、同題型；概念仍依 `concept_ids[round % n]` 輪替；最多 8 回合、提前勝利不變。
 - 階段內有兩種可用題型時用房間亂數挑一種；只有一種就不耗亂數。
-- 三個階段都沒有合法題型（例如只剩上一回合的題型）→ **停止抽題**：回合狀態記 `shortage`，房間的
-  `material_shortages` 記 `{encounter_id, round, concept_id, last_type}`（教材報告來源），走現行結束規則：
-  以撤退（`retreat`）結束，和打滿回合相同。不重抽、不換概念。
+- **開戰判定**（審查修正，取代先前的「撤退」讀法）：戰鬥中可用題型不變，所以開戰時判定一次。任一概念在新規則下
+  （`boss_phases` 的階段，或 `boss_explain_modes` 因沒有核可組句而排除 `talk`）可用題型少於兩種 → 沒有合法輪替：
+  記教材不足（房間 `material_shortages` 一列 `{encounter_id, round: 0, concept_id, last_type: null}`、事件
+  `boss_material_shortage` 每人每趟每關主一筆），**這一場照原規則**：原 `boss_round_type`（含自由講解 talk）、不送
+  `mode_offer`、不分階段。原輪替一定有 talk＋quiz，不會同型連出，答對的隊伍一定打得贏；仍不重抽。
+- 安全網：回合中仍抽不到題（開戰判定之外的情況）→ 撤退，公開 `battle` 帶 `retreat: true, reason: "material_shortage"`
+  （不帶玩家或重點資料）；回合用完或全員離開的撤退不帶 `reason`。
 - 與 `pick_boss_items` 共存：先定 (概念, 題型)，再照舊產生候選並按人挑。
 - 旗標關或一般房：完全走原 `boss_round_type`，亂數用量不變。
 
-〔裁讀〕「走現行的結束規則」讀為撤退（不判勝、不扣血）。開戰第一回合就沒有題型時，同樣立刻撤退。
-〔待辦〕`boss_material_shortage` 要進教材報告／事件：事件動詞屬 learning（G03），報告欄位屬 content-model（G02）；
-lab-engine 先保留房間層紀錄供取用。
+〔裁讀〕「兩種以上可用題型就有合法輪替」：階段輪替下任兩種不同題型都能交替出現（`pick_phase_type` 會跳到下一個有
+可用題型的階段），所以判定只看種類數。PM 的「回報不足、不無限重抽」照舊成立。
 
 ## 3. 關主「講」回合作答方式（§A、§G.1，旗標 `boss_explain_modes`）
 
@@ -51,8 +54,14 @@ lab-engine 先保留房間層紀錄供取用。
   回合結算時仍離線者照現行離線規則退出戰鬥，不卡住下一回合；已選未答者在寬限期滿時退出。
 
 〔裁讀〕截止讀為「起算 + 時限」；`mode_open_ms` 從倒數起算時刻算。
-〔待辦〕戰鬥狀態現行只在記憶體（關主戰本來就不存檔）：「伺服器重啟後還原」需要 backend-core 決定關主戰的持久化；
-本批 `EXP_BOSS_MODE` 回 `(reply, outs)`，不回 LabPlan。事件 `unanswered_reason`／`mode_open_ms`／`answer_kind: compose`
+- 選方式之前不洩題（§G.2）：提示卷 → `WRONG_STEP`、不扣卷（選 free／compose 後可用；skip／逾時後拒絕）；`pick_reason`
+  （本人副本帶 `point_id`）不與 `mode_offer` 同送，選定後以本人 `EXP_BATTLE` 補送；重連副本的題面仍收起來。
+  互問（`EXP_PEER_*`）在遭遇中不能開始、學徒求助只對實驗、`EXP_STATE` 不帶題目，都碰不到藏起來的題。
+- 已選未答就斷線：不再有方式倒數，隊友等到他重連或離線寬限期滿；期滿即退出戰鬥、該回合照剩下的人結算（不寫未作答）。
+- 全員每回合跳過到第 8 回合：一般撤退（不帶 `reason`），不扣血、不給燈火、不進日誌與錯題，可再挑戰。
+- 選方式階段離開或被擊倒：移出 `modes`，不留倒數，之後不補未作答。
+- 重啟（技術主管裁定）：關主戰只在記憶體，伺服器重啟即結束，和現行關主戰相同，不扣不給、不補事件，玩家可重新開戰；
+  不還原戰鬥。本批 `EXP_BOSS_MODE` 回 `(reply, outs)`，不回 LabPlan。事件 `unanswered_reason`／`mode_open_ms`／`answer_kind: compose`
 待 learning（G03）的事件模型；目前只在回合狀態。
 
 ## 4. 迷霧追問（§C、§G.4，旗標 `fog_followups`）
@@ -73,11 +82,11 @@ lab-engine 先保留房間層紀錄供取用。
 
 - `answered {path: boss, qtype: talk}`：講的回合選 free（`answer_kind: explain`、`modality: text`、`input_mode`）或 compose
   （`answer_kind: compose`、`modality: operate`，不帶 `input_mode`）後作答時寫一筆；`attempt_id` 每次作答新發。
-  〔裁讀〕關主題沒有情境（w4-rulings §1.3），而 `answered` 必填 `context_id`：先以 `item_id` 代，待 learning 確認。
+  關主題沒有情境（w4-rulings §1.3），`context_id` 以 `item_id` 代（技術主管已採納，記於 specs/learning-events.md）。
 - `unanswered {round, unanswered_reason, mode_open_ms}`：skip／逾時／到期離線，每人每回合一筆（狀態改變時寫）；
   `mode_open_ms` 算到截止（計時器晚跑不多算）；單人或尚未起算時不帶。
-- `boss_material_shortage {round}`：每次教材不足，每位在場參戰者本趟一筆（房間層 `material_shortages` 保留）。
+- `boss_material_shortage {round}`：開戰判定（或安全網）教材不足，每位在場參戰者每趟每關主一筆（房間層 `material_shortages` 保留）。
 - `followup_offered {asker: monster, point_id: ""}`：companion 的 `close_followup`。
 - 本趟紀錄：組句的作答列 `qtype: talk`＋`answer_kind: compose`（build_stats 只進 by_concept；`_visit_report` 不當講解重點，
-  押 2–3 答錯進錯題本）。〔裁讀〕未作答**不**寫本趟作答列（不影響校準、作答數、星等、回饋句）；事件已足以報告。
+  押 2–3 答錯進錯題本）。未作答**不**寫本趟作答列（技術主管已採納）（不影響校準、作答數、星等、回饋句）；事件已足以報告。
 - 重啟：關主戰在記憶體，重啟即結束，不補寫事件（backend-core 裁定）。

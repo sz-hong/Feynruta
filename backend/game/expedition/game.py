@@ -894,6 +894,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             return self.lab_hint(p)                     # P27：活動的 hint_pre
         elif item == "hint":
             cur = p.current
+            if self.exp_ai and cur and "battle" in cur:
+                self.boss_hint_allowed(p, cur)               # G08 G.2：選方式之前不給提示（不扣卷）
             if cur is None or "key" not in cur or cur.get("hint_used"):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint inside an encounter, once")
             cur["hint_used"] = True

@@ -294,6 +294,9 @@ class MemoryDatabase:
     async def lessons(self, username: str) -> list[dict]:
         return []
 
+    async def unresolved_lessons(self, username: str) -> list[dict]:
+        return []
+
     async def lesson_attempts(self, lesson_id: int) -> list[dict]:
         return []
 
