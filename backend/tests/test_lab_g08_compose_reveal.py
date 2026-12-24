@@ -61,6 +61,19 @@ def test_w5h_b2_reveal_model_rejects_inconsistent_payloads():
         P.check_compose_reveal({**r, "difference": {**r["difference"], "expected_id": "e-x"}})
     with pytest.raises(ValueError):
         P.check_compose_reveal({**r, "extra": 1})
+    with pytest.raises(ValueError):                              # 放錯的卡一定在顯示順序裡
+        P.check_compose_reveal({**r, "difference": {**r["difference"], "evidence_id": "e-x"}})
+
+
+def test_w5h_b2_card_valid_only_in_another_order_is_outside_the_shown_one_without_a_reason():
+    answers = [["e-a", "e-b", "e-c"], ["e-a", "e-x", "e-c"]]
+    meta = {**META, "e-x": {**META["e-x"], "reason": None}}
+    r, f = bm.compose_reveal(answers, ["e-b", "e-x", "e-c"], meta)
+    P.check_compose_reveal(r)
+    assert [c["evidence_id"] for c in r["order"]] == ["e-a", "e-x", "e-c"]
+    assert r["difference"] == {"kind": "distractor", "slot": 0, "evidence_id": "e-b", "expected_id": "e-a",
+                               "reason": None}
+    assert f["excluded_distractors"] is True
 
 
 # ---------------------------------------------------------------------------------------------- 經遊戲

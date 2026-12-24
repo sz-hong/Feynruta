@@ -90,9 +90,10 @@ def compose_reveal(answers: list[list[str]], ids: list[str], meta: dict) -> tupl
     if ids != shown:
         slot = next(k for k, (x, y) in enumerate(zip(ids, shown)) if x != y)
         mine = ids[slot]
-        distractor = mine not in valid
-        diff = {"kind": "distractor" if distractor else "misplaced", "slot": slot, "evidence_id": mine,
-                "expected_id": shown[slot], "reason": (meta[mine].get("reason") or None) if distractor else None}
+        outside = mine not in shown                     # 不在顯示的順序裡 → distractor（合法於別種排法的卡沒有干擾理由）
+        diff = {"kind": "distractor" if outside else "misplaced", "slot": slot, "evidence_id": mine,
+                "expected_id": shown[slot],
+                "reason": (meta[mine].get("reason") or None) if outside and mine not in valid else None}
     reveal = {"order": [{"evidence_id": i, "text": meta[i]["text"], "source": meta[i]["source"]} for i in shown],
               "matched": ids == shown, "one_of_several": len(answers) > 1, "difference": diff}
     true = [i for i in ids if i in valid]

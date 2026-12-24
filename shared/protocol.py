@@ -568,6 +568,9 @@ class ComposeReveal(_Exact):
                 raise ValueError("difference.expected_id must be the shown card at that slot")
             if self.difference.reason is not None and self.difference.kind != "distractor":
                 raise ValueError("only a distractor carries a reason")
+            shown = {c.evidence_id for c in self.order}
+            if (self.difference.kind == "distractor") == (self.difference.evidence_id in shown):
+                raise ValueError("a distractor is a card outside the shown order; a misplaced card is in it")
         return self
 
 

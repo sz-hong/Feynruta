@@ -671,7 +671,7 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 | `order` | `[{evidence_id, text, source}]`（1–8） | 玩家排對的那一種合法順序；沒排對就是最接近的一種（同位置相同的卡最多，平手取主題包順序第一個）。`source` 是可展開的出處 |
 | `matched` | bool | 玩家的順序等於 `order` |
 | `one_of_several` | bool | 判準有多種合法順序（Client 標「其中一種排法」） |
-| `difference` | `null` 或 `{kind: "distractor" \| "misplaced", slot, evidence_id, expected_id, reason}` | 規則式的一個關鍵差異：由左到右第一個和 `order` 不同的格子。`evidence_id` 是玩家放的卡、`expected_id` 是 `order` 在那一格的卡；玩家放的是干擾卡 → `distractor`，`reason` 是主題包審核過的干擾理由（沒有就 `null`），否則 `misplaced`、`reason` 為 `null`。`matched` 時恰為 `null`，否則恰有一個。不含生成文字 |
+| `difference` | `null` 或 `{kind: "distractor" \| "misplaced", slot, evidence_id, expected_id, reason}` | 規則式的一個關鍵差異：由左到右第一個和 `order` 不同的格子。`evidence_id` 是玩家放的卡、`expected_id` 是 `order` 在那一格的卡；玩家放的卡不在 `order` 裡 → `distractor`（真的干擾卡時 `reason` 是主題包審核過的干擾理由，沒有或那張卡在別種合法排法裡就 `null`），在 `order` 裡 → `misplaced`、`reason` 為 `null`。`matched` 時恰為 `null`，否則恰有一個。不含生成文字 |
 
 **計時（PM-9，契約 G.1）**
 
