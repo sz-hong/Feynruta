@@ -82,7 +82,7 @@ async function run(CASES, opts = {}) {
     if (only && name !== only) continue;
     let page = null;
     try {                            // 設定失敗（開頁、裝時鐘）只算這一案失敗，不拖垮整個檔案
-      page = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1 }), opts);
+      page = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1, ...(opts.hasTouch ? { hasTouch: true } : {}) }), opts);
       page.setDefaultTimeout(10000);
       await setupClock(page);
     } catch (e) {

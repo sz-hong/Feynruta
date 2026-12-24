@@ -41,6 +41,7 @@
   }
 
   APP.createMock = function (emit, params) {
+    APP.mockEmit = ev => emit(ev);                     // 測試用：模擬 Server 推來的事件（例如重連時的 EXP_BATTLE）
     let screen = "login", conn = "disconnected", st = blank(), fast = false, exp = null, naval = null;
     const opp = "小華", judge = params.get("judge") === "manual" ? "manual" : "ai";
     const later = (ms, fn) => (fast ? fn() : setTimeout(fn, ms));
@@ -350,7 +351,7 @@
       expedition(json) {
         const p = JSON.parse(json || "{}");
         screen = "explore"; push(["screen"]);
-        exp = APP.createMockExpedition(emit, { judge, later, preset: params.get("preset") });
+        exp = APP.createMockExpedition(emit, { judge, later, preset: params.get("preset"), g08: params.get("g08"), g08left: params.get("g08left"), solo: params.has("solo") });
         later(300, () => exp && exp.start(st.user, p.pack_id));
       },
       expMove(x, z, h) { if (exp) exp.move(x, z, h); },

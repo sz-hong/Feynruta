@@ -755,14 +755,69 @@
     rallyChip.dataset.id = r.encounter_id;
   }
 
-  function openEncounter(pub) {
+  function openEncounter(pub, own) {
     const e = isle && isle.encounters.get(pub.encounter_id);
     if (!e) return;
     // 關主先有開場卡；其他遭遇直接出題，台詞放在題目卡上方（client-ui §1.5 G1：一次一件事、少按一次）
     const phase = !pub.question ? "info" : e.data.kind === "boss" ? "intro" : "question";
     enc = { id: pub.encounter_id, e, pub, q: pub.question, phase, level: 0, charm: false,
             answer: null, hint: null, battle: pub.battle || null, result: null };
+    // W5 G08：關主「講」回合先選作答方式（選方式的畫面就是第一個可操作的畫面）；重連、重新載入回到原本那一步
+    if (e.data.kind === "boss" && hasOwner(own)) applyRound(own);
     faceEncounter(e);
+  }
+
+  // ================================================================== W5 G08 關主作答方式（contract §G；Python 已白名單）
+  const hasOwner = p => !!(p && (p.mode_offer || p.my_mode || p.unanswered));
+  function resetAnswer() { enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.next = null; }
+  /** 依本人欄位決定這一回合的畫面：選方式、題面或未作答。at：收到 mode_offer 的時刻（倒數從這裡往下算）。 */
+  function applyRound(p, at) {
+    if (p.mode_offer) {
+      resetAnswer();
+      enc.modeOffer = p.mode_offer; enc.offerAt = at || performance.now(); enc.myMode = null; enc.unanswered = null;
+      enc.q = null; enc.phase = "mode";
+    } else if (p.unanswered) {
+      enc.myMode = p.my_mode || null; enc.unanswered = p.unanswered; enc.modeOffer = null; enc.phase = "unanswered";
+    } else if (p.my_mode && p.next_question) {
+      resetAnswer();
+      enc.myMode = p.my_mode; enc.modeOffer = null; enc.unanswered = null; enc.q = p.next_question; enc.phase = "question";
+    }
+  }
+  function sendMode(mode) {
+    if (!enc || !enc.modeOffer) return;
+    const offer = enc.modeOffer, key = `${enc.id}:${offer.round}`;
+    if (mode === "ready") { if (enc.readySent === key) return; enc.readySent = key; }
+    APP.api.send("EXP_BOSS_MODE", { encounter_id: enc.id, round: offer.round, mode }).then(err => {
+      if (!err) return;
+      if (mode !== "ready") ui.toast(err, "info");
+      if (enc && enc.phase === "mode" && mode !== "ready") renderPanel();          // 沒送出：按鈕回來
+    });
+  }
+  function renderMode(card, head, nav, leave) {
+    const { el } = ui;
+    card.append(head("關主戰・講給關主聽", `${enc.pub.boss_name || enc.e.name}：先選一種作答方式`));
+    card.append(APP.expBoss.modeBody({ offer: enc.modeOffer, at: enc.offerAt, get: () => ({ offer: enc && enc.modeOffer, at: enc && enc.offerAt }),
+      onPick: m => sendMode(m), onReady: () => sendMode("ready") }));
+    card.append(nav(leave(), el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}`)));
+  }
+  function nextRoundButton() {
+    const n = enc.next || (enc.result && (enc.result.next_offer ? { mode_offer: enc.result.next_offer, at: enc.result.next_offer_at } : null));
+    if (!n) return null;
+    return ui.button("下一回合 ▸", () => { applyRound(n, n.at); if (n.next_question && !n.my_mode) { resetAnswer(); enc.q = n.next_question; enc.phase = "question"; } renderPanel(); }, "small");
+  }
+  function renderUnanswered(card, head, nav, leave) {
+    const { el, button } = ui;
+    card.classList.add("x");
+    card.append(head("關主戰・這回合沒有作答", APP.expBoss.unansweredText(enc.unanswered && enc.unanswered.reason)));
+    const b = enc.battle;
+    let next = nextRoundButton();
+    if (!next && b && (b.won || b.retreat)) next = button(b.won ? "🏆 勝利！" : "回去", () => closeEncounter(false), "small");
+    if (!next) {
+      if (b && b.waiting && b.waiting.length) card.append(el("div.cardhint", `⏳ 等隊友作答：${b.waiting.join("、")}`));
+      next = button("等待中……", null, "small ghost");
+      next.disabled = true;
+    }
+    card.append(nav(leave(), next));
   }
 
   function faceEncounter(e) {
@@ -931,7 +986,7 @@
     syncLantern(panel);
     panel.appendChild(el("div.decktitle", [el("span", e.icon), e.name, qt ? el("span.tag.v-pending", `${qt.name}・${qt.desc}`) : null]));
     if (enc.battle) panel.appendChild(hud.bossbar = bossBar(enc.battle));
-    if (enc.battle && enc.pickReason) panel.appendChild(pickReasonNode());
+    if (enc.battle && enc.pickReason && enc.phase !== "mode") panel.appendChild(pickReasonNode());   // G08：選方式時不給選題原因
     const card = cardFor(panel, `${vid(enc)}|${enc.phase}|${vid(enc.q)}`);
     panel.appendChild(card);
     const head = (kicker, title) => el("div.cardhead", [el("div.cardicon", e.icon), el("div", [el("div.kicker", kicker), el("div.cardtitle", title)])]);
@@ -950,6 +1005,8 @@
       else card.append(nav(leave(), button(e.data.kind === "boss" ? "⚔️ 應戰" : "接受挑戰 ▸", () => { enc.phase = "question"; renderPanel(); }, "small")));
       return;
     }
+    if (enc.phase === "mode") return renderMode(card, head, nav, leave);
+    if (enc.phase === "unanswered") return renderUnanswered(card, head, nav, leave);
     if (enc.phase === "question") return renderQuestion(card, head, nav, leave);
     if (enc.phase === "wait") {
       const villager = e.data.kind === "villager";       // 村民題：聽眾的反應，不出現老學者（M1）
@@ -1002,7 +1059,9 @@
   // 追問的類型（companion apprentice.INTENTS；I-12）與發問者：學徒只在單人時出現（SPEC-EXP-AI §5），多人一律是村民
   const FOLLOWUP_KIND = { new_condition: "換個條件", causal_link: "補上原因", counterexample: "找反例", original: "回到原題", observe: "觀察看看" };
   const byApprentice = f => !!(f && f.asker === "apprentice" && others.size === 0);
-  const askerShort = f => (byApprentice(f) ? "學徒" : "村民");
+  const SHORTAGE_TEXT = "這位關主的題目暫時用完了，這次先回去。燈火和進度都保留，之後可以再來挑戰。";
+  const byMonster = f => !!(f && f.asker === "monster");                 // G08 §C：迷霧怪的證據追問
+  const askerShort = f => (byApprentice(f) ? "學徒" : byMonster(f) ? "迷霧怪" : "村民");
   /** talk_result 的更正：I-12 的 {correction, source} 物件，或舊版平鋪的 correction／source 字串。 */
   function correctionOf(r) {
     const c = r && r.correction;
@@ -1012,15 +1071,16 @@
   function renderFollowup(card, head, nav) {
     const { el, button } = ui;
     const t = enc.talk, f = t.followup;
-    const who = byApprentice(f) ? "🐣 學徒" : `🧑‍🌾 ${enc.e.name}`;
-    card.append(head(`被問・${FOLLOWUP_KIND[f.intent] || "追問"}`, `關於〈${f.point_name || t.point_name}〉，${askerShort(f)}想問你`));
+    const who = byApprentice(f) ? "🐣 學徒" : byMonster(f) ? `🌫️ ${enc.e.name}` : `🧑‍🌾 ${enc.e.name}`;
+    const pn = f.point_name || t.point_name;           // 迷霧追問沒有重點名稱（G08）
+    card.append(head(`被問・${FOLLOWUP_KIND[f.intent] || "追問"}`, pn ? `關於〈${pn}〉，${askerShort(f)}想問你` : `${askerShort(f)}想問你`));
     card.append(el("div.exp-say", [el("b", who), "：", f.prompt || ""]));
     card.append(el("div.muted", f.bonus_eligible ? "答對 +1 燈火・跳過不扣分" : "這一題不加燈火・跳過不扣分"));
     const problem = el("div.problem");
     const choice = f.modality === "choice" && Array.isArray(f.choices) && f.choices.length;
     let input;
     if (choice) {
-      const pick = id => { enc.talkChoice = id; renderPanel(); };
+      const pick = id => { enc.talkChoice = id; enc.talkDraft = ""; renderPanel(); };
       const btns = f.choices.map((c, i) => {
         const on = enc.talkChoice === c.choice_id;
         const b = el("button.btn.small" + (on ? "" : ".ghost"), { type: "button", role: "radio", onclick: () => pick(c.choice_id) }, c.text);
@@ -1040,6 +1100,13 @@
         setTimeout(() => { const x = hud.panel && hud.panel.querySelector(`[data-fchoice="${CSS.escape(n.choice_id)}"]`); if (x) x.focus(); }, 0);
       } }, btns);
       card.append(el("label", "你的答案"), input);
+      if (f.allow_text) {                                   // G08：選項之外也可以用自己的話回應（擇一）
+        const alt = el("textarea", { rows: 2, maxLength: 160, placeholder: "或用自己的話回應……", value: enc.talkDraft || "",
+          "aria-label": "或用自己的話回應", oninput: ev => { enc.talkDraft = ev.target.value; if (ev.target.value.trim() && enc.talkChoice) { enc.talkChoice = null; renderPanel(); } },
+          onkeydown: ev => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); skipTalk(); } } });
+        alt.dataset.followText = "1";
+        card.append(el("label", "或用自己的話回應"), alt);
+      }
       setTimeout(() => { const x = input.querySelector("[tabindex='0']"); if (x && !card.contains(document.activeElement)) x.focus(); }, 50);
     } else {
       input = el("textarea", { rows: 3, maxLength: 160, placeholder: "用 1–2 句回答……", value: enc.talkDraft || "",
@@ -1053,9 +1120,14 @@
     }
     const send = via => {
       let payload;
-      if (choice) {
+      const typed = choice && f.allow_text && !enc.talkChoice ? (enc.talkDraft || "").trim() : "";
+      if (typed) {
+        if (typed.length > 160) { problem.textContent = "請先寫下你的說法（1–160 字）。"; return Promise.resolve(problem.textContent); }
+        enc.talkText = typed;
+        payload = { encounter_id: t.encounter_id, stage: t.stage, text: typed };
+      } else if (choice) {
         const c = f.choices.find(x => x.choice_id === enc.talkChoice);
-        if (!c) { problem.textContent = "請先選一個答案。"; return Promise.resolve(problem.textContent); }
+        if (!c) { problem.textContent = f.allow_text ? "請選一個答案，或寫下你的說法。" : "請先選一個答案。"; return Promise.resolve(problem.textContent); }
         enc.talkText = c.text;
         payload = { encounter_id: t.encounter_id, stage: t.stage, choice_id: c.choice_id };
       } else {
@@ -1131,8 +1203,10 @@
       card.append(nav(el("span.muted", "Esc 也可以關閉"), button("繼續探索", () => closeEncounter(false), "small")));
       return;
     }
+    const monster = !retell && byMonster(enc.talk && enc.talk.followup);
     card.classList.add(r.verdict === "ok" ? "gold" : r.verdict === "wrong" ? "crack" : "x");
-    card.append(head(retell ? "修・再講一次" : "被問・村民反問", villagerLine(r.verdict, corr && corr.correction)));
+    card.append(head(retell ? "修・再講一次" : monster ? "被問・迷霧怪追問" : "被問・村民反問",
+      monster ? (r.verdict === "ok" ? "🌫️ 霧又散開了一些。" : "🌫️ 霧還在，看看下面是哪條證據推翻了錯的說法。") : villagerLine(r.verdict, corr && corr.correction)));
     if (r.repaired) card.append(el("div.exp-fixbanner", `✨ 你把〈${r.point_name}〉講對了・記進探險紀錄（已修正）`));
     if (r.lights > 0) card.append(el("div.exp-minor", [el("span.exp-gain.pop", `${signed(r.lights)} 🏮`), " 回答得好"]));
     if (retell) {
@@ -1143,10 +1217,10 @@
     } else card.append(el("label", "你的回答"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), r.text || enc.talkText || ""));
     const d = r.detail || {};
     card.append(el("div.exp-judge", d.judge === "ai" ? "🤖 AI 判定" : `🔎 自動比對${d.feedback ? "：" + d.feedback : ""}`));
-    if (corr) card.append(el("label", r.verdict === "ok" ? "村民記下的重點" : "正確說法"), el("div.item.static" + (r.verdict === "ok" ? "" : ".fix-in"), [corr.correction, corr.source ? el("div.muted", `出處：${corr.source}`) : null]));
-    const pending = !doneSet().has(r.encounter_id);         // 委託還沒完成：要再正式講一次（規則不變）
+    if (corr) card.append(el("label", monster ? "這次的重點" : r.verdict === "ok" ? "村民記下的重點" : "正確說法"), el("div.item.static" + (r.verdict === "ok" ? "" : ".fix-in"), [corr.correction, corr.source ? el("div.muted", `出處：${corr.source}`) : null]));
+    const pending = !monster && !doneSet().has(r.encounter_id);   // 委託還沒完成：要再正式講一次（規則不變；迷霧追問不適用）
     if (retell && r.repaired) card.append(el("div.muted", { style: { marginTop: "6px" } }, "委託要再找村民正式講一次才算完成。"));
-    if (!retell && r.verdict !== "ok") card.append(el("div.muted", { style: { marginTop: "6px" } }, "反問答錯不扣體力，看看重點就好。"));
+    if (!retell && r.verdict !== "ok") card.append(el("div.muted", { style: { marginTop: "6px" } }, monster ? "追問答錯不扣體力，看看重點就好。" : "反問答錯不扣體力，看看重點就好。"));
     let left = el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next;
     if (r.talk) { next = button(r.talk.stage === "retell" ? "再講一次 ▸" : `${askerShort(r.talk.followup)}想問你 ▸`, () => openTalk(r.talk), "small"); next.dataset.talkOpen = "1"; }
     else if (pending) {                                      // R4：主按鈕直接開同一位村民的正式題
@@ -1192,12 +1266,12 @@
     const { el } = ui;
     if (!b || !b.last || !b.last.length || !b.members || b.members.length < 2) return null;
     return el("div.exp-mates", b.last.map(a => el("span.exp-mate" + (a.verdict === "ok" ? ".ok" : ""),
-      `${(VERDICT[a.verdict] || VERDICT.wrong).icon} ${a.user}${a.damage ? ` ⚔️${a.damage}` : ""}`)));
+      `${a.verdict == null ? "·" : (VERDICT[a.verdict] || VERDICT.wrong).icon} ${a.user}${a.damage ? ` ⚔️${a.damage}` : ""}`)));   // 未作答不是答錯
   }
 
   function renderQuestion(card, head, nav, leave) {
     const { el, button } = ui;
-    const q = enc.q, kind = q.type;
+    const q = enc.q, kind = q.type || q.qtype, compose = q.mode === "compose";
     const title = kind === "talk" ? (q.prompt || "") : kind === "fog" ? "怪物說的話裡有一句是錯的，用燈籠照出來" : (q.prompt || "");
     // 講給村民聽：題卡寫出「〈概念〉・重點」，玩家知道這一題是哪個概念的哪一個重點（M6）
     const zt = kind === "talk" && world.zones[enc.e.data.zone] ? world.zones[enc.e.data.zone].title : "";
@@ -1210,7 +1284,22 @@
     if (q.original) card.append(el("label", "你之前的說法"), el("div.cracked", q.original));
     const problem = el("div.problem");
     let body;
-    if (kind === "talk") {
+    if (compose) {                                     // G08：證據組句（操作推理；不顯示語音列）
+      if (!Array.isArray(enc.answer) || enc.answer.length !== q.slots) enc.answer = Array.from({ length: q.slots }, () => null);
+      body = APP.expBoss.composeBody(q, enc.answer, (next, focus) => {
+        enc.answer = next;
+        renderPanel();
+        const [what, id] = focus.split(":");
+        const pnl = hud.panel;
+        if (!pnl) return;
+        let t = null;
+        if (what === "up" || what === "down") t = pnl.querySelector(`[data-cmove="${what}"][data-eid="${CSS.escape(id)}"]:not([disabled])`)
+          || pnl.querySelector(`[data-cmove][data-eid="${CSS.escape(id)}"]:not([disabled])`);
+        else if (what === "add" && next.includes(id)) t = pnl.querySelector("[data-cadd]:not([disabled])") || pnl.querySelector("[data-compose-send]");
+        else t = pnl.querySelector(`[data-cadd][data-eid="${CSS.escape(id)}"]`);
+        if (t) t.focus();
+      });
+    } else if (kind === "talk") {
       const ta = el("textarea", { rows: 3, maxLength: 160, placeholder: "用 1–2 句、自己的話說說看……", value: enc.answer || "",
         oninput: ev => { enc.answer = ev.target.value; meter(); } });
       const bar = el("div.meterbar", [el("i")]), m = el("div.meter", [bar, el("span")]);
@@ -1260,6 +1349,10 @@
     const hintBtn = !enc.hint && hints > 0 ? button(`💡 提示卷（${hints}）`, () => useItem("hint"), "small ghost") : null;
     card.append(betRow());
     const submit = button("送出 ▸", () => submitAnswer(problem), "small");
+    if (compose) {
+      submit.dataset.composeSend = "1";
+      if (APP.expBoss.composeReady(q, enc.answer)) { submit.disabled = true; submit.title = APP.expBoss.composeReady(q, enc.answer); }
+    }
     card.append(problem, nav(el("div.row", [leave(), hintBtn]), submit));
   }
 
@@ -1285,6 +1378,7 @@
   function answerReady() {
     const q = enc.q, a = enc.answer;
     if (![1, 2, 3].includes(enc.level)) return "請先選信心（1–3）。";
+    if (q.mode === "compose") return APP.expBoss.composeReady(q, a);
     if (q.type === "talk") return typeof a === "string" && a.trim().length > 0 && a.trim().length <= 160 ? null : "請先寫下你的說法（1–160 字）。";
     if (q.type === "fog") {
       if (!a || !a.sentence_id) return "請先點出錯的那一句。";
@@ -1313,6 +1407,7 @@
 
   function showResult(res) {
     if (!enc || res.encounter_id !== enc.id) return;
+    if (res.mode_offer) { res.next_offer = res.mode_offer; res.next_offer_at = performance.now(); }   // G08：下一回合先選方式
     enc.result = res;
     enc.phase = "result";
     const e = enc.e, v = res.verdict;
@@ -1367,6 +1462,8 @@
       card.append(el("label", "正確的順序"), el("div.list", d.order.map((id, i) => el("div.item.static" + (d.correct_positions && d.correct_positions[i] ? "" : ".exp-miss"), `${i + 1}. ${byId[id]}`))));
     } else if (q && (q.type === "quiz" || q.type === "scenario") && d.answer != null) {
       card.append(el("label", "正確答案"), el("div.item.static", q.choices[d.answer]));
+    } else if (q && q.mode === "compose") {
+      card.append(el("label", "你排的說明"), APP.expBoss.composeAnswerList(q, enc.answer));
     } else if (q && q.type === "talk" && d.judge) {
       // 講給村民聽：由 AI 判定（AI 連不上時自動比對），不讓玩家自評
       card.append(el("label", "你的說法"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), enc.answer || ""),
@@ -1374,16 +1471,20 @@
     }
     if (r.verdict !== "ok" && r.correction) card.append(el("label", villager ? "村民記下的重點" : "正確說法"), el("div.item.static.fix-in" + (r.verdict === "wrong" && enc.level >= 3 ? ".fix-hot" : ""), [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
     else if (r.verdict === "ok" && r.correction && villager) card.append(el("label", "村民記下的重點"), el("div.item.static", [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
+    else if (r.verdict === "ok" && r.correction && q && q.mode === "compose") card.append(el("label", "重點"), el("div.item.static", [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
     else if (r.verdict === "ok" && r.correction && q && q.type === "talk") card.append(el("div.muted", { style: { marginTop: "6px" } }, `重點：${r.correction}`));
     if (r.verdict === "wrong" && enc.level >= 2 && e_kind() !== "scholar") card.append(el("div.muted", { style: { marginTop: "6px" } }, "📜 這題記進錯題本了，可以找老學者重講。"));
     // 下一步
     const b = r.battle;
     let next;
-    if (r.next_question || (b && (b.won || b.retreat))) { const lr = lastRound(b); if (lr) card.append(el("label", "這一回合"), lr); }
+    if (r.next_question || r.next_offer || (b && (b.won || b.retreat))) { const lr = lastRound(b); if (lr) card.append(el("label", "這一回合"), lr); }
     if (b && b.won) next = button("🏆 勝利！", () => closeEncounter(false), "small");
+    else if (b && b.retreat && b.reason === "material_shortage") {       // G08 G.3：題目用完（不是錯誤）
+      card.append(el("div.cardhint", SHORTAGE_TEXT)); next = button("回去", () => closeEncounter(false), "small");
+    }
     else if (b && b.retreat) { card.append(el("div.cardhint", "回合用完了，先撤退整理一下，再來挑戰。")); next = button("撤退", () => closeEncounter(false), "small"); }
     else if (r.knocked_out) next = button("……", () => closeEncounter(false), "small");
-    else if (b && b.waiting && b.waiting.length && !r.next_question) {       // 合作關主戰：等隊友答完才結算
+    else if (b && b.waiting && b.waiting.length && !r.next_question && !r.next_offer) {       // 合作關主戰：等隊友答完才結算
       card.append(el("div.cardhint", `⏳ 等隊友作答：${b.waiting.join("、")}`));
       next = button("等待中……", null, "small ghost");
       next.disabled = true;
@@ -1392,6 +1493,7 @@
       next = button(r.talk.stage === "retell" ? "再講一次 ▸" : `${askerShort(r.talk.followup)}想問你 ▸`, () => openTalk(r.talk), "small");
       next.dataset.talkOpen = "1";
     }
+    else if (r.next_offer) next = nextRoundButton();
     else if (r.next_question) next = button("下一回合 ▸", () => { enc.q = r.next_question; enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.phase = "question"; renderPanel(); }, "small");
     else next = button("繼續探索", () => closeEncounter(false), "small");
     // 探針文字版入口（SPEC-EXP-LAB §2.4；SPEC-PROTO W2 補）：只在 Server 給 probe_available === true 時提供，不自行推斷
@@ -1462,15 +1564,34 @@
 
   function onBattle(p) {
     if (p.start) {
-      if (!enc || enc.id !== p.encounter_id || enc.phase === "rally") openEncounter(p.encounter);
+      if (!enc || enc.id !== p.encounter_id || enc.phase === "rally") openEncounter(p.encounter, p);
       if (enc && enc.id === p.encounter_id) { enc.pickReason = p.pick_reason || null; paintPickReason(); }
+      return;
+    }
+    // G08：重連、重新載入：本人欄位帶著遭遇回來，回到原本那一步（倒數不重來）
+    if (hasOwner(p) && p.encounter && (!enc || enc.id !== p.encounter_id || enc.phase === "rally")) {
+      openEncounter(p.encounter, p);
+      if (enc && enc.id === p.encounter_id && p.battle) { enc.battle = p.battle; renderPanel(); }
       return;
     }
     if (enc && enc.id === p.encounter_id && "pick_reason" in p) enc.pickReason = p.pick_reason || null;
     if (!enc || enc.id !== p.encounter_id || !enc.battle) {
       if (p.battle && p.battle.won) ui.toast("🏆 隊友打倒了關主！", "info", 4000);    // 被擊倒、已經回到入口的人
+      else if (p.battle && p.battle.retreat && p.battle.reason === "material_shortage") {   // 開戰就沒有題目（G.3）
+        ui.toast(SHORTAGE_TEXT, "info", 5000);
+        if (enc && enc.id === p.encounter_id && enc.phase === "rally") closeEncounter(false);
+      }
       return;
     }
+    if (hasOwner(p)) {                                      // G08：本人這一回合的方式、未作答，或下一回合的選擇
+      const sameRound = enc.modeOffer && p.mode_offer && p.mode_offer.round === enc.modeOffer.round;
+      if (p.unanswered && (enc.phase === "mode" || enc.phase === "unanswered")) applyRound(p);       // 時間到、離線
+      else if (sameRound) { enc.modeOffer = p.mode_offer; enc.offerAt = performance.now(); }       // 同一回合（ready 的回覆、重送）
+      else if (p.mode_offer && enc.phase === "unanswered") enc.next = { mode_offer: p.mode_offer, at: performance.now() };
+      else if (p.mode_offer && enc.result) { enc.result.next_offer = p.mode_offer; enc.result.next_offer_at = performance.now(); }
+      else if (p.mode_offer && enc.phase !== "mode") applyRound(p);
+      else if (p.my_mode && p.next_question && enc.phase === "mode") applyRound(p);              // 選定的回覆沒收到（重連）
+    } else if (p.next_question && enc.phase === "unanswered") enc.next = { next_question: p.next_question };
     const before = enc.battle.hp;
     enc.battle = p.battle;
     if (p.battle.hp < before) { enc.e.hit(); burstAt(enc.e.data.x, enc.e.data.z, VERDICT.ok.color); }
@@ -1482,8 +1603,8 @@
     } else if (p.battle.won || p.battle.retreat) {
       enc.result = { encounter_id: enc.id, verdict: "ok", lights: 0, battle: p.battle, gate_opened: p.gate_opened };
     }
-    if (enc.phase === "question") paintBossBar();
-    else if (enc.phase === "result" || enc.phase === "intro") renderPanel();
+    if (enc.phase === "question" || enc.phase === "mode") paintBossBar();
+    else if (enc.phase === "result" || enc.phase === "intro" || enc.phase === "unanswered") renderPanel();
     paintPickReason();
   }
 
@@ -2264,9 +2385,15 @@
     }
     if (ev.action === "EXP_IDLE") { if (ev.ok) showIdleHint(p.landmark); return; }
     if (ev.action === "EXP_USE_ITEM" && labCtl) return;
+    if (ev.action === "EXP_BOSS_MODE") {                                      // G08：選定（或 ready 的回覆）
+      if (!ev.ok || !enc) return;
+      if (p.mode_offer && enc.phase === "mode") { enc.modeOffer = p.mode_offer; enc.offerAt = performance.now(); return; }
+      if (enc.phase === "mode") { applyRound(p); renderPanel(); }
+      return;
+    }
     if (ev.action === "EXP_INTERACT" || ev.action === "EXP_RALLY_START") {
       if (!ev.ok) return;
-      if (p.encounter && !(enc && enc.id === p.encounter.encounter_id && enc.battle && enc.phase !== "rally")) openEncounter(p.encounter);
+      if (p.encounter && !(enc && enc.id === p.encounter.encounter_id && enc.battle && enc.phase !== "rally")) openEncounter(p.encounter, p);
       else if (p.rally) { rallies.set(p.rally.encounter_id, p.rally); openRally(p.rally); paintLabels(); }
       else if (p.jigsaw) onJigsaw({ ...p.jigsaw, start: true });
     } else if ((ev.action === "EXP_JIGSAW_PLACE" || ev.action === "EXP_JIGSAW_AGREE") && ev.ok && p.jigsaw) {
@@ -2361,7 +2488,8 @@
     /** 測試與除錯用。 */
     debug() {
       return {
-        me: me && { x: me.x, z: me.z, h: me.h, speed: Math.hypot(vel.x, vel.z) }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type },
+        me: me && { x: me.x, z: me.z, h: me.h, speed: Math.hypot(vel.x, vel.z) }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type,
+          compose: !!(enc.q && enc.q.mode === "compose"), modeOffer: enc.modeOffer || null, myMode: enc.myMode || null, unanswered: enc.unanswered || null, answer: enc.answer },
         others: [...others.keys()], state: st, cutscene, lab: labSnap, labOpen: !!labCtl, sceneLabs, rallies: [...rallies.values()],
         effects: [...effects], effectLights: effectObjs.length, probeIntent: labProbeIntent,
         coop: enc && { rally: enc.rally || null, jigsaw: enc.jig || null, battle: enc.battle || null, result: enc.result || null }, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,

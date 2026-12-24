@@ -632,6 +632,24 @@
   .rule-core { margin: 0 0 6px; padding: 6px 10px; background: rgba(255,215,122,.35); }
   .exp-say { font-size: 13px; color: var(--ink-soft); font-style: italic; margin: -2px 0 8px; line-height: 1.5; }
   .exp-say::before { content: "「"; } .exp-say::after { content: "」"; }
+  /* W5 G08 關主作答方式：兩種方式一樣大、一樣顯眼（G.2）；組句用按鈕操作，狀態有文字 */
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .exp-modepicks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+  .exp-modepick { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 10px; min-height: 92px; font-size: 15px; }
+  .exp-modepick small { font-size: 12px; opacity: .85; font-weight: normal; }
+  .exp-modeicon { font-size: 24px; }
+  .exp-moderow { justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .exp-modetimer { font-size: 13px; }
+  .exp-modetimer.low { font-weight: bold; }
+  .exp-compose-slots { list-style: none; padding: 0; margin: 4px 0 8px; display: flex; flex-direction: column; gap: 4px; }
+  .exp-cslot { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px dashed rgba(0,0,0,.3); border-radius: 6px; min-height: 34px; }
+  .exp-cslot.full { border-style: solid; }
+  .exp-cslot .n { font-weight: bold; min-width: 1.2em; }
+  .exp-cslot .ctext { flex: 1; }
+  .exp-cslot-tools { display: flex; gap: 2px; }
+  .exp-compose-pool { display: flex; flex-wrap: wrap; gap: 6px; }
+  .exp-ccard.used { opacity: .55; text-decoration: line-through; }
+  .btn:focus-visible { outline: 3px solid var(--gold-2, #f3c45a); outline-offset: 2px; }
   /* G11 語音列（ADR-0002）：只有 Python 說有轉寫器／zh-TW 語音時才出現 */
   .voicebar { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
   .voicebar[hidden], .voicebar [hidden] { display: none !important; }
@@ -764,6 +782,7 @@
 <script src="js/explore/assist.js"></script>
 <script src="js/explore/port.js"></script>
 <script src="js/explore/voice.js"></script>
+<script src="js/explore/boss_mode.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
 <script src="js/mock_naval.js"></script>

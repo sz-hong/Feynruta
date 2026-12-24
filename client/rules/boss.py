@@ -19,6 +19,7 @@ MODES = ("free", "compose")
 CHOICES = ("ready", "free", "compose", "skip")
 REASONS = ("skipped", "timeout", "disconnected")
 MEMBER_KEYS = ("user", "alive", "answered")
+LAST_KEYS = ("user", "verdict", "level", "damage")
 NOT_NOW_TEXT = "現在不是選作答方式的時候。"
 COMPOSE_TEXT = "請把每一格都放上一張證據卡（不能重複）。"
 # 這一回合已經定了（截止、跳過或已選）：中性說明，不是錯誤
@@ -87,6 +88,8 @@ def sanitize_battle(b: Any) -> Any:
     b = {k: v for k, v in b.items() if k not in OWNER_KEYS and k != "modes"}
     if isinstance(b.get("members"), list):
         b["members"] = [{k: m[k] for k in MEMBER_KEYS if k in m} for m in b["members"] if isinstance(m, dict)]
+    if isinstance(b.get("last"), list):                 # 舊版逐人公布：只留結果，不留未作答原因或作答方式
+        b["last"] = [{k: a[k] for k in LAST_KEYS if k in a} for a in b["last"] if isinstance(a, dict)]
     return b
 
 

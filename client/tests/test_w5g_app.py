@@ -71,6 +71,13 @@ def test_g08_offer_extra_fields_and_pick_reason_dropped(isle):
     assert ev["battle"]["members"] == [{"user": "bob", "alive": True, "answered": True}] and "modes" not in ev["battle"]
 
 
+def test_g08_public_last_round_never_says_who_skipped(isle):
+    """§G「隊友只看得到答了沒」：舊版逐人公布的 last 也不留未作答原因或作答方式。"""
+    isle._on_message({"type": "EXP_BATTLE", "req_id": None, "payload": {"encounter_id": BOSS, "battle": {**BATTLE, "last": [
+        {"user": "bob", "verdict": None, "level": None, "damage": 0, "unanswered": "skipped", "mode": "skip"}]}}})
+    assert battles(isle)[-1]["battle"]["last"] == [{"user": "bob", "verdict": None, "level": None, "damage": 0}]
+
+
 def test_g08_inconsistent_owner_fields_dropped(isle):
     isle._on_message({"type": "EXP_BATTLE", "req_id": None, "payload": {
         "encounter_id": BOSS, "battle": BATTLE, "mode_offer": OFFER, "next_question": FREE_Q}})
