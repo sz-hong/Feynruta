@@ -38,7 +38,7 @@ from shared.protocol import (
     check_lab_result,
     check_talk_result,
     check_log_result,
-    check_boss_mode_result, check_port_check_result,
+    check_boss_entry_result, check_boss_mode_result, check_port_check_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -395,8 +395,10 @@ RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # R
                  "EXP_TALK": check_talk_result,                                 # I-12：talk_result.correction
                  "EXP_LOG": check_log_result,                                   # W5：recap
                  "EXP_PORT_CHECK": check_port_check_result,                     # W5-4：學徒檢查的畫面
-                 "EXP_BOSS_MODE": check_boss_mode_result}                       # W5 G08：作答方式
-RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK", "EXP_BOSS_MODE"})                                         # 上表中是函式而非模型的
+                 "EXP_BOSS_MODE": check_boss_mode_result,                       # W5 G08：作答方式
+                 "EXP_INTERACT": check_boss_entry_result,                       # G08：進關主戰的本人欄位
+                 "EXP_RALLY_START": check_boss_entry_result}
+RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK", "EXP_BOSS_MODE", "EXP_INTERACT", "EXP_RALLY_START"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)

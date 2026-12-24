@@ -640,6 +640,8 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 
 `RESULT` 的形狀是 `ExpBossModeResult`（`check_boss_mode_result` 驗證）：`mode_offer` 與 `my_mode` 恰好一個；`next_question` 只跟 `free`／`compose`。
 
+**選方式前不洩重點**：`pick_reason` 帶 `point_id`，不得和 `mode_offer` 出現在同一則（本人的 `EXP_BATTLE` 副本、`EXP_BOSS_MODE` 的 `RESULT`、進關主戰的 `EXP_INTERACT`／`EXP_RALLY_START` 的 `RESULT`）；選完（`my_mode` 為 free／compose）才可附。Hub 送 `RESULT` 前以 `check_boss_entry_result` 驗 `EXP_INTERACT`／`EXP_RALLY_START`（帶本人欄位時規則同 `EXP_BATTLE` 本人副本），不合格不送、記 ERROR、回 `WRONG_STEP`；推送由 `_check_server_payload` 擋。
+
 **作答**：沿用 `EXP_ANSWER`。`free` 照舊文字；`compose` 的 `answer` 是證據 ID 的順序 `list[str]`：不重複、長度等於 `slots`、每個都在
 本題 `evidence` 裡（`check_compose_answer`，不合格 `INVALID_MESSAGE`）。還沒選方式就送 `EXP_ANSWER` → `WRONG_STEP`；跳過或逾時後 →
 `ALREADY_SUBMITTED`。同隊各人可選不同方式；首答鎖定、信心、難度、傷害規則都不變。

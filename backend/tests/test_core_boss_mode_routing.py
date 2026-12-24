@@ -121,3 +121,19 @@ async def test_owner_battle_fields_to_all_are_dropped(make):
     assert "mode_offer" not in str(h.sent("bob")[n_bob:])
     assert any(m["type"] == "EXP_BATTLE" and m["payload"].get("my_mode") == "free" for m in h.sent("alice"))
 
+
+
+@pytest.mark.parametrize("mtype", ["EXP_INTERACT", "EXP_RALLY_START"])
+async def test_entry_result_with_pick_reason_before_the_choice_is_not_sent(make, caplog, mtype):
+    """pick_reason 帶 point_id：和 mode_offer 同一則 RESULT 會在選方式前洩題目重點 → 不送、記錯、回 WRONG_STEP。"""
+    h = await make()
+    g = h.room("alice").game
+    reply = {"encounter": {"encounter_id": "z0-boss"}, "mode_offer": dict(OFFER),
+             "pick_reason": {"reason_key": "weakest_point", "point_id": "p1"}}
+    g.handle = lambda user, t, pl: (dict(reply), [])
+    r = await h.send("alice", mtype, {"encounter_id": "z0-boss"})
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP"
+    assert "point_id" not in str(h.sent("alice")[-1:]) and "result from the game is invalid" in caplog.text
+    del reply["pick_reason"]
+    r = await h.send("alice", mtype, {"encounter_id": "z0-boss"})
+    assert r["type"] == "RESULT" and r["payload"]["mode_offer"] == OFFER

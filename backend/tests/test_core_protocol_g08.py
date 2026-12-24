@@ -202,3 +202,33 @@ def test_followup_allow_text():
     for bad in ("yes", 1, None):
         with pytest.raises(ValueError):
             server_message("EXP_STATE", {"talk": {"stage": "followup", "followup": {**FOLLOW, "allow_text": bad}}})
+
+
+# ---------------------------------------------------------------- 選方式前不洩題目重點（pick_reason 帶 point_id）
+
+PICK = {"reason_key": "weakest_point", "point_id": "p1"}
+
+
+def test_battle_owner_copy_rejects_pick_reason_with_mode_offer():
+    with pytest.raises(ValueError, match="pick_reason"):
+        server_message("EXP_BATTLE", {"encounter_id": "z0-boss", "battle": BATTLE, "mode_offer": OFFER,
+                                      "pick_reason": PICK})
+    server_message("EXP_BATTLE", {"encounter_id": "z0-boss", "battle": BATTLE, "pick_reason": PICK})   # 非方式回合照舊
+    server_message("EXP_BATTLE", {"encounter_id": "z0-boss", "battle": BATTLE, "my_mode": "free",
+                                  "next_question": {"qtype": "talk"}, "pick_reason": PICK})          # 選完才可附
+
+
+def test_boss_mode_result_rejects_pick_reason_with_mode_offer():
+    with pytest.raises(ValueError):
+        P.check_boss_mode_result({"mode_offer": OFFER, "pick_reason": PICK})
+
+
+def test_interact_result_check_rejects_pick_reason_with_mode_offer():
+    enc = {"encounter_id": "z0-boss"}
+    with pytest.raises(ValueError, match="pick_reason"):
+        P.check_boss_entry_result({"encounter": enc, "mode_offer": OFFER, "pick_reason": PICK})
+    with pytest.raises(ValueError):                                   # 本人欄位一致性同 EXP_BATTLE
+        P.check_boss_entry_result({"encounter": enc, "mode_offer": OFFER, "next_question": {"qtype": "talk"}})
+    P.check_boss_entry_result({"encounter": enc, "mode_offer": OFFER})
+    P.check_boss_entry_result({"encounter": enc, "pick_reason": PICK})
+    P.check_boss_entry_result({})

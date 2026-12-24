@@ -581,6 +581,8 @@ def _check_boss_owner(payload: dict) -> None:
         ModeOffer.model_validate(offer)
         if q is not None or mode is not None:
             raise ValueError("mode_offer comes before the question and before a mode is chosen")
+        if payload.get("pick_reason") is not None:        # pick_reason 帶 point_id：選方式前不洩題目重點
+            raise ValueError("pick_reason must not come with mode_offer (it names the point before the choice)")
     if mode is not None and mode not in ("free", "compose", "skip"):
         raise ValueError("my_mode must be free, compose or skip")
     if isinstance(q, dict):
@@ -594,6 +596,18 @@ def _check_boss_owner(payload: dict) -> None:
         raise ValueError("a skipped round has no question")
     if payload.get("unanswered") is not None:
         BossUnanswered.model_validate(payload["unanswered"])
+
+
+def check_boss_entry_result(payload: dict) -> None:
+    """EXP_INTERACT／EXP_RALLY_START 的 RESULT（本人進關主戰的樣子）：帶本人欄位時同 EXP_BATTLE 本人副本的規則；
+    不合格拋 ValueError。"""
+    if not isinstance(payload, dict):
+        return
+    if any(k in payload for k in BOSS_OWNER_KEYS):
+        try:
+            _check_boss_owner(payload)
+        except ValidationError as exc:
+            raise ValueError(f"invalid boss entry result: {exc.errors()[0].get('msg', 'invalid')}") from exc
 
 
 def check_boss_mode_result(payload: dict) -> None:
