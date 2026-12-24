@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import json
 import math
 import os
@@ -60,6 +61,19 @@ import httpx
 import websockets
 
 PROBE_EVERY = 2.0
+G08_BOSS, G08_ZONE = "z2-boss", 2       # --g08-traffic：每輪實驗後全房打第三區關主（第一、二區已由 open_gates 打開）
+BOSS_MAX_S = 180                        # 一場關主戰最多等幾秒（8 回合；逾時回合由 Server 計時）
+BOSS_MODES = (("compose", .35), ("free", .30), ("skip", .15), ("wait", .12), ("reconnect", .08))
+
+
+def pick_boss_mode(name: str, rnd: int) -> str:
+    """G08 §G.6：每人每個講的回合各自選；wait＝不選，等 Server 的 boss_mode_timeout_s；reconnect＝選前斷線重連。"""
+    x, acc = random.random(), 0.0
+    for m, w in BOSS_MODES:
+        acc += w
+        if x < acc:
+            return m
+    return BOSS_MODES[-1][0]
 
 
 @dataclass
@@ -288,6 +302,18 @@ class LabStats:
     server: list[dict] = field(default_factory=list)                        # 每 10 秒的 /debug/stats＋/_loadtest/state
     client_cpu_s: float = 0.0
     faults: bool = True                                                     # --faults all（§11.4）
+    loop_lag: list[tuple[float, float]] = field(default_factory=list)      # (時刻, 晚醒秒數)：Client 事件迴圈延遲
+    w4: bool = False                                                        # --w4-traffic：W4 動作（P1-A）
+    w4_sent: dict[str, int] = field(default_factory=dict)                   # 每種 W4 動作送了幾次（覆蓋率）
+    g08: bool = False                                                       # --g08-traffic：關主作答方式（G08）
+    g08_sent: dict[str, int] = field(default_factory=dict)
+    g08_closed: dict[str, dict[str, int]] = field(default_factory=dict)     # 已收工場次：每人 answered／unanswered
+
+    def w4_count(self, name: str) -> None:
+        self.w4_sent[name] = self.w4_sent.get(name, 0) + 1
+
+    def g08_count(self, name: str) -> None:
+        self.g08_sent[name] = self.g08_sent.get(name, 0) + 1
 
     def counted(self, t: float) -> bool:
         return t >= self.t0 + self.warmup
@@ -484,6 +510,12 @@ class Room:
     def __init__(self, idx: int, clients: list[LabClient], st: LabStats, args, seam) -> None:
         self.idx, self.clients, self.st, self.args, self.seam = idx, clients, st, args, seam
         self.next_disconnect = time.perf_counter() + random.uniform(30, args.disconnect_every)
+        self.rounds = 0
+
+    def fresh_for_round(self) -> bool:
+        """--w4-traffic：隔輪沿用存檔。探針（每人一次，存在 eai.probes_seen）優先於學徒追問（X-1），
+        每輪 fresh 會清掉 probes_seen，追問就永遠不出現；沿用存檔的輪次完成實驗時改出追問（I-12）。"""
+        return not (self.st.w4 and self.rounds % 2 == 1)
 
     async def _wait_lab(self, c: LabClient, lab_id: str, pred, timeout: float = 40) -> dict:
         end = time.perf_counter() + timeout
@@ -507,10 +539,14 @@ class Room:
                 if now - last_chat > 6:
                     last_chat = now
                     asyncio.create_task(self._probe(c, "EXP_CHAT", {"text": f"hi {i}"}))
+                    if self.st.w4:                                # W4：學徒模式切換（EXP_GUIDE，protocol 414）
+                        self.st.w4_count("EXP_GUIDE mode")
+                        asyncio.create_task(self._probe(c, "EXP_GUIDE",
+                                                        {"action": random.choice(["follow", "hidden", "muted"])}))
                 await asyncio.sleep(1 / self.args.rate)
         await asyncio.gather(*(one(c, k) for k, c in enumerate(self.clients[2:])))
 
-    async def _probe(self, c: LabClient, t: str, payload: dict) -> None:
+    async def _probe(self, c: LabClient, t: str, payload: dict, expect: tuple[str, ...] = ()) -> None:
         mark = c.injected_closes
         if c.expect_close or not c.alive:
             # 已宣告注入關閉（被踢：REST 重新登入還在路上）而尚未重連，或連線已斷：不送。否則 Server 的 4000
@@ -519,7 +555,9 @@ class Room:
             return
         try:
             m = await c.req(t, payload, "other")
-            if m["type"] == "ERROR":
+            if m["type"] == "ERROR" and m["payload"].get("code") in expect:      # 規格內的拒絕（呼叫端註明出處）
+                self.st.w4_count(f"{t}:{m['payload'].get('code')} (expected)")
+            elif m["type"] == "ERROR":
                 self.st.err(f"{t}:{m['payload'].get('code')}")
         except (ConnectionError, asyncio.TimeoutError, websockets.ConnectionClosed) as exc:
             if not is_injected_close(exc, [c], [mark], raiser=c):
@@ -527,17 +565,19 @@ class Room:
 
     async def round(self) -> None:
         a, b = self.clients[0], self.clients[1]
+        fresh = self.fresh_for_round()
+        self.rounds += 1
         for c in self.clients:
             c.world, c.world_ev, c.labs = None, asyncio.Event(), {}
         r = await a.req("CREATE_ROOM", {"mode": "expedition", "pack_id": self.args.pack, "team_size": 4,
-                                        "exp_ai_v1": True, "fresh": True}, "other")
+                                        "exp_ai_v1": True, "fresh": fresh}, "other")
         if r["type"] != "RESULT" or r["payload"].get("exp_ai") != 1:
             self.st.err(f"CREATE_ROOM {r['payload'].get('code')}")
             await asyncio.sleep(1)
             return
         code = r["payload"]["code"]
         for c in self.clients[1:]:
-            j = await c.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "fresh": True}, "other")
+            j = await c.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "fresh": fresh}, "other")
             if j["type"] != "RESULT":
                 self.st.err(f"JOIN_ROOM {j['payload'].get('code')}")
         await asyncio.gather(*(asyncio.wait_for(c.world_ev.wait(), 20) for c in self.clients))
@@ -550,9 +590,16 @@ class Room:
         finally:
             stop.set()
             await mv
+        outcomes = await self._boss() if self.st.g08 else collections.Counter()
+        left = 0
         for c in self.clients:
             if c.alive:
-                await c.req("LEAVE_ROOM", {}, "other")
+                r = await c.req("LEAVE_ROOM", {}, "other")
+                left += r["type"] == "RESULT"
+        if left == len(self.clients):                             # 場次收工：這些結果必須都在資料庫裡（§2.3）
+            for (name, kind), n in outcomes.items():
+                d = self.st.g08_closed.setdefault(name, {})
+                d[kind] = d.get(kind, 0) + n
 
     async def _group(self, a: LabClient, b: LabClient, enc: dict) -> None:
         st = self.st
@@ -576,27 +623,111 @@ class Room:
                 await c.lab(lab_id, "observe")
             else:
                 roles[c.name] = "predict"
+                if st.w4 and random.random() < 0.1:                   # W4：預測中求助（EXP_GUIDE help，H-7）
+                    st.w4_count("EXP_GUIDE help")
+                    # w4-companion §3：沒有提示卷時照現行回錯誤（lab_hint：INVALID_MESSAGE）
+                    await self._probe(c, "EXP_GUIDE", {"action": "help"}, expect=("INVALID_MESSAGE",))
                 await c.lab(lab_id, "predict", choice_id=random.choice(["inside", "outside"]), level=2)
+                if st.w4 and delay == 0 and random.random() < 0.15:   # W4：已鎖定、提早轉入私人副本（continue_solo）
+                    m = await c.lab(lab_id, "continue_solo", dup=False)
+                    st.w4_count("continue_solo")
+                    if m["type"] == "RESULT" and (m["payload"].get("lab") or {}).get("lab_id"):
+                        gone[c.name] = asyncio.create_task(self._solo_copy(c, m["payload"]["lab"]))
+                    else:
+                        st.err(f"EXP_LAB continue_solo:{m['payload'].get('code')}")
+        gone: dict[str, asyncio.Task] = {}
         late = random.choice([a, b])
         await asyncio.gather(decide(a, 0 if late is b else random.uniform(0, 25), late is a),
                              decide(b, 0 if late is a else random.uniform(0, 25), late is b))
-        lab = await self._wait_lab(a, lab_id, lambda x: x.get("phase") in ("operate", "closed", "revealed"))
+        stay = [c for c in (a, b) if c.name not in gone]
+        lab = await self._wait_lab(stay[0], lab_id, lambda x: x.get("phase") in ("operate", "closed", "revealed"))
+        author = None
         if lab["phase"] == "operate":
-            await self._operate(a, b, lab_id)
-            for c in (a, b):
+            if st.w4 and len(stay) == 2:                              # W4：查證／講解席位送草稿（protocol 424）
+                author = next((c for c in stay for m in lab.get("members", []) if m.get("user") == c.name
+                               and any(r in (m.get("role") or "") for r in ("verifier", "explainer"))), None)
+                if author is not None and roles.get(author.name) == "predict":
+                    st.w4_count("draft")
+                    d = await author.lab(lab_id, "draft", dup=False, text=f"draft {author.name} {uuid.uuid4().hex[:6]}")
+                    if d["type"] == "ERROR":
+                        st.err(f"EXP_LAB draft:{d['payload'].get('code')}")
+                        author = None
+                else:
+                    author = None
+            if len(stay) == 2:
+                await self._operate(a, b, lab_id)
+            elif roles.get(stay[0].name) == "predict":
+                await self._operate_alone(stay[0], lab_id)
+            for c in stay:
                 if roles.get(c.name) == "predict" and c.alive:
                     lab = await self._wait_lab(c, lab_id, lambda x: x.get("phase") == "revealed")
-                    m = await c.lab(lab_id, "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)
-                    v = (m["payload"].get("private") or {}).get("variant") if m["type"] == "RESULT" else None
-                    if v and v.get("item_id") in VARIANT_OK:
-                        await c.lab(lab_id, "transfer", item_id=v["item_id"], choice_ids=VARIANT_OK[v["item_id"]])
-        for c in (a, b):
+                    if author is not None and c is not author:          # W4：共同揭曉後展開組員草稿（PM-4）
+                        st.w4_count("draft_view")
+                        d = await c.lab(lab_id, "draft_view", dup=False, user=author.name)
+                        if d["type"] == "ERROR":
+                            st.err(f"EXP_LAB draft_view:{d['payload'].get('code')}")
+                    await self._evidence(c, lab_id)
+        if gone:
+            await asyncio.gather(*gone.values(), return_exceptions=True)
+        for c in stay:
             lab = c.labs.get(lab_id) or {}
             if c.alive and any(m.get("user") == c.name for m in lab.get("members", [])) and lab.get("phase") != "closed":
                 m = await c.lab(lab_id, "leave", dup=False)
                 if m["type"] == "ERROR":
                     st.err(f"EXP_LAB leave:{m['payload'].get('code')}")
         st.groups_done += 1
+
+    async def _evidence(self, c: LabClient, lab_id: str) -> None:
+        m = await c.lab(lab_id, "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)
+        v = (m["payload"].get("private") or {}).get("variant") if m["type"] == "RESULT" else None
+        if v and v.get("item_id") in VARIANT_OK:
+            m = await c.lab(lab_id, "transfer", item_id=v["item_id"], choice_ids=VARIANT_OK[v["item_id"]])
+        if self.st.w4 and m["type"] == "RESULT":
+            await self._followup(c, (m["payload"].get("result") or {}).get("followup"))
+
+    async def _followup(self, c: LabClient, fu: dict | None) -> None:
+        """W4：實驗完成後的學徒追問卡（I-12）以 EXP_TALK stage=followup 作答：點選、文字或略過。"""
+        if not fu:
+            return
+        how = random.choice(["answer", "answer", "skip"])
+        if how == "skip":
+            payload = {"encounter_id": LAB_ENC, "stage": "followup", "skip": True}
+        elif fu.get("modality") == "choice" and fu.get("choices"):
+            payload = {"encounter_id": LAB_ENC, "stage": "followup", "choice_id": random.choice(fu["choices"])["choice_id"]}
+        else:
+            payload = {"encounter_id": LAB_ENC, "stage": "followup", "text": "因為太陽比較高，影子比較短"}
+        self.st.w4_count(f"followup {how} {fu.get('modality')}")
+        m = await c.req("EXP_TALK", payload, "other")
+        if m["type"] == "ERROR":
+            self.st.err(f"EXP_TALK followup:{m['payload'].get('code')}")
+
+    async def _solo_copy(self, c: LabClient, solo: dict) -> None:
+        """W4 continue_solo 之後：在私人副本裡自己轉到正午、交證據（與追問），離開副本。"""
+        sid = solo["lab_id"]
+        rev = _sun(solo).get("rev", 0)
+        for v in ("a45", NOON):
+            await asyncio.sleep(1.0)
+            m = await c.lab(sid, "move", control_id="sun", value_id=v, rev=rev)
+            if m["type"] == "ERROR":
+                self.st.err(f"EXP_LAB solo move:{m['payload'].get('code')}")
+                return
+            rev = _sun(m["payload"]["lab"]).get("rev", rev)
+        await self._evidence(c, sid)
+        m = await c.lab(sid, "leave", dup=False)
+        if m["type"] == "ERROR":
+            self.st.err(f"EXP_LAB solo leave:{m['payload'].get('code')}")
+
+    async def _operate_alone(self, c: LabClient, lab_id: str) -> None:
+        """另一人 continue_solo 之後原組只剩一人：控制在自己手上，直接轉到正午（不注入斷線）。"""
+        lab = await self._wait_lab(c, lab_id, lambda x: _sun(x).get("holder") == c.name, timeout=15)
+        rev = _sun(lab).get("rev", 0)
+        for v in ("a45", NOON):
+            await asyncio.sleep(1.0)
+            m = await c.lab(lab_id, "move", control_id="sun", value_id=v, rev=rev)
+            if m["type"] == "ERROR":
+                self.st.err(f"EXP_LAB alone move:{m['payload'].get('code')}")
+                return
+            rev = _sun(m["payload"]["lab"]).get("rev", rev)
 
     async def _operate(self, a: LabClient, b: LabClient, lab_id: str) -> None:
         st = self.st
@@ -623,6 +754,18 @@ class Room:
             holder = other
         rev = _sun(holder.labs[lab_id]).get("rev", 0)
         cur = _sun(holder.labs[lab_id]).get("value_id")
+        if st.w4 and random.random() < 0.2:                       # W4：讓出角色控制（role_yield），再接回
+            st.w4_count("role_yield")
+            y = await holder.lab(lab_id, "role_yield", dup=False)
+            if y["type"] == "ERROR":
+                st.err(f"EXP_LAB role_yield:{y['payload'].get('code')}")
+            else:
+                rev = _sun(y["payload"]["lab"]).get("rev", rev)
+                t = await holder.lab(lab_id, "take", dup=False, control_id="sun", rev=rev)
+                if t["type"] == "ERROR":
+                    st.err(f"EXP_LAB take after role_yield:{t['payload'].get('code')}")
+                    return
+                rev = _sun(t["payload"]["lab"]).get("rev", rev)
         for _ in range(random.randint(3, 6)):                     # §11.2：move 3–6 次（每秒 1 次）
             await asyncio.sleep(1.0)
             if st.faults and random.random() < 0.03:              # 舊 rev
@@ -647,6 +790,123 @@ class Room:
         m = await holder.lab(lab_id, "move", control_id="sun", value_id=NOON, rev=rev)     # 正午 → 揭曉
         if m["type"] == "ERROR":
             st.err(f"EXP_LAB move noon:{m['payload'].get('code')}")
+
+    async def _boss_reconnect(self, c: LabClient) -> None:
+        """G08 §A.5／§G.1：選前斷線、寬限期內回來，拿回 mode_offer（倒數不重計）。"""
+        self.st.g08_count("reconnect before choosing")
+        await c.drop(1000)
+        await c.open()
+
+    async def _resend(self, c: LabClient, t: str, payload: dict) -> None:
+        """同一回合再送一次：裁定 (a)，已定案 → ALREADY_SUBMITTED（規格內，記在覆蓋率）。"""
+        r = await c.req(t, payload, "other")
+        code = r["payload"].get("code") if r["type"] == "ERROR" else None
+        if code == "ALREADY_SUBMITTED":
+            self.st.g08_count(f"{t} resend:ALREADY_SUBMITTED (expected)")
+        else:
+            self.st.err(f"{t} resend:{r['type']}:{code}")
+
+    async def _boss(self) -> collections.Counter:
+        """--g08-traffic：全房打第三區關主。講的回合每人照 pick_boss_mode 選；回傳每人 answered／unanswered 次數
+        （只算方式回合：free／compose 作答 → answered；skip、逾時 → unanswered；SPEC-EVENT G08）。"""
+        st, out = self.st, collections.Counter()
+        cs = [c for c in self.clients if c.alive]
+        if not cs:
+            return out
+        enc = next((e for e in (cs[0].world or {}).get("encounters", []) if e["encounter_id"] == G08_BOSS), None)
+        if enc is None:
+            st.err("g08: no zone-3 boss in EXP_WORLD")
+            return out
+        ready = await self.seam("POST", "/_loadtest/boss_ready", {"user": cs[0].name, "zone": G08_ZONE})
+        if ready.get("opened"):                                    # fresh: false 沿用的島，關主已打倒
+            st.g08_count("boss already beaten (kept island)")
+            return out
+        for c in cs:
+            await c.move_to(enc["x"], enc["z"] + 1)
+        for c in cs:
+            r = await c.req("EXP_INTERACT", {"encounter_id": G08_BOSS}, "other")
+            if r["type"] == "ERROR" and r["payload"].get("code") == "TOO_FAR":    # 位置還沒到（剛重連）：再走一次
+                await c.move_to(enc["x"], enc["z"] + 1)
+                await asyncio.sleep(0.5)
+                r = await c.req("EXP_INTERACT", {"encounter_id": G08_BOSS}, "other")
+            if r["type"] == "ERROR":
+                st.err(f"EXP_INTERACT boss:{r['payload'].get('code')}")
+                return out
+        st.g08_count("battles")
+        plans: dict[tuple[str, int], str] = {}
+        timed: set[tuple[str, int]] = set()
+        end = time.perf_counter() + BOSS_MAX_S
+        while time.perf_counter() < end:
+            states = [await self.seam("POST", "/_loadtest/boss_state", {"user": c.name}) for c in cs]
+            for (name, rnd), act in plans.items():                 # 不選的人：回合過了就是逾時（Server 記一筆）
+                s = states[[c.name for c in cs].index(name)]
+                if act == "wait" and (name, rnd) not in timed and (not s.get("in_battle") or s["round"] > rnd
+                                                                   or s.get("mode") in ("timeout", "disconnected")):
+                    timed.add((name, rnd))
+                    out[(name, "unanswered")] += 1
+                    st.g08_count("timeout")
+            if not any(s.get("in_battle") for s in states):
+                break
+            acted = False
+            for c, s in zip(cs, states):
+                if not s.get("in_battle") or s["answered"] or not s["alive"]:
+                    continue
+                rnd, mode = s["round"], s.get("mode")
+                if mode == "offered":
+                    act = plans.setdefault((c.name, rnd), pick_boss_mode(c.name, rnd))
+                    if act == "wait":
+                        continue
+                    if act == "reconnect":
+                        await self._boss_reconnect(c)
+                        act = "free"
+                    base = {"encounter_id": G08_BOSS, "round": rnd}
+                    await c.req("EXP_BOSS_MODE", {**base, "mode": "ready"}, "other")
+                    r = await c.req("EXP_BOSS_MODE", {**base, "mode": act}, "other")
+                    acted = True
+                    if r["type"] == "ERROR":
+                        now = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+                        if r["payload"].get("code") in ("ALREADY_SUBMITTED", "WRONG_STEP") and (
+                                not now.get("in_battle") or now["round"] > rnd
+                                or (now["round"] == rnd and now.get("mode") in ("timeout", "disconnected"))):
+                            # 選擇晚於本人的截止（選前重連、慢回應）：Server 已記逾時，回合可能已結算（§G.1 裁定 a）
+                            out[(c.name, "unanswered")] += 1
+                            st.g08_count("late choice after own deadline (expected)")
+                        else:
+                            st.err(f"EXP_BOSS_MODE:{r['payload'].get('code')}")
+                        continue
+                    st.g08_count(f"mode {act}")
+                    if random.random() < 0.2:                               # 回合還在才重送：最後一個 skip 會結算回合，
+                        now = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})   # 之後是別回合 → WRONG_STEP
+                        if now.get("in_battle") and now["round"] == rnd:
+                            await self._resend(c, "EXP_BOSS_MODE", {**base, "mode": act})
+                    if act == "skip":
+                        out[(c.name, "unanswered")] += 1
+                        continue
+                    s = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+                    mode = act
+                if s.get("answer") is None:
+                    continue
+                payload = {"encounter_id": G08_BOSS, "level": 2, "answer": s["answer"]}
+                r = await c.req("EXP_ANSWER", payload, "other")
+                acted = True
+                if r["type"] == "ERROR":
+                    st.err(f"EXP_ANSWER boss:{r['payload'].get('code')}")
+                    continue
+                if mode in ("free", "compose"):
+                    out[(c.name, "answered")] += 1
+                if random.random() < 0.1:                                   # 回合還沒結算才重送（否則是下一回合的作答）
+                    now = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+                    waiters = {n for (n, r_), a_ in plans.items() if r_ == rnd and a_ == "wait"}
+                    others = [x for x, sx in zip(cs, states) if x is not c and sx.get("in_battle")
+                              and not sx["answered"] and sx["alive"]]
+                    if now.get("in_battle") and now["round"] == rnd and now["answered"] and now["waiting"] >= 1 \
+                            and not waiters & {x.name for x in others}:
+                        await self._resend(c, "EXP_ANSWER", payload)
+            if not acted:
+                await asyncio.sleep(0.25)
+        else:
+            st.err("g08: boss battle did not finish")
+        return out
 
     async def _reconnect(self, c: LabClient, after: float) -> None:
         await asyncio.sleep(after)
@@ -682,7 +942,8 @@ class Room:
 
 
 async def run_lab(args) -> dict:
-    st = LabStats(warmup=args.warmup, faults=args.faults == "all")
+    st = LabStats(warmup=args.warmup, faults=args.faults == "all", w4=bool(getattr(args, "w4_traffic", False)),
+                  g08=bool(getattr(args, "g08_traffic", False)))
     base = args.server.rstrip("/")
     ws_url = base.replace("http", "ws", 1) + "/ws"
     seam_h = {"Authorization": f"Bearer {args.seam_token}"}
@@ -691,7 +952,10 @@ async def run_lab(args) -> dict:
     async with httpx.AsyncClient(base_url=base, timeout=60, limits=limits) as http:
 
         async def seam(method: str, path: str, body: dict | None = None) -> dict:
-            r = await http.request(method, path, json=body, headers=seam_h)
+            try:
+                r = await http.request(method, path, json=body, headers=seam_h)
+            except httpx.RemoteProtocolError:                     # keep-alive 連線剛被 Server 關掉：重送一次
+                r = await http.request(method, path, json=body, headers=seam_h)
             r.raise_for_status()
             return r.json()
 
@@ -733,10 +997,11 @@ async def run_lab(args) -> dict:
                     continue
                 await kick_relogin(c, st)
         pt = asyncio.create_task(poll())
+        lt = asyncio.create_task(loop_lag_probe(st, until))
         kt = asyncio.create_task(kicks()) if kicks_enabled(args) else asyncio.create_task(asyncio.sleep(0))
         await asyncio.gather(*(rm.loop(until) for rm in rooms))
         kt.cancel()
-        await asyncio.gather(pt, return_exceptions=True)
+        await asyncio.gather(pt, lt, return_exceptions=True)
         st.client_cpu_s = sum(os.times()[:2]) - cpu0
         final = await seam("GET", "/_loadtest/state")
         for rm in rooms:
@@ -752,11 +1017,29 @@ async def run_lab(args) -> dict:
            "exp_lab_by_action": {k: pcts(v) for k, v in sorted(st.by_action.items())},
            "exp_lab_p95_by_minute": by_minute(st.lab_rtt, st.t0 + st.warmup),
            "other_p95_by_minute": by_minute(st.other_rtt, st.t0 + st.warmup),
+           "client_loop_lag": pcts([d for _, d in st.loop_lag]),
+           "w4_traffic": st.w4, "w4_sent": dict(sorted(st.w4_sent.items())),
+           "g08_traffic": st.g08, "g08_sent": dict(sorted(st.g08_sent.items())),
+           "client_loop_lag_p95_by_minute": by_minute(st.loop_lag, st.t0 + st.warmup),
            "errors": st.errors, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
            "server_samples": st.server, "inflight_sessions_at_end": final.get("inflight_sessions", [])}
     if args.check_db:
-        out["check_db"] = check_db(args.check_db, final.get("inflight_sessions", []))
+        out["check_db"] = check_db(args.check_db, final.get("inflight_sessions", []),
+                                   g08_expect=st.g08_closed if st.g08 else None)
     return out
+
+
+async def loop_lag_probe(st: LabStats, until: float, interval: float = 0.05) -> None:
+    """Client 事件迴圈延遲：每 interval 秒醒一次，記晚了多久（暖身後才記）。RTT 在 Client 量，
+    Client 忙時每個 RTT 都會被灌水；這條曲線和 RTT 並排，才分得出是 Client 還是 Server 慢（W5 drift）。"""
+    while True:
+        t = time.perf_counter()
+        if t >= until:
+            return
+        await asyncio.sleep(interval)
+        late = time.perf_counter() - t - interval
+        if st.counted(t):
+            st.loop_lag.append((t, max(0.0, late)))
 
 
 def by_minute(samples: list[tuple[float, float]], start: float) -> list:
@@ -767,7 +1050,7 @@ def by_minute(samples: list[tuple[float, float]], start: float) -> list:
     return [pcts(buckets[k]).get("p95_ms") for k in sorted(buckets)]
 
 
-def check_db(path: str, inflight: list[int]) -> dict:
+def check_db(path: str, inflight: list[int], g08_expect: dict | None = None) -> dict:
     """§11.3：重複結算（同 (username, attempt_id) 的 predicted > 1）與遺漏結算（已鎖首答沒有 predicted）。
     收工時仍在進行的場次另列：依 SYNC §3.2 下次登島記 restart_closed，不算遺漏。"""
     import sqlite3
@@ -786,8 +1069,36 @@ def check_db(path: str, inflight: list[int]) -> dict:
            "evidence_rows": q("SELECT COUNT(*) FROM expedition_evidence"),
            "sessions": q("SELECT COUNT(*) FROM sessions"),
            "db_mb": round(os.path.getsize(path) / 1e6, 2)}
+    if g08_expect is not None:
+        out.update(_check_g08(con, g08_expect))
     con.close()
     return out
+
+
+def _check_g08(con, expect: dict) -> dict:
+    """G08 §G.1：每人每個講的回合恰一筆 answered（free／compose）或 unanswered。重複：同 attempt_id 的 answered、
+    同 (場次, 關主, 回合) 的 unanswered 超過一筆。遺漏：已收工場次裡 Client 做過的結果，資料庫的「不同」結果比它少。"""
+    q = lambda sql: con.execute(sql).fetchone()[0]                   # noqa: E731
+    ans = ("verb = 'answered' AND path = 'boss' "
+           "AND json_extract(detail, '$.answer_kind') IN ('explain', 'compose')")
+    db: dict = {}
+    for u, n in con.execute(f"SELECT username, COUNT(DISTINCT attempt_id) FROM expedition_evidence WHERE {ans} "
+                            "GROUP BY 1"):
+        db.setdefault(u, {})["answered"] = n
+    for u, n in con.execute("SELECT username, COUNT(*) FROM (SELECT DISTINCT username, session_id, encounter_id, "
+                            "json_extract(detail, '$.round') FROM expedition_evidence WHERE verb = 'unanswered') "
+                            "GROUP BY 1"):
+        db.setdefault(u, {})["unanswered"] = n
+    missing = sum(max(0, n - db.get(u, {}).get(k, 0)) for u, d in expect.items() for k, n in d.items())
+    return {"g08_answered_rows": q(f"SELECT COUNT(*) FROM expedition_evidence WHERE {ans}"),
+            "g08_unanswered_rows": q("SELECT COUNT(*) FROM expedition_evidence WHERE verb = 'unanswered'"),
+            "g08_duplicate_answered": q(f"SELECT COUNT(*) FROM (SELECT username, attempt_id FROM expedition_evidence "
+                                        f"WHERE {ans} GROUP BY 1, 2 HAVING COUNT(*) > 1)"),
+            "g08_duplicate_unanswered": q("SELECT COUNT(*) FROM (SELECT username, session_id, encounter_id, "
+                                          "json_extract(detail, '$.round') FROM expedition_evidence "
+                                          "WHERE verb = 'unanswered' GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1)"),
+            "g08_client_outcomes": {k: sum(d.get(k, 0) for d in expect.values()) for k in ("answered", "unanswered")},
+            "g08_missing": missing}
 
 
 def kicks_enabled(args) -> bool:
@@ -912,6 +1223,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fake-ai", choices=["off", "fast", "timeout", "saturate"], default=None,
                     help="lab：FakeAI 模式（AC-SYNC-41 用 saturate）。只對 --launch-server 啟動的 Server 生效"
                          "（FEYNRUTA_FAKE_AI）；對外部 Server 只會警告")
+    ap.add_argument("--w4-traffic", action="store_true",
+                    help="lab：加 W4 P1-A 動作：draft、draft_view、continue_solo、role_yield、EXP_GUIDE（模式與求助）、"
+                         "實驗完成後的追問卡。Server 要開 lab_roles、lab_continue_solo、strategy_registry_enabled")
+    ap.add_argument("--g08-traffic", action="store_true",
+                    help="lab：每輪實驗後全房打第三區關主，講的回合各自選 compose／free／skip／不選（逾時）／選前重連，"
+                         "並重送（應得 ALREADY_SUBMITTED）。Server 要開 boss_explain_modes（可再開 boss_phases）")
     ap.add_argument("--launch-server", action="store_true",
                     help="lab：由本工具在另一個程序啟動 tools/loadserver.py（埠取自 --server；不限 CPU，"
                          "§11.1 的正式量測仍用 Docker --cpus 0.5 --memory 512m）")
