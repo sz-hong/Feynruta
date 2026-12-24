@@ -202,7 +202,6 @@ def test_offline_at_the_deadline_is_disconnected_and_the_round_still_settles(tab
     no_leaks([amy, ben])
 
 
-@pytest.mark.xfail(strict=True, reason="lab-engine: the skip that settles the round reports the next round number")
 def test_the_last_skip_reports_the_round_it_skipped(table):
     srv, us, g, marks = table(2)
     amy, ben = us
