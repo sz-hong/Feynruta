@@ -639,7 +639,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             cur["answered_at"] = self._iso()
             cur["input_mode"] = getattr(pl, "input_mode", "text")
         if composed is not None:                        # G08 A.3：組句（不需要 AI；記操作推理）
+            reveal = cur.pop("compose_reveal", None)      # 結算可能已換到下一回合（per-round 欄位會清掉）：先取出
             result, out = self._apply(p, cur, *composed)
+            if reveal is not None:                       # W5h：揭曉（一個關鍵差異、顯示的合法順序）只在作答後給本人
+                result["compose_reveal"] = reveal
             return {"result": result}, out
         if cur.get("lab_text"):
             cur["answered_at"] = self._iso()            # SPEC-EVENT：answered 的 occurred_at 是送出時刻
@@ -1247,6 +1250,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         first_try = p.attempts.get(enc.encounter_id, 0) == 0
         p.attempts[enc.encounter_id] = p.attempts.get(enc.encounter_id, 0) + 1
         cur["awaiting"] = None
+        if qtype == "chain":
+            self.boss_record_solution(p, cur)            # W5h：因果鏈結算會揭示完整順序（之後同組組句不算未見）
         delta = lights_delta(level, verdict)
         if cur.get("hint_used"):
             delta = min(delta, HINT_CAP)

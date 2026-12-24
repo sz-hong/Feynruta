@@ -531,6 +531,54 @@ class ComposeEvidence(_Exact):
     text: str = Field(min_length=1, max_length=200)
 
 
+class ComposeRevealCard(_Exact):
+    """揭曉時顯示的一張證據卡（出處可展開）。"""
+    evidence_id: str = Field(pattern=_ID)
+    text: str = Field(min_length=1, max_length=200)
+    source: str = Field(min_length=1, max_length=120)
+
+
+class ComposeDifference(_Exact):
+    """規則找出的一個關鍵差異：由左到右第一個和顯示順序不同的位置。玩家放的是干擾卡 → distractor（reason 是主題包
+    審核過的干擾理由，沒有就 null）；否則 misplaced。不含生成文字。"""
+    kind: Literal["distractor", "misplaced"]
+    slot: int = Field(ge=0, le=7)
+    evidence_id: str = Field(pattern=_ID)          # 玩家在這一格放的卡
+    expected_id: str = Field(pattern=_ID)          # 顯示的合法順序在這一格的卡
+    reason: Optional[str] = Field(None, min_length=1, max_length=80)
+
+
+class ComposeReveal(_Exact):
+    """EXP_ANSWER 組句作答的 RESULT.result.compose_reveal（只送本人，作答之後才有）。
+    order：玩家排出的那一種合法順序（matched）；沒排對就是最接近的一種（同位置相同最多，平手取主題包順序第一個）。
+    one_of_several：判準有多種合法順序（Client 標「其中一種排法」）。difference：沒排對時恰好一個；排對時 null。"""
+    order: list[ComposeRevealCard] = Field(min_length=1, max_length=8)
+    matched: bool
+    one_of_several: bool
+    difference: Optional[ComposeDifference]
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.matched != (self.difference is None):
+            raise ValueError("difference is present exactly when the order was not matched")
+        if self.difference is not None:
+            if self.difference.slot >= len(self.order):
+                raise ValueError("difference.slot is outside the order")
+            if self.order[self.difference.slot].evidence_id != self.difference.expected_id:
+                raise ValueError("difference.expected_id must be the shown card at that slot")
+            if self.difference.reason is not None and self.difference.kind != "distractor":
+                raise ValueError("only a distractor carries a reason")
+        return self
+
+
+def check_compose_reveal(payload: Mapping) -> None:
+    """lab-engine 送出前自驗；不合格拋 ValueError。"""
+    try:
+        ComposeReveal.model_validate(payload)
+    except ValidationError as exc:
+        raise ValueError(f"invalid compose_reveal: {exc.errors()[0].get('msg', 'invalid')}") from exc
+
+
 class ComposeQuestion(_Exact):
     """組句題（next_question，mode = compose）：不得含正確順序、干擾說明、範例、審核狀態或出處。"""
     qtype: Literal["talk"]

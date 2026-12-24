@@ -98,6 +98,7 @@ P1 私人台詞的試玩事件見 [SPEC-AI §8.7](ai.md)，沿用曝光事件授
 - 原草案的 `transferred` 動詞**刪除**，改用 §4 的衍生旗標。
 - **作答方式**（W5 G08 contract §A.3、§G.1；G11 ADR-0002 §7）：
   - `answer_kind = compose`（組句：依序排出證據卡）必須 `modality = operate`、`qtype = talk`，記為**操作推理**：只進依作答方式分列的 `operate`，不算「講懂了」，不進文字講解、題型雷達「講」或任何講解類掌握；`input_mode` 不得出現。
+  - 組句的 `answered`（W5h，PM PR #82 補充：關主組句 §5.3）：`choice_ids` 記排出的證據 ID 順序（不記文字）；detail 另記兩個布林、不記任何自由文字：`compose_excluded_distractors`（沒有選任何干擾卡）與 `compose_order_ok`（選到的真因果卡，照玩家的先後是某一種合法順序的子序列）。試玩分開看「能排除干擾卡」與「能排出因果關係」。兩欄由 learning 加進 `answered` 的欄位表後才寫入（lab-engine 依欄位表判斷，之前只有 `choice_ids`）。已看過同組句子的遺跡（因果鏈）完整解法時，`assistance` 含 `answer`（既有洩答規則；打亂卡片不算未見）。
   - `answer_kind = explain`（自由講解，即現行 talk）必須 `modality = text`。沒有 `answer_kind` 的舊事件依 `modality` 讀：`text` 即講解。
   - 關主「講」回合（`path = boss`）沒有情境（w4-rulings §1.3），`context_id` 填該題的 `item_id`（技術主管裁定，W5 G08）；同一題重做 `context_id` 相同，因此不會成立 `is_transfer`。
   - `input_mode ∈ {text, voice}` 只在 `modality = text` 的 `answered`、`revised`；沒有此欄的事件讀為 `text`。判定與指標不因輸入方式改變，只在報告分列（SPEC-EXP-LEARN §7.8）。

@@ -90,3 +90,11 @@
 - 本趟紀錄：組句的作答列 `qtype: talk`＋`answer_kind: compose`（build_stats 只進 by_concept；`_visit_report` 不當講解重點，
   押 2–3 答錯進錯題本）。未作答**不**寫本趟作答列（技術主管已採納）（不影響校準、作答數、星等、回饋句）；事件已足以報告。
 - 重啟：關主戰在記憶體，重啟即結束，不補寫事件（backend-core 裁定）。
+
+## 6. 關主組句的揭曉、洩答與指標（W5h，PM PR #82 補充：關主組句 §5.1、§5.3、§5.4）
+
+- **揭曉**：`compose` 作答的 `RESULT.result.compose_reveal`（`shared.protocol.ComposeReveal`；specs/protocol.md 組句揭曉）：`order` 顯示玩家排對的那一種合法順序，沒排對就是最接近的一種（同位置相同最多，平手取主題包順序）；`one_of_several` 標多種合法排法；`difference` 是由左到右第一個不同的格子（干擾卡 → `distractor`＋審核過的干擾理由，否則 `misplaced`）。規則式，不生成文字。作答前任何訊息都沒有；只給本人。
+- **洩答**：因果鏈（遺跡拼圖、懸崖）結算會把完整順序給本人看，記進 `eai_v1.solutions_seen`（句子集合的摘要，打亂順序同一個摘要；跨趟，≤ 64）。組句的真因果句子集合和看過的一樣 → 照常判分，但 `answered.assistance` 含 `answer`（不是未見的正式證據）。〔裁讀〕只比對句子集合，換句話說的等值題算新題。
+- **同趟優先換題**：該回合的組句已看過解法，而同一概念另有核可、沒看過的組句 → 換那一題（自由講解題一起換成同一重點，`pick_reason` 不再附）。都看過才用原題。季節包目前組句都還是 pending，所以實際上是測試夾具驗證。
+- **兩種合法排法**照舊都判 ok。
+- **指標**：`answered.choice_ids` 記排出的證據 ID；`compose_excluded_distractors`／`compose_order_ok` 兩個布林要 learning（G03）加進 `answered` 的欄位表，加之前 lab-engine 不寫（避免事件被 validate_event 丟掉）。
