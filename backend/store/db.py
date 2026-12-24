@@ -28,6 +28,13 @@ from typing import Any, Callable, Optional
 log = logging.getLogger("feynruta.db")
 
 CHECKPOINT_EVERY = 200       # 每這麼多筆寫入在背景執行緒做一次 WAL checkpoint
+WAL_MAX_BYTES = 64 * 1024 * 1024    # WAL 超過就在 checkpoint 後短暫停寫做 TRUNCATE（設定 db_wal_max_mb，W5.9）
+WAL_HARD_FACTOR = 4          # WAL 到上限的這麼多倍、checkpoint 還在跑：新的寫入先等它（硬上限）
+PURGE_CHUNK = 2000           # 清除每筆交易最多刪幾列（W5.9）
+WAL_PROBE_EVERY = 8          # 兩次 checkpoint 之間，每這麼多筆寫入看一次 WAL 有沒有超過上限
+WAL_LOCK_WAIT_S = 1.0        # TRUNCATE 等寫入鎖最多幾秒；等不到這一輪就放棄
+WAL_RETRY_S = 5.0            # 截斷放棄後（長的讀取），這麼多秒內不再嘗試（不讓寫入每幾筆就停一次）
+WAL_READER_WAIT_MS = 200     # TRUNCATE 等正在讀 WAL 的讀取交易最多幾毫秒；等不到這一輪放棄（長的讀取不能讓寫入一直停）
 EVENT_QUEUE_MAX = 10_000      # SYNC §11.5：非權威 events 佇列上限；滿了丟新的、計數、記 ERROR
 EVENT_RETRY_S = 1.0           # 批次寫入失敗後多久再試
 EVENT_CLOSE_FLUSH_S = 5.0     # 關閉時最多等多久寫完
@@ -654,6 +661,16 @@ class Database:
         self._ckpt_lock = threading.Lock()
         self._ckpt_task: Optional[asyncio.Future] = None
         self._writes_since_ckpt = 0
+        self.wal_max_bytes = WAL_MAX_BYTES
+        self.wal_lock_wait_s = WAL_LOCK_WAIT_S
+        self.wal_truncations = 0          # 截斷成功次數（GET /debug/stats 可讀）
+        self.wal_truncate_skips = 0       # 等不到鎖而放棄的次數
+        self.wal_write_waits = 0          # 因 WAL 到硬上限而先等 checkpoint 的寫入筆數
+        self._wal_retry_at = 0.0
+        self.wal_over_hard = 0            # 截斷失敗後 WAL 仍超過硬上限的次數（此時硬上限不成立，見 deployment.md）
+        self._wal_over_logged_at = -1e18
+        self._closing = False
+        self.wal_pause_ms: collections.deque = collections.deque(maxlen=100)   # 每次截斷時停寫的毫秒數
         self._rlock = threading.Lock()
         self._fault = fault
         self._lost = 0
@@ -710,7 +727,13 @@ class Database:
     async def _write(self, task, threaded: bool = False):
         """寫入（SYNC §11.5）：寫入鎖空著就直接在事件迴圈的執行緒上做，不換執行緒。WAL＋NORMAL 的 COMMIT 不 fsync，
         小交易只要約 1 ms；丟到執行緒反而要在 0.5 CPU 下和事件迴圈搶 GIL，每條語句都可能多等一個切換間隔。
-        鎖被別人拿著（例如背景的清除）才改到執行緒等，事件迴圈不會卡在鎖上。WAL 的 checkpoint 另在背景執行緒做。"""
+        鎖被別人拿著（例如背景的清除）才改到執行緒等，事件迴圈不會卡在鎖上。WAL 的 checkpoint 另在背景執行緒做。
+        W5.9：checkpoint 進行中而 WAL 已超過上限的 WAL_HARD_FACTOR 倍（寫得比 checkpoint 快）→ 這筆先非同步等它做完
+        （不卡事件迴圈），WAL 因此有硬上限。"""
+        ck = self._ckpt_task
+        if ck is not None and not ck.done() and self._wal_size() > WAL_HARD_FACTOR * self.wal_max_bytes:
+            self.wal_write_waits += 1
+            await self._await_checkpoint(ck)
         if not threaded and self._lock.acquire(blocking=False):
             try:
                 out = task()
@@ -724,25 +747,102 @@ class Database:
         self._after_write()
         return out
 
+    async def _await_checkpoint(self, ck: asyncio.Future) -> None:
+        """等背景 checkpoint 做完；checkpoint 自己失敗或被取消不影響呼叫端，呼叫端被取消則照常往外拋（不再寫入）。"""
+        try:
+            await asyncio.shield(ck)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
+        except Exception:                                   # noqa: BLE001  _checkpoint 已記警告
+            pass
+
     def _after_write(self) -> None:
         self._writes_since_ckpt += 1
-        if self._writes_since_ckpt < CHECKPOINT_EVERY or self.path == ":memory:":
+        if self.path == ":memory:" or self._closing:
             return
+        if self._writes_since_ckpt < CHECKPOINT_EVERY:
+            # 寫得快時不等滿 CHECKPOINT_EVERY 筆：每 WAL_PROBE_EVERY 筆看一次 WAL 大小（一次 stat，約數微秒）
+            if self._writes_since_ckpt % WAL_PROBE_EVERY or self._wal_size() <= self.wal_max_bytes:
+                return
         if self._ckpt_task is not None and not self._ckpt_task.done():
             return
         self._writes_since_ckpt = 0
         self._ckpt_task = asyncio.get_running_loop().create_task(asyncio.to_thread(self._checkpoint))
 
     def _checkpoint(self) -> None:
-        """PASSIVE checkpoint：不擋寫入；fsync 在這個執行緒（不在事件迴圈上）。"""
+        """背景執行緒（fsync 不在事件迴圈上）。先 PASSIVE：不擋寫入，把大部分頁面寫回資料庫。
+
+        只做 PASSIVE 時，持續寫入下 WAL 永遠不會在「全部寫回、沒人在讀」的時刻被下一筆寫入從頭重用，會一直長（W5.9 soak）。
+        所以 WAL 超過 wal_max_bytes 時，再拿寫入鎖做 TRUNCATE（_truncate_wal）：剩下的頁面寫回並把 WAL 截成 0。
+        停寫的時間只有這一步（wal_pause_ms）；事件迴圈上的寫入碰到鎖被拿著會改到執行緒等，不卡迴圈；讀取不受影響。COMMIT 的耐久性不變（checkpoint 只是把已提交的頁面搬回資料庫檔）。"""
         try:
             with self._ckpt_lock:
+                if self._closing:
+                    return
                 if self._cconn is None:
                     self._cconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
                     self._cconn.execute("PRAGMA busy_timeout=5000")
-                self._cconn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+                if self._wal_size() <= 2 * self.wal_max_bytes:   # 超過兩倍：寫入比 PASSIVE 快，直接截斷（寫入在執行緒等）
+                    self._cconn_passive(self._cconn)
+                if self._wal_size() > self.wal_max_bytes and self.clock() >= self._wal_retry_at:
+                    self._truncate_wal(self._cconn)
         except sqlite3.Error as exc:
             log.warning("WAL checkpoint failed: %r", exc)
+
+    @staticmethod
+    def _cconn_passive(conn: sqlite3.Connection) -> None:
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+
+    def _wal_size(self) -> int:
+        try:
+            return os.path.getsize(self.path + "-wal")
+        except OSError:
+            return 0
+
+    def _truncate_wal(self, conn: sqlite3.Connection) -> None:
+        """呼叫端持有 _ckpt_lock。依序拿寫入鎖、讀取鎖（都有等待上限；順序同 _read_on_rconn 第一次開連線），
+        本程序就沒有寫入，也沒有主讀取連線的讀取交易；TRUNCATE 寫回剩下的頁面、把 WAL 截成 0。
+        只拿寫入鎖時，連續不斷的讀取會讓 TRUNCATE 一直等不到（實測 30 MB/s 時 WAL 到 546 MB）。這段期間：
+        事件迴圈上的寫入與 _read 改到執行緒等（不卡迴圈）；_read_sync 改用臨時連線讀（不等）。
+        其他連線（臨時讀取、別的程序）的讀取交易最多等 WAL_READER_WAIT_MS；等不到這一輪放棄、WAL_RETRY_S 內不再試，
+        所以長的讀取只會延後截斷，不會讓寫入一直停住。"""
+        if not self._lock.acquire(timeout=self.wal_lock_wait_s):
+            self._wal_skip("write lock busy")
+            return
+        t0 = time.perf_counter()                           # 停寫從拿到寫入鎖算起
+        try:
+            if not self._rlock.acquire(timeout=self.wal_lock_wait_s):
+                self._wal_skip("read lock busy")
+                return
+            try:
+                conn.execute(f"PRAGMA busy_timeout={WAL_READER_WAIT_MS}")
+                try:
+                    busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+                finally:
+                    conn.execute("PRAGMA busy_timeout=5000")
+            finally:
+                self._rlock.release()
+            if busy:
+                self._wal_skip("a reader holds the WAL")
+            else:
+                self.wal_truncations += 1
+        finally:
+            self._lock.release()
+            self.wal_pause_ms.append((time.perf_counter() - t0) * 1000)
+
+    def _wal_skip(self, why: str) -> None:
+        self.wal_truncate_skips += 1
+        now = self.clock()
+        self._wal_retry_at = now + WAL_RETRY_S
+        size = self._wal_size()
+        if size > WAL_HARD_FACTOR * self.wal_max_bytes:     # 硬上限此刻不成立：計數並記警告（每分鐘最多一則）
+            self.wal_over_hard += 1
+            if now - self._wal_over_logged_at >= 60:
+                self._wal_over_logged_at = now
+                log.warning("WAL is %.0f MB, over %s x db_wal_max_mb, and could not be truncated (%s); "
+                            "retrying in %.0f s", size / 2**20, WAL_HARD_FACTOR, why, WAL_RETRY_S)
 
     async def _read(self, fn, *args):
         """只讀的公開方法：WAL 下用另一條連線讀，不排在寫入（交易、批次 events）後面等同一把鎖。
@@ -787,8 +887,25 @@ class Database:
                     return fn(conn, *args)
                 finally:
                     conn.execute("COMMIT")
-        with self._rlock:
-            return self._read_on_rconn(fn, *args)
+        if self._rlock.acquire(blocking=False):
+            try:
+                return self._read_on_rconn(fn, *args)
+            finally:
+                self._rlock.release()
+        # 讀取鎖被拿著（另一筆讀取，或 WAL 截斷，見 _truncate_wal）：同步呼叫端常在事件迴圈上，不等，用臨時連線讀
+        self._connect_lock_free_check()
+        c = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        try:
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA query_only=1")
+            c.execute("PRAGMA busy_timeout=5000")
+            c.execute("BEGIN")
+            try:
+                return fn(c, *args)
+            finally:
+                c.execute("COMMIT")
+        finally:
+            c.close()
 
     def _connect_lock_free_check(self) -> None:
         """讀取連線第一次開之前，主連線要先開過（建立檔案、設 WAL）。"""
@@ -920,6 +1037,29 @@ class Database:
             return False
         return _free_bytes(self.path) < min_free_mb * 1024 * 1024
 
+    async def _delete_chunked(self, table: str, key: str, where: str, args: tuple) -> int:
+        """DELETE FROM table WHERE where，每筆交易最多 PURGE_CHUNK 列（依主鍵 key 選列）；回傳刪除的列數。"""
+        total = 0
+        while True:
+            def fn(c):
+                return c.execute(f"DELETE FROM {table} WHERE ({key}) IN "
+                                 f"(SELECT {key} FROM {table} WHERE {where} LIMIT {PURGE_CHUNK})", args).rowcount
+            n = await self._run(fn, threaded=True)
+            total += n
+            if n < PURGE_CHUNK:
+                return total
+            await self._wal_relief()
+
+    async def _wal_relief(self) -> None:
+        """WAL 超過上限：等進行中的 checkpoint，或在執行緒做一次（含截斷），再繼續大批寫入。"""
+        if self.path == ":memory:" or self._closing or self._wal_size() <= self.wal_max_bytes:
+            return
+        ck = self._ckpt_task
+        if ck is None or ck.done():
+            ck = self._ckpt_task = asyncio.get_running_loop().create_task(asyncio.to_thread(self._checkpoint))
+            self._writes_since_ckpt = 0
+        await self._await_checkpoint(ck)
+
     async def purge(self, now: Optional[float] = None, *, action_keep_h: float = 24, evidence_keep_days: float = 365,
                     event_keep_days: float = 30, evidence_max_rows: int = 250_000,
                     unended_after_h: float = 48) -> dict:
@@ -938,28 +1078,30 @@ class Database:
         settled = tuple(sorted(SETTLED_VERBS))
         marks = ",".join("?" * len(settled))
 
-        def fn(c):
-            stats = {}
-            cur = c.execute(
-                "DELETE FROM exp_lab_actions WHERE session_id IN (SELECT id FROM sessions WHERE "
-                "COALESCE(ended_at, CASE WHEN started_at < ? THEN started_at + ? END) < ?)",
-                (now - unended_after_h * 3600, unended_after_h * 3600, now - action_keep_h * 3600))
-            stats["actions_deleted"] = cur.rowcount
-            n = c.execute(f"DELETE FROM expedition_evidence WHERE verb IN ({marks}) AND julianday(occurred_at) < julianday(?)",
-                          (*settled, iso(now - evidence_keep_days * 86400))).rowcount
-            n += c.execute(f"DELETE FROM expedition_evidence WHERE verb NOT IN ({marks}) "
-                           "AND julianday(occurred_at) < julianday(?)",
-                           (*settled, iso(now - event_keep_days * 86400))).rowcount
-            rows = c.execute("SELECT COUNT(*) FROM expedition_evidence").fetchone()[0]
-            if rows > evidence_max_rows:
-                n += c.execute("DELETE FROM expedition_evidence WHERE julianday(occurred_at) < julianday(?)",
-                               (iso(now - 180 * 86400),)).rowcount
-                rows = c.execute("SELECT COUNT(*) FROM expedition_evidence").fetchone()[0]
-            stats["evidence_deleted"] = n
-            stats["evidence_rows"] = rows
-            return stats
+        # W5.9：分批刪（每批 PURGE_CHUNK 列一筆交易，在執行緒，不卡事件迴圈）。一筆交易的 WAL 截不掉，一次刪完
+        # 會讓 WAL 長到整批的大小（伺服器映像檔的 SQLite 預設 secure_delete=1，soak 的啟動清除寫了 350 MB）；
+        # 批與批之間 WAL 超過上限就先 checkpoint＋截斷。清除可重跑：中途當掉，下一次接著刪。
+        stats = {"actions_deleted": await self._delete_chunked(
+            "exp_lab_actions", "session_id, username, action_id",
+            "session_id IN (SELECT id FROM sessions WHERE "
+            "COALESCE(ended_at, CASE WHEN started_at < ? THEN started_at + ? END) < ?)",
+            (now - unended_after_h * 3600, unended_after_h * 3600, now - action_keep_h * 3600))}
+        n = await self._delete_chunked("expedition_evidence", "username, event_id",
+                                       f"verb IN ({marks}) AND julianday(occurred_at) < julianday(?)",
+                                       (*settled, iso(now - evidence_keep_days * 86400)))
+        n += await self._delete_chunked("expedition_evidence", "username, event_id",
+                                        f"verb NOT IN ({marks}) AND julianday(occurred_at) < julianday(?)",
+                                        (*settled, iso(now - event_keep_days * 86400)))
 
-        stats = await self._run(fn, threaded=True)              # 可能很久：在執行緒，不卡事件迴圈
+        def count(c):
+            return c.execute("SELECT COUNT(*) FROM expedition_evidence").fetchone()[0]
+        rows = await self._run(count, threaded=True)
+        if rows > evidence_max_rows:
+            n += await self._delete_chunked("expedition_evidence", "username, event_id",
+                                            "julianday(occurred_at) < julianday(?)", (iso(now - 180 * 86400),))
+            rows = await self._run(count, threaded=True)
+        stats["evidence_deleted"] = n
+        stats["evidence_rows"] = rows
         self.evidence_capped = stats["evidence_rows"] > evidence_max_rows
         if self.evidence_capped:
             log.warning("expedition evidence has %s rows (limit %s); participation verbs are no longer written",
@@ -1092,14 +1234,14 @@ class Database:
 
     async def close(self) -> None:
         await self.flush_events(EVENT_CLOSE_FLUSH_S)
+        self._closing = True              # W5.9：不再排新的 checkpoint；進行中的（含截斷）在下面等它做完再關連線
         if self._ev_task is not None and not self._ev_task.done():
             self._ev_task.cancel()
         if self._ev_queue:
             log.error("closing: %s event log rows not written", len(self._ev_queue))
 
         if self._ckpt_task is not None:
-            with contextlib.suppress(BaseException):
-                await self._ckpt_task
+            await self._await_checkpoint(self._ckpt_task)
 
         def task():
             with self._ckpt_lock:

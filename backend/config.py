@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 @dataclass
 class Settings:
     db_path: str = "feynruta.db"
+    db_wal_max_mb: int = 64             # WAL 超過幾 MB 就在背景 checkpoint 後短暫停寫截斷（deployment.md「資料庫的耐久性」）
     packs_dir: str = "content/packs"
     auth_timeout_sec: float = 5
     grace_sec: float = 60
@@ -94,6 +95,7 @@ PRODUCTION_LIMITS = {
 def get_settings() -> Settings:
     s = Settings(**PRODUCTION_LIMITS)
     s.db_path = os.environ.get("FEYNRUTA_DB_PATH", s.db_path)
+    s.db_wal_max_mb = max(1, int(os.environ.get("FEYNRUTA_DB_WAL_MAX_MB", s.db_wal_max_mb)))
     s.packs_dir = os.environ.get("FEYNRUTA_PACKS_DIR", s.packs_dir)
     s.ai = os.environ.get("FEYNRUTA_AI") or ("claude" if os.environ.get("ANTHROPIC_API_KEY") else "off")
     s.ai_model = os.environ.get("FEYNRUTA_AI_MODEL", s.ai_model)
