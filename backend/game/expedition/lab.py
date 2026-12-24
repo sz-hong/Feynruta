@@ -796,6 +796,15 @@ class LabMixin:
             if dist > REACH:
                 raise ProtocolError(ErrorCode.TOO_FAR)
             return self._continue_instance(p, enc, item, rec)
+        vid = self.port_transfer_seed(p, enc.encounter_id, item) if stage == "idle" else None
+        if vid is not None:                                  # W5h：遷移卡承諾的反推情境，直接從那一題開始（不換題）
+            if dist > REACH:
+                raise ProtocolError(ErrorCode.TOO_FAR)
+            att = self._new_id("att")
+            return self._continue_instance(p, enc, item, rec, seed={
+                "stage": "variant", "variant_id": vid, "seen_variants": [vid], "variant_left": 0, "path": "solo_lab",
+                "group_size": 1, "attempt_id": att, "root_id": att, "encounter_id": enc.encounter_id,
+                "transfer_card": True})
         group = next((lab for lab in self.labs.values() if lab.encounter_id == enc.encounter_id
                       and lab.path == "group_lab" and lab.phase in ACTIVE_PHASES), None)
         if pl.path == "group_lab" and group is not None:
@@ -860,7 +869,7 @@ class LabMixin:
             return self._members_msgs(lab_now, skip=p.user) + [self._scene_msg()]
         return self._plan(w, reply, out)
 
-    def _continue_instance(self, p, enc, item: str, rec: dict) -> LabPlan:
+    def _continue_instance(self, p, enc, item: str, rec: dict, seed: Optional[dict] = None) -> LabPlan:
         """P21–P24：已有首答的人回到村民。evidence／variant → 單人續做（revealed）；retry_later → 下一題變式；
         locked（已離組、原組未揭曉）→ 個人續做實例（operate、continues、自己是 holder）。"""
         now = self.clock()
@@ -868,6 +877,9 @@ class LabMixin:
         c = w.p(p.user)
         r = self._rec(c, item)
         s = self._model(item)
+        if seed:
+            r.update(seed)
+            w.save(p.user)
         stage = r["stage"]
         if stage == "retry_later":
             if r.get("variant_left", 0) <= 0:                         # P22
