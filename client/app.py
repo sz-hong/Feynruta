@@ -59,6 +59,8 @@ except ImportError:  # pragma: no cover - 依安裝環境
 
 
 class MainWindow(QMainWindow):
+    voice_pack = None                              # PM-15：FEYNRUTA_VOICE 開著才有（PackController）
+
     def __init__(self, server: str = DEFAULT_SERVER, load_page: bool = True) -> None:
         super().__init__()
         self.setWindowTitle("拱心群島 Feynruta")
@@ -106,9 +108,14 @@ class MainWindow(QMainWindow):
         self.clock = time.monotonic
         # W5 G08：本人目前關主回合的作答方式（mode_offer／my_mode／題面／未作答）＋收到的時刻；畫面重新載入時重送，倒數只往下走
         self.boss: Optional[dict] = None
-        from client.voice.controller import VoiceController, default_speaker_factory
-        # G11（ADR-0002）：預設全關；轉寫器（語音套件）不在這一版，沒有轉寫器時按鈕不出現、一切照舊
-        self.voice = VoiceController(self, speaker_factory=default_speaker_factory() if self.view is not None else None)
+        from client.voice.controller import VoiceController, default_speaker_factory, default_voice_pack
+        # G11（ADR-0002、PM-15）：預設全關（FEYNRUTA_VOICE）；開著時才有語音套件與轉寫器，沒裝套件時按鈕不出現、一切照舊
+        pack, stt = default_voice_pack()
+        self.voice = VoiceController(self, transcriber=stt, speaker_factory=default_speaker_factory() if self.view is not None else None)
+        self.voice_pack = None
+        if pack is not None:
+            from client.voice.pack_ctl import PackController
+            self.voice_pack = PackController(pack, self.bridge.emit_event, self.voice.pack_changed, stt=stt, parent=self)
         if self.page_guard is not None:
             self.page_guard.renderer_lost.connect(lambda: self.voice.on_renderer_lost())
         self.ws.message.connect(self._on_message)
@@ -118,6 +125,8 @@ class MainWindow(QMainWindow):
         if self.page_guard is not None:
             self.page_guard.closing = True             # 關視窗時 renderer 結束不算當掉
         self.voice.shutdown()                          # 程式結束：麥克風釋放、朗讀停止
+        if self.voice_pack is not None:
+            self.voice_pack.pause()                    # 安裝到一半：停下、保留已下載的部分（下次續傳）；玩家按「取消」才清掉
         super().closeEvent(event)
 
     def changeEvent(self, event) -> None:  # noqa: N802 (Qt)
@@ -137,6 +146,8 @@ class MainWindow(QMainWindow):
         self.push_state({"screen"})
         if name == "explore":
             self.voice.push()
+        if name == "lobby" and self.voice_pack is not None:
+            self.voice_pack.push()
 
     def push_state(self, changed: set[str]) -> None:
         self.bridge.emit_event("state", screen=self.screen, changed=sorted(changed), conn=self.conn,
@@ -153,6 +164,8 @@ class MainWindow(QMainWindow):
             if self.boss is not None and self.boss.get("owner") and "EXP_WORLD" in self.exp:
                 self.bridge.emit_event("exp", type="EXP_BATTLE", payload=self._boss_snapshot())
             self.voice.push()                          # G11：語音只在島上（講解）
+        if self.voice_pack is not None and self.screen == "lobby":
+            self.voice_pack.push()                     # PM-15：港口的「語音套件」入口（只有 FEYNRUTA_VOICE 開著）
         if self.screen == "lobby" and self.port_card:
             self.bridge.emit_event("port", card=self.port_card)
         if self.screen == "naval":

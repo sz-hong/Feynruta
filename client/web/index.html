@@ -109,7 +109,7 @@
   .nextstep.pulse { animation: nextIn .5s ease-out; }
   /* 左上角木牌（v12.2，RUN-uxredesign-005 P4）：所有區塊用同一條左緣 12px，上下間距 ≥ 8px；
      港口的「下一步」放在玩家名稱右邊同一列（--next-left 由 lobby.js 依名稱寬度算），港口選單在下一列 */
-  body.harbor-top .nextstep { top: 10px; left: var(--next-left, 12px); max-width: min(520px, calc(100vw - var(--next-left, 12px) - 480px)); }
+  body.harbor-top .nextstep { top: var(--next-top, 10px); left: var(--next-left, 12px); max-width: var(--next-max, min(520px, calc(100vw - var(--next-left, 12px) - 480px))); }
   .logbook { left: 12px !important; top: 58px !important; }
   /* 引導箭頭（v12.3，RUN-uxredesign-006）：發光的島不在畫面裡時，貼著邊緣指向它 */
   .guide-arrow { position: absolute; z-index: 5; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 2px;
@@ -180,6 +180,24 @@
   .chat { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto; font-size: 14px; margin-bottom: 6px; }
   .chat div b { color: #5a3410; }
   .bar { height: 12px; border-radius: 6px; background: rgba(0,0,0,.15); overflow: hidden; }
+  /* 語音套件的安裝畫面（G11，PM-15） */
+  .vpack-modal { width: min(560px, 94vw); }
+  .vpack { display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.55; }
+  .vpack p { margin: 0; }
+  .vpack-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; padding: 8px 10px; border-radius: 10px;
+                 background: rgba(120,80,20,.08); border: 1px solid rgba(120,80,20,.25); }
+  .vpack-row { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+  .vpack-k { color: var(--ink-soft); }
+  .vpack-ok { color: #2f7a4b; font-weight: 700; }
+  .vpack-warn, .vpack-err { color: #a3311c; font-weight: 700; }
+  .vpack-progress .bar { height: 14px; }
+  .vpack-phase { font-size: 13px; margin-top: 3px; }
+  .vpack-actions { gap: 8px; flex-wrap: wrap; }
+  .vpack-note { font-size: 13px; color: var(--ink-soft); }
+  .vpack-offline summary { cursor: pointer; font-weight: 700; }
+  .vpack-offline p, .vpack-offline ul { font-size: 13px; margin: 4px 0; word-break: break-all; }
+  .vpack-offline .vpack-path { display: block; font-size: 12px; padding: 4px 8px; background: rgba(0,0,0,.08); border-radius: 4px; word-break: break-all; }
+  @media (max-width: 640px) { .vpack-facts { grid-template-columns: minmax(0, 1fr); } }
   .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ffd77a, #3fbf6f); transition: width 1.2s; }
 
   /* ---------- 卡片引導器（js/cards.js） ---------- */
@@ -821,6 +839,7 @@
 <script src="js/explore/assist.js"></script>
 <script src="js/explore/port.js"></script>
 <script src="js/explore/voice.js"></script>
+<script src="js/voicepack.js"></script>
 <script src="js/explore/boss_mode.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>

@@ -51,6 +51,8 @@ CPU 成本：whisper.cpp 在 x86 用 AVX、在 Apple Silicon 可用 Metal／Core
 
 ## 4. 決定
 
+> **變更待 PM 確認（2026-12-24，見 §11）**：執行期改為 **sherpa-onnx＋Whisper `base`（int8）**，取代下面第 1 點的 whisper.cpp；其他各點不變。
+
 1. **辨識**：Python 端以 `QAudioSource` 收 16 kHz 單聲道 PCM 到記憶體，交給 **whisper.cpp（pywhispercpp）＋ Whisper `base` 多語模型**在背景執行緒轉寫，`language="zh"`，再經 OpenCC `s2twp`。`small` 為品質升級選項，由 §8 的試玩評測與 PM 決定（§9）。執行期接口抽象成 `Transcriber`，sherpa-onnx 可在不改其他程式的情況下替換。
 2. **朗讀**：`QtTextToSpeech` 用作業系統內建語音；只在有 `zh-TW`（或 `zh_TW`）語音時顯示「朗讀」開關，否則隱藏並保留字幕。不使用網頁 `speechSynthesis`，避免兩套行為。
 3. **網頁端不碰麥克風**：`QWebEnginePage.permissionRequested` 對 `MediaAudioCapture`、`MediaAudioVideoCapture` 一律 `deny()`；設定檔的權限政策設為只存記憶體或每次詢問，不落地。網頁只透過 `GameBridge` 送「按下／放開／取消／修改／確認」與接收預覽文字。
@@ -173,3 +175,68 @@ AC-FLOW-03 的「語音拒絕」路徑用 T1 的假裝置串進整趟流程。�
 - sherpa-onnx 中文模型的大小與逐一授權；Vosk 中文模型授權；Breeze-ASR-25 權重的正式授權。
 - 真實麥克風下 `QAudioSource` 的開關延遲與 Windows 隱私設定關閉時的錯誤碼；有裝置時 QtWebEngine 的 `getUserMedia` 權限請求流程。
 - Windows／macOS 版 QtWebEngine 呼叫 `SpeechRecognition` 是否同樣終止 renderer（本機為 Linux）。
+
+## 11. 變更：改用 sherpa-onnx 執行 Whisper `base`（待 PM 確認）
+
+依 w4-rulings §8（PM-14～PM-18）：PM 已核准多語 Whisper `base`；§4 允許在同一個 `Transcriber` 介面後改用 sherpa-onnx。本節提出改用，**需要 PM 確認**。
+
+### 11.1 比較（2026-12-24 查 PyPI 與官方 release；CD 用 Python 3.13）
+
+| 項目 | sherpa-onnx 2.0.4 ＋ sherpa-onnx-core 2.0.4 | pywhispercpp 1.5.1（whisper.cpp） |
+|---|---|---|
+| Windows x64 wheel（cp313） | 有：2.8 MB＋core 18.3 MB | 有：1.4 MB |
+| macOS arm64 wheel（cp313） | 有：2.9 MB＋core 10.6 MB | 有：4.2 MB |
+| 授權 | Apache-2.0（Whisper 權重 MIT） | MIT（Whisper 權重 MIT） |
+| 依賴 | 只有 `sherpa-onnx-core`；**不需要 numpy**（本機擋掉 numpy 匯入仍可轉寫） | **必須 numpy**、requests、tqdm、platformdirs（打包規格排除 numpy） |
+| 模型來源 | 官方 GitHub release `asr-models/sherpa-onnx-whisper-base.tar.bz2`（198 MB，內含 int8 檔與授權允許的測試音檔） | 慣用來源是 huggingface.co（本環境網路政策拒絕，無法驗證） |
+| 在本環境端到端驗證 | 可以：下載、比對雜湊、解壓、載入、轉寫官方測試音檔 | 不行（取不到模型；numpy 依賴與規格衝突） |
+| 安裝後大小（Client 增加） | 約 50 MB（onnxruntime 26 MB 為主） | 較小，但多出 numpy（約 30～40 MB） |
+
+**決定（待確認）**：用 **sherpa-onnx＋Whisper `base` int8**，`language="zh"`、`task="transcribe"`、2 執行緒，輸出經 OpenCC 1.4.2 `s2twp`。理由：兩個目標平台都有 3.13 wheel、不需要 numpy、模型可從官方 GitHub release 取得並在此端到端驗證；pywhispercpp 需要 numpy 且模型來源在本環境無法取得。
+
+### 11.2 固定的來源與雜湊（`client/voice/pack.py` 的 `WHISPER_BASE`）
+
+- 來源：`https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2`（版本代號 `sherpa-onnx-whisper-base@asr-models-2024-10-02`；轉址只接受 https 且主機為 `github.com`、`release-assets.githubusercontent.com`、`objects.githubusercontent.com`）。
+- 整包：207,557,382 bytes，SHA-256 `911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de`。
+- 只保留三個檔（其餘官方成員：fp32 模型、測試音檔，解壓時略過；清單外的成員一律拒絕）：
+  - `base-encoder.int8.onnx` 29,120,534 bytes，`0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11`
+  - `base-decoder.int8.onnx` 130,672,026 bytes，`9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d`
+  - `base-tokens.txt` 816,730 bytes，`b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126`
+- 安裝後約 153 MiB；安裝時需要空間約 367 MiB（整包＋解出＋16 MiB 餘裕），開始前先檢查。
+
+### 11.3 語音套件（PM-15）
+
+- 只在 `FEYNRUTA_VOICE` 開啟時出現（港口選單「🎤 語音套件（選用）」）；預設關。
+- 先顯示下載量、安裝時需要的空間、裝好後佔用、可用空間（1 GB 以上用 GB）與離線安裝方法；只有按「安裝」才下載。玩家按「取消」不留下檔案；**關掉程式只是暫停**，保留下載到一半的檔（大小不超過整包），下次用 `Range` 繼續、整包雜湊照樣比對；雜湊不符或損壞時清掉重來。
+- **移除**：安裝中一律拒絕（不等安裝的鎖；網頁怎麼按都一樣）。先在主執行緒停用轉寫器、關掉語音輸入（不等轉寫的鎖），再在背景執行緒放掉模型（等進行中的轉寫結束）、刪檔，最後確認真的刪掉；有檔刪不掉（例如 Windows 上仍被開著）就顯示原因、保留「移除」按鈕，刪到一半的套件不再使用。
+- **換上新版**：舊版先搬到 `.old`；新版搬不上就把舊版放回去。上次當掉留下的 `.staging`、`.old`，在下次安裝的空間檢查之前收拾（`.old` 完整而正式資料夾不完整時放回去）。
+- 只用上面的 https 網址（不接受 http、file、ftp、data 與其他主機）、大小上限＝整包大小、整包雜湊通過才解壓；解壓拒絕絕對路徑、`..`、反斜線、磁碟代號、連結、裝置檔、清單外或重複的成員；邊寫邊算每個檔的雜湊；寫在暫存資料夾，最後以 `os.replace` 一次換上，檔案設為唯讀。
+- **學校預先部署**：（1）整台電腦共用的固定唯讀位置，不需要環境變數（macOS 從 Finder 開啟的程式不會帶到終端機的變數）：Windows `%ProgramData%\Feynruta\voice\sherpa-onnx-whisper-base`、macOS `/Library/Application Support/Feynruta/voice/sherpa-onnx-whisper-base`；（2）`FEYNRUTA_VOICE_PACK_DIR` 指向任意資料夾（優先）。兩者載入前一樣比對 SHA-256，不符就不用；「移除」不碰這些資料夾。各系統設定環境變數的方法寫在 `specs/deployment.md`。
+- 缺少或失敗都不擋遊戲（語音按鈕不出現，打字照常）。安裝不開麥克風；麥克風只在第一次按住說話時由系統詢問。
+- `available()` 只檢查檔案大小（快）；完整 SHA-256 在背景執行緒、第一次轉寫載入模型前執行，模型只載入一次。換題後才回來的結果一律丟棄（`VoiceSession` 的代次）。音訊與轉寫文字只在記憶體，不寫檔、不進紀錄。
+
+### 11.3a 中文與空白路徑（Windows 使用者名稱常是中文）
+
+查 sherpa-onnx 2.0.4 與 OpenCC 1.4.2 的原始碼（PyPI sdist）：Python 字串經 pybind11 以 UTF-8 傳入；Windows 上
+sherpa-onnx 以 `ToWideString`（UTF-8 → UTF-16）開模型（`SHERPA_ONNX_TO_ORT_PATH` 給 onnxruntime 的寬字元路徑）與 tokens（`OpenInputFile` 寬字元 `ifstream`）；
+OpenCC 以 `MultiByteToWideChar(CP_UTF8)`＋`_wfopen` 開設定檔與詞典。兩者都不經系統 ANSI 字碼頁，所以中文路徑在原始碼上是安全的，不需要另外的退路
+（若實機證明不行，退路是把三個檔以相對路徑從其所在資料夾載入，雜湊比對不變）。本機（Linux）測過中文＋空白路徑的安裝、雜湊、載入；
+CD 的 `--voice-selftest` 在 Windows 與 macOS 上實際用含中文與空白的暫存資料夾開 OpenCC 設定與一個假的 onnx 檔（讀得到時是解析失敗，路徑錯才是「檔案不存在」），不需要模型。
+
+### 11.4 打包（PM-16）
+
+- `packaging/feynruta-client.spec`：hidden imports 加入 `PySide6.QtMultimedia`、`PySide6.QtTextToSpeech`、`sherpa_onnx`、`opencc`；以 `collect_dynamic_libs("sherpa_onnx")` 收 onnxruntime 等原生檔、`collect_data_files("opencc", subdir="clib/share")` 收 s2twp 詞典；macOS `Info.plist` 加 zh-TW 的 `NSMicrophoneUsageDescription`。**模型不打包**。
+- Client 壓縮檔預估增加：Windows 約 25 MB、macOS 約 15 MB（依 wheel 壓縮大小估算；解壓後約 50～55 MB）。實際數字以 CD 產物為準。
+- CD 在打包後執行 `Feynruta --voice-selftest`（不需要麥克風、模型、網路），確認執行期模組都載得起來、`s2twp` 可用；macOS 另外印出 `NSMicrophoneUsageDescription`。
+
+### 11.5 PM-18 兩個開關
+
+語音輸入與朗讀各自獨立、預設關。只開朗讀：不下載模型、不載入模型、不開麥克風（`client/tests/test_voice_pack_app.py` 以真實的轉寫器介面測四種組合）。
+
+### 11.6 這次沒有驗證、也不宣稱的事
+
+- **PM-17 的 CER 與延遲門檻**：需要取得同意的台灣國語錄音與學校實機，這次沒有量，也不宣稱任何結果。本機只用官方附的英文測試音檔（LibriSpeech）做冒煙測試（`client/tests/test_voice_engine_smoke.py`，需設定 `FEYNRUTA_VOICE_SMOKE_DIR`）。
+- Windows x64／macOS arm64 上 PyInstaller 實際收進 sherpa-onnx、OpenCC 原生檔是否完整，與中文路徑在實機上的行為（等 CD 的 `--voice-selftest` 結果；真模型放在中文路徑的載入只在 Linux 測過）；macOS 麥克風權限的實際彈窗。
+- Windows 上被開著的模型檔刪不掉時的實際錯誤（本機以模擬的 `PermissionError` 測）；`setx`／`launchctl setenv` 與固定位置的權限設定在實機上的效果。
+- 實機上的記憶體、CPU、首次載入時間。
+

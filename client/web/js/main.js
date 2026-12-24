@@ -123,6 +123,9 @@
       case "voice":                    // G11：語音能力與狀態（只在島上）
         if (APP.expVoice) APP.expVoice.onEvent(ev);
         break;
+      case "voicepack":                // G11（PM-15）：語音套件的安裝畫面（只有 FEYNRUTA_VOICE 開著才會來）
+        if (APP.voicePack) APP.voicePack.onEvent(ev);
+        break;
       case "toast":
         ui.toast(ev.text, ev.level);
         break;

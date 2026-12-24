@@ -1,0 +1,6 @@
+# Client 執行所需（PyInstaller 打包用；Server 的 Docker image 不裝）
+PySide6>=6.6
+# G11 裝置端語音（ADR-0002 §11）：執行期收進打包，模型另外下載（語音套件）。版本鎖死：雜湊與 API 依此驗證
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
+opencc==1.4.2

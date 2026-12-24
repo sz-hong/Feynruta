@@ -498,6 +498,7 @@
     const logBody = el("div.logbody", [
       ...ISLANDS.map(it => el("div", { style: { marginBottom: "6px" } }, [button(it.name, it.act, "small wide")])),
       el("div", { style: { marginBottom: "6px" } }, [button("📚 圖書塔（學習歷程）", () => openLearning("history"), "small wide")]),
+      APP.voicePack ? el("div", { style: { marginBottom: "6px" } }, [APP.voicePack.entry()]) : null,
       el("label", { style: { marginTop: "10px" } }, "以代號加入"),
       code,
       el("div.row", { style: { marginTop: "8px" } }, [button("加入 ▸", join, "small grow")])
@@ -525,12 +526,30 @@
     paintSigns();
     applyGuide();
   }
-  /** 左上角（RUN-uxredesign-005 P4）：「下一步」接在玩家名稱右邊 12px 的同一列；名稱藏起來（引導中）時從左緣開始。 */
+  /** 左上角（RUN-uxredesign-005 P4）：「下一步」接在玩家名稱右邊 12px 的同一列；名稱藏起來（引導中）時從左緣開始。
+   *  同一列放不下（窄視窗，例如 600 px；G11 審查 7）：改放第二列、港口選單的右邊，不擠到「已連線」後面。 */
+  const NEXT_MIN = 220;
   let whoObs = null;
   function placeNext() {
     const who = document.querySelector(".topbar .who");
-    const r = who && who.offsetParent ? who.getBoundingClientRect().right : 0;
-    document.body.style.setProperty("--next-left", (r ? Math.round(r) + 12 : 12) + "px");
+    const r = who && who.offsetParent ? Math.round(who.getBoundingClientRect().right) : 0;
+    const left = r ? r + 12 : 12;
+    const grow = document.querySelector(".topbar .grow");
+    let edge = innerWidth - 12;                         // 右邊那排按鈕的左緣
+    for (let n = grow ? grow.nextElementSibling : null; n; n = n.nextElementSibling) {
+      const b = n.getBoundingClientRect();
+      if (b.width > 0) { edge = Math.round(b.left); break; }
+    }
+    const s = document.body.style;
+    if (edge - 12 - left >= NEXT_MIN) {
+      s.setProperty("--next-left", left + "px"); s.setProperty("--next-top", "10px");
+      s.setProperty("--next-max", Math.min(520, edge - 12 - left) + "px");
+    } else {
+      const lb = document.querySelector(".logbook");
+      const l2 = lb ? Math.round(lb.getBoundingClientRect().right) + 12 : 12;
+      s.setProperty("--next-left", l2 + "px"); s.setProperty("--next-top", "58px");
+      s.setProperty("--next-max", Math.max(NEXT_MIN, innerWidth - l2 - 12) + "px");
+    }
   }
   function layoutTopLeft() {
     document.body.classList.add("harbor-top");
@@ -538,7 +557,7 @@
     place();
     if (whoObs) whoObs.disconnect();
     whoObs = window.ResizeObserver && who ? new ResizeObserver(place) : null;
-    if (whoObs) whoObs.observe(who);
+    if (whoObs) { whoObs.observe(who); whoObs.observe(document.body); }
   }
 
   /** 港口的下一步（client-ui §1.5 G3）。 */

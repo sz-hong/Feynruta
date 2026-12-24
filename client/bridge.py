@@ -134,6 +134,27 @@ class GameBridge(QObject):
     def voiceConfirm(self, action: str, payload: str) -> str:  # noqa: N802
         return self.win.voice.confirm(action, _load(payload)) or ""
 
+    # 語音套件（PM-15）：只有玩家在安裝畫面按下才下載；FEYNRUTA_VOICE 關著時全部不做事
+    @Slot()
+    def voicePackInfo(self) -> None:  # noqa: N802
+        if self.win.voice_pack is not None:
+            self.win.voice_pack.push()
+
+    @Slot()
+    def voicePackInstall(self) -> None:  # noqa: N802
+        if self.win.voice_pack is not None:
+            self.win.voice_pack.install()
+
+    @Slot()
+    def voicePackCancel(self) -> None:  # noqa: N802
+        if self.win.voice_pack is not None:
+            self.win.voice_pack.cancel()
+
+    @Slot()
+    def voicePackRemove(self) -> None:  # noqa: N802
+        if self.win.voice_pack is not None:
+            self.win.voice_pack.remove()
+
     @Slot(bool)
     def readAloud(self, on: bool) -> None:  # noqa: N802
         self.win.voice.set_read_aloud(bool(on))
