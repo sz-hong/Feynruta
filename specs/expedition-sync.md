@@ -258,7 +258,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
   - 重啟前已 commit 的交易（已結算的燈火、證據、錯題、`done`）**原樣還原**，不重算。
   - 這些清理與存檔在同一筆交易（ADR-0001 §4.1 階段 1 ②）。
 - **登島（一般房）**：`pending` 不動。
-- **`fresh: true`**：照舊刪除整份存檔（`main.py:203-204`），含 `eai_v1`。正式結果已在證據表，未結算的鎖隨之作廢。
+- **`fresh: true`**：清掉整份遊戲進度，含 `eai_v1` 的鎖、學徒、角色記憶、回港卡與拒絕清單；正式結果已在證據表，未結算的鎖隨之作廢。只保留本人的已見歷程（W5h）：`eai_v1.port` 的 `seen_ids`、`seen_variants`、`exposed_items`、`last_context`、`seen_v`、`seen_unknown`、`seen_trimmed`，以及 `eai_v1.solutions_seen`、`eai_v1.probes_seen`。整份存檔以單一語句換成只有這些欄位的存檔（沒有任何歷程就照舊刪除），中途失敗舊存檔原樣保留。沒有 `seen_v` 的舊存檔玩過（有任何舊紀錄）→ 保留為 `seen_unknown`，不會變成「已知且空白」。
 - **退版**：舊版 Server 的 `Player.save` 會丟掉 `eai_v1`。視為「退版等於關閉功能」，不做補救；再升級後視為沒有 `pending`。
 
 ### 3.3 兩種鎖分開

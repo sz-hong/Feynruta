@@ -769,7 +769,7 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 
 ### 9.2 島嶼探險：繼續或新的一局（expedition §10）
 
-- `CreateRoomPayload.fresh: bool = False`、`JoinRoomPayload.fresh: bool = False`：只對 `expedition` 有效；`true` 時 Hub 在登島前呼叫 `db.delete_expedition_save(user, pack_id)`。
+- `CreateRoomPayload.fresh: bool = False`、`JoinRoomPayload.fresh: bool = False`：只對 `expedition` 有效；`true` 時 Hub 在登島前呼叫 `db.reset_expedition_save(user, pack_id, port.fresh_carry(save))`：清掉遊戲進度、保留本人的已見歷程（SPEC-EXP-SYNC fresh 列；沒有歷程就等於刪除）。
 - `Database.list_expedition_saves(username) -> list[{pack_id, state, updated_at}]`（新到舊）、`delete_expedition_save(username, pack_id)`。
 - `GET /me/profile` 新增 `expedition_saves: [{pack_id, updated_at, lights, peak, bosses, cleared}]`。
 - 網頁：出航與加入探險島的對話框依 `expedition_saves` 顯示「▶ 繼續上次進度／🆕 開新的一局」；新的一局先確認。

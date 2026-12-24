@@ -83,7 +83,8 @@ VERB_FIELDS: dict[str, dict[str, bool]] = {
     "revealed": {"revealed_as": True, "ready_at": False},
     "skipped": {"skip_reason": True},
     "probe_offered": {"probe_outcome": False},
-    "answered": {"repair_offered": True, "answer_kind": False, "input_mode": False},
+    "answered": {"repair_offered": True, "answer_kind": False, "input_mode": False,
+                 "compose_excluded_distractors": False, "compose_order_ok": False},   # W5h：組句的兩個試玩指標
     "revised": {"input_mode": False},
     "manipulated": {"control_id": True, "value_id": True},
     "observed": {"value_id": True},
@@ -161,6 +162,8 @@ class _Event(BaseModel):
     left_reason: Optional[Literal["close", "leave", "disconnect", "knocked_out", "visit_ended"]] = None
     answer_kind: Optional[Literal["correction", "answer_card", "apprentice_demo", "explain", "compose"]] = None
     input_mode: Optional[Literal[INPUT_MODES]] = None  # type: ignore[valid-type]
+    compose_excluded_distractors: Optional[bool] = None
+    compose_order_ok: Optional[bool] = None
     unanswered_reason: Optional[Literal[UNANSWERED_REASONS]] = None  # type: ignore[valid-type]
     mode_open_ms: Optional[int] = Field(default=None, ge=0, le=86_400_000)
     round: Optional[int] = Field(default=None, ge=0, le=99)
@@ -341,6 +344,9 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
         _require(e, ("concept_id", "point_id"))
     if verb == "answer_seen" and e["answer_kind"] not in ("correction", "answer_card", "apprentice_demo"):
         raise EventError("answer_seen: bad answer_kind")
+    if verb == "answered" and e.get("answer_kind") != "compose" and (
+            e.get("compose_excluded_distractors") is not None or e.get("compose_order_ok") is not None):
+        raise EventError("answered: compose_* flags only with answer_kind compose")
     if verb == "answered" and e.get("answer_kind") is not None:            # SPEC-EVENT §3「作答方式」
         if e["answer_kind"] not in ANSWER_KINDS:
             raise EventError("answered: answer_kind must be explain or compose")

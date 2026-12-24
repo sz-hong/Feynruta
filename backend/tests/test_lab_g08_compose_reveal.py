@@ -107,9 +107,7 @@ def test_w5h_b3_event_records_the_ids_and_no_free_text(talk_rounds):
     _answer(b, "amy", ["e-a", "e-x", "e-c"])
     ev = [e for e in b.p("amy").events_mem if e["verb"] == "answered" and e.get("path") == "boss"][-1]
     assert ev["choice_ids"] == ["e-a", "e-x", "e-c"] and ev["answer_kind"] == "compose"
-    from backend.learning import events as E
-    if "compose_order_ok" in E.VERB_FIELDS["answered"]:
-        assert ev["compose_excluded_distractors"] is False and ev["compose_order_ok"] is True
+    assert ev["compose_excluded_distractors"] is False and ev["compose_order_ok"] is True
     assert "全世界" not in json.dumps(ev, ensure_ascii=False)
 
 

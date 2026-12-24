@@ -97,4 +97,4 @@
 - **洩答**：因果鏈（遺跡拼圖、懸崖）結算會把完整順序給本人看，記進 `eai_v1.solutions_seen`（句子集合的摘要，打亂順序同一個摘要；跨趟，≤ 64）。組句的真因果句子集合和看過的一樣 → 照常判分，但 `answered.assistance` 含 `answer`（不是未見的正式證據）。〔裁讀〕只比對句子集合，換句話說的等值題算新題。
 - **同趟優先換題**：該回合的組句已看過解法，而同一概念另有核可、沒看過的組句 → 換那一題（自由講解題一起換成同一重點，`pick_reason` 不再附）。都看過才用原題。季節包目前組句都還是 pending，所以實際上是測試夾具驗證。
 - **兩種合法排法**照舊都判 ok。
-- **指標**：`answered.choice_ids` 記排出的證據 ID；`compose_excluded_distractors`／`compose_order_ok` 兩個布林要 learning（G03）加進 `answered` 的欄位表，加之前 lab-engine 不寫（避免事件被 validate_event 丟掉）。
+- **指標**：`answered.choice_ids` 記排出的證據 ID；`compose_excluded_distractors`／`compose_order_ok` 是 `answered` 的選填布林（只在組句）。

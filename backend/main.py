@@ -840,9 +840,10 @@ class Hub:
                      self.settings.storage_retry_max)
 
     async def _expedition_join(self, room: Room, user: str, fresh: bool = False) -> None:
-        if fresh:                                      # 開新的一局：清掉這個主題包的存檔（學習紀錄保留）
-            await self.db.delete_expedition_save(user, room.pack_id)
-        save = None if fresh else await self.db.get_expedition_save(user, room.pack_id)
+        save = await self.db.get_expedition_save(user, room.pack_id)
+        if fresh:                                      # 開新的一局：清掉這個主題包的遊戲進度（學習紀錄保留）
+            save = port_mod.fresh_carry(save)          # W5h：本人的已見歷程留著（單一語句換掉整份存檔）
+            await self.db.reset_expedition_save(user, room.pack_id, save)
         if room.session_id is not None:
             await self.db.add_session_member(room.session_id, user)
         await self._assign_trial(room, user)           # W5-7：add_player 之前指派固定分組

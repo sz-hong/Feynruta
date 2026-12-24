@@ -126,6 +126,32 @@ def mark_history(st: dict, eai: Mapping, current_pkey: Optional[str], prior: Seq
         record_seen(st, prior, [])
 
 
+SEEN_KEYS = ("seen_ids", "seen_variants", "exposed_items", "seen_v", "seen_unknown", "seen_trimmed", "last_context")
+CARRY_EAI = ("solutions_seen", "probes_seen")       # 也是本人「看過什麼」：組句的遺跡解法、試玩探針
+
+
+def fresh_carry(save: Optional[Mapping]) -> Optional[dict]:
+    """開新的一局（fresh）：遊戲進度全清，只留本人永久的已見歷程（W5h；coordinator 審查）。回傳要整份寫回的存檔，
+    沒有任何歷程就 None（照舊刪除）。回港卡、拒絕清單、回顧紀錄、鎖與學徒照 spec 一起清掉。
+    沒有版本的舊存檔：玩過（有任何舊紀錄）就是歷程不明，帶著 seen_unknown 寫回，不會變成「已知且空白」。"""
+    eai = save.get("eai_v1") if isinstance(save, Mapping) else None
+    if not isinstance(eai, Mapping):
+        return None
+    raw = eai.get(PORT_KEY) if isinstance(eai.get(PORT_KEY), Mapping) else {}
+    st = {k: copy.deepcopy(raw[k]) for k in SEEN_KEYS if k in raw}
+    if st.get("seen_v") != SEEN_VERSION:
+        mark_history(st, {**eai, PORT_KEY: raw}, None)
+        st["seen_unknown"] = bool(st["seen_unknown"] or raw.get("card") or raw.get("declined") or raw.get("recap_used"))
+        if not st["seen_unknown"]:                      # 全新、沒有任何紀錄：不寫版本，登島時再用證據表判斷
+            st = {k: v for k, v in st.items() if k not in ("seen_v", "seen_unknown")}
+    out = {k: copy.deepcopy(eai[k]) for k in CARRY_EAI if eai.get(k)}
+    if any(st.get(k) for k in SEEN_KEYS) or st.get("seen_v") == SEEN_VERSION:
+        out[PORT_KEY] = st
+    if not out:
+        return None
+    return {"eai_v1": {"v": 1, **out}}
+
+
 def record_seen(st: dict, events: Iterable[Mapping], recs: Iterable[Mapping]) -> None:
     """把本趟本人的結算、曝光與被展示的變式併進永久紀錄（重連、再登島沿用）。"""
     ids, exposed = [], []

@@ -152,3 +152,24 @@ def _reland_and_reconnect(srv, amy, card):
     walk_to(amy, goal["encounter_id"])
     s = amy.ok("EXP_INTERACT", {"encounter_id": goal["encounter_id"], "path": "solo_lab"})
     assert s["private"]["stage"] == "variant" and s["private"]["variant"]["item_id"] == BAMBOO
+
+
+# ---------------------------------------------------------------------------------------------- 開新的一局（fresh）
+
+
+def test_w5h_a5_fresh_start_keeps_the_seen_history_and_the_card_stays_possible(srv):
+    """玩一趟 → 開新的一局（fresh）→ 再玩一趟：已見紀錄是本人永久的，不因清存檔變成「歷程不明」而永遠沒卡。"""
+    amy = srv.user("amy")
+    first = _visit(srv, [amy], {"amy": "ok"})["amy"]
+    assert first["kind"] == "transfer"
+    amy.ok("HARBOR_ENTER")
+    second = _visit(srv, [amy], {"amy": "ok"})["amy"]           # land(fresh=True)
+    assert second["kind"] == "transfer", second
+
+
+def test_w5h_a5_fresh_start_does_not_forget_what_was_seen(srv):
+    """前一趟在更正看過竹竿題 → 開新的一局後仍是已見（不是「已知且空白」）。"""
+    dee = srv.user("dee")
+    _earlier_correction(srv, dee)
+    c = _visit(srv, [dee], {"dee": "ok"})["dee"]
+    assert c["kind"] != "transfer"

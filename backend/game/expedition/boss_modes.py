@@ -309,12 +309,8 @@ class BossModeMixin:
             assist.append("answer")                          # 洩答規則：看過遺跡完整解法 → 不是未見的正式證據
         extra = {}
         flags = cur.get("compose_flags") or {}
-        from ...learning import events as _ev                 # learning 支援這兩欄時才寫（SPEC-EVENT 作答方式）
-        fields = _ev.VERB_FIELDS.get("answered", {})
-        if compose and flags:
-            for k in ("excluded_distractors", "order_ok"):
-                if f"compose_{k}" in fields:
-                    extra[f"compose_{k}"] = flags[k]
+        if compose and flags:                                 # SPEC-EVENT 作答方式：組句的兩個試玩指標
+            extra = {f"compose_{k}": flags[k] for k in ("excluded_distractors", "order_ok")}
         self._buffer_event(p, "answered", occurred_at=cur.get("answered_at"), settled_at=self._iso(), path="boss",
                            encounter_id=cur["encounter_id"], item_id=key.get("item_id"),
                            # 關主題沒有情境（w4-rulings §1.3）；answered 要 context_id → 以題號代（待 G03 確認）
