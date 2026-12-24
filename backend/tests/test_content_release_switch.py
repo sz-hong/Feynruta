@@ -1,8 +1,8 @@
 """PM（PR #82）：港史包只限開發／測試，即使改成 reviewed＋review_record 也不得自動上線（SPEC-PACK §1.15）。
 
-現況：預設載入目錄 `content/packs` 讀不到 `content/packs/dev`、`content/packs/test`；但 Server 的
-`_servable_packs` 只看 `status`，所以只要把目錄指到 dev（FEYNRUTA_PACKS_DIR）或把檔案搬進根目錄，
-reviewed＋review_record 的港史包就會上線。最小的明確開關：包層 `dev_only: true`（false 時不序列化），
+預設載入目錄 `content/packs` 讀不到 `content/packs/dev`、`content/packs/test`；即使把目錄指到 dev
+（FEYNRUTA_PACKS_DIR）或把檔案搬進根目錄，Server 的 `_servable_packs` 也不載入 dev_only 包。
+最小的明確開關：包層 `dev_only: true`（false 時不序列化），
 `Pack.shippable` = reviewed 且不是 dev_only。"""
 from __future__ import annotations
 
@@ -62,10 +62,15 @@ def test_pm_dev_only_must_be_boolean(tmp_path):
         load_packs(str(tmp_path))
 
 
-@pytest.mark.xfail(strict=True, reason="touchpoint for backend-core: _servable_packs must also skip dev_only packs "
-                                       "unless allow_pending_packs (main.py is not content-model's file)")
 def test_pm_server_does_not_serve_reviewed_dev_only_pack(tmp_path):
     from backend.config import Settings
     from backend.main import _servable_packs
     pack = reviewed_harbor(tmp_path)
     assert "harbor-history" not in _servable_packs({"harbor-history": pack}, Settings())
+
+
+def test_pm_dev_only_pack_is_served_only_with_allow_pending(tmp_path):
+    from backend.config import Settings
+    from backend.main import _servable_packs
+    pack = reviewed_harbor(tmp_path)
+    assert "harbor-history" in _servable_packs({"harbor-history": pack}, Settings(allow_pending_packs=True))

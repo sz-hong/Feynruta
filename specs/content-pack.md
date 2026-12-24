@@ -421,7 +421,7 @@ teacher_notes(report, world) -> list[str]
 | `dev_only` | 布林（嚴格），預設 `false`，`false` 時不序列化（既有包的 `pack_revision` 不變）。`true` 表示只給開發／測試島 |
 
 - `Pack.shippable` ＝ `status == "reviewed"` 且 `dev_only` 為 false。正式房只能用 shippable 的包。
-- 現況：預設載入目錄 `content/packs` 不讀 `content/packs/dev` 與 `content/packs/test`；但 Server 的 `_servable_packs` 只看 `status`，所以把 `FEYNRUTA_PACKS_DIR` 指到開發目錄或把檔案搬進根目錄時，reviewed 的港史包會上線。**待 backend-core**：`_servable_packs` 改用 `shippable`（`dev_only` 只在 `allow_pending_packs` 時放行）。
+- Server 載入時（`_servable_packs`）：`dev_only` 包與未審核的包一樣，只在 `allow_pending_packs` 時載入；否則記 ERROR、不列出、不能開房。把 `FEYNRUTA_PACKS_DIR` 指到開發目錄，或把檔案搬進根目錄，都不會讓它上線。
 - `content/packs/dev/harbor-history.json` 與 `content/packs/test/compose-test.json` 都標 `dev_only: true`。
 
 ## 2. 後續分檔與編輯器
