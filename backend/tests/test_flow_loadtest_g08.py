@@ -238,6 +238,26 @@ def test_choice_after_own_deadline_counts_the_servers_timeout(monkeypatch):
     assert st.g08_sent["late choice after own deadline (expected)"] == 1
 
 
+
+def test_choice_past_deadline_before_the_timer_counts_the_timeout(monkeypatch):
+    """SOAK (stalled server): the choice lands after a's own deadline but before the server's timer ran. The server
+    refuses it (ALREADY_SUBMITTED, deadline check) while a still reads `offered`; the timer then writes the timeout
+    (test_flow_g08_late_choice.py pins the server side). The client waits for that and counts it as the late choice."""
+    st, room, cs, _ = _boss_room(monkeypatch, {"a": "free", "b": "free"})
+    script = cs[0].script
+    plain = script.reply
+
+    def reply(user, t, p):
+        if t == "EXP_BOSS_MODE" and user == "a" and p["mode"] == "free" and script.mode["a"] == "offered":
+            return {"type": "ERROR", "payload": {"code": "ALREADY_SUBMITTED"}}     # deadline passed, timer not yet
+        return plain(user, t, p)
+    script.reply = reply
+    out = asyncio.run(room._boss())
+    assert st.errors == {}, st.errors
+    assert out[("a", "unanswered")] == 1                     # one outcome for a: the server's timeout
+    assert st.g08_sent["late choice after own deadline (expected)"] >= 1   # (the fake clock also times out b)
+
+
 # ------------------------------------------------------------------ --g08-blind: state from received frames only
 
 def _feed(lc, u, since):

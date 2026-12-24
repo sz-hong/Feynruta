@@ -924,6 +924,16 @@ class Room:
         self.st.g08_count("seam boss_state")
         return await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
 
+    async def _settled_late(self, c, rnd: int, now: dict, wait_s: float = 8.0) -> dict:
+        """ALREADY_SUBMITTED while the round still reads `offered`: the choice came after the player's own deadline
+        but before the server's timer wrote the timeout (boss_modes: now >= deadline). Wait for that timeout."""
+        end = time.perf_counter() + wait_s
+        while (now.get("in_battle") and now.get("round") == rnd and now.get("mode") == "offered"
+               and time.perf_counter() < end):
+            await asyncio.sleep(0.25)
+            now = await self._state(c)
+        return now
+
     async def _boss(self) -> collections.Counter:
         """--g08-traffic：全房打第三區關主。講的回合每人照 pick_boss_mode 選；回傳每人 answered／unanswered 次數
         （只算方式回合：free／compose 作答 → answered；skip、逾時 → unanswered；SPEC-EVENT G08）。"""
@@ -984,6 +994,8 @@ class Room:
                     acted = True
                     if r["type"] == "ERROR":
                         now = await self._state(c)
+                        if r["payload"].get("code") == "ALREADY_SUBMITTED":
+                            now = await self._settled_late(c, rnd, now)
                         if r["payload"].get("code") in ("ALREADY_SUBMITTED", "WRONG_STEP") and (
                                 not now.get("in_battle") or now["round"] > rnd
                                 or (now["round"] == rnd and now.get("mode") in ("timeout", "disconnected"))):
