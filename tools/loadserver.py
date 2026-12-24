@@ -83,6 +83,22 @@ def _rss_mb() -> Optional[float]:
     return None
 
 
+def _answer(cur: dict):
+    """目前題目的正解（題面還收著：None）。"""
+    if cur.get("question") is None:
+        return None
+    if cur.get("boss_mode") == "compose":
+        return list(cur["compose_answers"][0])
+    key, qt = cur["key"], cur["qtype"]
+    if qt in ("quiz", "scenario"):
+        return key["answer"]
+    if qt == "fog":
+        return {"sentence_id": key["error_id"], "choice": key["correct_choice"]}
+    if qt == "chain":
+        return key["order"]
+    return key["answer_card"]["content"]
+
+
 def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
     env = os.environ if env is None else env
     if env.get(ENV_FLAG) != "1":
@@ -134,6 +150,45 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
         async with hub._room_lock(room):
             room.game.opened |= GATES
         return {"opened": sorted(room.game.opened)}
+
+    def _island(user: str):
+        room = hub.lobby.room_of(user)
+        if room is None or room.game is None or not hasattr(room.game, "opened") or not hub.exp_ai_of(room):
+            raise HTTPException(status_code=409, detail="user is not on an extension island")
+        return room
+
+    @app.post("/_loadtest/boss_ready")
+    async def boss_ready(body: dict, authorization: Optional[str] = Header(default=None)):
+        """--g08-traffic：讓 body.zone 的關主可以挑戰（boss_ready：全隊這一區燈火 ≥ 6），不必先打一般遭遇。"""
+        check(authorization)
+        user = str(body.get("user", ""))
+        room = _island(user)
+        zone = int(body.get("zone", 0))
+        async with hub._room_lock(room):
+            p = room.game.players.get(user)
+            if p is None:
+                raise HTTPException(status_code=409, detail="user is not on an extension island")
+            p.zone_lights[zone] = max(p.zone_lights.get(zone, 0), 6)
+            opened = any(e.zone == zone and e.kind == "boss" and e.encounter_id in room.game.opened
+                         for e in room.game.world.encounters.values())
+        return {"zone": zone, "opened": opened}            # 沿用存檔的島：這一區的關主可能已經打倒
+
+    @app.post("/_loadtest/boss_state")
+    async def boss_state(body: dict, authorization: Optional[str] = Header(default=None)):
+        """--g08-traffic：本人這一回合的狀態與正解（同 backend/tests/flow_harness.Oracle；只給壓測 Client）。"""
+        check(authorization)
+        user = str(body.get("user", ""))
+        room = _island(user)
+        async with hub._room_lock(room):
+            p = room.game.players.get(user)
+            cur = p.current if p is not None else None
+            b = cur.get("battle") if cur else None
+            if not b or b["over"]:
+                return {"in_battle": False}
+            m = (b.get("modes") or {}).get(user)
+            return {"in_battle": True, "round": b["round"] + 1, "mode": m["state"] if m else None,
+                    "answered": user in b["answered"], "alive": user in b["alive"],
+                    "waiting": len([u for u in b["alive"] if u not in b["answered"]]), "answer": _answer(cur)}
 
     if env.get(ENV_TRACE) == "1":
         # 只為了找記憶體成長（W3 qa-load）：tracemalloc 很慢，量延遲的跑次不要開
