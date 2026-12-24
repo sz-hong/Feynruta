@@ -758,3 +758,42 @@ Rules:
   backend-core issue.
 
 The load tool now keeps up to 20 `error_samples`: the sent payload, the reply and the lab snapshots.
+
+### W5.9 draft_view NOT_YOUR_TURN and the first soak attempt (6b9b465)
+
+#### draft_view NOT_YOUR_TURN: legitimate, a load-client mistake
+
+The error appeared in the blind G08 runs only. Sequence from D3's `error_samples`:
+1. The viewer, low on HP after boss rounds answered at random, predicted wrong.
+2. At the joint reveal the viewer is knocked out by P12 (lab.py `_w_knock`) and leaves `members`.
+3. The viewer's draft_view is then refused as from a non-member (`lab_action`).
+
+The reply carries `result.knocked_out`, so a real client is told. The load client now counts
+"knocked out at reveal (P12)" and skips draft_view and evidence for that player.
+`backend/tests/test_flow_lab_knockout.py` pins the server side.
+
+Ambiguity: P12 is described only in lab.py; I found no P12 text under docs/.
+
+#### Soak attempt: not a usable verdict, the host is saturated
+
+Setup:
+- One suite.lock hold: SREF1 (6d6fdb5, W4) → SOAK (6b9b465, all flags, W4 + G08, 1800 s) → SREF2 (6d6fdb5, W4).
+- 50 rooms; aged users (soak_seed.db, w4soak).
+
+| Run | EXP_LAB p95 per minute (ms) | Result |
+| --- | --- | --- |
+| SREF1 | — | lost: the final `/_loadtest/state` timed out after 60 s; server CPU 50 % to the end |
+| SOAK | 388 → 1 608 → 2 695 | all 50 rooms stopped by about minute 6 (keepalive ping timeouts, 198 unexpected disconnects) |
+| SREF2 | 490 → 1 525 → 2 130 → 2 704 | 99 unexpected disconnects; also the old solo-move defect, still unfixed on that image |
+
+SOAK details:
+- WAL grew to 971 MB while saturated and fell back to 64 MB once traffic stopped.
+- Memory peaked at 454 MiB against a 512 MiB limit.
+- Correctness held: 0 duplicate and 0 missing settlements, G08 outcomes equal to the DB.
+- Shutdown was clean: exit 0, no OOM.
+
+The reference image collapses the same way, so this is the host's capacity today, not the change. The soak needs a
+load the reference sustains, or a quieter host.
+
+Not explained: 5 × `EXP_BOSS_MODE:ALREADY_SUBMITTED` during the stall. The client counts this code as expected only
+for its own resends.
