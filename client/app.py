@@ -150,7 +150,7 @@ class MainWindow(QMainWindow):
             for t in ("EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE", "EXP_GUIDE"):   # SPEC-EXP-SYNC §6.1 順序（W4 加 GUIDE）
                 if t in self.exp:
                     self.bridge.emit_event("exp", type=t, payload=self.exp[t])
-            if self.boss is not None and "EXP_WORLD" in self.exp:
+            if self.boss is not None and self.boss.get("owner") and "EXP_WORLD" in self.exp:
                 self.bridge.emit_event("exp", type="EXP_BATTLE", payload=self._boss_snapshot())
             self.voice.push()                          # G11：語音只在島上（講解）
         if self.screen == "lobby" and self.port_card:
@@ -564,14 +564,15 @@ class MainWindow(QMainWindow):
             self.boss = {"encounter_id": eid, "encounter": enc, "battle": battle or prev.get("battle"),
                          "owner": own, "at": self.clock()}
         elif src == "EXP_ANSWER" or (src == "EXP_BATTLE" and "next_question" in own):
-            self.boss = None                              # 已作答，或回到沒有方式選擇的回合：照舊（不還原）
+            if self.boss is not None:                     # 已作答，或回到沒有方式選擇的回合：照舊（不還原）；
+                self.boss = {**self.boss, "owner": None}  # 遭遇資料留著，下一回合的 mode_offer（結算的 EXP_BATTLE 不帶 encounter）才開得了卡
         elif self.boss is not None and battle is not None and self.boss.get("encounter_id") == eid:
             self.boss["battle"] = battle
         return p
 
     def _boss_snapshot(self) -> dict:
         b = self.boss
-        own = dict(b["owner"])
+        own = dict(b["owner"] or {})
         offer = own.get("mode_offer")
         if offer is not None and offer.get("left_s") is not None:   # 倒數只往下走（G.1：重新載入、重連都不重新計時）
             left = offer["left_s"] - math.floor(max(0.0, self.clock() - b["at"]))

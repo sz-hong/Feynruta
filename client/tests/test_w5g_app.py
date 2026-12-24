@@ -203,6 +203,23 @@ def test_g08_no_restore_after_answering_or_when_battle_ends(isle):
     assert restored(isle) == []
 
 
+def test_g08_reload_on_next_round_offer_keeps_the_encounter(isle):
+    """實機 4 人：作答後，下一回合的 mode_offer 由結算的 EXP_BATTLE 帶來（沒有 encounter）；
+    重新載入仍要回到選方式（卡片要有遭遇資料才能開）。"""
+    offered(isle)
+    isle.send("EXP_BOSS_MODE", {"encounter_id": BOSS, "round": 1, "mode": "compose"})
+    answer_reply(isle, result(1, {"my_mode": "compose", "next_question": COMPOSE_Q}))
+    isle.send("EXP_ANSWER", {"encounter_id": BOSS, "level": 2, "answer": ["e1", "e2"]})
+    answer_reply(isle, result(2, {"result": {"encounter_id": BOSS, "verdict": "ok", "lights": 2, "hp_loss": 0, "charm_used": False,
+                                             "correction": "c", "source": "s", "reward": None, "completed": False, "battle": BATTLE}}))
+    assert restored(isle) == []
+    isle._on_message(server_message("EXP_BATTLE", {"encounter_id": BOSS, "battle": {**BATTLE, "round": 2},
+                                                   "mode_offer": {**OFFER, "round": 2}}))
+    r = restored(isle)
+    assert len(r) == 1 and r[0]["mode_offer"]["round"] == 2 and r[0]["encounter"]["encounter_id"] == BOSS
+    assert r[0]["encounter"]["question"] is None
+
+
 def test_g08_no_restore_after_leaving_or_flags_off(isle):
     offered(isle)
     isle.send("EXP_LEAVE_ENCOUNTER", {})

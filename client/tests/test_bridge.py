@@ -165,3 +165,14 @@ def test_ui71_exp_lab_round_trip_through_send_slot(win):
     assert rep["action"] == "EXP_LAB" and rep["ok"] and rep["payload"]["lab"]["controls"]["sun"]["rev"] == 1
     assert win.bridge.send("EXP_LAB", json.dumps({**payload, "rev": "x"})) != ""      # 不合法：回原因、不送
     assert len(win.ws.sent) == 1
+
+
+def test_library_entry_fetches_history_once(win, monkeypatch):
+    """G01 W5 附註：進圖書塔只取一次歷程（learning.js enter() 會呼叫 loadLearning；showScreen 不再另外取）。
+    歷程 GET 每人每分鐘 30 次（RATE_LIMITED），重複取會吃掉額度。"""
+    calls = []
+    monkeypatch.setattr(win, "refresh_learning", lambda: calls.append(1))
+    win.bridge.showScreen("learning")
+    assert calls == [] and win.screen == "learning"
+    win.bridge.loadLearning()                    # learning.js enter()
+    assert calls == [1]

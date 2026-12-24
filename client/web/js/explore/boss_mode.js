@@ -60,9 +60,11 @@
       if ((left === 10 || left === 5) && !spoken.has(left)) { spoken.add(left); say.textContent = `還有 ${left} 秒`; }
       if (left === 0) { buttons.forEach(b => { b.disabled = true; }); done = true; }
     }
+    // 焦點放在整組（不是其中一個按鈕），兩種方式看起來一樣顯眼；Tab 再進到按鈕
+    const group = el("div.exp-modepicks", { role: "group", "aria-label": "作答方式：自由講解或證據組句", tabIndex: -1 }, picks);
     const root = el("div.cardbody.exp-modebody", [
       el("div.cardhint", "這回合要講給關主聽。先選一種作答方式，選好才會看到題目；兩種方式一樣算數。"),
-      el("div.exp-modepicks", { role: "group", "aria-label": "作答方式" }, picks),
+      group,
       el("div.row.exp-moderow", [timer, skip]), say,
     ]);
     paint();
@@ -72,7 +74,7 @@
       if (!root.isConnected || done || !picks.length) return;
       const r = picks[0].getBoundingClientRect();
       if (r.width > 0 && r.height > 0) o.onReady();
-      if (!root.contains(document.activeElement)) picks[0].focus();
+      if (!root.contains(document.activeElement)) group.focus({ preventScroll: true });
     }));
     return root;
   }

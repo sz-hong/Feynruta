@@ -458,7 +458,7 @@
     later(2700, () => {
       cutscene = false;
       followMe();
-      if (firstVisit) elderIntro();
+      if (firstVisit && !enc) elderIntro();               // 重新載入回到關主戰等遭遇時：不蓋在卡片上
       walkFrom = me ? { x: me.x, z: me.z } : null;
       APP.hints.show("walk", `<span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span> 走路`);
     });
@@ -778,6 +778,9 @@
       enc.q = null; enc.phase = "mode";
     } else if (p.unanswered) {
       enc.myMode = p.my_mode || null; enc.unanswered = p.unanswered; enc.modeOffer = null; enc.phase = "unanswered";
+      const b = enc.battle, me = myName();                // 跳過的回覆不帶 battle：自己這格先標成「已定」，隊友名單不含自己
+      if (b && !p.battle && Array.isArray(b.members)) enc.battle = { ...b, members: b.members.map(m => (m.user === me ? { ...m, answered: true } : m)),
+        waiting: (b.waiting || []).filter(u => u !== me) };
     } else if (p.my_mode && p.next_question) {
       resetAnswer();
       enc.myMode = p.my_mode; enc.modeOffer = null; enc.unanswered = null; enc.q = p.next_question; enc.phase = "question";
@@ -793,8 +796,10 @@
       if (enc && enc.phase === "mode" && mode !== "ready") renderPanel();          // 沒送出：按鈕回來
     });
   }
+  const MODE_STEP = "選一種作答方式，講給關主聽";
   function renderMode(card, head, nav, leave) {
     const { el } = ui;
+    ui.nextStep(MODE_STEP); modeStep = true;
     card.append(head("關主戰・講給關主聽", `${enc.pub.boss_name || enc.e.name}：先選一種作答方式`));
     card.append(APP.expBoss.modeBody({ offer: enc.modeOffer, at: enc.offerAt, get: () => ({ offer: enc && enc.modeOffer, at: enc && enc.offerAt }),
       onPick: m => sendMode(m), onReady: () => sendMode("ready") }));
@@ -813,7 +818,8 @@
     let next = nextRoundButton();
     if (!next && b && (b.won || b.retreat)) next = button(b.won ? "🏆 勝利！" : "回去", () => closeEncounter(false), "small");
     if (!next) {
-      if (b && b.waiting && b.waiting.length) card.append(el("div.cardhint", `⏳ 等隊友作答：${b.waiting.join("、")}`));
+      const mates = b && b.waiting ? b.waiting.filter(u => u !== myName()) : [];
+      if (mates.length) card.append(el("div.cardhint", `⏳ 等隊友作答：${mates.join("、")}`));
       next = button("等待中……", null, "small ghost");
       next.disabled = true;
     }
@@ -837,6 +843,7 @@
     if (notify) APP.api.send("EXP_LEAVE_ENCOUNTER", {});
     const r = enc.result;
     enc = null;
+    restoreStep();
     labels.forEach(lb => lb.node.classList.remove("hidden"));
     if (APP.expLantern && APP.expLantern.active()) { APP.expLantern.hide(); APP.world.setViewShift(0); }
     if (hud.panel) { hud.panel.remove(); hud.panel = null; }
@@ -967,8 +974,11 @@
     if (first) lookAt(ed.x * 0.75 + me.x * 0.25, ed.z * 0.75 + me.z * 0.25, { r: 12.5, az: 0.5, pol: 1.15, dy: 2.6, ms: 800 });
   }
 
+  let modeStep = false;                                 // G08：選方式時「下一步」改成中性提示，離開這一步就還原
+  function restoreStep() { if (modeStep && !(enc && enc.phase === "mode")) { modeStep = false; ui.nextStep(questText()); } }
   function renderPanel() {
     renderPanelCard();
+    restoreStep();
     // 這次畫面沒有語音列（換到結果、下一題等）：舊的語音作廢（PM-17）。「判定中」不算：同一題的答案正在送出，
     // 被拒時回到同一題，預覽要留著（ADR §6 T3）
     if (APP.expVoice && !(enc && (enc.phase === "wait" || enc.phase === "talkwait"))) APP.expVoice.settle();
@@ -2019,7 +2029,7 @@
   function paintHud() {
     if (!st || !hud.stats) return;
     const { el } = ui;
-    ui.nextStep(questText());
+    ui.nextStep(enc && enc.phase === "mode" ? MODE_STEP : questText());   // G08：選方式時不提示別的重點
     const hearts = Array.from({ length: st.hp_max }, (_, i) => el("span" + (i < st.hp ? ".on" : ""), "❤"));
     const items = ITEMS.filter(it => ((st.items || {})[it.key] || 0) > 0).map(it => {      // 只顯示有的道具（M5）
       const n = (st.items || {})[it.key] || 0, usable = (it.key === "map" || it.key === "honey") && n > 0;
@@ -2491,7 +2501,7 @@
     debug() {
       return {
         me: me && { x: me.x, z: me.z, h: me.h, speed: Math.hypot(vel.x, vel.z) }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type,
-          compose: !!(enc.q && enc.q.mode === "compose"), modeOffer: enc.modeOffer || null, myMode: enc.myMode || null, unanswered: enc.unanswered || null, answer: enc.answer },
+          compose: !!(enc.q && enc.q.mode === "compose"), modeOffer: enc.modeOffer || null, myMode: enc.myMode || null, unanswered: enc.unanswered || null, answer: enc.answer, q: enc.q || null },
         others: [...others.keys()], state: st, cutscene, lab: labSnap, labOpen: !!labCtl, sceneLabs, rallies: [...rallies.values()],
         effects: [...effects], effectLights: effectObjs.length, probeIntent: labProbeIntent,
         coop: enc && { rally: enc.rally || null, jigsaw: enc.jig || null, battle: enc.battle || null, result: enc.result || null }, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,

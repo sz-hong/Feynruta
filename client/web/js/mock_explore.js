@@ -337,8 +337,7 @@
       if (mode === "skip") {
         if (b) {
           b.answered[p.user] = { user: p.user, verdict: null, level: null, damage: 0 };
-          if (b.alive.every(u => u in b.answered)) later(400, resolveBattle);
-          else later(10, () => out("EXP_BATTLE", { encounter_id: b.id, battle: battlePub() }));
+          if (b.alive.every(u => u in b.answered)) later(400, resolveBattle);    // 同 Server：跳過的人自己不另收 battle（只給隊友）
         } else {
           later(1200, () => {                                 // 單人：關主說一句，進下一回合
             if (p.cur !== cur) return;

@@ -55,11 +55,12 @@ const CASES = {
     await page.setViewportSize({ width: 940, height: 600 });          // 重畫也不再送一次
     await page.clock.runFor(2000);
     const ready2 = await sent(page, "EXP_BOSS_MODE");
-    const ok = e.phase === "mode" && !e.type && free && comp && free.w === comp.w && free.h === comp.h && free.cls === comp.cls && free.font === comp.font
+    const step = await page.evaluate(() => (document.querySelector(".nextstep") || {}).textContent || "");
+    const ok = !/〈|季節|地軸/.test(step) && e.phase === "mode" && !e.type && free && comp && free.w === comp.w && free.h === comp.h && free.cls === comp.cls && free.font === comp.font
       && free.bg === comp.bg && r.ta === 0 && !r.reason && r.choices === 0 && r.skip && !/季節|地軸|重點|為什麼/.test(text)
       && ready1.length === 1 && ready1[0].payload.mode === "ready" && ready1[0].payload.round === 1 && ready2.length === 1
       && (await timerText(page)) === null;
-    return [ok, { e, free, comp, r, text: text.slice(0, 200), ready1, n2: ready2.length }];
+    return [ok, { step, e, free, comp, r, text: text.slice(0, 200), ready1, n2: ready2.length }];
   },
   async g2_free_answer_then_next_round_offers_again(page) {
     await modeScreen(page, "&g08=1&solo");
@@ -137,6 +138,16 @@ const CASES = {
     await page.clock.runFor(100);
     const e = await D(page);
     return [t.includes("跳過") && t.includes("不扣分") && noWrong(t) && e.phase === "mode" && e.modeOffer.round === 2, { t, e }];
+  },
+  async g3_team_skip_marks_me_settled_and_lists_only_teammates(page) {      // 實機 4 人時發現：跳過的回覆不帶 battle
+    await modeScreen(page, "&g08=1");
+    await page.click("[data-mode=skip]");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "unanswered");
+    await page.clock.runFor(200);
+    const r = await page.evaluate(() => ({ t: document.querySelector(".exp-panel").textContent,
+      bar: [...document.querySelectorAll(".exp-panel .exp-mate, .exp-panel .exp-mates span")].map(n => n.textContent) }));
+    const meDone = r.bar.some(x => x.includes("alice") && x.includes("✅"));
+    return [meDone && r.t.includes("等隊友作答：小華") && !/等隊友作答：[^。]*alice/.test(r.t) && noWrong(r.t), r];
   },
   async g1_team_countdown_from_left_s_not_restarted_then_timeout_is_neutral(page) {
     await modeScreen(page, "&g08=1");
