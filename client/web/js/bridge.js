@@ -38,6 +38,10 @@
     voiceCancel: reason => call("voiceCancel", reason || "user"),
     /** 與 send 相同的回傳；只在語音預覽時送一次。 */
     voiceConfirm: (action, payload) => call("voiceConfirm", action, JSON.stringify(payload || {})),
+    voicePackInfo: () => call("voicePackInfo"),          // 語音套件（PM-15）：只有在安裝畫面按下才下載
+    voicePackInstall: () => call("voicePackInstall"),
+    voicePackCancel: () => call("voicePackCancel"),
+    voicePackRemove: () => call("voicePackRemove"),
     readAloud: on => call("readAloud", !!on),
     say: text => call("say", String(text || "")),
     showScreen: name => call("showScreen", name),

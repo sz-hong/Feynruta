@@ -306,11 +306,53 @@
     })();
     APP.mockVoice = voice.v;
 
+    // ------------------------------------------------------------------ 語音套件（PM-15）：?voicepack=1 才有（同 client/voice/pack_ctl.py 的事件）
+    // &vpfail=1：第一次下載到 40% 斷線（看「繼續下載」）；&vpfree=MB：這台電腦可用空間；&vpschool=1：學校預先部署
+    const vpack = (() => {
+      const on = params.get("voicepack") === "1";
+      const MB = 1048576, DL = 207557382, INST = 160609290, NEED = DL + INST + 16 * MB;
+      const p = { installed: params.get("vpschool") === "1", school: params.get("vpschool") === "1", partial: 0, phase: "idle",
+                  done: 0, total: 0, error: null, failOnce: params.get("vpfail") === "1", cancel: false, installs: 0, removes: 0, timer: 0 };
+      const ERR = { network: "下載中斷了，可以按「繼續下載」接著下載。", cancelled: "已取消，沒有留下任何檔案。" };
+      const free = () => (params.get("vpfree") ? Number(params.get("vpfree")) * MB : 12 * 1024 * MB);
+      const out = () => on && emit({ kind: "voicepack", installed: p.installed, school: p.school, download_bytes: DL, install_bytes: INST,
+        need_bytes: NEED, free_bytes: free(), partial_bytes: p.partial, phase: p.phase, done: p.done, total: p.total, error: p.error,
+        error_text: ERR[p.error] || "", env: "FEYNRUTA_VOICE_PACK_DIR", version: "sherpa-onnx-whisper-base@asr-models-2024-10-02",
+        source: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
+        files: ["base-encoder.int8.onnx", "base-decoder.int8.onnx", "base-tokens.txt"] });
+      function step() {
+        if (p.cancel) { p.cancel = false; p.partial = 0; p.phase = "cancelled"; p.error = "cancelled"; p.done = 0; out(); return; }
+        if (p.phase === "download") {
+          p.done = Math.min(DL, p.done + DL / 20);
+          if (p.failOnce && p.done >= DL * 0.4) { p.failOnce = false; p.partial = p.done; p.phase = "failed"; p.error = "network"; out(); return; }
+          if (p.done >= DL) { p.phase = "verify"; p.done = 0; }
+        } else if (p.phase === "verify") { p.phase = "extract"; p.done = 0; p.total = INST; }
+        else if (p.phase === "extract") {
+          p.done = Math.min(INST, p.done + INST / 4);
+          if (p.done >= INST) { p.phase = "done"; p.installed = true; p.partial = 0; out(); return; }
+        }
+        out();
+        later(250, step);
+      }
+      return {
+        p, out,
+        info() { out(); },
+        install() {
+          if (!on || p.installed || ["starting", "download", "verify", "extract"].includes(p.phase)) return;
+          p.installs++; p.error = null; p.phase = "download"; p.done = p.partial; p.total = DL; out(); later(250, step);
+        },
+        cancel() { if (["download", "verify", "extract"].includes(p.phase)) p.cancel = true; },
+        remove() { if (!on || p.school) return; p.removes++; p.installed = false; p.partial = 0; p.phase = "idle"; p.error = null; p.done = 0; out(); },
+      };
+    })();
+    APP.mockVoicePack = vpack.p;
+
     // ------------------------------------------------------------------ 介面（與 GameBridge 同名）
     const api = {
       ready() {
         push(["screen", "all"]);
         voice.out();
+        vpack.out();
         if (st.user) emit({ kind: "packs", packs: PACKS });
         const user = params.get("user") || (params.get("screen") || params.get("mode") ? "小明" : null);
         if (user && !st.user) autoplay(user);
@@ -378,6 +420,7 @@
       send,
       voiceEnable: voice.voiceEnable, voicePress: voice.voicePress, voiceRelease: voice.voiceRelease, voiceTurn: k => voice.voiceTurn(k), voiceCancel: voice.voiceCancel,
       voiceConfirm: voice.voiceConfirm, readAloud: voice.readAloud, say: voice.say,
+      voicePackInfo: vpack.info, voicePackInstall: vpack.install, voicePackCancel: vpack.cancel, voicePackRemove: vpack.remove,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },
       loadLearning: learning,
       replay(id) { emit({ kind: "replay", data: replayData(id) }); },

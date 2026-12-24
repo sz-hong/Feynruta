@@ -498,6 +498,7 @@
     const logBody = el("div.logbody", [
       ...ISLANDS.map(it => el("div", { style: { marginBottom: "6px" } }, [button(it.name, it.act, "small wide")])),
       el("div", { style: { marginBottom: "6px" } }, [button("📚 圖書塔（學習歷程）", () => openLearning("history"), "small wide")]),
+      APP.voicePack ? el("div", { style: { marginBottom: "6px" } }, [APP.voicePack.entry()]) : null,
       el("label", { style: { marginTop: "10px" } }, "以代號加入"),
       code,
       el("div.row", { style: { marginTop: "8px" } }, [button("加入 ▸", join, "small grow")])
