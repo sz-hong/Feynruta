@@ -236,3 +236,75 @@ def test_choice_after_own_deadline_counts_the_servers_timeout(monkeypatch):
     out = asyncio.run(room._boss())
     assert out[("a", "unanswered")] == 1 and st.errors == {}, (out, st.errors)
     assert st.g08_sent["late choice after own deadline (expected)"] == 1
+
+
+# ------------------------------------------------------------------ --g08-blind: state from received frames only
+
+def _feed(lc, u, since):
+    u.drain()
+    for f in u.frames[since:]:
+        if f.get("type") in ("RESULT", "ERROR", "EXP_BATTLE") and isinstance(f.get("payload"), dict):
+            lc.boss_seen(f["payload"])
+    return len(u.frames)
+
+
+def test_blind_state_matches_the_server_through_a_talk_round(tmp_path, monkeypatch):
+    """The message-derived state equals the server's (seam) view at each step: offer, choice, answer, next round."""
+    from backend.tests import flow_g08 as g
+    g.compose_packs(tmp_path, monkeypatch)
+    g.pin_talk_first(monkeypatch)
+    srv = g.g08_server(tmp_path, 2)
+    try:
+        o, (amy, ben) = g.users_at_boss(srv, 2)
+        marks = g.start_battle([amy, ben])
+        st = loadtest.LabStats(g08=True)
+        la, lb = loadtest.LabClient(amy.name, st, None, "ws://x", "pw"), loadtest.LabClient(ben.name, st, None, "ws://x", "pw")
+        ia, ib = _feed(la, amy, marks[0]), _feed(lb, ben, marks[1])
+
+        def truth(user):
+            b = o.current(user)["battle"]
+            m = (b.get("modes") or {}).get(user)
+            return b["round"] + 1, (m or {}).get("state"), user in b["answered"]
+        for lc, u in ((la, amy), (lb, ben)):
+            s = lc.boss_state()
+            assert (s["round"], s["mode"], s["answered"]) == truth(u.name) == (1, "offered", False), s
+            assert s["answer"] is None                                          # no item before choosing (§G.2)
+        r = amy.ok("EXP_BOSS_MODE", {"encounter_id": g.BOSS, "round": 1, "mode": "compose"})
+        ia = _feed(la, amy, ia)
+        s = la.boss_state()
+        assert s["mode"] == "compose" and len(s["answer"]) == r["next_question"]["slots"], s
+        assert amy.req("EXP_ANSWER", {"encounter_id": g.BOSS, "level": 2, "answer": s["answer"]})["type"] == "RESULT"
+        la.bdone.add(1)
+        assert la.boss_state()["answered"] is True
+        ben.ok("EXP_BOSS_MODE", {"encounter_id": g.BOSS, "round": 1, "mode": "skip"})
+        ia, ib = _feed(la, amy, ia), _feed(lb, ben, ib)
+        assert lb.bmode[1] == "skip"                                          # ben's skip settled round 1
+        for lc, u in ((la, amy), (lb, ben)):                                  # round 2 started for both
+            cur = o.current(u.name)
+            if cur is None or "battle" not in cur:
+                assert not lc.boss_state()["in_battle"]
+                continue
+            s = lc.boss_state()
+            assert (s["round"], s["answered"]) == truth(u.name)[::2], (s, truth(u.name))
+            assert s["answer"] is not None or s["mode"] == "offered"           # the new round's item is known
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("q,check", [
+    ({"mode": "compose", "evidence": [{"evidence_id": f"e{i}"} for i in range(4)], "slots": 3},
+     lambda a: isinstance(a, list) and len(a) == 3 and len(set(a)) == 3),
+    ({"type": "fog", "sentences": [{"sentence_id": "s1"}], "reason_choices": ["x", "y"]},
+     lambda a: a["sentence_id"] == "s1" and a["choice"] in (0, 1)),
+    ({"type": "fog", "sentences": [{"sentence_id": "s1"}], "reason_choices": []}, lambda a: a["choice"] is None),
+    ({"type": "chain", "cards": [{"card_id": "c1"}, {"card_id": "c0"}]}, lambda a: a == ["c1", "c0"]),
+    ({"type": "quiz", "choices": ["對", "錯"]}, lambda a: a in (0, 1)),
+    ({"type": "talk"}, lambda a: isinstance(a, str) and a),
+    (None, lambda a: a is None),
+])
+def test_blind_answer_has_the_item_shape(q, check):
+    assert check(loadtest.blind_answer(q))
+
+
+def test_g08_blind_flag():
+    assert _args().g08_blind is False and _args("--g08-traffic", "--g08-blind").g08_blind is True
