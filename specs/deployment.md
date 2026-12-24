@@ -116,6 +116,7 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000 --env-file .env
 | `FEYNRUTA_AI` | 有金鑰時為 `claude`，否則 `off` | `off`：不用 AI（自動比對）；`fake`：假 AI，不連網也能試玩 AI 流程；`claude`：使用 Claude |
 | `FEYNRUTA_AI_MODEL` | `claude-opus-5-5` | 使用的模型，例如改成 `claude-sonnet-5-5` 可降低成本與延遲 |
 | `FEYNRUTA_DB_PATH` | `feynruta.db` | SQLite 資料庫位置 |
+| `FEYNRUTA_DB_WAL_MAX_MB` | `64` | WAL 超過幾 MB 就在背景 checkpoint 後短暫停寫截斷（見「資料庫的耐久性」的 WAL 上限） |
 | `FEYNRUTA_PACKS_DIR` | `content/packs` | 主題包目錄 |
 | `FEYNRUTA_ALLOW_PENDING_PACKS` | （關） | 設 `1` 才載入 `status: pending` 的包，只用於開發與測試；正式版不設（W4-SEC-1） |
 
@@ -360,6 +361,23 @@ flowchart LR
 - 程序當掉、被 Render 重啟或重新部署（Render 的失敗方式）：已 `COMMIT` 的交易都在，不會遺失。
 - 整台機器斷電或作業系統當掉：可能遺失最後幾筆 `COMMIT`，但資料庫不會損毀，重開後是某個一致的時間點。
 - `/data` 旁會有 `feynruta.db-wal`、`feynruta.db-shm`，屬於資料庫的一部分；備份或搬移時三個檔一起，或用 `VACUUM INTO`。
+
+**WAL 的上限**（W5.9）：`db_wal_max_mb`（環境變數 `FEYNRUTA_DB_WAL_MAX_MB`，預設 64）。
+
+- 背景 checkpoint 每 200 筆寫入一次；兩次之間每 8 筆看一次 WAL 大小，超過上限就提前做。先 PASSIVE（不擋寫入），
+  WAL 仍超過上限就短暫拿寫入鎖與主讀取連線的鎖做 `wal_checkpoint(TRUNCATE)`，WAL 截成 0。只做 PASSIVE 時，
+  持續寫入下 WAL 永遠不會從頭重用，soak 長到 974 MB。
+- 停寫時間：寫入在這段期間改到執行緒等，事件迴圈不卡；`_read_sync` 改用臨時連線，讀取不等。本機實測（64 MB 上限、
+  另有讀取執行緒）：5 MB/s 寫入時每次 TRUNCATE 停寫 p50 約 100 ms、最長約 130 ms；伺服器映像檔、`--cpus 0.5`、3–10 MB/s 各 60 秒：WAL 最大 64 MB、每次停寫 p50 約 145–185 ms、最長 271 ms（每 10–20 秒一次）。
+- 上限：checkpoint 跟得上時 WAL 不超過 `db_wal_max_mb` 加上一輪 checkpoint 期間的寫入。寫入快過 checkpoint 時，
+  WAL 到上限的 4 倍、checkpoint 又還在跑，新的寫入先等它做完（非同步等，不卡事件迴圈），所以約 4 × `db_wal_max_mb`。
+  **這不是無條件的硬上限**：別的連線的讀取交易一直開著（或別的程序在讀），TRUNCATE 等 0.2 秒等不到就放棄，
+  5 秒內不再試；這段期間寫入照常，WAL 可以超過 4 倍。此時記 WARNING「WAL is … could not be truncated」（每分鐘最多一則），
+  並累計 `wal_over_hard`。同一程序內的讀取都很短，不會造成這種情況。
+- 耐久性不變：checkpoint 只把已 `COMMIT` 的頁面搬回資料庫檔，仍是 WAL＋`synchronous=NORMAL`。
+- 清除（啟動時與每小時）分批刪除，每批 2000 列一筆交易，批與批之間 WAL 超過上限就先截斷。一筆交易的 WAL 截不掉：
+  伺服器映像檔的 SQLite（Debian 套件）編譯時開了 `SQLITE_SECURE_DELETE`，預設 `secure_delete=1`，刪除會把釋放的頁面
+  補零寫一遍；soak 的種子資料庫在啟動清除時一次寫了 350 MB WAL（同一個清除在 `secure_delete=0` 時只寫 30 MB）。
 
 **Render 上要設的環境變數**
 

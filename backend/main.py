@@ -491,6 +491,8 @@ class Hub:
         self._recap_asked: collections.OrderedDict = collections.OrderedDict()   # (user, visit_id)：每趟 1 次
         self._private_calls: collections.OrderedDict = collections.OrderedDict() # (user, visit_id) → 已用次數
         self.db = db if db is not None else Database(settings.db_path)   # AC-EXT-07b：可替換儲存（測試替身）
+        if hasattr(self.db, "wal_max_bytes"):
+            self.db.wal_max_bytes = settings.db_wal_max_mb * 1024 * 1024    # W5.9：WAL 上限
         self.tokens = TokenStore(ttl=settings.token_ttl_sec or None)
         self.ai_budget = AIBudget(settings.ai_per_user_hour, settings.ai_global_hour)
         self.login_ip = RateLimiter.per(settings.login_per_min, 60)
