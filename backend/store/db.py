@@ -150,10 +150,28 @@ CREATE TABLE IF NOT EXISTS user_badges (
     earned_at TEXT NOT NULL,
     PRIMARY KEY (username, badge_code)
 );
+-- QA W5 延遲漂移：每位玩家的報告彙總（learning.report_agg）。與 session_results 的插入同一筆交易更新；
+-- n_reports／max_rowid 是對應的 session_results 指紋，不符或 version 不同就由 learning 重建。可隨時整列刪除。
+CREATE TABLE IF NOT EXISTS user_report_agg (
+    username TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    n_reports INTEGER NOT NULL,
+    max_rowid INTEGER NOT NULL,
+    agg_json TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS tr_session_results_agg_delete AFTER DELETE ON session_results
+BEGIN DELETE FROM user_report_agg WHERE username = OLD.username; END;
+CREATE TRIGGER IF NOT EXISTS tr_session_results_agg_update
+AFTER UPDATE OF username, mode, report_json, stars, ended_at ON session_results
+BEGIN DELETE FROM user_report_agg WHERE username IN (OLD.username, NEW.username); END;
 -- SYNC §11.5「索引」：每筆動作與每份報告都查；只新增索引，舊資料庫在下次啟動時補上
 CREATE INDEX IF NOT EXISTS ix_events_session_seq ON events (session_id, seq);
 CREATE INDEX IF NOT EXISTS ix_session_members_session ON session_members (session_id);
 CREATE INDEX IF NOT EXISTS ix_xp_ledger_user ON xp_ledger (username);
+-- QA W5（同類路徑）：每次場次結束都依使用者查錯題本與章節最近結果；沒有索引時是全表掃描（隨所有人的資料成長）
+CREATE INDEX IF NOT EXISTS ix_lesson_book_user ON lesson_book (username, resolved_at);
+CREATE INDEX IF NOT EXISTS ix_concept_results_recent ON concept_results (username, pack_id, chapter_id, played_at);
+CREATE INDEX IF NOT EXISTS ix_session_results_user_session ON session_results (username, session_id);
 """
 
 # ---------------------------------------------------------------------- 遷移（SPEC-EXP-SYNC §2.4）
@@ -469,6 +487,30 @@ class UnitOfWork:
             self.guard(sql + " ON CONFLICT (session_id, username, visit_id) WHERE visit_id <> '' DO NOTHING", params)
         else:
             self.execute(sql, params)
+
+    def put_report_agg(self, username: str, version: str, n_reports: int, agg_json: str) -> None:
+        """require（QA W5）：緊接在本人 session_results 的插入之後。寫入條件：插入後本人共有 n_reports 份，
+        且剛插入的那一列是本人 rowid 最大的一列；不成立（並行寫入、彙總過期）→ Conflict，呼叫端重讀重做。"""
+        self.require(
+            "INSERT INTO user_report_agg (username, version, n_reports, max_rowid, agg_json) "
+            "SELECT ?, ?, ?, last_insert_rowid(), ? "
+            "WHERE (SELECT COUNT(*) FROM session_results WHERE username = ?) = ? "
+            "AND (SELECT MAX(rowid) FROM session_results WHERE username = ?) = last_insert_rowid() "
+            "ON CONFLICT (username) DO UPDATE SET version = excluded.version, n_reports = excluded.n_reports, "
+            "max_rowid = excluded.max_rowid, agg_json = excluded.agg_json",
+            (username, version, n_reports, agg_json, username, n_reports, username))
+
+    def store_report_agg(self, username: str, version: str, n_reports: int, max_rowid: int, agg_json: str) -> None:
+        """寫回重建好的報告彙總（QA W5，GET /me/profile）：只有本人 session_results 此刻仍是 (n_reports,
+        max_rowid) 時才寫；否則（重建期間又有報告寫入或刪除）什麼都不做，下次需要時再重建。"""
+        self.execute(
+            "INSERT INTO user_report_agg (username, version, n_reports, max_rowid, agg_json) "
+            "SELECT ?, ?, ?, ?, ? "
+            "WHERE (SELECT COUNT(*) FROM session_results WHERE username = ?) = ? "
+            "AND (SELECT COALESCE(MAX(rowid), 0) FROM session_results WHERE username = ?) = ? "
+            "ON CONFLICT (username) DO UPDATE SET version = excluded.version, n_reports = excluded.n_reports, "
+            "max_rowid = excluded.max_rowid, agg_json = excluded.agg_json",
+            (username, version, n_reports, max_rowid, agg_json, username, n_reports, username, max_rowid))
 
     def record_lab_action(self, session_id: int, username: str, action_id: str, lab_id: str, action: str,
                           payload_hash: str, result: dict) -> None:
@@ -1158,9 +1200,65 @@ class Database:
     async def reports(self, username: str) -> list[dict]:
         rows = await self._read(lambda c: c.execute(
             "SELECT session_id, report_json, ended_at FROM session_results WHERE username=? "
-            "ORDER BY ended_at, session_id", (username,)).fetchall())
+            "ORDER BY ended_at, session_id, rowid", (username,)).fetchall())
         return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
                 for r in rows]
+
+    async def report_agg_state(self, username: str) -> dict:
+        """QA W5：本人的報告彙總列與 session_results 指紋（不解壓任何報告）。
+        回傳 {"row": {version, n_reports, max_rowid, agg_json} | None, "count", "max_rowid"}。"""
+        def fn(c):
+            row = c.execute("SELECT version, n_reports, max_rowid, agg_json FROM user_report_agg WHERE username=?",
+                            (username,)).fetchone()
+            n, mx = c.execute("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM session_results WHERE username=?",
+                              (username,)).fetchone()
+            return {"row": dict(row) if row else None, "count": n, "max_rowid": mx}
+        return await self._read(fn)
+
+    def report_page_sync(self, username: str, after: Optional[tuple], limit: int) -> list[dict]:
+        """彙總重建用（在執行緒呼叫）：依 (ended_at, session_id, rowid) 排序的一頁報告，已解壓。
+        after：上一頁最後一列的 (ended_at, session_id, rowid)。每列多帶 _key。"""
+        def fn(c):
+            if after is None:
+                rows = c.execute("SELECT rowid, session_id, report_json, ended_at FROM session_results "
+                                 "WHERE username=? ORDER BY ended_at, session_id, rowid LIMIT ?",
+                                 (username, limit)).fetchall()
+            else:
+                rows = c.execute("SELECT rowid, session_id, report_json, ended_at FROM session_results "
+                                 "WHERE username=? AND (ended_at, session_id, rowid) > (?, ?, ?) "
+                                 "ORDER BY ended_at, session_id, rowid LIMIT ?",
+                                 (username, *after, limit)).fetchall()
+            return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"],
+                     "_key": (r["ended_at"], r["session_id"], r["rowid"])} for r in rows]
+        return self._read_sync(fn)
+
+    async def reports_for_session(self, username: str, session_id: int) -> list[dict]:
+        """本人在一場的報告（探險重播）：只讀、只解壓那一場的列；順序同 reports()。"""
+        rows = await self._read(lambda c: c.execute(
+            "SELECT session_id, report_json, ended_at FROM session_results WHERE username=? AND session_id=? "
+            "ORDER BY ended_at, session_id, rowid", (username, session_id)).fetchall())
+        return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
+                for r in rows]
+
+    def evidence_page_sync(self, username: str, after: Optional[tuple], limit: int) -> list[dict]:
+        """GET /me/profile 用（在執行緒呼叫）：本人證據的一頁，順序同 evidence()（occurred_at, event_id）。
+        after：上一頁最後一列的 (occurred_at, event_id)。"""
+        def fn(c):
+            if after is None:
+                rows = c.execute("SELECT * FROM expedition_evidence WHERE username=? "
+                                 "ORDER BY occurred_at, event_id LIMIT ?", (username, limit)).fetchall()
+            else:
+                rows = c.execute("SELECT * FROM expedition_evidence WHERE username=? AND (occurred_at, event_id) > (?, ?) "
+                                 "ORDER BY occurred_at, event_id LIMIT ?", (username, *after, limit)).fetchall()
+            return [dict(r) for r in rows]
+        return self._read_sync(fn)
+
+    def history_sync(self, username: str) -> list[dict]:
+        """同 history()，同步版（在執行緒呼叫；GET /me/profile）。"""
+        return self._read_sync(lambda c: [dict(r) for r in c.execute(
+            "SELECT r.session_id, s.pack_id, r.mode, r.stars, r.xp, r.ended_at FROM session_results r "
+            "JOIN sessions s ON s.id = r.session_id WHERE r.username=? ORDER BY r.ended_at DESC, r.session_id DESC",
+            (username,)).fetchall()])
 
     async def save_replay(self, session_id: int, replay: dict) -> None:
         await self._run(lambda c: c.execute(
@@ -1245,6 +1343,16 @@ class Database:
         rows = await self._read(lambda c: c.execute(
             "SELECT * FROM lesson_book WHERE username=? ORDER BY id", (username,)).fetchall())
         return [_lesson(r) for r in rows]
+
+    async def unresolved_lessons(self, username: str) -> list[dict]:
+        """本人全部未結案的錯題（record_report 只需要這些；已結案的只計數，見 resolved_lesson_count）。"""
+        rows = await self._read(lambda c: c.execute(
+            "SELECT * FROM lesson_book WHERE username=? AND resolved_at IS NULL ORDER BY id", (username,)).fetchall())
+        return [_lesson(r) for r in rows]
+
+    async def resolved_lesson_count(self, username: str) -> int:
+        return (await self._read(lambda c: c.execute(
+            "SELECT COUNT(*) FROM lesson_book WHERE username=? AND resolved_at IS NOT NULL", (username,)).fetchone()))[0]
 
     async def badges(self, username: str) -> dict[str, str]:
         rows = await self._read(lambda c: c.execute(

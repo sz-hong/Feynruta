@@ -61,15 +61,30 @@ def test_pm8_seasons_doc_lists_every_choice_and_draft_validates():
 
 
 def test_i10_seasons_doc_lists_observe_template_lines():
-    """I-10：審核清單列出 companion 的 OBSERVE_TEMPLATE 原文，以及季節包每個沒有教具活動的重點代入後的句子。"""
+    """I-10、G08 §G.8：審核清單列出 companion 的通用觀察邀請句（不代入重點名稱），以及每個教具活動的核可題幹；
+    舊範本「換個條件再觀察…」不再出現。"""
     from backend.game.expedition.apprentice import OBSERVE_TEMPLATE
     doc = SEASONS_DOC.read_text(encoding="utf-8")
-    assert OBSERVE_TEMPLATE in doc
+    assert OBSERVE_TEMPLATE in doc and "{" not in OBSERVE_TEMPLATE
+    assert "換個條件再觀察" not in doc
     pack = load_packs("content/packs")["jh-science-seasons"]
     for c in pack.concepts:
-        for p in c.points:
-            line = OBSERVE_TEMPLATE.format(name=p.name)
-            has_act = any(a.point_id == p.point_id for a in c.activities)
-            assert (line in doc) != has_act, (c.concept_id, p.point_id)
         for a in c.activities:
             assert a.evidence.prompt in doc
+
+
+def test_g8_seasons_doc_records_pm_decision():
+    """G.8：outside 兩個候選都留著、不核可單一診斷；on 不建檔；季節包沒有任何核可對應。"""
+    doc = SEASONS_DOC.read_text(encoding="utf-8")
+    assert doc.count("PM（G.8）：留作候選，不核可單一診斷") == 2 and "PM（G.8）：不建檔" in doc
+    assert "☐ 核可" not in doc and "☐ 同意不建檔" not in doc
+    pack = load_packs("content/packs")["jh-science-seasons"]
+    a = pack.activity("sa-p2-flagpole")
+    assert a.diagnoses == [] and a.diagnosis_for("outside") is None and a.diagnosis_for("on") is None
+
+
+def test_g08_g4_seasons_doc_lists_monster_closing_templates():
+    """G08 §G.4：迷霧追問收尾的兩個句框列入審核清單。"""
+    from backend.game.expedition.apprentice import MONSTER_CLOSING_EVIDENCE, MONSTER_CLOSING_PLAIN
+    doc = SEASONS_DOC.read_text(encoding="utf-8")
+    assert MONSTER_CLOSING_EVIDENCE in doc and MONSTER_CLOSING_PLAIN in doc
