@@ -174,6 +174,11 @@ def walk_keys(obj, path=""):
 
 def evidence_rows(srv: FlowServer, user: str) -> list[dict]:
     """Decoded evidence rows of one user for the boss encounter (SPEC-EVENT; packed columns unpacked)."""
+    return [r for r in evidence_rows_all(srv, user) if BOSS in r["_text"]]
+
+
+def evidence_rows_all(srv: FlowServer, user: str) -> list[dict]:
+    """Every decoded evidence row of one user (detail fields merged)."""
     rows = srv.rows("SELECT * FROM expedition_evidence WHERE username=?", user)
     cols = [r[1] for r in srv.rows("PRAGMA table_info(expedition_evidence)")]
     out = []
@@ -187,8 +192,7 @@ def evidence_rows(srv: FlowServer, user: str) -> list[dict]:
             d = {**{k: v for k, v in extra.items() if k not in d}, **d}
         blob = json.dumps({k: (v.decode("utf-8", "replace") if isinstance(v, bytes) else v) for k, v in d.items()},
                           ensure_ascii=False, default=str)
-        if BOSS in blob:
-            out.append({**d, "_text": blob})
+        out.append({**d, "_text": blob})
     return out
 
 
