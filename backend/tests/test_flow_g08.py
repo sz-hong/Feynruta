@@ -1,8 +1,8 @@
 """G08 boss "explain" round: answer-mode choice — acceptance (docs/plans/w5-g08-contract.md §G.6), end to end.
 
-Written before the code lands (coordinator, W5). Every case that needs G08 is a strict xfail naming the owner from
-§G.7; remove the marker when the piece lands. The regression cases at the bottom (flags off, general room) pass
-today and must keep passing.
+Written before the code landed (coordinator, W5); the strict xfails were removed once the G08 server side was
+merged. Each case still names its §G.7 owner in a comment. The regression cases at the bottom (flags off, general
+room) must keep passing.
 
 Each assertion cites its clause: §A.1–§A.5 flow, §A.2 compose shape, §A.3 events, §G.1 timing / skip / reasons /
 reconnect / deadline, §G.2 compose content, §G.6 acceptance list. FakeAI, FakeClock, fixed map seeds.
@@ -20,8 +20,6 @@ OWNER_ROUND = "lab-engine (G04): boss talk-round state machine, compose question
 OWNER_EVENTS = "learning (G03): answer_kind compose, unanswered_reason"
 
 
-def g08_xfail(owner: str):
-    return pytest.mark.xfail(strict=True, reason=f"G08 not implemented yet (W5); owner {owner}")
 
 
 @pytest.fixture
@@ -68,7 +66,7 @@ def _answer(o, u, chosen: str, nq: dict, correct: bool = True) -> dict:
 
 # --------------------------------------------------------------------------- 1–4 players, same round
 
-@g08_xfail(OWNER_ROUND)
+# owner: OWNER_ROUND
 @pytest.mark.parametrize("n", [1, 2, 3, 4])
 def test_each_player_chooses_own_mode_and_round_resolves(g08, n):
     """§G.6 "1–4 人同島同輪"; §A.1.4 each may choose differently; next round starts (§G.6 下一回合可繼續)."""
@@ -95,7 +93,7 @@ def test_each_player_chooses_own_mode_and_round_resolves(g08, n):
 
 # --------------------------------------------------------------------------- the four-player case (§G.6)
 
-@g08_xfail(OWNER_ROUND)
+# owner: OWNER_ROUND
 def test_four_players_compose_free_disconnect_before_reconnect_after(g08):
     """§G.6: amy compose, ben free, cal drops before choosing and comes back, dee chooses then reconnects.
     §G.1: reconnect does not restart the clock; §A.5: chosen → my_mode + question, not chosen → mode_offer."""
@@ -127,7 +125,7 @@ def test_four_players_compose_free_disconnect_before_reconnect_after(g08):
     assert b is None or b["round"] == 1                                    # resolved once, next round started
 
 
-@g08_xfail(OWNER_ROUTE)
+# owner: OWNER_ROUTE
 def test_offline_at_expiry_is_disconnected_not_timeout(g08):
     """§G.1: 到期時本人離線記 disconnected; never a wrong answer, never a concept error."""
     srv, o, (amy, ben), marks = g08(2)
@@ -142,7 +140,7 @@ def test_offline_at_expiry_is_disconnected_not_timeout(g08):
 
 # --------------------------------------------------------------------------- deadline, nobody, resend
 
-@g08_xfail(OWNER_ROUTE)
+# owner: OWNER_ROUTE
 def test_choice_just_before_deadline_wins_and_just_after_is_refused(g08):
     """§G.1: 截止同時送達時以房鎖內先處理者為準，只有一個結果; after skip/timeout, free/compose/EXP_ANSWER refused."""
     srv, o, (amy, ben), marks = g08(2)
@@ -163,7 +161,7 @@ def test_choice_just_before_deadline_wins_and_just_after_is_refused(g08):
     assert len(reasons) == 1 and '"timeout"' in reasons[0]["_text"], rows   # one outcome only
 
 
-@g08_xfail(OWNER_ROUTE)
+# owner: OWNER_ROUTE
 def test_skip_then_answer_is_refused(g08):
     srv, o, (amy, ben), marks = g08(2)
     rnd = g.last_offer(amy, marks[0])["round"]
@@ -177,7 +175,7 @@ def test_skip_then_answer_is_refused(g08):
     assert any('"skipped"' in r["_text"] for r in rows), rows              # §G.1 unanswered_reason skipped
 
 
-@g08_xfail(OWNER_ROUTE)
+# owner: OWNER_ROUTE
 def test_nobody_chooses_round_still_resolves_and_next_starts(g08):
     """§G.1 全員未選或都跳過：回合照常結算並進入下一回合，不得卡住、不得無限重抽."""
     srv, o, users, marks = g08(3)
@@ -191,7 +189,7 @@ def test_nobody_chooses_round_still_resolves_and_next_starts(g08):
         assert not any('"verdict": "wrong"' in r["_text"] for r in rows)   # never counted as wrong (§G.1)
 
 
-@g08_xfail(OWNER_ROUTE)
+# owner: OWNER_ROUTE
 def test_resends_do_not_restart_clock_or_pay_twice(g08):
     """§G.1 重複的 ready 不重計; §A.1.2 second mode → ALREADY_SUBMITTED; §G.6 不重領 (lights, evidence)."""
     srv, o, (amy, ben), marks = g08(2)
@@ -218,7 +216,7 @@ def test_resends_do_not_restart_clock_or_pay_twice(g08):
 
 # --------------------------------------------------------------------------- leaks
 
-@g08_xfail(OWNER_ROUND)
+# owner: OWNER_ROUND
 def test_offer_and_compose_leak_nothing_and_modes_stay_private(g08):
     """§G.2 mode_offer 不得透露題目、重點或證據; §A.2 no order/distractor/criteria; my_mode only in one's own copy."""
     srv, o, (amy, ben, cal), marks = g08(3)
@@ -241,7 +239,7 @@ def test_offer_and_compose_leak_nothing_and_modes_stay_private(g08):
 
 # --------------------------------------------------------------------------- events
 
-@g08_xfail(OWNER_EVENTS)
+# owner: OWNER_EVENTS
 def test_compose_answer_is_operate_reasoning_not_explain(g08):
     """§A.3: answered.answer_kind = compose, modality = operate; free stays explain."""
     srv, o, (amy, ben), marks = g08(2)
@@ -256,7 +254,7 @@ def test_compose_answer_is_operate_reasoning_not_explain(g08):
     assert b and not any('"answer_kind": "compose"' in t for t in b), b
 
 
-@g08_xfail(OWNER_ROUND)
+# owner: OWNER_ROUND
 def test_unapproved_compose_means_no_offer_and_a_non_text_round(tmp_path, monkeypatch):
     """§A.1.1 + §G.2: without approved criteria the whole team gets a non-text type at draw time; no mode_offer."""
     g.compose_packs(tmp_path, monkeypatch, approved=False)

@@ -1,8 +1,8 @@
 """G08 security probes for C→S EXP_BOSS_MODE (docs/plans/w5-g08-contract.md §A.1, §E, §G.1).
 
 Probes that already hold, because the message is strict and today unknown, are plain tests. They guard that the
-strict model keeps rejecting these payloads once the route exists. Probes that need G08 state are strict xfail
-with an owner. The full probe list, including `input_mode` (ADR-0002 §4.5, §7), is in
+strict model keeps rejecting these payloads once the route exists. Probes that need G08 state
+were strict xfail until the server side landed; owner backend-core (G01). The full probe list, including `input_mode` (ADR-0002 §4.5, §7), is in
 docs/security/eai-p0-review.md §W5-G08.
 """
 from __future__ import annotations
@@ -65,7 +65,6 @@ def test_boss_mode_strict_payload_is_rejected(plain, payload):
     u.barrier()                                                           # connection still usable (AUTH round trip)
 
 
-@pytest.mark.xfail(strict=True, reason=f"G08 not implemented yet (W5); owner {OWNER}")
 def test_boss_mode_outside_a_battle_or_for_another_round_is_wrong_step(g08):
     """§A.1.2: round 不是目前回合 → WRONG_STEP; also not in a battle / another encounter (no state change)."""
     srv, o, (amy, ben), marks = g08(2)
@@ -80,7 +79,6 @@ def test_boss_mode_outside_a_battle_or_for_another_round_is_wrong_step(g08):
     assert g.mode(amy, "free", rnd)["type"] == "RESULT"                  # the real choice still works
 
 
-@pytest.mark.xfail(strict=True, reason=f"G08 not implemented yet (W5); owner {OWNER}")
 def test_compose_answer_shape_is_checked(g08):
     """§A.1.3: compose answer is list[str] of length slots over the offered evidence_id; anything else is refused
     without credit (unknown or duplicate ids, wrong length, free text for compose, other point's ids)."""
@@ -96,7 +94,6 @@ def test_compose_answer_shape_is_checked(g08):
     assert o.player(amy.name).current is not None and amy.name not in g.battle(o, amy.name)["answered"]
 
 
-@pytest.mark.xfail(strict=True, reason=f"G08 not implemented yet (W5); owner {OWNER}")
 def test_ready_withheld_cannot_stall_the_team(g08):
     """§G.1: 送達後 5 秒仍沒收到就由 Server 起算 — a client that never sends ready still times out."""
     srv, o, (amy, ben), marks = g08(2)
