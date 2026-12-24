@@ -440,6 +440,7 @@ class LabClient:
 
     async def open(self) -> None:
         self.expect_close, self.closed_code = False, None
+        self.opened_at = round(time.perf_counter() - self.st.t0, 1)
         self.ws = await websockets.connect(self.ws_url, max_size=2 ** 22, open_timeout=30)
         self.task = asyncio.create_task(self._read(self.ws))
         r = await self.req("AUTH", {"token": self.token})
@@ -453,6 +454,9 @@ class LabClient:
     def _remember(self, lab: dict | None) -> None:
         if isinstance(lab, dict) and lab.get("lab_id"):
             self.labs[lab["lab_id"]] = lab
+            h = self.__dict__.setdefault("lab_hist", collections.deque(maxlen=40))      # 錯誤現場用（error_samples）
+            h.append((round(time.perf_counter() - self.st.t0, 2), lab["lab_id"][-6:], lab.get("phase"),
+                      [(m.get("user"), m.get("status"), m.get("online")) for m in lab.get("members", [])]))
 
     async def _read(self, ws) -> None:
         try:
@@ -461,6 +465,8 @@ class LabClient:
                 t, p = m.get("type"), m.get("payload") or {}
                 if t in ("RESULT", "ERROR", "EXP_BATTLE") and isinstance(p, dict):
                     self.boss_seen(p)
+                if t in ("RESULT", "EXP_LAB", "EXP_STATE") and isinstance(p, dict) and knocked_out(p):
+                    self.knocked = round(time.perf_counter() - self.st.t0, 2)
                 if t in ("RESULT", "ERROR"):
                     if isinstance(p, dict):
                         self._remember(p.get("lab"))
@@ -501,6 +507,8 @@ class LabClient:
         payload = {"lab_id": lab_id, "action_id": action_id or uuid.uuid4().hex, "action": action, **f}
         t0 = time.perf_counter()
         m = await self.req("EXP_LAB", payload, "lab")
+        self.__dict__.setdefault("lab_sent", collections.deque(maxlen=20)).append(
+            (round(t0 - self.st.t0, 2), lab_id[-6:], action, m["type"], (m.get("payload") or {}).get("code")))
         if self.st.counted(t0):
             self.st.by_action.setdefault(action, []).append(time.perf_counter() - t0)
         if m["type"] == "ERROR":
@@ -567,6 +575,18 @@ async def kick_relogin(c: LabClient, st: LabStats) -> None:
     await asyncio.gather(c.task, return_exceptions=True)
     st.err(f"kicked_close_code={c.closed_code}", injected=True)
     await c.open()
+
+
+def knocked_out(p: dict) -> bool:
+    """P12（lab.py _w_knock）：答錯扣到體力歸零 → 回區域入口、離組；回覆的 result（或 private.result）帶 knocked_out。"""
+    for r in (p.get("result"), (p.get("private") or {}).get("result") if isinstance(p.get("private"), dict) else None):
+        if isinstance(r, dict) and r.get("knocked_out"):
+            return True
+    return False
+
+
+def still_member(c, lab: dict | None) -> bool:
+    return any(m.get("user") == c.name for m in (lab or {}).get("members", []))
 
 
 def _sun(lab: dict) -> dict:
@@ -681,7 +701,13 @@ class Room:
             return
         lab_id = r["payload"]["lab"]["lab_id"]
         st.groups += 1
-        await b.lab(lab_id, "join")
+        for c in (a, b):
+            c.knocked = None
+        j = await b.lab(lab_id, "join")
+        if j["type"] == "ERROR":
+            st.err(f"EXP_LAB join:{j['payload'].get('code')}")
+            st.sample("join", user=b.name, reply=j["payload"], opened_at=getattr(b, "opened_at", None),
+                      boss=b.boss_state() if st.g08 else None, bpub=getattr(b, "bpub", None))
         await a.lab(lab_id, "start")
         roles = {}
 
@@ -730,11 +756,24 @@ class Room:
             for c in stay:
                 if roles.get(c.name) == "predict" and c.alive:
                     lab = await self._wait_lab(c, lab_id, lambda x: x.get("phase") == "revealed")
+                    if not still_member(c, lab):
+                        await asyncio.sleep(0.2)                        # 回覆與 EXP_LAB 推播可能先後到
+                        if getattr(c, "knocked", None) is not None and not still_member(c, c.labs.get(lab_id)):
+                            st.w4_count("knocked out at reveal (P12)")  # 合法：已離組，不能看草稿、交證據
+                            continue
                     if author is not None and c is not author:          # W4：共同揭曉後展開組員草稿（PM-4）
                         st.w4_count("draft_view")
+                        before = c.labs.get(lab_id)
                         d = await c.lab(lab_id, "draft_view", dup=False, user=author.name)
                         if d["type"] == "ERROR":
                             st.err(f"EXP_LAB draft_view:{d['payload'].get('code')}")
+                            st.sample("draft_view", viewer=c.name, author=author.name, reply=d["payload"],
+                                      viewer_opened_at=getattr(c, "opened_at", None),
+                                      author_opened_at=getattr(author, "opened_at", None),
+                                      roles=dict(roles), lab_before=before, lab_now=c.labs.get(lab_id),
+                                      viewer_hist=[x for x in getattr(c, "lab_hist", []) if x[1] == lab_id[-6:]],
+                                      viewer_sent=list(getattr(c, "lab_sent", [])),
+                                      author_sent=list(getattr(author, "lab_sent", [])), is_a=c is a)
                     await self._evidence(c, lab_id)
         if gone:
             await asyncio.gather(*gone.values(), return_exceptions=True)
