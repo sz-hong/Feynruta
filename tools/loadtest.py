@@ -438,7 +438,13 @@ class LabClient:
         r.raise_for_status()
         self.token = r.json()["token"]
 
+    def note(self, *ev) -> None:
+        """錯誤現場用的近期事件（TOO_FAR 樣本）：開連線、AUTH、關閉、EXP_WORLD、自己被移動、送出的移動。"""
+        h = self.__dict__.setdefault("ev_hist", collections.deque(maxlen=30))
+        h.append((round(time.perf_counter() - self.st.t0, 2), *ev))
+
     async def open(self) -> None:
+        self.note("open")
         self.expect_close, self.closed_code = False, None
         self.opened_at = round(time.perf_counter() - self.st.t0, 1)
         self.ws = await websockets.connect(self.ws_url, max_size=2 ** 22, open_timeout=30)
@@ -446,6 +452,7 @@ class LabClient:
         r = await self.req("AUTH", {"token": self.token})
         if r["type"] != "RESULT":
             raise RuntimeError(f"AUTH {r}")
+        self.note("auth ok")
 
     @property
     def alive(self) -> bool:
@@ -478,8 +485,16 @@ class LabClient:
                 elif t == "EXP_WORLD":
                     self.world = p
                     self.world_ev.set()
+                    self.note("EXP_WORLD", p.get("seed"))
+                elif t == "EXP_PLAYERS" and isinstance(p, dict) and p.get("user") == self.name:
+                    self.note("moved by server", p.get("x"), p.get("z"))
+                if t == "ERROR" and isinstance(p, dict) and p.get("code") == "TOO_FAR":
+                    self.note("TOO_FAR")
+                if t in ("RESULT", "EXP_LAB", "EXP_STATE") and isinstance(p, dict) and knocked_out(p):
+                    self.note("knocked out")
         except websockets.ConnectionClosed as exc:
             self.closed_code = exc.rcvd.code if exc.rcvd else None
+            self.note("closed", self.closed_code)
         finally:
             if ws is self.ws and not self.expect_close:
                 self.st.err(f"unexpected disconnect code={self.closed_code}")
@@ -522,6 +537,7 @@ class LabClient:
         return m
 
     async def move_to(self, x: float, z: float) -> None:
+        self.note("move", x, z)
         await self.ws.send(json.dumps({"type": "EXP_MOVE", "payload": {"x": x, "z": z, "heading": 0}}))
 
     async def drop(self, code: int = 1000) -> None:
@@ -955,9 +971,15 @@ class Room:
         for c in cs:
             r = await c.req("EXP_INTERACT", {"encounter_id": G08_BOSS}, "other")
             if r["type"] == "ERROR" and r["payload"].get("code") == "TOO_FAR":    # 位置還沒到（剛重連）：再走一次
+                pos1 = await self.seam("POST", "/_loadtest/pos", {"user": c.name, "encounter_id": G08_BOSS})
                 await c.move_to(enc["x"], enc["z"] + 1)
                 await asyncio.sleep(0.5)
                 r = await c.req("EXP_INTERACT", {"encounter_id": G08_BOSS}, "other")
+                if r["type"] == "ERROR" and r["payload"].get("code") == "TOO_FAR":
+                    pos2 = await self.seam("POST", "/_loadtest/pos", {"user": c.name, "encounter_id": G08_BOSS})
+                    st.sample("EXP_INTERACT boss:TOO_FAR", user=c.name, client_enc={"x": enc["x"], "z": enc["z"]},
+                              client_seed=(c.world or {}).get("seed"), cs0_seed=(cs[0].world or {}).get("seed"),
+                              server_first=pos1, server_second=pos2, events=list(getattr(c, "ev_hist", [])))
             if r["type"] == "ERROR":
                 st.err(f"EXP_INTERACT boss:{r['payload'].get('code')}")
                 return out
