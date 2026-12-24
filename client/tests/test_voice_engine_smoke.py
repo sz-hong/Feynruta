@@ -57,3 +57,18 @@ def test_real_engine_in_zh_mode_returns_plain_traditional_text(monkeypatch):
     t = SherpaWhisperTranscriber(lambda: Path(SMOKE))
     text = t.transcribe(pcm("0.wav"))                                  # 英文音檔、中文模式：只確認回傳純文字，不判斷內容
     assert isinstance(text, str) and "<" not in text
+
+
+def test_real_engine_loads_from_a_non_ascii_path_with_spaces(tmp_path):
+    """G11 審查 5：Windows 的使用者資料夾常有中文；這裡在 Linux 上確認真模型從中文＋空白路徑載入（Windows 由 CD 的自我檢查看路徑）。"""
+    import shutil
+
+    from client.voice import sherpa_stt
+    from client.voice.pack import WHISPER_BASE
+    d = tmp_path / "王小明 的資料" / "語音 套件"
+    d.mkdir(parents=True)
+    for f in WHISPER_BASE.files:
+        shutil.copyfile(Path(SMOKE) / f.name, d / f.name)
+    t = sherpa_stt.SherpaWhisperTranscriber(lambda: d, engine_factory=lambda f: sherpa_stt._sherpa_engine(f, "en"))
+    text = t.transcribe(pcm("0.wav"))
+    assert t.loads == 1 and {"YELLOW", "LAMPS", "NIGHTFALL"} & set(text.upper().replace(",", " ").replace(".", " ").split()), text

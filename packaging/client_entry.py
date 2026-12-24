@@ -1,7 +1,8 @@
 """PyInstaller 打包用的進入點（等同 python -m client.main）。
 
---voice-selftest：打包後的檢查（CD 用，不需要麥克風、模型或畫面）：語音的執行期模組都載得起來、OpenCC s2twp 可用，
-印一行 JSON 後結束（0＝全部可用）。不開麥克風、不讀語音套件、不連網。"""
+--voice-selftest：打包後的檢查（CD 用，不需要麥克風、模型或畫面）：語音的執行期模組都載得起來、OpenCC s2twp 可用、
+兩個原生程式庫打得開中文與空白路徑下的檔（暫存資料夾，用完刪掉），印一行 JSON 後結束（0＝全部可用）。
+不開麥克風、不讀語音套件、不連網。"""
 import sys
 
 
@@ -26,6 +27,14 @@ def voice_selftest() -> int:
         out["whisper_api"] = "ok" if hasattr(sherpa_onnx.OfflineRecognizer, "from_whisper") else "missing"
     except Exception as e:  # noqa: BLE001
         out["whisper_api"] = type(e).__name__
+    try:                                           # G11 審查 5：中文與空白路徑（Windows 的使用者名稱常是中文）
+        import tempfile
+        from pathlib import Path
+
+        from client.voice.selftest import probe_paths
+        out.update(probe_paths(Path(tempfile.gettempdir()) / "Feynruta 語音自我檢查"))
+    except Exception as e:  # noqa: BLE001
+        out["paths"] = type(e).__name__
     line = json.dumps(out, ensure_ascii=False)
     if sys.stdout is not None:                     # 視窗程式（console=False）在 Windows 沒有 stdout
         print(line)

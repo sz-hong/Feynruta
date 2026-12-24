@@ -8,7 +8,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 ROOT = Path(SPECPATH).parent
 
 VOICE_IMPORTS = ["PySide6.QtMultimedia", "PySide6.QtTextToSpeech", "sherpa_onnx", "sherpa_onnx.lib._sherpa_onnx",
-                 "opencc", "opencc.clib.opencc_clib", "client.voice.pack", "client.voice.pack_ctl", "client.voice.sherpa_stt"]
+                 "opencc", "opencc.clib.opencc_clib", "client.voice.pack", "client.voice.pack_ctl", "client.voice.sherpa_stt", "client.voice.selftest"]
 
 a = Analysis(
     [str(ROOT / "packaging" / "client_entry.py")],
