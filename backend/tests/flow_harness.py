@@ -64,8 +64,12 @@ class FlowServer:
         game_mod.new_seed = self._new_seed
         self.clock = clock or FakeClock()
         self.db_path = str(db_path)
-        self.settings = Settings(db_path=self.db_path, packs_dir=str(PACKS), exp_ai_enabled=True, ai="fake", **kw)
-        self.app = main.create_app(self.settings)
+        try:
+            self.settings = Settings(db_path=self.db_path, packs_dir=str(PACKS), exp_ai_enabled=True, ai="fake", **kw)
+            self.app = main.create_app(self.settings)
+        except BaseException:
+            game_mod.new_seed = self._prev_new_seed           # 建構失敗時 close() 不會執行：還原地圖序列，不污染之後的測試
+            raise
         self.hub = self.app.state.hub
         self.hub.mono_clock = self.clock
         self.hub.sleep_until = self.clock.sleep_until
