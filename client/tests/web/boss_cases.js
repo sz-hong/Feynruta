@@ -297,7 +297,8 @@ const CASES = {
         const hit = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
         const over = vis(ns) ? others.filter(o => hit(rect(ns), rect(o))).map(o => o.className || o.tagName) : [];
         const bar = [...document.querySelectorAll(".exp-bossbar, .exp-panel .cardx")].filter(vis);      // 島上的浮動名牌也不可以蓋到關主列、卡片
-        const labels = [...document.querySelectorAll(".exp-label")].filter(vis).filter(l => bar.some(b => hit(rect(l), rect(b)))).map(l => l.textContent.slice(0, 10));
+        if (!document.querySelector(".exp-banner.t-probe")) APP.ui.mount(APP.ui.el("div.title.exp-banner.t-probe", [APP.ui.el("h1", "🏝️ 登島標題")]));   // 重新整理後直接回到關主戰：登島大標題也不可以蓋住
+        const labels = [...document.querySelectorAll(".exp-label, .exp-banner")].filter(vis).filter(l => bar.some(b => hit(rect(l), rect(b)))).map(l => l.textContent.slice(0, 10));
         const zone = [...document.querySelectorAll(".hud .zone, .exp-zone, .zonechip")].map(n => n.textContent).join("|")
           || [...document.querySelectorAll(".chip")].map(n => n.textContent).filter(t => t.includes("🏝️")).join("|");
         return { step: vis(ns) ? ns.textContent : null, over, labels, zone, meter: [...document.querySelectorAll(".exp-meter")].filter(vis).length };
