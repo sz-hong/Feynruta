@@ -1,0 +1,199 @@
+"""--g08-traffic in tools/loadtest.py and its seams in tools/loadserver.py (coordinator, W5 G08).
+
+Each room fights the zone-3 boss after its lab: per player and talk round a choice of compose, free, skip, letting
+the clock run out (timeout), or reconnecting before choosing; resends must be refused with ALREADY_SUBMITTED
+(docs/plans/w5-g08-contract.md §A.1.2, §G.1, coordinator ruling a). check_db counts duplicate and missing boss
+outcomes: per player and talk round exactly one answered (free/compose) or unanswered row (§G.1, SYNC §2.3).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.tests.test_flow_loadseam import TOKEN, _env
+from backend.tests.test_flow_loadtest_cli import FakeLabClient, _args
+from tools import loadserver, loadtest
+
+
+def test_g08_traffic_flag_defaults_off():
+    assert _args().g08_traffic is False
+    assert _args("--g08-traffic").g08_traffic is True
+
+
+def test_boss_seams_require_the_token_and_an_island(tmp_path):
+    app = loadserver.build_app(_env(tmp_path, FEYNRUTA_LOADTEST_SEAM="1", FEYNRUTA_LOADTEST_TOKEN=TOKEN))
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    with TestClient(app) as tc:
+        for path, body in (("/_loadtest/boss_ready", {"user": "nobody", "zone": 2}),
+                           ("/_loadtest/boss_state", {"user": "nobody"})):
+            assert tc.post(path, json=body).status_code == 401
+            assert tc.post(path, json=body, headers=h).status_code == 409
+
+
+# ------------------------------------------------------------------ the boss loop against a scripted server
+
+class BossClient(FakeLabClient):
+    """Answers EXP_BOSS_MODE / EXP_ANSWER like the G08 server: a second choice or answer → ALREADY_SUBMITTED."""
+    alive = True
+
+    def __init__(self, name, st, script):
+        super().__init__(name, st)
+        self.script = script
+
+    async def req(self, t, payload, kind=None, timeout=30):
+        self.sent.append((t, payload))
+        return self.script.reply(self.name, t, payload)
+
+    async def move_to(self, x, z):
+        return None
+
+
+class Script:
+    """One talk round (round 1) then one plain round (round 2), then the boss is beaten."""
+
+    def __init__(self, names):
+        self.names = names
+        self.round = 1
+        self.mode = {n: "offered" for n in names}
+        self.answered = set()
+        self.over = False
+        self.waited = set()
+
+    def state(self, user):
+        if self.over:
+            return {"in_battle": False}
+        m = self.mode.get(user) if self.round == 1 else None
+        return {"in_battle": True, "round": self.round, "mode": m, "answered": user in self.answered, "alive": True,
+                "waiting": len([n for n in self.names if n not in self.answered]),
+                "answer": ["e1", "e2"] if m == "compose" else "text"}
+
+    def settle(self):
+        if all(n in self.answered for n in self.names):
+            self.round += 1
+            self.answered = set()
+            if self.round > 2:
+                self.over = True
+
+    def expire(self):                                     # the server's clock: offered → timeout
+        for n in self.names:
+            if self.round == 1 and self.mode[n] == "offered" and n not in self.answered:
+                self.mode[n] = "timeout"
+                self.answered.add(n)
+        self.settle()
+
+    def reply(self, user, t, p):
+        if t == "EXP_INTERACT":
+            return {"type": "RESULT", "payload": {}}
+        if t == "EXP_BOSS_MODE":
+            if p["mode"] == "ready":
+                return {"type": "RESULT", "payload": {"mode_offer": {"round": 1}}}
+            if self.mode[user] != "offered" or user in self.answered:
+                return {"type": "ERROR", "payload": {"code": "ALREADY_SUBMITTED"}}
+            self.mode[user] = p["mode"]
+            if p["mode"] == "skip":
+                self.answered.add(user)
+                self.settle()
+            return {"type": "RESULT", "payload": {"my_mode": p["mode"]}}
+        if t == "EXP_ANSWER":
+            if user in self.answered:
+                return {"type": "ERROR", "payload": {"code": "ALREADY_SUBMITTED"}}
+            self.answered.add(user)
+            self.settle()
+            return {"type": "RESULT", "payload": {"result": {}}}
+        raise AssertionError(t)
+
+
+def _boss_room(monkeypatch, plans):
+    st = loadtest.LabStats(g08=True)
+    names = list(plans)
+    script = Script(names)
+    cs = [BossClient(n, st, script) for n in names]
+    for c in cs:
+        c.world = {"encounters": [{"encounter_id": loadtest.G08_BOSS, "x": 0.0, "z": 0.0}]}
+    calls = []
+
+    async def seam(method, path, body=None):
+        calls.append(path)
+        if path == "/_loadtest/boss_state":
+            return script.state(body["user"])
+        return {}
+    args = loadtest.build_parser().parse_args(["--scenario", "lab", "--g08-traffic"])
+    room = loadtest.Room(0, cs, st, args, seam)
+    monkeypatch.setattr(loadtest, "pick_boss_mode", lambda name, rnd: plans[name])
+    monkeypatch.setattr(loadtest.random, "random", lambda: 0.0)              # every optional resend happens
+
+    async def sleep(*a, **k):                                                 # waiting = the server clock moves
+        script.expire()
+    monkeypatch.setattr(loadtest.asyncio, "sleep", sleep)
+
+    async def reconnect(c):
+        st.g08_count("reconnect before choosing")
+    room._boss_reconnect = reconnect
+    return st, room, cs, calls
+
+
+def test_boss_loop_choices_resends_and_outcomes(monkeypatch):
+    plans = {"a": "compose", "b": "free", "c": "skip", "d": "wait"}
+    st, room, cs, calls = _boss_room(monkeypatch, plans)
+    out = asyncio.run(room._boss())
+    assert out == {("a", "answered"): 1, ("b", "answered"): 1, ("c", "unanswered"): 1, ("d", "unanswered"): 1}
+    assert "/_loadtest/boss_ready" in calls
+    assert st.errors == {}, st.errors
+    sent = {c.name: [p.get("mode") for t, p in c.sent if t == "EXP_BOSS_MODE"] for c in cs}
+    assert sent["a"][:2] == ["ready", "compose"] and sent["c"][:2] == ["ready", "skip"]
+    assert "free" not in sent["d"] and "compose" not in sent["d"]                 # d lets the clock run out
+    assert st.g08_sent["EXP_BOSS_MODE resend:ALREADY_SUBMITTED (expected)"] >= 1  # ruling (a)
+    assert st.g08_sent["mode compose"] == 1 and st.g08_sent["mode skip"] == 1 and st.g08_sent["timeout"] == 1
+    a_answers = [p["answer"] for t, p in cs[0].sent if t == "EXP_ANSWER"]
+    assert a_answers[0] == ["e1", "e2"]                                           # compose answer from the seam
+
+
+def test_boss_loop_reconnect_before_choosing_then_free(monkeypatch):
+    st, room, cs, _ = _boss_room(monkeypatch, {"a": "reconnect", "b": "free"})
+    out = asyncio.run(room._boss())
+    assert out[("a", "answered")] == 1 and st.g08_sent["reconnect before choosing"] == 1
+    assert [p.get("mode") for t, p in cs[0].sent if t == "EXP_BOSS_MODE"][-2:] == ["free", "free"]   # + resend
+
+
+def test_unexpected_refusal_is_an_error(monkeypatch):
+    st, room, cs, _ = _boss_room(monkeypatch, {"a": "free", "b": "free"})
+
+    def refuse(user, t, p):
+        return {"type": "ERROR", "payload": {"code": "WRONG_STEP"}}
+    cs[0].script.reply = refuse
+    asyncio.run(room._boss())
+    assert any(k.startswith("EXP_BOSS_MODE:WRONG_STEP") or k.startswith("EXP_INTERACT") for k in st.errors), st.errors
+
+
+# ------------------------------------------------------------------ check_db: duplicate and missing boss outcomes
+
+def _db(tmp_path, rows):
+    p = tmp_path / "e.db"
+    con = sqlite3.connect(p)
+    con.execute("CREATE TABLE expedition_evidence (username TEXT, event_id TEXT, session_id INTEGER, verb TEXT, "
+                "path TEXT, encounter_id TEXT, attempt_id TEXT, detail TEXT, lab_id TEXT)")
+    con.execute("CREATE TABLE exp_lab_actions (session_id INTEGER, username TEXT, lab_id TEXT, action TEXT)")
+    con.execute("CREATE TABLE sessions (id INTEGER)")
+    con.executemany("INSERT INTO expedition_evidence (username, event_id, session_id, verb, path, encounter_id, "
+                    "attempt_id, detail) VALUES (?,?,?,?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+    return str(p)
+
+
+def test_check_db_counts_boss_outcomes(tmp_path):
+    rows = [("a", "e1", 1, "answered", "boss", "z2-boss", "t1", json.dumps({"answer_kind": "compose"})),
+            ("a", "e2", 1, "answered", "boss", "z2-boss", "t1", json.dumps({"answer_kind": "compose"})),  # dup
+            ("b", "e3", 1, "unanswered", None, "z2-boss", None, json.dumps({"round": 1})),
+            ("b", "e4", 1, "unanswered", None, "z2-boss", None, json.dumps({"round": 1})),                # dup
+            ("c", "e5", 1, "unanswered", None, "z2-boss", None, json.dumps({"round": 1}))]
+    expect = {"a": {"answered": 2}, "b": {"unanswered": 1}, "c": {"unanswered": 2}, "d": {"answered": 1}}
+    out = loadtest.check_db(_db(tmp_path, rows), [], g08_expect=expect)
+    assert out["g08_duplicate_answered"] == 1 and out["g08_duplicate_unanswered"] == 1
+    # distinct outcomes, so a duplicate never hides a missing one: a 1 of 2, c 1 of 2, d 0 of 1 → 3 missing
+    assert out["g08_missing"] == 3
+    assert out["g08_answered_rows"] == 2 and out["g08_unanswered_rows"] == 3
