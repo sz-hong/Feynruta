@@ -85,6 +85,17 @@ class VoiceController(QObject):
             self._caps = {"stt": stt, "tts": bool(self.speaker().voices("zh-TW"))}
         return dict(self._caps)
 
+    def pack_changed(self) -> None:
+        """語音套件裝好或移除：重新判斷能力；移除時放掉模型、關掉語音輸入。"""
+        self._caps = None
+        if not self.caps()["stt"]:
+            if hasattr(self.stt, "unload"):
+                self.stt.unload()
+            if self.on:
+                self.on = False
+                self.cancel("user")
+        self.push()
+
     def speaker(self) -> Speaker:
         if self._speaker is None:
             try:
@@ -213,9 +224,24 @@ def _default_mic() -> MicDevice:
     return QtMic()
 
 
+def voice_setting_on() -> bool:
+    return os.environ.get("FEYNRUTA_VOICE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def default_voice_pack():
+    """FEYNRUTA_VOICE 開著才有語音套件與轉寫器（PM-15）；建立時不讀模型、不連網、不碰麥克風。
+    回傳 (VoicePack, SherpaWhisperTranscriber) 或 (None, None)。"""
+    if not voice_setting_on():
+        return None, None
+    from client.voice.pack import VoicePack
+    from client.voice.sherpa_stt import SherpaWhisperTranscriber
+    pack = VoicePack()
+    return pack, SherpaWhisperTranscriber(pack.folder)
+
+
 def default_speaker_factory() -> Optional[Callable[[], Speaker]]:
     """FEYNRUTA_VOICE（Client 設定，預設關）：實機驗證（PM-16、PM-17）前，語音功能不對一般玩家出現，也不碰系統語音。"""
-    if os.environ.get("FEYNRUTA_VOICE", "").strip().lower() not in ("1", "true", "yes", "on"):
+    if not voice_setting_on():
         return None
     from client.voice.qt_devices import QtSpeaker
     return QtSpeaker
