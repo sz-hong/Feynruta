@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import math
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -18,6 +20,7 @@ from client.rules.lab import (sanitize_director, sanitize_draft, sanitize_effect
                               sanitize_private, sanitize_scene, sanitize_talk, sanitize_world_encounters)
 from client.rules.port import (PORT_CARD, PORT_CHOICE, RECAP_AI, TEACH_CHECK, sanitize_exp_recap, sanitize_landing_goal, sanitize_port_card, sanitize_recap,
                                sanitize_teach_check, validate_port_choice, validate_teach_check)
+from client.rules import boss as boss_rules
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
 from client.ui.common import error_text
@@ -31,7 +34,8 @@ EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", 
                "EXP_RALLY_START", "EXP_JIGSAW_PLACE", "EXP_JIGSAW_AGREE",
                "EXP_LAB", "EXP_RALLY_SKIP",
                "EXP_GUIDE", "EXP_IDLE",                # W4 P1-A：學徒、閒置指路
-               TEACH_CHECK}                            # W5-4：登島目標是學徒檢查時的一步（房內）
+               TEACH_CHECK,                            # W5-4：登島目標是學徒檢查時的一步（房內）
+               "EXP_BOSS_MODE"}                        # W5 G08：關主「講」回合的作答方式
 EXP_AI_FEATURE = "exp_ai_v1"                         # SPEC-EXP-SYNC §5
 LAB_STORAGE_TRIES = 3                                # SPEC-UI §7.1：STORAGE_RETRY 3 次仍失敗才顯示
 UNAVAILABLE_TEXT = "這個功能還沒開放。"                         # W5：shared 尚未收錄的暫定訊息
@@ -99,6 +103,9 @@ class MainWindow(QMainWindow):
         self.port_card: Optional[dict] = None   # W5-1：港口裡眼前的回港卡（重新載入時重送）
         self._port_done: set[str] = set()        # 已選過（接受／先不要）的 card_id：之後的補送不再出現
         self.naval: dict = {}                   # 海上砲戰：最近一次的 SEA_START／SEA_END（畫面重新載入時重送）
+        self.clock = time.monotonic
+        # W5 G08：本人目前關主回合的作答方式（mode_offer／my_mode／題面／未作答）＋收到的時刻；畫面重新載入時重送，倒數只往下走
+        self.boss: Optional[dict] = None
         from client.voice.controller import VoiceController, default_speaker_factory
         # G11（ADR-0002）：預設全關；轉寫器（語音套件）不在這一版，沒有轉寫器時按鈕不出現、一切照舊
         self.voice = VoiceController(self, speaker_factory=default_speaker_factory() if self.view is not None else None)
@@ -143,6 +150,8 @@ class MainWindow(QMainWindow):
             for t in ("EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE", "EXP_GUIDE"):   # SPEC-EXP-SYNC §6.1 順序（W4 加 GUIDE）
                 if t in self.exp:
                     self.bridge.emit_event("exp", type=t, payload=self.exp[t])
+            if self.boss is not None and "EXP_WORLD" in self.exp:
+                self.bridge.emit_event("exp", type="EXP_BATTLE", payload=self._boss_snapshot())
             self.voice.push()                          # G11：語音只在島上（講解）
         if self.screen == "lobby" and self.port_card:
             self.bridge.emit_event("port", card=self.port_card)
@@ -316,6 +325,7 @@ class MainWindow(QMainWindow):
     def _leave_room(self) -> None:
         self.voice.cancel("leave")
         self.exp = {}
+        self.boss = None
         self._recap_visit = None
         self._lab_inflight = {}
         self.naval = {}
@@ -343,6 +353,8 @@ class MainWindow(QMainWindow):
         def done(status: int, payload: Any) -> None:
             if status == 200:
                 self.bridge.emit_event("replay", data=payload)
+            elif payload.get("code") == "RATE_LIMITED":     # 每人每分鐘的讀取上限：溫和提示（同島上的 RATE_LIMITED）
+                self.toast(RATE_SLOW_TEXT, "info")
             else:
                 self.toast(error_text(payload.get("code", "NETWORK_ERROR")), "error")
         self.rest.replay(session_id, done)
@@ -355,6 +367,7 @@ class MainWindow(QMainWindow):
             return self._port_send(payload)
         if action == "EXP_LEAVE_ENCOUNTER":
             self.voice.cancel("leave")                 # 離開遭遇：麥克風釋放、預覽丟棄
+            self.boss = None
         if action in EXP_ACTIONS:
             return self._exp_send(action, payload)
         if action in NAVAL_ACTIONS:
@@ -382,6 +395,17 @@ class MainWindow(QMainWindow):
             problem = validate_teach_check(payload, self.exp.get(TEACH_CHECK))
             if problem:
                 return problem
+        if action == "EXP_BOSS_MODE":                     # W5 G08：只送目前畫面提供的方式
+            own = (self.boss or {}).get("owner") or {}
+            problem = boss_rules.validate_boss_mode(payload, own.get("mode_offer"), (self.boss or {}).get("encounter_id"))
+            if problem:
+                return problem
+        if action == "EXP_ANSWER":
+            q = ((self.boss or {}).get("owner") or {}).get("next_question")
+            if isinstance(q, dict) and q.get("mode") == "compose" and payload.get("encounter_id") == self.boss["encounter_id"]:
+                problem = boss_rules.validate_compose(payload.get("answer"), q)
+                if problem:
+                    return problem
         if action not in CLIENT_PAYLOADS:                 # shared 沒有這個訊息就不送
             return UNAVAILABLE_TEXT
         lab_action = action == "EXP_LAB"
@@ -399,10 +423,14 @@ class MainWindow(QMainWindow):
                     self._exp_send(action, payload, tries + 1)      # 同一 action_id 重送（ADR-0001 §5.4）
                     return
                 text = self._exp_error_text(action, payload, code)
+                if action == "EXP_BOSS_MODE" and code in ("ALREADY_SUBMITTED", "WRONG_STEP"):
+                    text, code = boss_rules.SETTLED_TEXT, "RATE_LIMITED"     # 截止、已選：中性說明（G.1），不是錯誤
                 if text:
                     self.toast(text, "info" if code == "RATE_LIMITED" else "error")
             else:
                 self._cache_lab_reply(p)
+                if action in ("EXP_BOSS_MODE", "EXP_INTERACT", "EXP_RALLY_START", "EXP_ANSWER"):
+                    p = self._boss_take(action, p, payload.get("encounter_id"))
                 if action == "EXP_GUIDE":                  # W4：RESULT {guide}；只有這個回覆的 guide 是學徒快照
                     p["guide"] = sanitize_guide(p.get("guide"))
                     if p["guide"] is not None:
@@ -516,6 +544,45 @@ class MainWindow(QMainWindow):
         except ValueError:
             pass
 
+    # ------------------------------------------------------------------ W5 G08 關主作答方式
+
+    def _boss_take(self, src: str, payload: Any, encounter_id: Any) -> Any:
+        """白名單後更新本人的關主回合快取：有本人欄位才記（旗標關時沒有，照舊不還原）；作答、結束、離開就清掉。"""
+        p = boss_rules.sanitize_payload(payload)
+        if not isinstance(p, dict):
+            return p
+        inner = p.get("result") if isinstance(p.get("result"), dict) else p
+        battle = inner.get("battle") if isinstance(inner.get("battle"), dict) else None
+        own = {k: inner[k] for k in boss_rules.OWNER_KEYS if k in inner}
+        eid = inner.get("encounter_id") or encounter_id
+        if battle is not None and (battle.get("won") or battle.get("retreat")):
+            self.boss = None
+            return p
+        if own.get("mode_offer") or own.get("my_mode") or own.get("unanswered"):
+            prev = self.boss if self.boss and self.boss.get("encounter_id") == eid else {}
+            enc = inner.get("encounter") if isinstance(inner.get("encounter"), dict) else prev.get("encounter")
+            self.boss = {"encounter_id": eid, "encounter": enc, "battle": battle or prev.get("battle"),
+                         "owner": own, "at": self.clock()}
+        elif src == "EXP_ANSWER" or (src == "EXP_BATTLE" and "next_question" in own):
+            self.boss = None                              # 已作答，或回到沒有方式選擇的回合：照舊（不還原）
+        elif self.boss is not None and battle is not None and self.boss.get("encounter_id") == eid:
+            self.boss["battle"] = battle
+        return p
+
+    def _boss_snapshot(self) -> dict:
+        b = self.boss
+        own = dict(b["owner"])
+        offer = own.get("mode_offer")
+        if offer is not None and offer.get("left_s") is not None:   # 倒數只往下走（G.1：重新載入、重連都不重新計時）
+            left = offer["left_s"] - math.floor(max(0.0, self.clock() - b["at"]))
+            own["mode_offer"] = {**offer, "left_s": max(0, int(left))}
+        out = {"encounter_id": b["encounter_id"], **own}
+        if b.get("encounter") is not None:
+            out["encounter"] = b["encounter"]
+        if b.get("battle") is not None:
+            out["battle"] = b["battle"]
+        return out
+
     def _on_exp_message(self, t: str, payload: dict) -> None:
         if t == RECAP_AI:                                  # W5-16：AI 回顧只在島上、一趟一則；不快取（之後的 EXP_LOG 回採用後的版本）
             recap = sanitize_exp_recap(payload)
@@ -539,9 +606,12 @@ class MainWindow(QMainWindow):
             if payload is None:
                 return
             self.exp[t] = payload
-        elif t == "EXP_BATTLE" and "pick_reason" in payload:   # W4：個人化原因只在本人的副本，只留白名單
+        if t in ("EXP_BATTLE", "EXP_RESULT"):              # W5 G08：本人欄位白名單、選方式時不洩題；記下以便重新載入
+            payload = self._boss_take(t, payload, payload.get("encounter_id"))
+        if t == "EXP_BATTLE" and "pick_reason" in payload:   # W4：個人化原因只在本人的副本，只留白名單
             payload = {**payload, "pick_reason": sanitize_pick_reason(payload["pick_reason"])}
         elif t == "EXP_WORLD":
+            self.boss = None
             self.exp.pop("EXP_LAB", None)                  # SPEC-EXP-SYNC §6.1：之後若仍在組內會再收到 EXP_LAB
             self.exp.pop("EXP_SCENE", None)
             self.exp.pop("EXP_GUIDE", None)

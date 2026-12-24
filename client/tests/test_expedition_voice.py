@@ -1,6 +1,6 @@
 """G11 裝置端選用語音（ADR-0002 §8 T1–T15；AC-EAI-09；client-ui §7「語音選用」）。CI 不需要麥克風或模型：全部用假裝置。
 
-T16（input_mode 事件欄位）由 G01／G03 定義後再補；Client 只留一個掛鉤（VoiceController.mark_voice）。"""
+T16（input_mode）：確認的語音講解帶 input_mode "voice"（VoiceController.mark_voice；protocol「鍵入講解的輸入方式」）。"""
 from __future__ import annotations
 
 import hashlib
@@ -98,7 +98,7 @@ def test_t3_edit_then_confirm_sends_the_edit_once(rig):
     assert rig.v.session.state == "preview" and rig.v.session.text == SAID
     assert voice_events(rig.w)[-1]["text"] == SAID
     assert rig.v.confirm("EXP_TALK", {**TALK, "text": "中午太陽最高，所以影子最短。"}) is None
-    assert talks(rig.w) == [{**TALK, "text": "中午太陽最高，所以影子最短。"}]
+    assert talks(rig.w) == [{**TALK, "text": "中午太陽最高，所以影子最短。", "input_mode": "voice"}]
     assert rig.v.confirm("EXP_TALK", {**TALK, "text": "中午太陽最高，所以影子最短。"})          # 重複確認：不再送
     assert rig.v.session.confirm() is False
     assert len(talks(rig.w)) == 1
@@ -117,7 +117,8 @@ def test_t3_only_text_explanations_take_voice(rig):
     assert set(VOICE_TARGETS) == {"EXP_TALK", "EXP_ANSWER"}
 
 
-# ---------------------------------------------------------------- T4：與同字鍵入逐欄相同
+# ---------------------------------------------------------------- T4：與同字鍵入逐欄相同，只多 input_mode = voice
+# （protocol「鍵入講解的輸入方式（G11 預留）」：只記錄、不影響判定；鍵入不帶＝預設 text）
 @pytest.mark.parametrize("action,payload,field", [("EXP_TALK", TALK, "text"),
                                                    ("EXP_ANSWER", {"encounter_id": "z0-villager-1", "level": 2}, "answer")])
 def test_t4_voice_message_equals_typed_message(rig, action, payload, field):
@@ -126,7 +127,7 @@ def test_t4_voice_message_equals_typed_message(rig, action, payload, field):
     speak(rig)
     assert rig.v.confirm(action, {**payload, field: SAID}) is None
     voiced = rig.w.ws.sent[-1][:2]
-    assert voiced == typed
+    assert voiced == (typed[0], {**typed[1], "input_mode": "voice"}) and "input_mode" not in typed[1]
 
 
 # ---------------------------------------------------------------- T5：斷線
