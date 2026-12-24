@@ -52,6 +52,10 @@ python -m client.main http://127.0.0.1:8000
 
 `FEYNRUTA_VOICE=1`（Client 端，預設關）開放選用語音（G11）。在 Windows x64 與 macOS arm64 實機驗證完成前，正式版不開：沒有設定時畫面不出現語音按鈕，也不建立系統語音。開放後，語音輸入與朗讀仍各自預設關閉。
 
+**語音套件（PM-15，ADR-0002 §11）。** 開了 `FEYNRUTA_VOICE` 之後，港口選單會多一個「🎤 語音套件（選用）」。打開後先顯示下載量（約 198 MB）、安裝時需要的空間（約 367 MB）、裝好後佔用（約 153 MB）與這台電腦的可用空間；只有按「安裝」才下載，可以取消（不留檔案）、中斷後繼續下載、移除。安裝不使用麥克風。來源固定為 `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2`（整包與每個檔的 SHA-256 寫在 `client/voice/pack.py`），裝在使用者資料夾的 `voice/` 下。
+
+**學校預先部署（離線）。** 在有網路的電腦下載上面的官方檔案並解開，把 `sherpa-onnx-whisper-base/` 裡的 `base-encoder.int8.onnx`、`base-decoder.int8.onnx`、`base-tokens.txt` 三個檔放在同一個資料夾（可設為唯讀），再把 Client 的環境變數 `FEYNRUTA_VOICE_PACK_DIR` 設成那個資料夾。Client 載入模型前會比對三個檔的 SHA-256，不符就不使用（語音按鈕不出現，其他照常）；這個資料夾不會被「移除」動到。
+
 整個 Client 是一款 3D 遊戲：開場是夜晚的燈塔，登入後相機飛到群島上空的港口大廳，配對、各模式的遊戲、揭曉、結算、學習歷程都在同一片 3D 群島中進行（滑鼠拖曳可環視、滾輪縮放）。電腦需要支援 3D（QtWebEngine 與 WebGL）。
 
 Windows 上 Client 會自動改用 OpenGL 合成畫面（`QSG_RHI_BACKEND=opengl`）；Qt 6 預設的 Direct3D 11 會讓地圖、左側欄等面板閃爍。要換回來，啟動前自己設定 `QSG_RHI_BACKEND`（例如 `d3d11`）即可。
