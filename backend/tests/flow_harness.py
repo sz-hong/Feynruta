@@ -49,6 +49,31 @@ class FlowError(AssertionError):
     pass
 
 
+# 地圖序列的補丁由所有開著的 FlowServer 共用：最新開的那台的序列生效；全部關掉才還原正式的 new_seed。
+# 用登記表而不是「各自記住前一個值」：後者只在新的先關時正確，舊的先關會把新的序列留在模組上。
+_SEED_OPEN: list = []
+_SEED_ORIG: list = []
+
+
+def _seed_push(srv) -> None:
+    from backend.game.expedition import game as game_mod
+    if not _SEED_OPEN:
+        _SEED_ORIG[:] = [game_mod.new_seed]
+    _SEED_OPEN.append(srv)
+    game_mod.new_seed = srv._new_seed
+
+
+def _seed_pop(srv) -> None:
+    from backend.game.expedition import game as game_mod
+    if srv not in _SEED_OPEN:
+        return                                         # 已經關過（重複 close）
+    _SEED_OPEN.remove(srv)
+    if _SEED_OPEN:
+        game_mod.new_seed = _SEED_OPEN[-1]._new_seed
+    else:
+        game_mod.new_seed = _SEED_ORIG.pop()
+
+
 class FlowServer:
     """一台 in-process Server：真的 create_app、真的 Database（同一路徑可重建＝重啟）、注入時鐘。"""
 
@@ -58,17 +83,17 @@ class FlowServer:
         self.main = main
         # 地圖固定：正式環境每座新島用 SystemRandom 抽地圖（world.new_seed），測試改成可重複的序列
         # （第 n 座島用 map_seed + n），否則與位置有關的斷言會隨機地圖偶發失敗。close() 還原。
-        self._game_mod, self._prev_new_seed = game_mod, game_mod.new_seed
+        self._game_mod = game_mod
         seeds = itertools.count(map_seed)
         self._new_seed = lambda rng=None: next(seeds)
-        game_mod.new_seed = self._new_seed
+        _seed_push(self)
         self.clock = clock or FakeClock()
         self.db_path = str(db_path)
         try:
             self.settings = Settings(db_path=self.db_path, packs_dir=str(PACKS), exp_ai_enabled=True, ai="fake", **kw)
             self.app = main.create_app(self.settings)
         except BaseException:
-            game_mod.new_seed = self._prev_new_seed           # 建構失敗時 close() 不會執行：還原地圖序列，不污染之後的測試
+            _seed_pop(self)                                   # 建構失敗時 close() 不會執行：還原地圖序列，不污染之後的測試
             raise
         self.hub = self.app.state.hub
         self.hub.mono_clock = self.clock
@@ -150,8 +175,7 @@ class FlowServer:
                 u.close()
             self.tc.__exit__(None, None, None)
         finally:
-            if self._game_mod.new_seed is self._new_seed:
-                self._game_mod.new_seed = self._prev_new_seed
+            _seed_pop(self)
 
 
 class FlowUser:
