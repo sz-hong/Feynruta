@@ -66,6 +66,24 @@ BOSS_MAX_S = 180                        # 一場關主戰最多等幾秒（8 回
 BOSS_MODES = (("compose", .35), ("free", .30), ("skip", .15), ("wait", .12), ("reconnect", .08))
 
 
+def blind_answer(q: dict | None):
+    """--g08-blind：照題面形狀作答（不知正解；compose 取前 slots 張、fog 任一句、chain 原順序、quiz 任一選項）。"""
+    if not q:
+        return None
+    if q.get("mode") == "compose":
+        ids = [e["evidence_id"] for e in q.get("evidence", [])]
+        return random.sample(ids, min(len(ids), int(q.get("slots", len(ids)))))
+    t = q.get("type") or q.get("qtype")
+    if t == "fog":
+        n = len(q.get("reason_choices") or [])
+        return {"sentence_id": random.choice(q["sentences"])["sentence_id"], "choice": random.randrange(n) if n else None}
+    if t == "chain":
+        return [c["card_id"] for c in q.get("cards", [])]
+    if t in ("quiz", "scenario"):
+        return random.randrange(max(1, len(q.get("choices") or [])))
+    return "因為太陽比較高，所以影子比較短"
+
+
 def pick_boss_mode(name: str, rnd: int) -> str:
     """G08 §G.6：每人每個講的回合各自選；wait＝不選，等 Server 的 boss_mode_timeout_s；reconnect＝選前斷線重連。"""
     x, acc = random.random(), 0.0
@@ -308,9 +326,15 @@ class LabStats:
     g08: bool = False                                                       # --g08-traffic：關主作答方式（G08）
     g08_sent: dict[str, int] = field(default_factory=dict)
     g08_closed: dict[str, dict[str, int]] = field(default_factory=dict)     # 已收工場次：每人 answered／unanswered
+    samples: list[dict] = field(default_factory=list)
 
     def w4_count(self, name: str) -> None:
         self.w4_sent[name] = self.w4_sent.get(name, 0) + 1
+
+    def sample(self, where: str, **f) -> None:
+        """非注入錯誤的現場（送出的 payload、回覆、之前的快照），最多 20 筆，寫進輸出的 error_samples。"""
+        if len(self.samples) < 20:
+            self.samples.append({"where": where, "t": round(time.perf_counter() - self.t0, 1), **f})
 
     def g08_count(self, name: str) -> None:
         self.g08_sent[name] = self.g08_sent.get(name, 0) + 1
@@ -355,6 +379,49 @@ class LabClient:
         self.expect_close = False                     # 注入的斷線／被踢：不算非注入斷線
         self.closed_code: int | None = None
         self.injected_codes: list[int] = []          # 每次注入關閉預期的 close code；open() 不清（R-5）
+        self.boss_reset()
+
+    # ------------------------------------------------------------ --g08-blind：只靠收到的訊框推回合狀態
+    def boss_reset(self) -> None:
+        self.bpub: dict | None = None                # 最後一則公開戰況（battle）
+        self.bmode: dict[int, str] = {}              # 回合 → offered／free／compose／skip／timeout／disconnected
+        self.bq: tuple[int, dict] | None = None      # (回合, 本人的題面)
+        self.bdone: set[int] = set()                 # 本人已作答或跳過的回合（RESULT 不一定帶戰況）
+
+    def boss_seen(self, p: dict) -> None:
+        res = p.get("result")
+        if isinstance(res, dict) and res is not p:
+            # 最後一個作答者的 RESULT：新回合的戰況、mode_offer、next_question 都在 result 裡
+            self.boss_seen({k: v for k, v in res.items() if k != "result"})
+        enc = p.get("encounter") if isinstance(p.get("encounter"), dict) else {}
+        pub = p.get("battle") if isinstance(p.get("battle"), dict) else enc.get("battle")
+        res = p.get("result") if isinstance(p.get("result"), dict) else {}
+        pub = pub if isinstance(pub, dict) else res.get("battle") if isinstance(res.get("battle"), dict) else None
+        if pub is not None and "round" in pub:
+            self.bpub = pub
+        rnd = (self.bpub or {}).get("round")
+        if isinstance(p.get("mode_offer"), dict):
+            self.bmode.setdefault(p["mode_offer"]["round"], "offered")
+        if p.get("my_mode") and rnd is not None:
+            self.bmode[rnd] = p["my_mode"]
+        if isinstance(p.get("unanswered"), dict):
+            reason = p["unanswered"].get("reason")
+            self.bmode[p["unanswered"]["round"]] = {"skipped": "skip"}.get(reason, reason)
+        q = p.get("next_question") or res.get("next_question") or enc.get("question")
+        if isinstance(q, dict) and rnd is not None:
+            self.bq = (rnd, q)
+
+    def boss_state(self) -> dict:
+        """與 /_loadtest/boss_state 同形，但只用收到的訊框；正解不可得 → 形狀正確的隨意作答。"""
+        pub = self.bpub
+        if not pub or pub.get("won") or pub.get("retreat"):
+            return {"in_battle": False}
+        rnd = pub["round"]
+        me = next((m for m in pub.get("members", []) if m.get("user") == self.name), {})
+        q = self.bq[1] if self.bq and self.bq[0] == rnd else None
+        return {"in_battle": True, "round": rnd, "mode": self.bmode.get(rnd),
+                "answered": bool(me.get("answered")) or rnd in self.bdone, "alive": bool(me.get("alive", True)),
+                "waiting": len(pub.get("waiting", [])), "answer": blind_answer(q)}
 
     @property
     def injected_closes(self) -> int:
@@ -392,6 +459,8 @@ class LabClient:
             async for raw in ws:
                 m = json.loads(raw)
                 t, p = m.get("type"), m.get("payload") or {}
+                if t in ("RESULT", "ERROR", "EXP_BATTLE") and isinstance(p, dict):
+                    self.boss_seen(p)
                 if t in ("RESULT", "ERROR"):
                     if isinstance(p, dict):
                         self._remember(p.get("lab"))
@@ -707,9 +776,12 @@ class Room:
         rev = _sun(solo).get("rev", 0)
         for v in ("a45", NOON):
             await asyncio.sleep(1.0)
+            before = c.labs.get(sid)
             m = await c.lab(sid, "move", control_id="sun", value_id=v, rev=rev)
             if m["type"] == "ERROR":
                 self.st.err(f"EXP_LAB solo move:{m['payload'].get('code')}")
+                self.st.sample("solo move", sent={"lab_id": sid, "value_id": v, "rev": rev}, reply=m["payload"],
+                               solo_at_continue=solo, lab_before=before, lab_now=c.labs.get(sid))
                 return
             rev = _sun(m["payload"]["lab"]).get("rev", rev)
         await self._evidence(c, sid)
@@ -806,6 +878,13 @@ class Room:
         else:
             self.st.err(f"{t} resend:{r['type']}:{code}")
 
+    async def _state(self, c: LabClient) -> dict:
+        """本人這一回合的狀態：--g08-blind 只看收到的訊框；否則問 seam（每次決策一個 HTTP 請求，記在覆蓋率）。"""
+        if getattr(self.args, "g08_blind", False):
+            return c.boss_state()
+        self.st.g08_count("seam boss_state")
+        return await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+
     async def _boss(self) -> collections.Counter:
         """--g08-traffic：全房打第三區關主。講的回合每人照 pick_boss_mode 選；回傳每人 answered／unanswered 次數
         （只算方式回合：free／compose 作答 → answered；skip、逾時 → unanswered；SPEC-EVENT G08）。"""
@@ -822,6 +901,7 @@ class Room:
             st.g08_count("boss already beaten (kept island)")
             return out
         for c in cs:
+            c.boss_reset()
             await c.move_to(enc["x"], enc["z"] + 1)
         for c in cs:
             r = await c.req("EXP_INTERACT", {"encounter_id": G08_BOSS}, "other")
@@ -837,7 +917,7 @@ class Room:
         timed: set[tuple[str, int]] = set()
         end = time.perf_counter() + BOSS_MAX_S
         while time.perf_counter() < end:
-            states = [await self.seam("POST", "/_loadtest/boss_state", {"user": c.name}) for c in cs]
+            states = [await self._state(c) for c in cs]
             for (name, rnd), act in plans.items():                 # 不選的人：回合過了就是逾時（Server 記一筆）
                 s = states[[c.name for c in cs].index(name)]
                 if act == "wait" and (name, rnd) not in timed and (not s.get("in_battle") or s["round"] > rnd
@@ -864,7 +944,7 @@ class Room:
                     r = await c.req("EXP_BOSS_MODE", {**base, "mode": act}, "other")
                     acted = True
                     if r["type"] == "ERROR":
-                        now = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+                        now = await self._state(c)
                         if r["payload"].get("code") in ("ALREADY_SUBMITTED", "WRONG_STEP") and (
                                 not now.get("in_battle") or now["round"] > rnd
                                 or (now["round"] == rnd and now.get("mode") in ("timeout", "disconnected"))):
@@ -875,14 +955,17 @@ class Room:
                             st.err(f"EXP_BOSS_MODE:{r['payload'].get('code')}")
                         continue
                     st.g08_count(f"mode {act}")
-                    if random.random() < 0.2:                               # 回合還在才重送：最後一個 skip 會結算回合，
-                        now = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})   # 之後是別回合 → WRONG_STEP
+                    blind = getattr(self.args, "g08_blind", False)
+                    if blind and act == "skip":
+                        c.bdone.add(rnd)
+                    if random.random() < 0.2 and not (blind and act == "skip"):   # 回合還在才重送：最後一個 skip 會結算回合，
+                        now = await self._state(c)   # 之後是別回合 → WRONG_STEP
                         if now.get("in_battle") and now["round"] == rnd:
                             await self._resend(c, "EXP_BOSS_MODE", {**base, "mode": act})
                     if act == "skip":
                         out[(c.name, "unanswered")] += 1
                         continue
-                    s = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+                    s = await self._state(c)
                     mode = act
                 if s.get("answer") is None:
                     continue
@@ -892,10 +975,11 @@ class Room:
                 if r["type"] == "ERROR":
                     st.err(f"EXP_ANSWER boss:{r['payload'].get('code')}")
                     continue
+                c.bdone.add(rnd)
                 if mode in ("free", "compose"):
                     out[(c.name, "answered")] += 1
-                if random.random() < 0.1:                                   # 回合還沒結算才重送（否則是下一回合的作答）
-                    now = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+                if random.random() < 0.1 and not getattr(self.args, "g08_blind", False):   # 回合還沒結算才重送
+                    now = await self._state(c)
                     waiters = {n for (n, r_), a_ in plans.items() if r_ == rnd and a_ == "wait"}
                     others = [x for x, sx in zip(cs, states) if x is not c and sx.get("in_battle")
                               and not sx["answered"] and sx["alive"]]
@@ -1021,7 +1105,7 @@ async def run_lab(args) -> dict:
            "w4_traffic": st.w4, "w4_sent": dict(sorted(st.w4_sent.items())),
            "g08_traffic": st.g08, "g08_sent": dict(sorted(st.g08_sent.items())),
            "client_loop_lag_p95_by_minute": by_minute(st.loop_lag, st.t0 + st.warmup),
-           "errors": st.errors, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
+           "errors": st.errors, "error_samples": st.samples, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
            "server_samples": st.server, "inflight_sessions_at_end": final.get("inflight_sessions", [])}
     if args.check_db:
         out["check_db"] = check_db(args.check_db, final.get("inflight_sessions", []),
@@ -1229,6 +1313,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--g08-traffic", action="store_true",
                     help="lab：每輪實驗後全房打第三區關主，講的回合各自選 compose／free／skip／不選（逾時）／選前重連，"
                          "並重送（應得 ALREADY_SUBMITTED）。Server 要開 boss_explain_modes（可再開 boss_phases）")
+    ap.add_argument("--g08-blind", action="store_true",
+                    help="lab：配合 --g08-traffic；回合狀態只從收到的 EXP_BATTLE／RESULT 推，不問 seam（量測工具本身的負擔）。"
+                         "不知道正解，照題面形狀隨意作答；不重送作答")
     ap.add_argument("--launch-server", action="store_true",
                     help="lab：由本工具在另一個程序啟動 tools/loadserver.py（埠取自 --server；不限 CPU，"
                          "§11.1 的正式量測仍用 Docker --cpus 0.5 --memory 512m）")

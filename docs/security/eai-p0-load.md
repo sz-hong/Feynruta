@@ -677,8 +677,84 @@ on copies of the soak DB. M runs are 30 + 150 s in one aging process (`new`, the
 | G4 | 281 (+244) | 275 / 313 / 103 / 109 / 72 | 260 + 141 | **0 G08**; 1 × `EXP_LAB solo move: INVALID_MESSAGE` (W4 path, open) | **0 / 0** | **0** (588 / 212 = DB) | 240 |
 
 - No server defect was found in the G08 traffic. Every refusal matched rulings (a) and (b).
-- The p95 of G2–G4 (220–265 ms) is above W4d (100 ms). Part of that is load-tool overhead: one `boss_state` seam
-  call per client per decision, taking the room lock. This is not yet isolated from the product. A run with the
-  same G08 battles and no seam polling, or a profile, would separate them.
-- The one W4 `solo move INVALID_MESSAGE` in G4 (1 of about 67 private copies) is not investigated. It may be the
-  client moving to the value the copy already has.
+- The p95 of G2–G4 (220–265 ms) is above W4d (100 ms). §W5.8 shows that the host causes this, not the load tool,
+  G08 or the product.
+- The one W4 `solo move INVALID_MESSAGE` in G4 is a product defect. See §W5.8.
+
+### W5.8 Loose ends: G08 p95 and the solo-move INVALID_MESSAGE
+
+#### G08 p95
+
+`--g08-blind` (8bf16b7, 2719eeb) derives each player's boss round from the EXP_BATTLE and RESULT frames it gets,
+with no `boss_state` seam call. Seam calls are now counted.
+
+Setup for all runs:
+- 50 rooms, 30 + 210 s, `new` DB, under suite.lock.
+- `run3.sh` starts only after the host load is below 1.5 with no pytest running.
+- G08 config = all G08 flags plus the compose pack (§W5.7).
+
+| Run | Image | Config / traffic | EXP_LAB p50 / p95 / p99 | Throttled | Notes |
+| --- | --- | --- | --- | --- | --- |
+| W4d (earlier day) | 6d6fdb5 | W4 flags, W4 traffic | 19 / **100** / 139 | 0.71 | reference |
+| X2 | 6d6fdb5 | same as W4d | 110 / **294** / 359 | 0.90 | the W4d image, today |
+| X1 / X7 | 1b8f602 | W4 flags, W4 traffic | 84 / 198 / 286; 135 / 286 / 349 | 0.85 / — | X7 under py-spy |
+| C2 | c86112e | G08 config, W4 traffic, **no G08** | 93 / 200 / 266 | 0.90 | clean host (load ≤ 1.5) |
+| S1 / S2 | c86112e | + G08 traffic, seam | 106 / 213 / 281; 117 / 215 / 281 | 0.93 / 0.94 | about 9 000 seam calls |
+| B2 | c86112e | + G08 traffic, blind | 135 / 262 / 299 | 0.96 | 430 battles, 1 695 answers (2.6 × S2) |
+| X3 | 1b8f602 | G08 config, no G08 traffic | 155 / 298 / 374 | — | |
+| X4 | 1b8f602 | + G08 traffic, seam | 171 / 287 / 332 | — | |
+| X5 | 1b8f602 | + G08 traffic, blind | 213 / 322 / 388 | — | 386 battles, 1 436 answers |
+| X6 | 1b8f602 | G08 config, W4 traffic, py-spy | 197 / 312 / 387 | — | profile |
+
+What the runs show:
+- **The host causes it.** The W4d image with the W4d config gave 294 ms today against 100 ms then.
+  - The container is throttled in 0.85–0.96 of CFS periods now, against 0.71 in W4d.
+  - Run-to-run spread is about ±50 ms even between back-to-back runs.
+- **The load tool does not cause it.** In the same window:
+  - Control without any G08 traffic: 200 (C2) and 298 (X3).
+  - Seam mode: 213 / 215 (S1 / S2) and 287 (X4).
+  - Seam polling adds at most about 15 ms.
+- Blind mode sends far more boss answers per minute, because there is no polling delay. Its p95 rises with that
+  load, as expected on a saturated 0.5 CPU.
+- In every seam and blind run (S1, S2, B2, X4, X5):
+  - 0 duplicate and 0 missing settlements;
+  - client outcomes equal the DB rows;
+  - 0 G08 errors.
+- B1 is excluded. Its blind client missed the next round carried inside `RESULT.result` (fixed in 2719eeb, with a
+  test). It let 447 offers time out unseen, so 691 DB timeouts against 244 planned. That was a client-side gap,
+  not a server defect: the server did send the offer.
+- B1, B2 and X5 also logged `EXP_LAB draft_view:NOT_YOUR_TURN` twice each, on the W4 path. This is not
+  investigated yet.
+
+**Profile (X6 / X7 against R1a at 6d6fdb5).**
+- Main-thread busy: 61.8 % (X6) and 60.9 % (X7), against 48.6 % (R1a).
+- The distribution is flat and the same in all three:
+  - `Hub.handle` / `_handle_lab` / `dispatch` / `send_text` lead.
+  - `Database._write` is 7.6 %.
+- No new code is hot:
+  - `PortMixin._port_card` 0.9 %, the follow-up / evidence paths ≤ 0.4 %, boss / fog frames < 0.4 %;
+  - learning: `UserHistory.analysis` 1.5 %, `record_report` 1.2 %.
+- The same work simply takes more CPU time on today's host. No product code is named.
+
+#### Solo-move INVALID_MESSAGE (G4): product defect, owner lab-engine
+
+Reproduced in `backend/tests/test_flow_solo_settle.py`, as a strict xfail on both flag sides, with a passing control.
+
+Sequence:
+1. amy is locked and goes into her private copy (by `continue_solo`, or by P09 + P24).
+2. ben leaves the group lab, or finishes it at noon.
+3. amy's revealing move in the copy gets INVALID_MESSAGE "action_id reused", with a fresh action_id, on every
+   retry. A real player cannot finish the copy.
+
+Cause:
+- ben's leave settles amy's first answer: `<attempt_id>:predicted:1` is present right after it.
+- The copy's reveal settles the same attempt again. The guard insert affects no row, so `_commit_ops` raises
+  `Duplicate`.
+- `Hub._run_action_plan` maps every `Duplicate` to "action_id reused".
+
+Rules:
+- w4-lab §2.2: settle once, skipping by `attempt_id`.
+- SYNC §4.2: INVALID_MESSAGE only for the same id with another hash. The misleading label is a secondary
+  backend-core issue.
+
+The load tool now keeps up to 20 `error_samples`: the sent payload, the reply and the lab snapshots.
