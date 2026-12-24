@@ -632,9 +632,60 @@
   .rule-core { margin: 0 0 6px; padding: 6px 10px; background: rgba(255,215,122,.35); }
   .exp-say { font-size: 13px; color: var(--ink-soft); font-style: italic; margin: -2px 0 8px; line-height: 1.5; }
   .exp-say::before { content: "「"; } .exp-say::after { content: "」"; }
+  /* W5 G08 關主作答方式：兩種方式一樣大、一樣顯眼（G.2）；組句用按鈕操作，狀態有文字 */
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .exp-modepicks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+  .exp-modepick { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 10px; min-height: 92px; font-size: 15px; }
+  .exp-modepick small { font-size: 12px; opacity: .85; font-weight: normal; }
+  .exp-modeicon { font-size: 24px; }
+  .exp-modepicks:focus { outline: none; }
+  .exp-moderow { justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .exp-modetimer { font-size: 13px; }
+  .exp-modetimer.low { font-weight: bold; }
+  .exp-compose-slots { list-style: none; padding: 0; margin: 4px 0 8px; display: flex; flex-direction: column; gap: 4px; }
+  .exp-cslot { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px dashed rgba(0,0,0,.3); border-radius: 6px; min-height: 34px; }
+  .exp-cslot.full { border-style: solid; }
+  .exp-cslot .n { font-weight: bold; min-width: 1.2em; }
+  .exp-cslot .ctext { flex: 1; }
+  .exp-cslot-tools { display: flex; gap: 2px; }
+  .exp-compose-pool { display: flex; flex-wrap: wrap; gap: 6px; }
+  .exp-ccard.used { opacity: .55; text-decoration: line-through; }
+  /* 審查第 5 項：組句的格子和證據卡要一起看得到（4 格、5 張卡，960×600 與 600×600 都不必捲）：行距收緊 */
+  .exp-compose > label { margin: 2px 0 0; font-size: 13px; }
+  .exp-compose-slots { margin: 2px 0 4px; gap: 3px; }
+  .exp-cslot { min-height: 28px; padding: 1px 6px; font-size: 14px; }
+  .exp-cslot-tools .btn.small { padding: 1px 8px; min-height: 24px; font-size: 13px; }
+  .exp-compose-pool { gap: 4px; }
+  .exp-compose-pool .exp-ccard { padding: 3px 9px; font-size: 13px; min-height: 26px; }
+  .exp-compose-pool .exp-ccard small { font-size: 11px; }
+  .exp-morecue { position: sticky; bottom: -10px; margin: 4px -16px -10px; padding: 4px 0 6px; text-align: center; font-size: 13px; font-weight: 700;
+                 color: #5a3410; background: linear-gradient(180deg, rgba(239,220,178,0), #efdcb2 45%); pointer-events: none; z-index: 2; }
+  .exp-morecue[hidden] { display: none; }
+  /* 審查第 4 項：窄的側邊卡（迷霧）裡信心三格平分寬度、字可以換行，「非常確定」不會被切掉 */
+  .exp-betrow .exp-bets { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+  .exp-betrow .exp-bet { flex: 1 1 0; min-width: 0; padding: 5px 8px; }
+  .exp-betrow .exp-bet > span { min-width: 0; overflow-wrap: anywhere; }
+  .exp-nextround { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .exp-nextround .exp-modetimer { font-size: 13px; }
+  .exp-roundpassed { margin-top: 6px; }
+  body.exp-bossfight .exp-label, body.exp-bossfight .exp-banner { visibility: hidden !important; }
+  /* 長的關主結果卡：下一步（含倒數）黏在卡片底部，不必捲就看得到 */
+  .cardx.exp-stickynav > .cardnav { position: sticky; bottom: -10px; margin: 6px -16px -10px; padding: 8px 16px 10px; z-index: 3;
+                                    background: linear-gradient(180deg, rgba(239,220,178,.92), #efdcb2 30%); border-top: 1px dashed #c9a96a; }
+  .exp-compose-answer, .exp-creveal { margin: 2px 0 4px; }
+  .exp-compose-answer > li.item, .exp-creveal > li.item { padding: 3px 9px; margin: 2px 0; font-size: 14px; }
+  .exp-creveal .exp-source { display: inline-block; margin: 0 0 0 8px; }
+  .exp-source { margin-top: 4px; font-size: 13px; }
+  .exp-source > summary { cursor: pointer; color: #5a3410; font-weight: 700; width: max-content; }
+  .exp-source > summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  .btn:focus-visible { outline: 3px solid var(--gold-2, #f3c45a); outline-offset: 2px; }
   /* G11 語音列（ADR-0002）：只有 Python 說有轉寫器／zh-TW 語音時才出現 */
   .voicebar { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
   .voicebar[hidden], .voicebar [hidden] { display: none !important; }
+  /* 語音預覽：鍵入框與卡片上的信心收起，信心改放在「送出這段話」上方（同一個 betRow，送出的就是看得到的那一個） */
+  .cardbody:has(> .voicebar.previewing) > textarea, .cardbody:has(> .voicebar.previewing) > .meter,
+  .cardx:has(.voicebar.previewing) > .exp-betbox, .cardx:has(.voicebar.previewing) [data-answer-send] { display: none !important; }
+  .voice-above .exp-betbox { margin: 2px 0; }
   .voice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .voicebar [data-voice="hold"] { touch-action: none; user-select: none; }
   .voicebar [data-voice="hold"].on { box-shadow: 0 0 0 3px var(--gold-2, #f3c45a); }
@@ -764,6 +815,7 @@
 <script src="js/explore/assist.js"></script>
 <script src="js/explore/port.js"></script>
 <script src="js/explore/voice.js"></script>
+<script src="js/explore/boss_mode.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
 <script src="js/mock_naval.js"></script>

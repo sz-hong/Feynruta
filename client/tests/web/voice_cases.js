@@ -177,10 +177,13 @@ const CASES = {
   async pm17_new_question_drops_old_preview(page) {                     // 預覽還在時改用打字送出 → 下一題出現，舊預覽作廢
     await talkCard(page, "&voice=fake");
     await page.click(".voicebar [data-voice=toggle]");
-    await hold(page);
-    await page.fill(".exp-panel textarea:not(.voice-preview)", "太陽越高影子越短，正午太陽最高所以影子最短");
     await page.click(".exp-panel >> text=大概懂");
-    await page.click(".exp-panel >> text=\"送出 ▸\"");
+    await hold(page);
+    // 預覽時鍵入框收起（審查追加 1）；這裡直接用鍵入的送出流程送出別的答案，讓下一題出現
+    await page.evaluate(() => { const ta = document.querySelector(".exp-panel .cardbody > textarea:not(.voice-preview)");
+      ta.value = "太陽越高影子越短，正午太陽最高所以影子最短"; ta.dispatchEvent(new Event("input"));
+      document.querySelector(".exp-panel [data-answer-send]").click(); });
+    await page.clock.runFor(0);
     await page.waitForFunction(() => !["question", "wait"].includes(APP.screens.explore.debug().enc.phase), null, { timeout: 30000 });
     await page.clock.runFor(200);
     const v = await V(page);
@@ -207,6 +210,43 @@ const CASES = {
     await page.clock.runFor(300);
     const v = await V(page);
     return [v.sent === 1 && v.last.action === "EXP_TALK" && v.last.payload.text === "影子在中午最短，因為太陽最高。" && v.state === "sent", { last: v.last, state: v.state, sent: v.sent }];
+  },
+  async f1_preview_hides_typed_box_confidence_above_send_level_sent_is_shown(page) {   // 審查追加 1
+    const out = {};
+    for (const w of [960, 600]) {
+      await page.setViewportSize({ width: w, height: 600 });
+      await talkCard(page, "&voice=fake");
+      await page.click(".voicebar [data-voice=toggle]");
+      await hold(page);
+      await page.click(".voice-above .exp-bet:nth-child(3)");                 // 在預覽裡選「非常確定」
+      await page.clock.runFor(100);
+      if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, `voice_preview_bet_${w}x600.png`) });
+      const r = await page.evaluate(() => {
+        const vis = n => { if (!n) return false; const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const send = document.querySelector(".voicebar [data-voice=confirm]"), bets = document.querySelector(".voice-above .exp-bets");
+        const typed = document.querySelector(".exp-panel .cardbody > textarea:not(.voice-preview)");
+        const cardBets = [...document.querySelectorAll(".exp-panel .exp-betbox")].filter(n => !n.closest(".voice-above") && vis(n));
+        let c = send.parentElement; while (c && !(c.scrollHeight > c.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(c).overflowY))) c = c.parentElement;
+        const view = c ? c.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+        const inView = n => { const r = n.getBoundingClientRect(); return r.top >= Math.max(0, view.top) - 1 && r.bottom <= Math.min(innerHeight, view.bottom) + 1; };
+        const hit = n => { n.scrollIntoView({ block: "nearest" }); const r = n.getBoundingClientRect(); const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!h && (h === n || n.contains(h)); };
+        const order = bets && send ? !!(bets.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING) && bets.getBoundingClientRect().bottom <= send.getBoundingClientRect().top + 1 : false;
+        const noScroll = inView(document.querySelector(".voice-preview")) && inView(bets) && inView(send) && (!c || c.scrollTop === 0);
+        const shown = (document.querySelector(".voice-above .exp-bet.sel") || {}).textContent || "";
+        const rect = n => { const r = n.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; };
+        const geo = { view: [Math.round(view.top), Math.round(view.bottom)], scroll: c ? c.scrollTop : null, pv: rect(document.querySelector(".voice-preview")), bets: rect(bets), send: rect(send) };
+        return { typed: vis(typed), cardBets: cardBets.length, order, noScroll, geo, reach: hit(bets) && hit(send), shown };
+      });
+      await page.click(".voicebar [data-voice=confirm]");
+      await page.clock.runFor(300);
+      const v = await V(page);
+      out[w] = { ...r, sent: v.sent, level: v.last && v.last.payload.level };
+      await page.goto("about:blank");
+    }
+    const ok = !out[960].typed && out[960].cardBets === 0 && out[960].order && out[960].noScroll && out[960].reach
+      && !out[600].typed && out[600].order && out[600].reach
+      && Object.values(out).every(o => o.shown.includes("非常確定") && o.sent === 1 && o.level === 3);
+    return [ok, out];
   },
   async layout_voicebar_fits_960_and_narrow(page) {
     const out = {};

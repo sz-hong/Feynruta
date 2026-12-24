@@ -82,7 +82,7 @@ async function run(CASES, opts = {}) {
     if (only && name !== only) continue;
     let page = null;
     try {                            // 設定失敗（開頁、裝時鐘）只算這一案失敗，不拖垮整個檔案
-      page = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1 }), opts);
+      page = clocked(await browser.newPage({ viewport: opts.viewport || { width: 960, height: 600 }, deviceScaleFactor: 1, ...(opts.hasTouch ? { hasTouch: true } : {}) }), opts);
       page.setDefaultTimeout(10000);
       await setupClock(page);
     } catch (e) {
@@ -96,7 +96,8 @@ async function run(CASES, opts = {}) {
     let cap;
     try {
       if (opts.prepare) await opts.prepare(page);
-      const capped = new Promise((_, rej) => { cap = setTimeout(() => rej(new Error(`超過每案上限 ${CASE_CAP_MS} ms`)), CASE_CAP_MS); });
+      const capMs = Math.max(CASE_CAP_MS, fn.capMs || 0);              // 長時間遊戲時間的案例可以自己放寬（fn.capMs）
+      const capped = new Promise((_, rej) => { cap = setTimeout(() => rej(new Error(`超過每案上限 ${capMs} ms`)), capMs); });
       const [ok, detail] = await Promise.race([fn(page), capped]);
       out[name] = { ok: !!ok && !errors.length, detail: errors.length ? { errors, detail } : detail };
       if (SHOT_DIR) { await page.clock.runFor(100); await page.screenshot({ path: require("path").join(SHOT_DIR, name + ".png") }); }

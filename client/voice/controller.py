@@ -162,8 +162,11 @@ class VoiceController(QObject):
     @staticmethod
     def mark_voice(action: str, payload: dict) -> dict:
         """input_mode 的掛鉤（ADR §4 第 5 點、§7）：G01／G03 定義欄位後，在這裡加上 payload["input_mode"] = "voice"。
-        在那之前語音送出的訊息與鍵入逐欄相同（T4）。"""
-        return payload
+        protocol「鍵入講解的輸入方式（G11 預留）」：只在講解文字上標 voice；不影響判定。"""
+        field = VOICE_TARGETS.get(action)
+        if field is None or not isinstance(payload.get(field), str):
+            return payload
+        return {**payload, "input_mode": "voice"}
 
     # ---------------------------------------------------------------- 朗讀
     def set_read_aloud(self, on: bool) -> None:
