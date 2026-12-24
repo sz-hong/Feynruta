@@ -308,3 +308,19 @@ def test_blind_answer_has_the_item_shape(q, check):
 
 def test_g08_blind_flag():
     assert _args().g08_blind is False and _args("--g08-traffic", "--g08-blind").g08_blind is True
+
+
+def test_blind_state_reads_the_new_round_from_the_last_answerers_result():
+    """The player whose answer settles the round gets the next round (battle, mode_offer) inside RESULT.result.
+    B1 (50 rooms, --g08-blind) missed it and let 447 offers time out unseen before this fix."""
+    st = loadtest.LabStats(g08=True)
+    lc = loadtest.LabClient("amy01", st, None, "ws://x", "pw")
+    lc.boss_seen({"battle": {"round": 1, "members": [{"user": "amy01", "alive": True, "answered": False}],
+                             "waiting": ["amy01"]}, "mode_offer": {"round": 1}})
+    lc.bdone.add(1)
+    lc.boss_seen({"result": {"encounter_id": "z2-boss", "verdict": "ok",
+                             "battle": {"round": 2, "members": [{"user": "amy01", "alive": True, "answered": False}],
+                                        "waiting": ["amy01"]},
+                             "mode_offer": {"round": 2, "options": ["free", "compose"]}}})
+    s = lc.boss_state()
+    assert (s["round"], s["mode"], s["answered"]) == (2, "offered", False), s

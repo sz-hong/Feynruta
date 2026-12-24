@@ -389,6 +389,10 @@ class LabClient:
         self.bdone: set[int] = set()                 # 本人已作答或跳過的回合（RESULT 不一定帶戰況）
 
     def boss_seen(self, p: dict) -> None:
+        res = p.get("result")
+        if isinstance(res, dict) and res is not p:
+            # 最後一個作答者的 RESULT：新回合的戰況、mode_offer、next_question 都在 result 裡
+            self.boss_seen({k: v for k, v in res.items() if k != "result"})
         enc = p.get("encounter") if isinstance(p.get("encounter"), dict) else {}
         pub = p.get("battle") if isinstance(p.get("battle"), dict) else enc.get("battle")
         res = p.get("result") if isinstance(p.get("result"), dict) else {}
