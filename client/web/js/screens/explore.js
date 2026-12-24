@@ -856,14 +856,15 @@
     let next = nextRoundButton();
     if (!next && b && (b.won || b.retreat)) next = button(b.won ? "🏆 勝利！" : "回去", () => closeEncounter(false), "small");
     const pn = passedNote();
-    if (pn) card.append(pn);
     if (!next) {
       const mates = b && b.waiting ? b.waiting.filter(u => u !== myName()) : [];
       if (mates.length) card.append(el("div.cardhint", `⏳ 等隊友作答：${mates.join("、")}`));
       next = button("等待中……", null, "small ghost");
       next.disabled = true;
     }
-    card.append(nav(leave(), next));
+    const nv = nav(leave(), next);
+    if (pn) nv.prepend(pn);
+    card.append(nv);
   }
 
   function faceEncounter(e) {
@@ -1082,7 +1083,7 @@
   /** 審查第 5 項：卡片底下還有東西（信心、送出）時，底部有一行看得到的提示；捲到底就收起來。 */
   function moreCue(card, text) {
     const cue = ui.el("div.exp-morecue", { "aria-hidden": "true" }, text || "▼ 往下還有信心和送出");
-    card.append(cue);
+    if (card.parentElement) card.after(cue); else card.append(cue);       // 複審第 3 項：掛在卡片外面、緊貼底邊，不蓋到卡片裡的東西
     const upd = () => { cue.hidden = card.scrollHeight - card.clientHeight - card.scrollTop <= 4; };
     card.addEventListener("scroll", upd, { passive: true });
     requestAnimationFrame(upd);
@@ -1561,6 +1562,7 @@
     // 下一步
     const b = r.battle;
     let next;
+    const foot = [];                                                     // 放進黏住的底列：不必捲就看得到（複審第 1 項）
     if (r.next_question || enc.pend || enc.passed || (b && (b.won || b.retreat))) { const lr = lastRound(b); if (lr) card.append(el("label", "這一回合"), lr); }
     if (b && b.won) next = button("🏆 勝利！", () => closeEncounter(false), "small");
     else if (b && b.retreat && b.reason === "material_shortage") {       // G08 G.3：題目用完（不是錯誤）
@@ -1569,7 +1571,7 @@
     else if (b && b.retreat) { card.append(el("div.cardhint", "回合用完了，先撤退整理一下，再來挑戰。")); next = button("撤退", () => closeEncounter(false), "small"); }
     else if (r.knocked_out) next = button("……", () => closeEncounter(false), "small");
     else if (enc.passed && !enc.pend && !r.next_question) {             // 收著的那一回合過了：等下一回合（審查第 1 項）
-      card.append(passedNote());
+      foot.push(passedNote());
       const mates = b && b.waiting ? b.waiting.filter(u => u !== myName()) : [];
       if (mates.length) card.append(el("div.cardhint", `⏳ 等隊友作答：${mates.join("、")}`));
       next = button("等待中……", null, "small ghost");
@@ -1585,7 +1587,7 @@
       next = button(r.talk.stage === "retell" ? "再講一次 ▸" : `${askerShort(r.talk.followup)}想問你 ▸`, () => openTalk(r.talk), "small");
       next.dataset.talkOpen = "1";
     }
-    else if (enc.pend) { const pn = passedNote(); if (pn) card.append(pn); next = nextRoundButton(); }
+    else if (enc.pend) { const pn = passedNote(); if (pn) foot.push(pn); next = nextRoundButton(); }
     else if (r.next_question) next = button("下一回合 ▸", () => { enc.q = r.next_question; enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.phase = "question"; renderPanel(); }, "small");
     else next = button("繼續探索", () => closeEncounter(false), "small");
     // 探針文字版入口（SPEC-EXP-LAB §2.4；SPEC-PROTO W2 補）：只在 Server 給 probe_available === true 時提供，不自行推斷
@@ -1599,7 +1601,9 @@
       pb.setAttribute("data-probe-entry", "1");
       card.append(el("div.row", { style: { margin: "6px 0" } }, [pb]));
     }
-    card.append(nav(el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next));
+    const nv = nav(el("span.count", `❤ ${st ? st.hp : "?"} / ${st ? st.hp_max : "?"}　🏮 ${st ? st.lights : "?"}`), next);
+    if (foot.length) nv.prepend(...foot);
+    card.append(nv);
   }
   const e_kind = () => (enc ? enc.e.data.kind : "");
   /** SPEC-AI §1.1 第 1 條：origin 為 "ai" 的段落標「AI 練習段落」；其他值（含缺少、未知）一律當主題包，不顯示。 */
