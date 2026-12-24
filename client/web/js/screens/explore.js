@@ -780,7 +780,7 @@
     if (!enc) return;
     const same = !!(enc.pend && enc.pend.mode_offer.round === offer.round);
     enc.pend = { mode_offer: offer, at: at || performance.now(), spoken: same ? enc.pend.spoken : new Set() };
-    enc.passed = null;
+    // 過了的那一回合的說明留著（隊友都答完時下一回合馬上就來，不留就看不到）；按「下一回合」才收起
     if (same || !multiRound() || enc.readySent === readyKey(offer)) return;
     const id = enc.id, round = offer.round;
     later(READY_AFTER_MS, () => {
@@ -792,7 +792,7 @@
     enc.pend = null; enc.passed = u.round;
   }
   const passedNote = () => (enc && enc.passed ? ui.el("div.cardhint.exp-roundpassed", { role: "status" },
-    `第 ${enc.passed} 回合的時間過了，這回合沒有作答，不扣分。隊友答完就會開始下一回合。`) : null);
+    `第 ${enc.passed} 回合的時間過了，這回合沒有作答，不扣分。${enc.pend ? "" : "隊友答完就會開始下一回合。"}`) : null);
   /** 依本人欄位決定這一回合的畫面：選方式、題面或未作答。at：收到 mode_offer 的時刻（倒數從這裡往下算）。 */
   function applyRound(p, at) {
     if (p.mode_offer) {
@@ -1570,7 +1570,7 @@
       next = button(r.talk.stage === "retell" ? "再講一次 ▸" : `${askerShort(r.talk.followup)}想問你 ▸`, () => openTalk(r.talk), "small");
       next.dataset.talkOpen = "1";
     }
-    else if (enc.pend) next = nextRoundButton();
+    else if (enc.pend) { const pn = passedNote(); if (pn) card.append(pn); next = nextRoundButton(); }
     else if (r.next_question) next = button("下一回合 ▸", () => { enc.q = r.next_question; enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.phase = "question"; renderPanel(); }, "small");
     else next = button("繼續探索", () => closeEncounter(false), "small");
     // 探針文字版入口（SPEC-EXP-LAB §2.4；SPEC-PROTO W2 補）：只在 Server 給 probe_available === true 時提供，不自行推斷

@@ -191,6 +191,7 @@ const CASES = {
     const rounds = [];
     for (const r of [2, 3]) {                                   // 兩回合都只讀結果、不按「下一回合」
       const got = await waitOffer();
+      const kept = r === 2 || (await panelText(page)).includes(`第 ${r - 1} 回合的時間過了`);   // 上一回合過了的說明，下一回合來了也還在
       const before = await readies();
       await page.clock.runFor(4600);
       const at46 = await readies();
@@ -206,7 +207,7 @@ const CASES = {
       const passed = await panelText(page);
       const btnAfter = await nextBtn();
       const toasts = await page.evaluate(() => [...document.querySelectorAll(".toast")].map(n => n.textContent).join("|"));
-      rounds.push({ r, got, before, at46, at54, t1, said, passed: passed.slice(-220), btnAfter, toasts, ok: got && !at46.includes(r) && at54.filter(x => x === r).length === 1
+      rounds.push({ r, got, kept, before, at46, at54, t1, said, passed: passed.slice(-220), btnAfter, toasts, ok: got && kept && !at46.includes(r) && at54.filter(x => x === r).length === 1
         && t1 && /\d+ 秒/.test(t1.text) && t1.near && t1.polite && /10 秒/.test(said || "") && new RegExp(`第 ${r} 回合`).test(passed) && /過了|過去/.test(passed)
         && noWrong(passed) && !btnAfter && !/已經|settled/.test(toasts) });
     }

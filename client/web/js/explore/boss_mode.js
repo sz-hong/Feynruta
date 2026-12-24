@@ -26,7 +26,7 @@
 
   function leftNow(offer, at) {
     if (!offer || typeof offer.left_s !== "number") return null;
-    return Math.max(0, offer.left_s - Math.floor((performance.now() - at) / 1000));
+    return Math.max(0, Math.min(offer.left_s, offer.left_s - Math.floor((performance.now() - at) / 1000)));   // 倒數只往下走
   }
 
   function modeBody(o) {
