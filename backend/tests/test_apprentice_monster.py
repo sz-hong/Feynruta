@@ -182,7 +182,6 @@ def test_g08_g8_generic_observation_invitation():
     assert k.prompt == ap.OBSERVE_TEMPLATE
 
 
-@pytest.mark.xfail(strict=True, reason="G01：shared/protocol FollowupView 的 asker 尚無 monster，也沒有 allow_text")
 def test_g08_c_public_passes_followup_view():
     from shared.protocol import FollowupView
     FollowupView.model_validate(ap.monster_followup(pack(), concept_id=SA, fog_id="f1").public())
