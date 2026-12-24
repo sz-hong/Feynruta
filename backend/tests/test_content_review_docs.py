@@ -88,3 +88,17 @@ def test_g08_g4_seasons_doc_lists_monster_closing_templates():
     from backend.game.expedition.apprentice import MONSTER_CLOSING_EVIDENCE, MONSTER_CLOSING_PLAIN
     doc = SEASONS_DOC.read_text(encoding="utf-8")
     assert MONSTER_CLOSING_EVIDENCE in doc and MONSTER_CLOSING_PLAIN in doc
+
+
+def test_c_seasons_doc_lists_elite_requirements_per_concept():
+    """G08 §C：§2.6.1 說明作者要為真正的精英怪提供什麼，並逐概念列出現況（季節包目前沒有精英怪）。"""
+    doc = SEASONS_DOC.read_text(encoding="utf-8")
+    sec = doc[doc.index("### 2.6.1"):doc.index("## 3. 需要 PM 決定")]
+    pack = load_packs("content/packs")["jh-science-seasons"]
+    assert not any(f.elite for c in pack.concepts for f in c.fog)
+    for c in pack.concepts:
+        row = next(x for x in sec.splitlines() if x.startswith(f"| `{c.concept_id}` |"))
+        assert ("是" in row.split("|")[3]) == bool(c.activities)
+        assert "否" in row.split("|")[5]
+    for word in ("elite: true", "counterexamples", "observation", "approval: approved", "reviewer"):
+        assert word in sec
