@@ -1299,7 +1299,9 @@
           "text": "2.4 公尺那次"
         }
       ],
-      "source": "課本 第 2 章"
+      "source": "課本 第 2 章",
+      "invite": "換個地方量影子，哪一次最接近正午？",
+      "invite_status": "pending"
     },
     {
       "variant_id": "sa-p2-two-poles",
@@ -1324,7 +1326,9 @@
           "text": "不對，因為現在不是正午"
         }
       ],
-      "source": "課本 第 2 章"
+      "source": "課本 第 2 章",
+      "invite": "兩根桿子高度不同，能直接比較影長嗎？",
+      "invite_status": "pending"
     },
     {
       "variant_id": "sa-p2-probe-mast",

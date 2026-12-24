@@ -325,12 +325,12 @@ PM 要用「同一個無提示新情境」比較文字版與操作版（[SPEC-EX
 
 ### 1.12 遷移情境（回港「已獨立成功」，W5-5）
 
-回港卡「從比較影長換成反推時刻」（[SPEC-JOURNEY §3](player-journey.md)）要給玩家**未見過**的第二情境，且不得用留給試玩比較的探針。主題包**不新增欄位**：符合下列條件的包層變式就是遷移情境。
+回港卡「從比較影長換成反推時刻」（[SPEC-JOURNEY §3](player-journey.md)）要給玩家**未見過**的第二情境，且不得用留給試玩比較的探針。符合下列條件的包層變式就是遷移情境；卡片的邀請句用變式的選填欄位 `invite`（見下）。同一題可以同時當修正變式與遷移情境（PM，PR #82）。
 
 | 條件 | 內容 |
 | --- | --- |
 | 已核可 | 包為 `status: reviewed`。待審包的變式不算（不提供遷移卡） |
-| 實質變式 | `variant_kind` 含 `reverse` 或 `control`（§1.6，載入時已檢查） |
+| 反推 | `variant_kind` 含 `reverse`。只含 `control` 的變式只當練習（例如 `sa-p2-two-poles`），永不當遷移卡（PM，PR #82） |
 | 不是探針 | `probe: false`。探針（§1.10）一律不當遷移情境 |
 | 有判準 | 由同概念、同重點的活動 `variant_ids` 引用；判準在該活動 `rubric_id` 的 `variants[variant_id]` |
 | 未見 | 情境鍵（`context_id`，沒有時用 `variant_id`）與 `variant_id` 都不在玩家看過的集合裡，也不等於該活動自己的 `context_id` |
@@ -339,11 +339,23 @@ Server 查詢（lab-engine 用）：
 
 ```python
 Pack.transfer_contexts(concept_id: str, point_id: str, seen: Iterable[str] = ()) -> list[TransferContext]
-# TransferContext(variant_id, context_key, concept_id, point_id, item_id, rubric_id, variant_kind: tuple[str, ...], prompt)
+# TransferContext(variant_id, context_key, concept_id, point_id, item_id, rubric_id, variant_kind: tuple[str, ...], prompt, invite: str)
 ```
 
 - `seen` 放玩家在該重點看過的 `context_id` 與 `variant_id`（例如 `port.last_context` 的值，以及修正變式已出過的 `variant_id`）。
-- 回傳順序固定：含 `reverse` 者在前（遷移卡是「反推」），其餘依包內 `variants` 順序。
+- 回傳順序依包內 `variants` 順序。
+- `invite` 是已核可的邀請句；沒有核可句時是空字串，卡片改用範本句。
+
+**邀請句 `invite`**（變式的選填欄位）：
+
+| 欄位 | 規則 |
+| --- | --- |
+| `invite` | 1–40 字純文字（不得含 `{}<>$%`）。不得寫出該變式任何正解選項的文字（載入時以判準檢查，路徑 `variants[i].invite`）。探針不得有 |
+| `invite_status` | `approved`／`pending`；有 `invite` 而未寫時視為 `pending`。沒有 `invite` 時不得寫 |
+| `invite_reviewer` | `approved` 必填，1–40 字 |
+
+- `approved` 只能出現在 `status: reviewed` 的包。`pending` 的邀請句先照上表驗證，通過後移除：不序列化、不改 `pack_revision`，**玩家拿不到**。
+- 練習卡（修正變式）也可以用同一欄位；是否顯示由 lab-engine 決定。
 - 沒有符合者、或概念與重點不存在，回空清單。這時不出遷移卡，改走「同目標的可行任務」或無建議（W5-5），不得臨時生成內容。
 - 各包各重點目前有無遷移情境、缺的待補項目，見 [docs/content-review/transfer-contexts.md](../docs/content-review/transfer-contexts.md)。
 
