@@ -153,5 +153,24 @@
     return el("ol.list.exp-compose-answer", (ids || []).map(id => el("li.item.static", byId[id] || "")));
   }
 
-  APP.expBoss = { modeBody, composeBody, composeReady, composeAnswerList, unansweredText: r => REASON[r] || REASON.skipped, leftNow, roundTimer, MODE };
+  /** PR #82／G04 compose_reveal → {diff, label, list}；和玩家送出的不一致（或沒有）→ null，照舊不顯示。
+   *  diff：一句規則寫成的「最關鍵的一處」（干擾卡附審過的理由）；list：對到的或最接近的排法，每張卡的出處收起來。 */
+  function revealFor(rv, answer, q) {
+    const { el } = APP.ui;
+    if (!rv || !Array.isArray(rv.order) || !rv.order.length || !Array.isArray(answer)) return null;
+    const text = Object.fromEntries([...((q && q.evidence) || []).map(e => [e.evidence_id, e.text]), ...rv.order.map(c => [c.evidence_id, c.text])]);
+    const d = rv.difference;
+    if (rv.matched ? d : !d || answer[d.slot] !== d.evidence_id || (rv.order[d.slot] || {}).evidence_id !== d.expected_id) return null;
+    let diff = null;
+    if (d) {
+      const mine = el("b", `「${text[d.evidence_id] || ""}」`);
+      diff = el("div.item.static.exp-cdiff", d.kind === "distractor"
+        ? [`第 ${d.slot + 1} 格放了`, mine, "，這張卡用不到。", d.reason ? el("div", d.reason) : null]
+        : [`第 ${d.slot + 1} 格應該是`, el("b", `「${text[d.expected_id]}」`), "，你放的是", mine, "。"]);
+    }
+    const list = el("ol.list.exp-creveal", rv.order.map(c => el("li.item.static", [c.text,
+      c.source ? el("details.exp-source", [el("summary", "出處"), el("div.muted", c.source)]) : null])));
+    return { diff, label: rv.one_of_several ? "其中一種排法" : rv.matched ? "你排的就是這樣" : "可以這樣排", list };
+  }
+  APP.expBoss = { modeBody, composeBody, composeReady, composeAnswerList, unansweredText: r => REASON[r] || REASON.skipped, leftNow, roundTimer, revealFor, MODE };
 })();

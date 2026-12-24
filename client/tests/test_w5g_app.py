@@ -269,3 +269,48 @@ def test_replay_rate_limited_is_a_gentle_info_toast(win):
     win._replay(7)
     t = [e for e in win.bridge.sent if e["kind"] == "toast"][-1]
     assert t == {"kind": "toast", "text": RATE_SLOW_TEXT, "level": "info"}
+
+
+# ---------------------------------------------------------------- PR #82／G04：組句結果的 compose_reveal
+REVEAL = {"order": [{"evidence_id": "e1", "text": "地軸傾斜", "source": "課本第 3 章"},
+                    {"evidence_id": "e2", "text": "太陽高度角變大", "source": "課本第 3 章"}],
+          "matched": False, "one_of_several": True,
+          "difference": {"kind": "distractor", "slot": 1, "evidence_id": "e3", "expected_id": "e2", "reason": "月亮和季節無關。"}}
+
+
+def compose_answered(w, reveal, **extra):
+    offered(w)
+    w.send("EXP_BOSS_MODE", {"encounter_id": BOSS, "round": 1, "mode": "compose"})
+    answer_reply(w, result(1, {"my_mode": "compose", "next_question": COMPOSE_Q}))
+    w.send("EXP_ANSWER", {"encounter_id": BOSS, "level": 2, "answer": ["e1", "e3"]})
+    answer_reply(w, result(2, {"result": {"encounter_id": BOSS, "verdict": "partial", "lights": 1, "hp_loss": 0, "charm_used": False,
+                                          "correction": "c", "source": "s", "reward": None, "completed": False, "battle": BATTLE,
+                                          "compose_reveal": reveal, **extra}}))
+    return [e for e in w.bridge.sent if e["kind"] == "reply"][-1]["payload"]["result"]
+
+
+def test_compose_reveal_kept_only_in_the_answer_result(isle):
+    r = compose_answered(isle, REVEAL)
+    assert r["compose_reveal"] == REVEAL
+    isle._on_message(server_message("EXP_BATTLE", {"encounter_id": BOSS, "battle": BATTLE, "compose_reveal": REVEAL,
+                                                   "mode_offer": {**OFFER, "round": 2}}))
+    assert "compose_reveal" not in battles(isle)[-1]                 # 只給答題的人、只在作答的 RESULT
+
+
+@pytest.mark.parametrize("bad", [
+    {**REVEAL, "matched": True},                                                       # 對上了卻有不同之處
+    {**REVEAL, "difference": None},                                                    # 沒對上卻沒有不同之處
+    {**REVEAL, "difference": {**REVEAL["difference"], "expected_id": "e1"}},           # 和 order 那一格不一致
+    {**REVEAL, "difference": {**REVEAL["difference"], "kind": "guess"}},
+    {**REVEAL, "order": []},
+    "e1",
+])
+def test_compose_reveal_inconsistent_is_dropped(isle, bad):
+    r = compose_answered(isle, bad)
+    assert "compose_reveal" not in r
+
+
+def test_compose_reveal_drops_unknown_card_fields(isle):
+    order = [{**REVEAL["order"][0], "is_key": True}, REVEAL["order"][1]]
+    r = compose_answered(isle, {**REVEAL, "order": order, "extra": 1})
+    assert r["compose_reveal"] == REVEAL                             # 多出來的欄位一律拿掉（同模型白名單）

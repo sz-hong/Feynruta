@@ -1057,7 +1057,7 @@
         el("div.cardhint", "AI 判定通常只要幾秒；如果 AI 連不上，會改用自動比對。"), el("div.exp-spinner"));
       return;
     }
-    if (enc.phase === "result") return renderResult(card, head, nav);
+    if (enc.phase === "result") { renderResult(card, head, nav); if (enc.q && enc.q.mode === "compose") moreCue(card, "▼ 往下還有排法和下一步"); return; }
     if (enc.phase === "talk") return renderTalk(card, head, nav);
     if (enc.phase === "talkwait") {
       card.append(head("判定中", `🧑‍🌾 ${e.name}正在想你說的話……`), el("div.exp-spinner"),
@@ -1068,8 +1068,8 @@
   }
 
   /** 審查第 5 項：卡片底下還有東西（信心、送出）時，底部有一行看得到的提示；捲到底就收起來。 */
-  function moreCue(card) {
-    const cue = ui.el("div.exp-morecue", { "aria-hidden": "true" }, "▼ 往下還有信心和送出");
+  function moreCue(card, text) {
+    const cue = ui.el("div.exp-morecue", { "aria-hidden": "true" }, text || "▼ 往下還有信心和送出");
     card.append(cue);
     const upd = () => { cue.hidden = card.scrollHeight - card.clientHeight - card.scrollTop <= 4; };
     card.addEventListener("scroll", upd, { passive: true });
@@ -1528,7 +1528,10 @@
     } else if (q && (q.type === "quiz" || q.type === "scenario") && d.answer != null) {
       card.append(el("label", "正確答案"), el("div.item.static", q.choices[d.answer]));
     } else if (q && q.mode === "compose") {
+      const rv = APP.expBoss.revealFor(r.compose_reveal, enc.answer, q);      // PR #82：先講最關鍵的一處不同
+      if (rv && rv.diff) card.append(el("label", "最關鍵的一處"), rv.diff);
       card.append(el("label", "你排的說明"), APP.expBoss.composeAnswerList(q, enc.answer));
+      if (rv) card.append(el("label", rv.label), rv.list);
     } else if (q && q.type === "talk" && d.judge) {
       // 講給村民聽：由 AI 判定（AI 連不上時自動比對），不讓玩家自評
       card.append(el("label", "你的說法"), el("div" + (r.verdict === "wrong" ? ".cracked" : ".item.static"), enc.answer || ""),
@@ -1537,7 +1540,7 @@
     const composeQ = !!(q && q.mode === "compose");
     // PR #82：組句的出處收起來（按了才展開），先看重點本身
     const srcNode = () => (!r.source ? null : composeQ
-      ? el("details.exp-source", [el("summary", "出處"), el("div.muted", `出處：${r.source}`)]) : el("div.muted", `出處：${r.source}`));
+      ? el("details.exp-source", [el("summary", "出處"), el("div.muted", r.source)]) : el("div.muted", `出處：${r.source}`));
     if (r.verdict !== "ok" && r.correction) card.append(el("label", villager ? "村民記下的重點" : "正確說法"), el("div.item.static.fix-in" + (r.verdict === "wrong" && enc.level >= 3 ? ".fix-hot" : ""), [r.correction, srcNode()]));
     else if (r.verdict === "ok" && r.correction && villager) card.append(el("label", "村民記下的重點"), el("div.item.static", [r.correction, r.source ? el("div.muted", `出處：${r.source}`) : null]));
     else if (r.verdict === "ok" && r.correction && composeQ) card.append(el("label", "重點"), el("div.item.static", [r.correction, srcNode()]));

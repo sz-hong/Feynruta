@@ -208,8 +208,8 @@
         return [hit && reason ? "ok" : hit ? "partial" : "wrong", { error_id: key.error_id, correct_choice: key.correct_choice }];
       }
       if (q.mode === "compose") {
-        const right = key.order.map((id, i) => (a || [])[i] === id), n = right.filter(Boolean).length;
-        return [n === key.order.length ? "ok" : n >= 2 ? "partial" : "wrong", { judge: "auto" }];
+        const best = closestOrder(key, a), right = best.map((id, i) => (a || [])[i] === id), n = right.filter(Boolean).length;
+        return [n === best.length ? "ok" : n >= 2 ? "partial" : "wrong", { mode: "compose" }];
       }
       if (q.type === "chain") {
         const right = key.order.map((id, i) => (a || [])[i] === id), n = right.filter(Boolean).length;
@@ -218,6 +218,25 @@
       return [a === key.answer ? "ok" : "wrong", { answer: key.answer }];
     }
 
+    /** 組句：玩家排的最接近哪一種排法（同位置最多；平手取第一種）。 */
+    function closestOrder(key, a) {
+      const orders = key.orders || [key.order];
+      let best = orders[0], bn = -1;
+      orders.forEach(o => { const n = o.filter((id, i) => (a || [])[i] === id).length; if (n > bn) { bn = n; best = o; } });
+      return best;
+    }
+    /** G04 compose_reveal（只給答題的人、答完才給）：對到的或最接近的排法、是否有多種排法、最關鍵的一處不同。 */
+    function composeReveal(key, a) {
+      const order = closestOrder(key, a), matched = order.every((id, i) => a[i] === id);
+      const slot = order.findIndex((id, i) => a[i] !== id);
+      const difference = matched ? null : (() => {
+        const got = a[slot], distractor = !order.includes(got);
+        return { kind: distractor ? "distractor" : "misplaced", slot, evidence_id: got, expected_id: order[slot],
+                 reason: distractor ? (key.reasons[got] || null) : null };
+      })();
+      return { order: order.map(id => ({ evidence_id: id, text: key.texts[id], source: key.sources[id] })), matched,
+               one_of_several: (key.orders || []).length > 1, difference };
+    }
     /** 封閉式題型的答案寫成看得懂的文字（同 Server 的 readable_answer）。 */
     function readable(q, a) {
       if (q.type === "fog" && a) {
@@ -314,7 +333,11 @@
                   ["e4", "夏天地球離太陽比較近"], ["e5", "月亮擋住了陽光"]];
       const compose = { q: { qtype: "talk", mode: "compose", point_id: pt.point_id, point_name: pt.name, prompt: "用證據卡排出季節變化的原因（從原因到結果）。",
                              evidence: ev.map(([evidence_id, text]) => ({ evidence_id, text })), slots: G08_SLOTS },
-                        key: { order: ["e1", "e2", "e3", "e4", "e5"].slice(0, G08_SLOTS), correction: "地軸傾斜而且方向固定，所以兩個半球輪流被陽光直射，形成季節。", source: "課本第 3 章" } };
+                        key: { order: ["e1", "e2", "e3", "e4", "e5"].slice(0, G08_SLOTS),
+                               // 同 Server G04：可接受的排法（3 格時有兩種）、每張卡的出處、干擾卡的審過理由
+                               orders: G08_SLOTS === 3 ? [["e1", "e2", "e3"], ["e2", "e1", "e3"]] : [["e1", "e2", "e3", "e4", "e5"].slice(0, G08_SLOTS)],
+                               sources: { e1: "課本第 3 章・地軸", e2: "課本第 3 章・公轉", e3: "課本第 3 章・季節", e4: "課本第 3 章・距離", e5: "課本第 4 章・月相" },
+                               reasons: { e4: "夏天北半球其實離太陽比較遠，所以距離不是原因。", e5: null }, texts: Object.fromEntries(ev), correction: "地軸傾斜而且方向固定，所以兩個半球輪流被陽光直射，形成季節。", source: "課本第 3 章" } };
       return { free, compose };
     }
     /** 本人這一回合選了方式：回 owner 欄位。cur：p.cur（單人或合作都有）；b：合作戰鬥或 null。 */
@@ -839,7 +862,10 @@
         }
         cur.text = readable(cur.q, pl.answer);
         const [v, detail] = grade(cur.q, cur.key, pl.answer);
-        return { result: apply(cur, v, detail) };
+        const reveal = cur.q.mode === "compose" ? composeReveal(cur.key, pl.answer) : null;
+        const result = apply(cur, v, detail);
+        if (reveal) result.compose_reveal = reveal;
+        return { result };
       },
       EXP_TALK(pl) {
         const t = p.talk;

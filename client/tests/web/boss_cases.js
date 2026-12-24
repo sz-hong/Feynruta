@@ -127,8 +127,39 @@ const CASES = {
       && focusAfterMove === "e1" && JSON.stringify(s4) === '["e1","e2","e4"]' && gate1 === false && focusAfterOut === "e4"
       && JSON.stringify(s5) === '["e1","e2","e3"]' && a11y.unnamed === 0 && a11y.used.every(t => t.includes("已放入")) && a11y.status.includes("3 / 3")
       && !gate2 && ans.length === 1 && JSON.stringify(ans[0].payload.answer) === '["e1","e2","e3"]'
-      && res.includes("答對") && res.includes("出處：課本第 3 章") && res.includes("你排的說明");
+      && res.includes("答對") && res.includes("課本第 3 章") && res.includes("你排的說明");
     return [ok, { src, gate0, s1, s2, s3, s4, s5, focusAfterMove, focusAfterOut, gate1, gate2, a11y, ans: ans.map(a => a.payload), res: res.slice(0, 400) }];
+  },
+  // PR #82 + G04 compose_reveal：先講最關鍵的一處不同；出處收起來；有多種排法時標「其中一種排法」
+  async g2_compose_result_key_difference_first_source_expandable_one_of_several(page) {
+    await modeScreen(page, "&g08=1&solo");
+    const play = async ids => {
+      await page.click("[data-mode=compose]");
+      await page.waitForFunction(() => APP.screens.explore.debug().enc.compose);
+      for (const id of ids) { await page.click(`[data-cadd][data-eid=${id}]`); await page.clock.runFor(30); }
+      await bet(page, 1);
+      await page.click("[data-compose-send]");
+      await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "result");
+      await page.clock.runFor(300);
+      return page.evaluate(() => {
+        const card = document.querySelector(".exp-panel .cardx"), all = [...card.querySelectorAll("*")];
+        const diff = card.querySelector(".exp-cdiff"), mine = card.querySelector(".exp-compose-answer");
+        const shown = card.querySelector(".exp-creveal"), lab = shown && shown.previousElementSibling;
+        const srcs = shown ? [...shown.querySelectorAll("details.exp-source")].map(d => ({ open: d.open, t: d.textContent })) : [];
+        return { diff: diff && diff.textContent, diffFirst: !!diff && !!mine && all.indexOf(diff) < all.indexOf(mine), label: lab && lab.textContent,
+          items: shown ? [...shown.children].map(li => li.firstChild && li.firstChild.textContent) : [], srcs, text: card.textContent };
+      });
+    };
+    const a = await play(["e1", "e4", "e3"]);                 // 第 2 格放了用不到的卡（有審過的理由）
+    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "pr82_compose_distractor_960x600.png") });
+    await page.click(".exp-panel button:has-text(\"下一回合\")");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "mode");
+    const b = await play(["e1", "e3", "e2"]);                 // 第 2 格順序不對
+    const okA = /第 2 格/.test(a.diff || "") && a.diff.includes("夏天地球離太陽比較近") && a.diff.includes("距離不是原因") && a.diffFirst
+      && a.label === "其中一種排法" && a.items.length === 3 && a.items[1] === "公轉時地軸指向的方向不變"
+      && a.srcs.length === 3 && a.srcs.every(x => !x.open) && a.srcs[0].t.includes("課本第 3 章・地軸");
+    const okB = /第 2 格/.test(b.diff || "") && b.diff.includes("公轉時地軸指向的方向不變") && b.diff.includes("陽光直射的半球白天較長") && b.diffFirst;
+    return [okA && okB, { a, b }];
   },
   async g3_skip_is_neutral_and_next_round_follows(page) {
     await modeScreen(page, "&g08=1&solo");

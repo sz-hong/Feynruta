@@ -93,15 +93,64 @@ def sanitize_battle(b: Any) -> Any:
     return b
 
 
-def sanitize_payload(p: Any) -> Any:
+REVEAL_KINDS = ("distractor", "misplaced")
+
+
+def _str(v: Any, n: int = 400) -> bool:
+    return isinstance(v, str) and 0 < len(v) <= n
+
+
+def sanitize_compose_reveal(r: Any) -> Optional[dict]:
+    """PR #82／G04 compose_reveal（只在本人組句作答的 RESULT）：欄位白名單＋一致性；不一致 → None（整個不顯示）。
+    TODO：G04 的 shared.protocol ComposeReveal／check_compose_reveal 合進來後改用模型（欄位同 lab-engine 的定案）。"""
+    if not isinstance(r, dict) or not isinstance(r.get("order"), list) or not 1 <= len(r["order"]) <= 8:
+        return None
+    order = []
+    for c in r["order"]:
+        if not isinstance(c, dict) or not _str(c.get("evidence_id"), 40) or not _str(c.get("text")):
+            return None
+        src = c.get("source")
+        if src is not None and not isinstance(src, str):
+            return None
+        order.append({"evidence_id": c["evidence_id"], "text": c["text"], "source": src})
+    ids = [c["evidence_id"] for c in order]
+    matched, several, d = r.get("matched"), r.get("one_of_several"), r.get("difference")
+    if not isinstance(matched, bool) or not isinstance(several, bool) or len(set(ids)) != len(ids):
+        return None
+    if matched:
+        if d is not None:
+            return None
+        return {"order": order, "matched": True, "one_of_several": several, "difference": None}
+    if not isinstance(d, dict) or d.get("kind") not in REVEAL_KINDS:
+        return None
+    slot = d.get("slot")
+    if not isinstance(slot, int) or isinstance(slot, bool) or not 0 <= slot < len(order):
+        return None
+    if not _str(d.get("evidence_id"), 40) or d.get("expected_id") != ids[slot] or d["evidence_id"] == ids[slot]:
+        return None
+    reason = d.get("reason")
+    if reason is not None and (d["kind"] != "distractor" or not _str(reason)):
+        return None
+    if (d["kind"] == "distractor") == (d["evidence_id"] in ids):     # 用不到的卡不在 order 裡；放錯位置的在
+        return None
+    diff = {"kind": d["kind"], "slot": slot, "evidence_id": d["evidence_id"], "expected_id": d["expected_id"], "reason": reason}
+    return {"order": order, "matched": False, "one_of_several": several, "difference": diff}
+
+
+def sanitize_payload(p: Any, reveal: bool = False) -> Any:
     """EXP_BATTLE、EXP_RESULT 與相關 RESULT：本人欄位白名單、公開 battle 白名單、選方式時不洩題。"""
     if not isinstance(p, dict):
         return p
     p = dict(p)
     if "battle" in p:
         p["battle"] = sanitize_battle(p["battle"])
+    if "compose_reveal" in p:                             # 只在本人組句作答的結果（reveal=True 的那一層）
+        raw = p.pop("compose_reveal")
+        cr = sanitize_compose_reveal(raw) if reveal else None
+        if cr is not None:
+            p["compose_reveal"] = cr
     if isinstance(p.get("result"), dict):                 # EXP_ANSWER 的 RESULT {result: {...}}
-        p["result"] = sanitize_payload(p["result"])
+        p["result"] = sanitize_payload(p["result"], reveal=reveal)
     own = owner_fields(p)
     if own is None:
         return p

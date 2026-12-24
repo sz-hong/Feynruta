@@ -550,7 +550,7 @@ class MainWindow(QMainWindow):
 
     def _boss_take(self, src: str, payload: Any, encounter_id: Any) -> Any:
         """白名單後更新本人的關主回合快取：有本人欄位才記（旗標關時沒有，照舊不還原）；作答、結束、離開就清掉。"""
-        p = boss_rules.sanitize_payload(payload)
+        p = boss_rules.sanitize_payload(payload, reveal=src == "EXP_ANSWER")   # compose_reveal 只在作答的 RESULT
         if not isinstance(p, dict):
             return p
         inner = p.get("result") if isinstance(p.get("result"), dict) else p
