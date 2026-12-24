@@ -544,3 +544,141 @@ samples. Container memory at the end was 304 MiB of 512 MiB, which includes the 
   after roughly 3 hours of continuous 50 × 4 load on one DB file.
 - **Status: still a watch item.** No threshold was broken. Recommendation: a 2-hour soak with per-request profiling
   before any capacity claim beyond 30 minutes.
+
+## W5. Latency drift: cause (qa-w5-drift, images 762c0c8 and ffe0210)
+
+### W5.1 Method
+
+- Each run: 50 rooms × 4, flags on, faults all, FakeAI off, Docker `--cpus 0.5 --memory 512m`, 30 s warm-up + 210 s
+  measured. Every run held `suite.lock`; runs from 09:45–10:20 UTC are discarded (coordinator), and so are runs
+  where other load was visible (noted below).
+- New client instrument: `client_loop_lag` (how late a 50 ms tick wakes in the load client;
+  `tools/loadtest.py loop_lag_probe`). Docker cgroup v1 `cpu.stat` sampled every 10 s (`nr_throttled`).
+- Profile: `py-spy record --nonblocking -r 50 -d 90` on the container's uvicorn PID, main thread only
+  (thread-pool workers were idle in every profile).
+- Large DB = the 583 MB W4 soak file (users `w4soak*`, 105–117 earlier session reports each, about 2 000 evidence
+  rows each).
+
+### W5.2 Results
+
+| Run | Image | DB at start | Users | EXP_LAB p50 / p95 (ms) | Groups | `Database.reports` share of main thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| P0 | ffe0210 | empty | new | 8.5 / 102 | 676 | 0.3% |
+| G1 | ffe0210 | empty | new | 9.6 / 96 | 694 | – |
+| H0 | 4e6c541 | empty | new | 12.7 / 97 | 708 | – |
+| P2 | ffe0210 | 583 MB | **new** | 36 / 168 | 674 | 0.6% |
+| **P1** | ffe0210 | 583 MB | **w4soak (≈110 reports each)** | **245 / 473** | 496 | **17.2%** |
+| **P3** | ffe0210 | 583 MB, `session_results` emptied | w4soak (same evidence) | **15.5 / 100** | – | 0.5% |
+| G3 | ffe0210 | aged process (≈1 400 sessions run), empty DB | new | 22 / 108 | 670 | – |
+| A1→A4 | 762c0c8 | same process, same users, 4 back-to-back segments | w5a | p95 120 → 138 → 277 → 304 | 685 → 572 | – |
+
+- Client loop lag p95 was 1.2–2.4 ms in every run. **The load client is ruled out.**
+- The server sat at its CPU quota in every run (docker CPU 43–48% of one core, throttled in 66–95% of CFS periods),
+  so latency is queueing behind a saturated event loop. The throttle fraction tracks per-request CPU cost. It is
+  the amplifier, not the cause.
+- **DB size alone is ruled out**: P3 (583 MB, same evidence history, no stored reports) equals the empty-DB runs.
+  P2's higher p95 comes from its new users accumulating reports during the run.
+- **Process age is ruled out at ffe0210**: G3 (aged process, new users) ≈ G1. D at 762c0c8 (aged, 400 users
+  through a 256-entry LRU) was higher at 268 ms and has no profile. It is noted, not explained.
+- **The cause is the number of earlier session reports per user.** P1 against P3 differs only in `session_results`
+  and moves p95 from 100 to 473 ms. The A1→A4 series shows the same growth inside one process as reports accumulate.
+- Image baseline: H0 (4e6c541) ≈ P0/G1 (ffe0210), so W5 added no baseline cost. The W4 soak's 26 ms first block is
+  not reproduced with this harness: every short run starts at about 90–100 ms. That is a caveat on the absolute
+  numbers, not on the cause.
+
+### W5.3 Responsible code
+
+`Hub._write_report` (backend/main.py:846) → `learning.service.record_report` → `_read_state`
+(backend/learning/service.py:93) → `Database.reports(user)` (backend/store/db.py:1162). On every session end, this
+path reads and unpacks (zlib + JSON) **every** stored report of the user, then folds them in `_stats_from` for the
+badge rules. `Database._read` runs on the event loop when the read lock is free, so the whole loop stalls. That is
+why EXP_LAB and every other message rise together, while tx time and lock wait stay flat: the read is neither a
+transaction nor under the room lock.
+
+Microbenchmark (host CPU, a copy of the soak DB, `bench.py`): unpack plus `_stats_from` costs 0.07 ms at 1 report,
+4.1 ms at 50 and 8.4 ms at 117. It is linear, at about 0.07 ms per report, and roughly doubles at 0.5 vCPU. At
+about 170 sessions × 4 reports per minute and about 100 reports per user, that is about 5.4 CPU-s per minute, which
+is about 18% of the 0.5-vCPU quota. That matches the 17% in the P1 profile. In the W4 soak, reports per user grew
+from 0 to about 106 over 30 minutes, which produced the linear drift.
+
+Secondary: the first landing of a user with a large evidence history loads it once (`LearningHistory.handle` →
+`Database.evidence`, 7.7% of the P1 profile at start). This is one-time per process while users fit the 256-entry
+LRU (DEFECT-6 family).
+
+### W5.4 Proposed fix (owner: learning; backend-core for the storage)
+
+Keep the badge statistics incrementally instead of re-reading history. For example, add a per-user running-stats
+row with the `counts` sums, `three_star_sessions`, `daily_days` and the calibration and flag lists, or only the
+aggregates `badge_rules` needs. Update it in the same transaction that inserts the `session_results` row. Then
+`record_report` reads one row. Until then, a cheaper stopgap is to do the read in `asyncio.to_thread`. That keeps
+it off the event loop but still costs CPU. Acceptance: P1 against P3 within noise, and a 30-minute soak with a flat
+p95.
+
+### W5.5 Extended W4 traffic (`--w4-traffic`, ffe0210, empty DB)
+
+| Run | draft / draft_view | continue_solo | role_yield | EXP_GUIDE mode / help | follow-up | Errors | Duplicate / missing settlements |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| W4b | 532 / 503 | 104 | 92 | 4 644 / 127 | 0 | **0** | **0 / 0** (1 259 locked predicts = 1 259 rows) |
+
+- W4b's host load reached 9.6 in one sample, so its latency is not used. Its correctness counts stand.
+- `EXP_GUIDE help` without a hint card answers `INVALID_MESSAGE "no such item left"` (`lab_hint`). That is in spec:
+  w4-companion §3 says "沒有提示卷時照現行回錯誤". The client counts it as expected (127 of 127). The first run (W4) had
+  recorded them as errors before that client fix.
+- **Coverage gap:** no follow-up card (`result.followup`) was offered in about 1 300 completed labs, so the EXP_TALK
+  stage=followup path is wired in the client but was never exercised under load.
+
+### W5.6 Re-measure on the fix (integration 6d6fdb5)
+
+All runs: Docker `--cpus 0.5 --memory 512m`, 50 rooms × 4 players, under suite.lock. P runs are 30 s warm-up + 210 s
+on copies of the soak DB. M runs are 30 + 150 s in one aging process (`new`, then `reuse`). EXP_LAB latency is in ms.
+
+| Run | Image | DB / users | p50 | p95 | p99 | Main thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| P1 before (ffe0210) | ffe0210 | soak DB, old users (~110 reports each) | 245 | 473 | — | `Database.reports` 17.2 % |
+| P3 before (ffe0210) | ffe0210 | session_results emptied | 15.5 | 100 | — | 0.5 % |
+| R1a | 6d6fdb5 | soak DB, old users, first session end per user included | 27 | 124 | 192 | `Database.reports` 0 %, `record_report` 0.8 % |
+| R1b | 6d6fdb5 | same | 10 | 99 | 167 | — |
+| R3a | 6d6fdb5 | session_results emptied | 29 | 114 | 189 | `record_report` 0.7 % |
+| R3b | 6d6fdb5 | same | 67 | 173 | 220 | — |
+| L1 / L2 / L3 before (ffe0210) | ffe0210 | aging process: old users → new users → old again | — | 213 / 198 / 264 | — | — |
+| M1 / M2 / M3 | 6d6fdb5 | the same aging sequence | 11 / 17 / 9 | 87 / 110 / 85 | 124 / 192 / 106 | — |
+
+- P1 ≈ P3 on the fix, inside run-to-run spread, so the drift is gone. There were no EXP_CHAT:BUSY errors and no
+  multi-second stall: other-p99 ≤ 205 ms.
+  - At e22dc1c, F1 had shown p99 915 ms and a 4 s minute. That did not reproduce at 6d6fdb5.
+- The aggregate rebuild (`report_page_sync`) runs only in worker threads: about 1 100 samples in R1a, 15 in R3a.
+  - Host load rose to 4–5 in the R1 runs, with no foreign pytest running. Throttled threads inside the container
+    count toward load.
+- The aging that grew within L1 (p95 125 → 270 ms per minute) is gone in M1–M3. Run D (268 ms, 400 users through
+  the 256-entry LRU, 762c0c8) fits the same cause: reports piling up per user. **Run D is closed** as explained by
+  W5.3.
+- Other runs at e22dc1c: F3 (P3) p95 68; F4 (new users) 133; F0 (empty DB) 102.
+
+### W5.7 Follow-up cards and the G08 boss traffic
+
+- **Follow-ups were missing (W4b) because of the traffic, not a defect.** W4b landed `fresh: true` every round.
+  - The probe outranks the follow-up (X-1 `game.ask_slot`) and is shown once per learner (`eai.probes_seen`).
+    `fresh: true` clears `probes_seen`.
+  - With rounds alternating fresh (9e243e8), follow-ups occur:
+    - W4c (ffe0210): 349 answers + 165 skips.
+    - W4d (6d6fdb5): 383 + 204, 0 errors, 0 / 0 duplicate / missing settlements, p95 100 ms.
+- **`--g08-traffic`** (2bf4a55 … 397b166): after each lab the room fights the zone-3 boss. In a talk round every
+  player picks compose, free, skip, no choice (timeout) or a reconnect before choosing. Choices and answers are
+  resent while the round is open and must get ALREADY_SUBMITTED (ruling a).
+  - Seams `boss_ready` and `boss_state` live in tools/loadserver.py.
+  - Server: 8a2f600 with all W4/W5/G08 flags on, `boss_mode_timeout_s=4` and grace 1 s to keep rounds short.
+    Packs dir: the seasons pack with approved test compose blocks. The shipped pack is `pending`, so it has no
+    talk rounds (§G.2).
+
+| Run | Boss battles | compose / free / skip / timeout / reconnect | Resends refused as expected | Errors | Duplicate answered / unanswered | Missing | EXP_LAB p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| G2 | 268 (+245 kept islands) | 262 / 272 / 107 / 83 / 48 | 245 answer + 129 choice | 3 × resend WRONG_STEP (client race, fixed 5ff16bb) | 0 / 0 | 0 (534 / 190 = DB) | 265 |
+| G3 | 276 | 275 / 313 / 128 / 103 / 67 | 245 + 142 | 1 late choice, 2 TOO_FAR, 1 seam keep-alive (client races, fixed 397b166) | 0 / 0 | 0 (DB had the one late-choice timeout: 232 vs 231) | 221 |
+| G4 | 281 (+244) | 275 / 313 / 103 / 109 / 72 | 260 + 141 | **0 G08**; 1 × `EXP_LAB solo move: INVALID_MESSAGE` (W4 path, open) | **0 / 0** | **0** (588 / 212 = DB) | 240 |
+
+- No server defect was found in the G08 traffic. Every refusal matched rulings (a) and (b).
+- The p95 of G2–G4 (220–265 ms) is above W4d (100 ms). Part of that is load-tool overhead: one `boss_state` seam
+  call per client per decision, taking the room lock. This is not yet isolated from the product. A run with the
+  same G08 battles and no seam polling, or a profile, would separate them.
+- The one W4 `solo move INVALID_MESSAGE` in G4 (1 of about 67 private copies) is not investigated. It may be the
+  client moving to the value the copy already has.

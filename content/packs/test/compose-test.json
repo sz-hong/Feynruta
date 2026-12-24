@@ -3,6 +3,7 @@
   "pack_id": "dev-compose-test",
   "title": "組句測試包（虛構，非教材）",
   "status": "reviewed",
+  "dev_only": true,
   "fictional": true,
   "practice_notice": {
     "kind": "fictional_practice",

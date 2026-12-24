@@ -56,13 +56,36 @@ def test_g2_seasons_candidates_validate():
 
 
 def test_g2_every_statement_traceable_to_pack_text():
+    """逐字取自包內已審核文字；新寫或推算的句子（PM：day-length p1 改寫）出處要標明，並列在審核清單的新句表。"""
+    doc = DOC.read_text(encoding="utf-8")
     for c, p, cp in candidates():
         texts = corpus(c)
         for e in cp["evidence"]:
-            assert any(e["text"] in t for t in texts), (c["concept_id"], e["text"])
-            assert e["source"] == p["source"] and e["source"]
-            if "distractor_reason" in e:
-                assert any(e["distractor_reason"] in t for t in texts), e["distractor_reason"]
+            assert e["source"].startswith(p["source"]) or e["source"].startswith("推算"), e["source"]
+            assert "待" in e["source"], e["source"]               # PM：書名、版次不明者標給審查者填
+            for t in [e["text"]] + ([e["distractor_reason"]] if "distractor_reason" in e else []):
+                if not any(t in x for x in texts):
+                    assert f"| 新寫 | {t} |" in doc or f"| 推算 | {t} |" in doc, t
+
+
+def test_pm_day_length_p1_rewritten_as_35n_comparison():
+    cp = next(cp for c, p, cp in candidates() if (c["concept_id"], p["point_id"]) == ("day-length", "p1"))
+    text = " ".join(e["text"] for e in cp["evidence"])
+    assert "35" in text and "夏至" in text and "冬至" in text and "六成" in text and "四成" in text
+    assert "晝夜分界線不通過地軸" not in text
+    assert any("推算" in e["source"] for e in cp["evidence"])
+
+
+def test_pm_solar_p4_goal_starts_from_altitude():
+    cp = next(cp for c, p, cp in candidates() if (c["concept_id"], p["point_id"]) == ("solar-altitude", "p4"))
+    first = {e["evidence_id"]: e["text"] for e in cp["evidence"]}[cp["answers"][0][0]]
+    assert first == "太陽高度角變大" and "「太陽高度角變大」" in cp["goal"]
+
+
+def test_pm_rulings_recorded_and_settled_questions_removed():
+    doc = DOC.read_text(encoding="utf-8")
+    assert "PM 裁示" in doc and "全世界" in doc and "試玩" in doc
+    assert "## 5. 請審查者與 PM 決定" not in doc
 
 
 def test_g2_pending_candidates_not_live():

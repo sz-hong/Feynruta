@@ -314,8 +314,8 @@ def _port_card_rank(card: dict) -> int:
 
 
 def _servable_packs(packs: dict, settings: Settings) -> dict:
-    """W4-SEC-1（PM-3、content-pack §1.8）：status 不是 reviewed 的包只在 allow_pending_packs 時載入；
-    否則記 ERROR、不列出、不能開房。"""
+    """W4-SEC-1（PM-3、content-pack §1.8、§1.15）：status 不是 reviewed，或標了 dev_only 的包，只在
+    allow_pending_packs 時載入；否則記 ERROR、不列出、不能開房。"""
     if settings.allow_pending_packs:
         return packs
     out = {}
@@ -324,6 +324,9 @@ def _servable_packs(packs: dict, settings: Settings) -> dict:
         if status != "reviewed":
             log.error("pack %s is %s; not served (set FEYNRUTA_ALLOW_PENDING_PACKS=1 only on dev/test islands)",
                       pid, status)
+            continue
+        if getattr(pack, "dev_only", False):               # §1.15：審完不等於上架，要另外拿掉 dev_only
+            log.error("pack %s is dev_only; not served (set FEYNRUTA_ALLOW_PENDING_PACKS=1 only on dev/test islands)", pid)
             continue
         out[pid] = pack
     return out
