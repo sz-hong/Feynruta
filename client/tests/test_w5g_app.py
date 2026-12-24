@@ -272,10 +272,12 @@ def test_replay_rate_limited_is_a_gentle_info_toast(win):
 
 
 # ---------------------------------------------------------------- PR #82／G04：組句結果的 compose_reveal
-REVEAL = {"order": [{"evidence_id": "e1", "text": "地軸傾斜", "source": "課本第 3 章"},
-                    {"evidence_id": "e2", "text": "太陽高度角變大", "source": "課本第 3 章"}],
-          "matched": False, "one_of_several": True,
-          "difference": {"kind": "distractor", "slot": 1, "evidence_id": "e3", "expected_id": "e2", "reason": "月亮和季節無關。"}}
+from shared.protocol import ComposeReveal                       # 測試資料由共用模型建出（不手寫形狀）
+REVEAL = ComposeReveal.model_validate(
+    {"order": [{"evidence_id": "e1", "text": "地軸傾斜", "source": "課本第 3 章"},
+               {"evidence_id": "e2", "text": "太陽高度角變大", "source": "課本第 3 章"}],
+     "matched": False, "one_of_several": True,
+     "difference": {"kind": "distractor", "slot": 1, "evidence_id": "e3", "expected_id": "e2", "reason": "月亮和季節無關。"}}).model_dump()
 
 
 def compose_answered(w, reveal, **extra):
@@ -304,6 +306,9 @@ def test_compose_reveal_kept_only_in_the_answer_result(isle):
     {**REVEAL, "difference": {**REVEAL["difference"], "kind": "guess"}},
     {**REVEAL, "order": []},
     "e1",
+    {**REVEAL, "order": [{**REVEAL["order"][0], "source": None}, REVEAL["order"][1]]},   # 共用模型：每張卡都要有出處
+    {**REVEAL, "difference": {**REVEAL["difference"], "reason": "長" * 81}},             # 共用模型：理由最多 80 字
+    {**REVEAL, "order": [{**REVEAL["order"][0], "text": "字" * 201}, REVEAL["order"][1]]},
 ])
 def test_compose_reveal_inconsistent_is_dropped(isle, bad):
     r = compose_answered(isle, bad)

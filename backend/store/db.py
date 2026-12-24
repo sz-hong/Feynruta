@@ -988,6 +988,17 @@ class Database:
         return {"lab_id": row["lab_id"], "action": row["action"], "payload_hash": row["payload_hash"],
                 "result": _unpack_json(row["result_json"]), "created_at": row["created_at"]}
 
+    async def existing_evidence_ids(self, username: str, event_ids: list[str]) -> set[str]:
+        """這些 event_id 裡本人已在證據表的（交易撞 guard 時，Hub 用來找出已結算的 attempt）。"""
+        ids = list(dict.fromkeys(event_ids))[:200]
+        if not ids:
+            return set()
+        marks = ",".join("?" * len(ids))
+        rows = await self._read(lambda c: c.execute(
+            f"SELECT event_id FROM expedition_evidence WHERE username=? AND event_id IN ({marks})",
+            (username, *ids)).fetchall())
+        return {r["event_id"] for r in rows}
+
     async def session_evidence(self, session_id: int) -> list[dict]:
         """一個場次所有人的證據列（教材報告的彙總用，例如 boss_round_report；不回傳給玩家）。"""
         return await self._read(lambda c: [dict(r) for r in c.execute(

@@ -372,7 +372,9 @@ def test_g08_elite_second_followup_and_compose_on_the_test_island(tmp_path, monk
             for path, k in g.walk_keys(g.battle_payloads(u, marks[u.name])):
                 assert k not in g.CONTENT_ONLY_KEYS, (u.name, path, k)               # §A.2 with real content
         for u in users:
+            mark = u.mark()
             u.ok("LEAVE_ROOM")
+            u.wait(lambda f: f.get("type") == "LEARNING_UPDATE", since=mark)         # 報告由背景 task 寫入，寫完才送（SYNC §11.5）
             u.ok("HARBOR_ENTER")
         for u in users:
             assert len(srv.rows("SELECT visit_id FROM session_results WHERE username = ?", u.name)) == 1

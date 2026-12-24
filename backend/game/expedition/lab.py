@@ -1451,10 +1451,13 @@ class LabMixin:
             r = self._rec(c, g.item_id)
             if r.get("attempt_id") != g.attempts.get(u):
                 continue
-            if r.get("stage") == "locked" and not r.get("settled"):
+            if r.get("stage") == "locked" and not self._attempt_settled(r, g.attempts.get(u)):
                 actual, result = self._settle_one(w, c, r, g.item_id, zone, hold=False)
                 positive += max(0, actual)
-                if c.hp <= 0:
+                cur_lab = (c.current or {}).get("lab")
+                if c.hp <= 0 and cur_lab is not None and cur_lab != g.lab_id:
+                    r["knock_pending"] = True                                # 人在私人副本：等副本收尾再回入口
+                elif c.hp <= 0:
                     self._w_knock(w, c, g, result)
                 if reveal and self._online(u):
                     self._w_revealed(w, g, c, "locked")
@@ -1516,6 +1519,8 @@ class LabMixin:
         """P30：個人提前揭曉。個人部分立即結算、只送本人；全島貢獻暫存在原組 departed_shared（§2.5）。"""
         r = self._rec(c, g.item_id)
         zone = self.world.encounters[g.encounter_id].zone
+        if self._attempt_settled(r, g.attempts.get(c.user)):
+            return self._personal_reveal_settled(w, g, c, r)          # w4-lab §2.2：首答已由原組結算 → 以 attempt_id 跳過
         actual, result = self._settle_one(w, c, r, g.item_id, zone, hold=True)
         g.phase, g.holder, g.value_id = "revealed", None, self._end_value(self._model(g.item_id))
         g.p30_at = self.clock()
@@ -1539,6 +1544,45 @@ class LabMixin:
         self._w_shared_add(w, published, g.item_id)
         reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
         return self._plan(w, reply, lambda: [self._state_msg(self.players[c.user])])
+
+    @staticmethod
+    def _attempt_settled(r: dict, attempt_id: Optional[str]) -> bool:
+        """這一筆首答（attempt_id）已經結算過：記憶體的 settled，或 DB 已有那筆結算（Hub 撞 guard 後標記的 settled_ids）。"""
+        if attempt_id is None or r.get("attempt_id") != attempt_id:
+            return True                                                 # 本人的紀錄已不是這一筆：不再結算
+        return bool(r.get("settled")) or r.get("stage") != "locked" or attempt_id in (r.get("settled_ids") or [])
+
+    def _personal_reveal_settled(self, w: _Work, g: LabGroup, c, r: dict) -> LabPlan:
+        """P30 但首答已結算（原組先收尾）：副本照樣揭曉、給本人看原本的判定與更正；不再發燈火、體力、證據或全島貢獻。"""
+        s = self._model(g.item_id)
+        g.phase, g.holder, g.value_id = "revealed", None, self._end_value(s)
+        g.p30_at = self.clock()
+        if r.get("stage") == "locked":                                   # 只有 DB 知道已結算（記憶體落後）：補齊本人狀態
+            verdict = s.grade_predict(r["choice_id"])
+            corr = s.predict_correction()
+            r.update(stage="evidence", settled=True, awarded=["lights", "hp"], first_verdict=verdict, ev_tries=0,
+                     result={"verdict": verdict, "lights": 0, "hp_loss": 0, "charm_used": False,
+                             "correction": corr["correction"], "source": corr["source"],
+                             "line": s.line("reveal_ok" if verdict == "ok" else "reveal_wrong", True)})
+        self._w_revealed(w, g, c, "locked")
+        result = {k: v for k, v in (r.get("result") or {}).items() if k != "notice"}
+        result["leave_notice"] = NOTICE_LEAVE
+        w.save(c.user)
+        reply = {"lab": self._lab_public(g), "private": self._w_private(c, g.item_id), "result": result}
+        return self._plan(w, reply, lambda: [self._state_msg(self.players[c.user])])
+
+    def lab_mark_settled(self, user: str, event_ids) -> bool:
+        """Hub：交易撞到已存在的結算證據（DB 比記憶體新）→ 把那些 attempt 記成已結算，之後重新規劃就會跳過。"""
+        p = self.players.get(user)
+        if p is None:
+            return False
+        attempts = {e.split(":", 1)[0] for e in event_ids if e.endswith(":predicted:1")}
+        hit = False
+        for rec in ((p.eai.get("pending") or {}).get(self._pkey()) or {}).values():
+            if isinstance(rec, dict) and rec.get("attempt_id") in attempts:
+                rec["settled_ids"] = sorted(set(rec.get("settled_ids") or []) | {rec["attempt_id"]})
+                hit = True
+        return hit
 
     def _w_apply_hold(self, w: _Work, c, hold: dict) -> int:
         c.zone_lights[hold["zone"]] = max(0, c.zone_lights.get(hold["zone"], 0) + hold["lights"])

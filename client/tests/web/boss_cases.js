@@ -258,6 +258,33 @@ const CASES = {
     const ok = rounds.every(x => x.ok) && got4 && e4.phase === "mode" && e4.modeOffer.round === 4 && left4 === 30 && /還有 2[7-9] 秒/.test(t4 || "") && r4 === 1;
     return [ok, { rounds, got4, left4, e4: e4 && { phase: e4.phase, round: e4.modeOffer && e4.modeOffer.round }, t4, r4 }];
   },
+  async r1_passed_note_on_long_compose_result_seen_without_scroll_960_and_600(page) {   // 複審第 1 項：「時間過了」不可以藏在黏住的底列下面
+    const out = {};
+    for (const [w, h] of [[960, 600], [600, 600]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await modeScreen(page, "&g08=1");
+      await page.click("[data-mode=compose]");
+      await page.waitForFunction(() => APP.screens.explore.debug().enc.compose);
+      for (const id of ["e1", "e4", "e3"]) { await page.click(`[data-cadd][data-eid=${id}]`); await page.clock.runFor(30); }
+      await bet(page, 1);
+      await page.click("[data-compose-send]");
+      await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "result");
+      for (let i = 0; i < 200 && !(await page.evaluate(() => !!(APP.screens.explore.debug().enc || {}).pend)); i++) await page.clock.runFor(100);
+      await page.clock.runFor(36000);                            // 讀結果讀過整個時限
+      if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, `r1_passed_note_${w}x${h}.png`) });
+      out[w] = await page.evaluate(() => {
+        const card = document.querySelector(".exp-panel .cardx"), n = card && card.querySelector(".exp-roundpassed");
+        if (!n) return { found: false };
+        const r = n.getBoundingClientRect(), c = card.getBoundingClientRect();
+        const pts = [[r.left + 4, r.top + 3], [r.right - 4, r.top + 3], [r.left + 4, r.bottom - 3], [r.right - 4, r.bottom - 3], [(r.left + r.right) / 2, (r.top + r.bottom) / 2]];
+        const seen = pts.every(([x, y]) => { const e = document.elementFromPoint(x, y); return !!e && (e === n || n.contains(e)); });
+        return { found: true, seen, inCard: r.top >= c.top && r.bottom <= Math.min(c.bottom, innerHeight), scrollTop: card.scrollTop, text: n.textContent };
+      });
+      await page.goto("about:blank");
+    }
+    await page.setViewportSize({ width: 960, height: 600 });
+    return [Object.values(out).every(o => o.found && o.seen && o.inCard && o.scrollTop === 0 && /時間過了/.test(o.text)), out];
+  },
   async r1_known_countdown_is_not_replaced_by_a_later_null_left_s(page) {   // 實機 2 人 600：ready 的回覆之後又來一份還沒起算的副本
     await modeScreen(page, "&g08=1");
     await page.clock.runFor(800);
@@ -287,6 +314,10 @@ const CASES = {
   // ---------------------------------------------------------------- 審查第 2、3 項：關主戰的「下一步」與概念晶片
   async r2_r3_boss_fight_hint_never_overlaps_and_mode_hides_concept_chip(page) {
     const out = {};
+    await page.addInitScript(() => {                             // 已經拿過燈火的玩家：右上有 Lv／燈火框（實機 600 寬會蓋到關主血條）
+      const get = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (k) { const v = get.call(this, k); return String(k).startsWith("feyn.hud.") ? JSON.stringify({ ...JSON.parse(v || "{}"), lv: true }) : v; };
+    });
     for (const [w, h] of [[960, 600], [600, 600]]) {
       await page.setViewportSize({ width: w, height: h });
       await modeScreen(page, "&g08=1");
@@ -299,19 +330,23 @@ const CASES = {
         const bar = [...document.querySelectorAll(".exp-bossbar, .exp-panel .cardx")].filter(vis);      // 島上的浮動名牌也不可以蓋到關主列、卡片
         if (!document.querySelector(".exp-banner.t-probe")) APP.ui.mount(APP.ui.el("div.title.exp-banner.t-probe", [APP.ui.el("h1", "🏝️ 登島標題")]));   // 重新整理後直接回到關主戰：登島大標題也不可以蓋住
         const labels = [...document.querySelectorAll(".exp-label, .exp-banner")].filter(vis).filter(l => bar.some(b => hit(rect(l), rect(b)))).map(l => l.textContent.slice(0, 10));
+        const hud = [...document.querySelectorAll(".exp-lv, .exp-hearts, .hud .chip, .hud button")].filter(vis);   // 右上的 Lv／燈火框、體力、HUD 按鈕不可以蓋到關主列
+        const hudOver = hud.filter(x => [...document.querySelectorAll(".exp-bossbar, .exp-bossbar *, .exp-mates")].filter(vis).some(b => hit(rect(x), rect(b)))).map(x => x.className || x.tagName);
         const zone = [...document.querySelectorAll(".hud .zone, .exp-zone, .zonechip")].map(n => n.textContent).join("|")
           || [...document.querySelectorAll(".chip")].map(n => n.textContent).filter(t => t.includes("🏝️")).join("|");
-        return { step: vis(ns) ? ns.textContent : null, over, labels, zone, meter: [...document.querySelectorAll(".exp-meter")].filter(vis).length };
+        return { step: vis(ns) ? ns.textContent : null, over, labels, hudOver, lv: vis(document.querySelector(".exp-lv")), pips: document.querySelectorAll(".exp-bossbar .pips i").length, zone, meter: [...document.querySelectorAll(".exp-meter")].filter(vis).length };
       });
       const mode = await measure();
+      if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, `r2_r3_mode_${w}x${h}.png`) });
       await page.click("[data-mode=free]");
       await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "question");
       await page.clock.runFor(300);
       const q = await measure();
+      if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, `r2_r3_question_${w}x${h}.png`) });
       out[w] = { mode, q };
-      await page.goto("about:blank");
+      if (w !== 600) await page.goto("about:blank");             // 最後一個尺寸留著（結尾自動截圖不是白畫面）
     }
-    const ok = Object.values(out).every(o => o.mode.over.length === 0 && o.q.over.length === 0 && !o.mode.labels.length && !o.q.labels.length && !/村民|〈/.test(o.mode.step || "") && !/村民/.test(o.q.step || "")
+    const ok = out[960].mode.lv && Object.values(out).every(o => o.mode.over.length === 0 && o.q.over.length === 0 && !o.mode.labels.length && !o.q.labels.length && !o.mode.hudOver.length && !o.q.hudOver.length && o.mode.pips >= 6 && !/村民|〈/.test(o.mode.step || "") && !/村民/.test(o.q.step || "")
       && o.mode.meter === 0 && !/〈/.test(o.mode.zone));
     await page.setViewportSize({ width: 960, height: 600 });
     return [ok, out];
@@ -355,7 +390,11 @@ const CASES = {
       out[w] = await page.evaluate(() => {
         const card = document.querySelector(".exp-panel .cardx"), cr = card.getBoundingClientRect();
         const ns = [...document.querySelectorAll(".exp-cslot, .exp-ccard")];
-        const seen = n => { const r = n.getBoundingClientRect(); return r.top >= Math.max(0, cr.top) - 1 && r.bottom <= Math.min(innerHeight, cr.bottom) + 1 && r.left >= 0 && r.right <= innerWidth; };
+        const cueEl = document.querySelector(".exp-panel .exp-morecue"), cueR = cueEl && !cueEl.hidden && cueEl.getBoundingClientRect();
+        const free = n => { const r = n.getBoundingClientRect();         // 複審第 3 項：四個角都點得到這張卡，提示列（不吃滑鼠）也不可以蓋在上面
+          if (cueR && cueR.height > 0 && r.left < cueR.right - 1 && cueR.left < r.right - 1 && r.top < cueR.bottom - 1 && cueR.top < r.bottom - 1) return false;
+          return [[r.left + 3, r.top + 2], [r.right - 3, r.top + 2], [r.left + 3, r.bottom - 2], [r.right - 3, r.bottom - 2]].every(([x, y]) => { const e = document.elementFromPoint(x, y); return !!e && (e === n || n.contains(e)); }); };
+        const seen = n => { const r = n.getBoundingClientRect(); return r.top >= Math.max(0, cr.top) - 1 && r.bottom <= Math.min(innerHeight, cr.bottom) + 1 && r.left >= 0 && r.right <= innerWidth && free(n); };
         const scrollable = card.scrollHeight > card.clientHeight + 2;
         const cue = document.querySelector(".exp-panel .exp-morecue");
         const cueOn = !!cue && cue.getBoundingClientRect().height > 0 && getComputedStyle(cue).display !== "none" && cue.getBoundingClientRect().bottom <= innerHeight;
@@ -511,4 +550,6 @@ const CASES = {
 };
 
 CASES.r1_team_offer_on_result_card_ready_after_5s_visible_countdown_round_passes_twice_then_next_works.capMs = 90000;   // 兩個完整回合的遊戲時間
+CASES.r1_passed_note_on_long_compose_result_seen_without_scroll_960_and_600.capMs = 120000;
+if (process.env.SHOT_DIR) for (const k of ["r2_r3_boss_fight_hint_never_overlaps_and_mode_hides_concept_chip", "r1_passed_note_on_long_compose_result_seen_without_scroll_960_and_600"]) CASES[k].capMs = 900000;   // 截圖（WebGL）很慢：只在要截圖時放寬
 require("./clocked").run(CASES, { gl: true, noRender: true, hasTouch: true, viewport: { width: 960, height: 600 }, warmup: page => island(page, "") });
