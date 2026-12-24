@@ -358,6 +358,19 @@ def _stale_members(room) -> set:
     return d
 
 
+class _EvidenceCapture:
+    """假的交易：只收 add_evidence 的列，其餘語句忽略（_mark_settled 用）。"""
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def add_evidence(self, row: dict) -> None:
+        self.rows.append(dict(row))
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
 def _bump_epoch(room) -> None:
     room._epoch = _epoch(room) + 1
 
@@ -1272,8 +1285,14 @@ class Hub:
                         await self.dispatch(room, pending)
                     await self._run_timer_items(room, game, game.on_timer(now), now, replanned=True)
                     return
-            except Duplicate as exc:
-                log.error("server-side plan rejected by storage guard: %r", exc)
+            except Duplicate:
+                # 結算已在證據表（例如另一條路徑先結算了同一個 attempt）：標記後重新規劃一次（不記內容）
+                log.error("room %s: server-side plan hit an existing settlement; replanning", room.code)
+                if not replanned and await self._mark_settled(room, it):
+                    if pending:
+                        await self.dispatch(room, pending)
+                    await self._run_timer_items(room, game, game.on_timer(now), now, replanned=True)
+                    return
                 ok = False
             if ok:
                 await self.dispatch(room, it.outbound())
@@ -1716,11 +1735,24 @@ class Hub:
             ok = await self._commit_plan(room, plan, extra, key)
         except Duplicate:
             row = await self.db.get_lab_action(sid, user, action_id) if msg.type == "EXP_LAB" and sid is not None else None
-            if row is None or row["payload_hash"] != digest:
-                raise ProtocolError(ErrorCode.INVALID_MESSAGE, "action_id reused")
-            room.game.action_ledger.record(user, action_id, digest, row["result"])
-            await self._send_duplicate(conn, room, msg.req_id, row["result"])
-            return
+            if row is not None and row["payload_hash"] != digest:
+                raise ProtocolError(ErrorCode.INVALID_MESSAGE, "action_id reused")      # §4.2：同 id、不同雜湊
+            if row is not None:
+                room.game.action_ledger.record(user, action_id, digest, row["result"])
+                await self._send_duplicate(conn, room, msg.req_id, row["result"])
+                return
+            # 這個 action_id 沒處理過：撞到的是已存在的結算證據（同一 attempt 被別的路徑先結算）。
+            # 內部錯誤：只記房號與動作種類，不記內容；標記已結算後重新規劃一次，否則照「交易失敗」回 STORAGE_RETRY。
+            log.error("room %s: %s %s hit an existing settlement record; replanning", room.code, msg.type,
+                      getattr(pl, "action", "-"))
+            if redo and await self._mark_settled(room, plan):
+                handled = room.game.handle(user, msg.type, pl)
+                if isinstance(handled, LabPlan):
+                    if msg.type == "EXP_LAB":
+                        self._check_lab_reply(room, handled, pl.action)
+                    await self._run_action_plan(conn, room, msg, handled, digest, redo=False)
+                    return
+            ok = False
         except Conflict:
             if not redo:
                 ok = False
@@ -1750,6 +1782,26 @@ class Hub:
             log.error("room %s: %s committed but its pushes failed (%s at %s); pushes skipped, resyncing members",
                       room.code, msg.type, type(exc).__name__, _where(exc))
             await self._resync_members(room, sorted(room.members()))
+
+    async def _mark_settled(self, room: Room, plan: LabPlan) -> bool:
+        """plan 想寫、但本人證據表已經有的結算 event_id → 交給 lab-engine 記成已結算（之後重新規劃會跳過）。"""
+        cap = _EvidenceCapture()
+        try:
+            plan.writes(cap)                                # writes 不讀資料庫：拿來看它要寫哪些證據
+        except Exception:                                   # noqa: BLE001
+            log.exception("room %s: could not inspect a plan's evidence", room.code)
+            return False
+        by_user: dict[str, list[str]] = {}
+        for row in cap.rows:
+            if row.get("username") and row.get("event_id"):
+                by_user.setdefault(row["username"], []).append(row["event_id"])
+        mark = getattr(room.game, "lab_mark_settled", None)
+        hit = False
+        for u, ids in by_user.items():
+            found = await self.db.existing_evidence_ids(u, ids)
+            if found and mark is not None:
+                hit = bool(mark(u, sorted(found))) or hit
+        return hit
 
     async def _resync_members(self, room: Room, users) -> None:
         """protocol「未預期的例外」第 4 點：推送失敗後每位成員各收一份目前的快照（lab_resync：EXP_LAB → EXP_STATE）。

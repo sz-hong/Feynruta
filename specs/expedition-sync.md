@@ -298,6 +298,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | --- | --- | --- | --- |
 | 同 `action_id`、同雜湊（已成功過） | `RESULT {…原 result, duplicate: true}` | `EXP_LAB`（若仍是成員且組未關閉）→ `EXP_STATE`（含 `private`） | 不變；不寫事件、證據或已處理動作 |
 | 同 `action_id`、不同雜湊 | `ERROR INVALID_MESSAGE`（`action_id reused`） | 無 | 不變 |
+| 新 `action_id`，交易撞到已存在的結算證據（同一 `attempt_id` 已由別的路徑結算，W5i） | 不是 `action_id reused`：Hub 記內部錯誤（只記房號與動作種類），把那些 attempt 交給 lab-engine 記成已結算，重新規劃一次並照一般結果回覆；重新規劃仍失敗 → `ERROR STORAGE_RETRY {action_id}` | 依結果 | 首答維持原判定、只結算一次；伺服器端計時器的 plan 同樣標記後重新規劃一次 |
 | 同 `action_id`，前次得到 `STORAGE_RETRY` 或其他錯誤 | 當成新動作處理 | 依結果 | 前次沒有寫入，所以不構成重複 |
 | `move`／`take` 的 `rev` 過期 | `ERROR STALE_REVISION {control_id, rev: 目前值}` | `EXP_LAB` 快照 | 不變 |
 | 新 `action_id` 對已鎖的題再 `predict` | `ERROR ALREADY_SUBMITTED` | 無 | 不變 |

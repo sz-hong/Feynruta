@@ -20,10 +20,6 @@ import pytest
 from backend.tests.flow_05c import new_server
 from backend.tests.flow_harness import LAB_ENC, PREDICT_WRONG, Oracle, land, to_lab_zone, walk_to
 
-XFAIL = pytest.mark.xfail(strict=True, reason="lab-engine: private copy re-settles an attempt already settled when the "
-                                               "group closed; noon move refused as 'action_id reused' (w4-lab §2.2)")
-
-
 def _two_at_lab(tmp_path, flags):
     srv = new_server(tmp_path, flags)
     o = Oracle(srv)
@@ -64,7 +60,6 @@ def test_copy_reveals_alone_control(tmp_path, flags):
         srv.close()
 
 
-@XFAIL
 @pytest.mark.parametrize("flags", ["on", "off"])
 def test_copy_reveals_after_the_group_is_left(tmp_path, flags):
     srv, o, amy, ben, lab_id = _two_at_lab(tmp_path, flags)
