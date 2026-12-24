@@ -207,11 +207,21 @@ AC-FLOW-03 的「語音拒絕」路徑用 T1 的假裝置串進整趟流程。�
 ### 11.3 語音套件（PM-15）
 
 - 只在 `FEYNRUTA_VOICE` 開啟時出現（港口選單「🎤 語音套件（選用）」）；預設關。
-- 先顯示下載量、安裝時需要的空間、裝好後佔用、可用空間與離線安裝方法；只有按「安裝」才下載。可取消（不留下檔案）、中斷後用 `Range` 繼續、雜湊不符或損壞時清掉重來、移除。
+- 先顯示下載量、安裝時需要的空間、裝好後佔用、可用空間（1 GB 以上用 GB）與離線安裝方法；只有按「安裝」才下載。玩家按「取消」不留下檔案；**關掉程式只是暫停**，保留下載到一半的檔（大小不超過整包），下次用 `Range` 繼續、整包雜湊照樣比對；雜湊不符或損壞時清掉重來。
+- **移除**：安裝中一律拒絕（不等安裝的鎖；網頁怎麼按都一樣）。先在主執行緒停用轉寫器、關掉語音輸入（不等轉寫的鎖），再在背景執行緒放掉模型（等進行中的轉寫結束）、刪檔，最後確認真的刪掉；有檔刪不掉（例如 Windows 上仍被開著）就顯示原因、保留「移除」按鈕，刪到一半的套件不再使用。
+- **換上新版**：舊版先搬到 `.old`；新版搬不上就把舊版放回去。上次當掉留下的 `.staging`、`.old`，在下次安裝的空間檢查之前收拾（`.old` 完整而正式資料夾不完整時放回去）。
 - 只用上面的 https 網址（不接受 http、file、ftp、data 與其他主機）、大小上限＝整包大小、整包雜湊通過才解壓；解壓拒絕絕對路徑、`..`、反斜線、磁碟代號、連結、裝置檔、清單外或重複的成員；邊寫邊算每個檔的雜湊；寫在暫存資料夾，最後以 `os.replace` 一次換上，檔案設為唯讀。
-- **學校預先部署**：`FEYNRUTA_VOICE_PACK_DIR` 指向一個（可唯讀）資料夾，內含上面三個檔；載入前一樣比對 SHA-256，不符就不用；「移除」不碰這個資料夾。
+- **學校預先部署**：（1）整台電腦共用的固定唯讀位置，不需要環境變數（macOS 從 Finder 開啟的程式不會帶到終端機的變數）：Windows `%ProgramData%\Feynruta\voice\sherpa-onnx-whisper-base`、macOS `/Library/Application Support/Feynruta/voice/sherpa-onnx-whisper-base`；（2）`FEYNRUTA_VOICE_PACK_DIR` 指向任意資料夾（優先）。兩者載入前一樣比對 SHA-256，不符就不用；「移除」不碰這些資料夾。各系統設定環境變數的方法寫在 `specs/deployment.md`。
 - 缺少或失敗都不擋遊戲（語音按鈕不出現，打字照常）。安裝不開麥克風；麥克風只在第一次按住說話時由系統詢問。
 - `available()` 只檢查檔案大小（快）；完整 SHA-256 在背景執行緒、第一次轉寫載入模型前執行，模型只載入一次。換題後才回來的結果一律丟棄（`VoiceSession` 的代次）。音訊與轉寫文字只在記憶體，不寫檔、不進紀錄。
+
+### 11.3a 中文與空白路徑（Windows 使用者名稱常是中文）
+
+查 sherpa-onnx 2.0.4 與 OpenCC 1.4.2 的原始碼（PyPI sdist）：Python 字串經 pybind11 以 UTF-8 傳入；Windows 上
+sherpa-onnx 以 `ToWideString`（UTF-8 → UTF-16）開模型（`SHERPA_ONNX_TO_ORT_PATH` 給 onnxruntime 的寬字元路徑）與 tokens（`OpenInputFile` 寬字元 `ifstream`）；
+OpenCC 以 `MultiByteToWideChar(CP_UTF8)`＋`_wfopen` 開設定檔與詞典。兩者都不經系統 ANSI 字碼頁，所以中文路徑在原始碼上是安全的，不需要另外的退路
+（若實機證明不行，退路是把三個檔以相對路徑從其所在資料夾載入，雜湊比對不變）。本機（Linux）測過中文＋空白路徑的安裝、雜湊、載入；
+CD 的 `--voice-selftest` 在 Windows 與 macOS 上實際用含中文與空白的暫存資料夾開 OpenCC 設定與一個假的 onnx 檔（讀得到時是解析失敗，路徑錯才是「檔案不存在」），不需要模型。
 
 ### 11.4 打包（PM-16）
 
@@ -226,6 +236,7 @@ AC-FLOW-03 的「語音拒絕」路徑用 T1 的假裝置串進整趟流程。�
 ### 11.6 這次沒有驗證、也不宣稱的事
 
 - **PM-17 的 CER 與延遲門檻**：需要取得同意的台灣國語錄音與學校實機，這次沒有量，也不宣稱任何結果。本機只用官方附的英文測試音檔（LibriSpeech）做冒煙測試（`client/tests/test_voice_engine_smoke.py`，需設定 `FEYNRUTA_VOICE_SMOKE_DIR`）。
-- Windows x64／macOS arm64 上 PyInstaller 實際收進 sherpa-onnx、OpenCC 原生檔是否完整（等 CD 的 `--voice-selftest` 結果）；macOS 麥克風權限的實際彈窗。
+- Windows x64／macOS arm64 上 PyInstaller 實際收進 sherpa-onnx、OpenCC 原生檔是否完整，與中文路徑在實機上的行為（等 CD 的 `--voice-selftest` 結果；真模型放在中文路徑的載入只在 Linux 測過）；macOS 麥克風權限的實際彈窗。
+- Windows 上被開著的模型檔刪不掉時的實際錯誤（本機以模擬的 `PermissionError` 測）；`setx`／`launchctl setenv` 與固定位置的權限設定在實機上的效果。
 - 實機上的記憶體、CPU、首次載入時間。
 

@@ -52,9 +52,19 @@ python -m client.main http://127.0.0.1:8000
 
 `FEYNRUTA_VOICE=1`（Client 端，預設關）開放選用語音（G11）。在 Windows x64 與 macOS arm64 實機驗證完成前，正式版不開：沒有設定時畫面不出現語音按鈕，也不建立系統語音。開放後，語音輸入與朗讀仍各自預設關閉。
 
-**語音套件（PM-15，ADR-0002 §11）。** 開了 `FEYNRUTA_VOICE` 之後，港口選單會多一個「🎤 語音套件（選用）」。打開後先顯示下載量（約 198 MB）、安裝時需要的空間（約 367 MB）、裝好後佔用（約 153 MB）與這台電腦的可用空間；只有按「安裝」才下載，可以取消（不留檔案）、中斷後繼續下載、移除。安裝不使用麥克風。來源固定為 `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2`（整包與每個檔的 SHA-256 寫在 `client/voice/pack.py`），裝在使用者資料夾的 `voice/` 下。
+**語音套件（PM-15，ADR-0002 §11）。** 開了 `FEYNRUTA_VOICE` 之後，港口選單會多一個「🎤 語音套件（選用）」。打開後先顯示下載量（約 198 MB）、安裝時需要的空間（約 367 MB）、裝好後佔用（約 153 MB）與這台電腦的可用空間；只有按「安裝」才下載。按「取消安裝」不留任何檔案；下載中關掉程式只是暫停，下次按「繼續下載」從斷點接著下載（整包的 SHA-256 照樣比對）；可以移除（安裝中不能移除；有檔刪不掉時畫面會說，並保留「移除」）。安裝不使用麥克風。來源固定為 `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2`（整包與每個檔的 SHA-256 寫在 `client/voice/pack.py`），裝在使用者資料夾的 `voice/` 下（路徑可以有中文與空白）。
 
-**學校預先部署（離線）。** 在有網路的電腦下載上面的官方檔案並解開，把 `sherpa-onnx-whisper-base/` 裡的 `base-encoder.int8.onnx`、`base-decoder.int8.onnx`、`base-tokens.txt` 三個檔放在同一個資料夾（可設為唯讀），再把 Client 的環境變數 `FEYNRUTA_VOICE_PACK_DIR` 設成那個資料夾。Client 載入模型前會比對三個檔的 SHA-256，不符就不使用（語音按鈕不出現，其他照常）；這個資料夾不會被「移除」動到。
+**學校預先部署（離線）。** 在有網路的電腦下載上面的官方檔案並解開，取出 `sherpa-onnx-whisper-base/` 裡的 `base-encoder.int8.onnx`、`base-decoder.int8.onnx`、`base-tokens.txt` 三個檔。Client 載入模型前會比對三個檔的 SHA-256，不符就不使用（語音按鈕不出現，其他照常）；學校的資料夾不會被「移除」動到。放法有兩種，建議用第一種（不需要環境變數，從開始選單、Finder 開啟都找得到）：
+
+1. **固定位置（整台電腦共用，唯讀）**：
+   - Windows：`C:\ProgramData\Feynruta\voice\sherpa-onnx-whisper-base\`（實際是 `%ProgramData%`）。用系統管理員建立資料夾、放入三個檔，一般使用者只給讀取權限。
+   - macOS：`/Library/Application Support/Feynruta/voice/sherpa-onnx-whisper-base/`。例如 `sudo mkdir -p "/Library/Application Support/Feynruta/voice/sherpa-onnx-whisper-base"`，複製三個檔進去後 `sudo chmod -R a+rX,go-w "/Library/Application Support/Feynruta"`。
+2. **任意資料夾＋環境變數 `FEYNRUTA_VOICE_PACK_DIR`**（優先於固定位置）。設法同下面的 `FEYNRUTA_VOICE`。
+
+**各系統怎麼設定 Client 的環境變數（`FEYNRUTA_VOICE`、`FEYNRUTA_VOICE_PACK_DIR`；PM-17 試玩要開 `FEYNRUTA_VOICE=1`）。** 程式只在啟動時讀一次，設定後要重新開啟 Feynruta。
+- Windows：命令提示字元執行 `setx FEYNRUTA_VOICE 1`（只對目前使用者；整台電腦用系統管理員執行 `setx /M FEYNRUTA_VOICE 1`），之後從開始選單或檔案總管開啟就會帶到。取消：`reg delete HKCU\Environment /v FEYNRUTA_VOICE /f`（或 `/M` 設的用 `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`）。
+- macOS：從 Finder、Dock 開啟的程式**不會**帶到終端機裡 `export` 的變數。可以：（a）在終端機執行 `launchctl setenv FEYNRUTA_VOICE 1`，之後從 Finder 開啟的程式都會帶到，重新開機後失效（每次開機重設，或用 LaunchAgent 在登入時執行同一行）；（b）試玩時直接從終端機啟動：`FEYNRUTA_VOICE=1 /Applications/Feynruta.app/Contents/MacOS/Feynruta`。
+- 以上 macOS 與 Windows 的設法尚未在實機上驗證（ADR-0002 §11.6）。
 
 整個 Client 是一款 3D 遊戲：開場是夜晚的燈塔，登入後相機飛到群島上空的港口大廳，配對、各模式的遊戲、揭曉、結算、學習歷程都在同一片 3D 群島中進行（滑鼠拖曳可環視、滾輪縮放）。電腦需要支援 3D（QtWebEngine 與 WebGL）。
 
