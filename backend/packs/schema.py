@@ -542,9 +542,19 @@ class Variant(_Model):
     prompt: Text
     choices: list[Choice] = Field(min_length=2, max_length=4)
     source: Source
+    # §1.12：遷移卡／練習卡的邀請句。只有 reviewed 包裡 approved＋reviewer 才留下；pending 驗證後移除，不序列化
+    invite: Optional[Annotated[str, StringConstraints(min_length=1, max_length=40), AfterValidator(_no_markup)]] = None
+    invite_status: Optional[Literal["approved", "pending"]] = None
+    invite_reviewer: Optional[Annotated[str, StringConstraints(min_length=1, max_length=40)]] = None
 
     @model_validator(mode="after")
     def _check(self):
+        if self.invite is None and (self.invite_status is not None or self.invite_reviewer is not None):
+            raise ValueError("invite: invite_status and invite_reviewer need an invite")
+        if self.invite is not None and self.probe:
+            raise ValueError("invite: a probe has no invite (probes stay hint-free, §1.10)")
+        if self.invite_status == "approved" and not self.invite_reviewer:
+            raise ValueError("invite_reviewer: an approved invite needs a reviewer")
         if _dups(self.variant_kind):
             raise ValueError("variant_kind: duplicate kinds")
         if not set(self.variant_kind) & set(TRANSFER_KINDS):
@@ -553,6 +563,15 @@ class Variant(_Model):
         if _dups(c.choice_id for c in self.choices):
             raise ValueError("choices: duplicate choice_id")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_invite(self, handler):
+        out = handler(self)
+        if isinstance(out, dict):
+            for key in ("invite", "invite_status", "invite_reviewer"):
+                if out.get(key) is None:
+                    out.pop(key, None)
+        return out
 
 
 class PredictKey(_Model):
@@ -715,6 +734,7 @@ class TransferContext:
     rubric_id: str
     variant_kind: tuple[str, ...]
     prompt: str
+    invite: str = ""            # 已核可的邀請句（PM PR #82）；空字串＝沒有核可句，卡片用範本句
 
 
 @dataclass(frozen=True)
@@ -815,6 +835,15 @@ class Pack(_Model):
                                      f"reviewed pack (pack status is {self.status!r})")
                 if pt.compose.status != "approved":
                     pt.compose = None
+        # §1.12：邀請句只有 reviewed 包能核可；pending 驗證後移除
+        for vi, v in enumerate(self.variants):
+            if v.invite is None:
+                continue
+            if v.invite_status == "approved" and self.status != "reviewed":
+                raise ValueError(f"variants[{vi}].invite_status: an approved invite needs a reviewed pack "
+                                 f"(pack status is {self.status!r})")
+            if v.invite_status != "approved":
+                v.invite = v.invite_status = v.invite_reviewer = None
         # PM-8：未核可的錯因對應驗證後視為不存在
         for _, a in self.activities():
             if any(d.approval != "approved" for d in a.diagnoses):
@@ -911,8 +940,9 @@ class Pack(_Model):
         raise KeyError(fog_id)
 
     def transfer_contexts(self, concept_id: str, point_id: str, seen: Iterable[str] = ()) -> list[TransferContext]:
-        """W5-5：該重點可當遷移卡的未見第二情境（§1.12）。只取已審核包、由該重點活動引用的實質變式；
-        永不回傳探針；排除 `seen` 中的 variant_id 或 context_id；含 reverse 者在前，其餘依包內順序。
+        """W5-5：該重點可當遷移卡的未見第二情境（§1.12）。只取已審核包、由該重點活動引用、含 reverse 的變式
+        （PM PR #82：control 變式只當練習）；永不回傳探針；排除 `seen` 中的 variant_id 或 context_id；
+        依包內順序。`invite` 是已核可的邀請句，沒有時為空字串（卡片退回範本句）。
         沒有（含未知概念、重點）就回空清單。"""
         if self.status != "reviewed":
             return []
@@ -923,14 +953,13 @@ class Pack(_Model):
         for v in self.variants:
             a = owner.get(v.variant_id)
             if (v.probe or a is None or (v.concept_id, v.point_id) != (concept_id, point_id)
-                    or not set(v.variant_kind) & set(TRANSFER_KINDS)):
+                    or "reverse" not in v.variant_kind):
                 continue
             key = v.context_id or v.variant_id
             if v.variant_id in seen or key in seen or key == a.context_id:
                 continue
             out.append(TransferContext(v.variant_id, key, concept_id, point_id, a.item_id, a.rubric_id,
-                                       tuple(v.variant_kind), v.prompt))
-        out.sort(key=lambda t: "reverse" not in t.variant_kind)   # 穩定排序
+                                       tuple(v.variant_kind), v.prompt, v.invite or ""))
         return out
 
 
@@ -1182,6 +1211,11 @@ def _check_variant_keys(c: Concept, a: Activity, r: Rubric, at: str, variants: d
                 raise ValueError(f"{where}.answer[{i}]: unknown choice {ans!r}")
         if _dups(key.answer):
             raise ValueError(f"{where}.answer: duplicate choice ids")
+        if v.invite is not None:     # §1.12：邀請句不得寫出正解
+            vi = variants[vid][0]
+            for ch in v.choices:
+                if ch.choice_id in key.answer and ch.text in v.invite:
+                    raise ValueError(f"variants[{vi}].invite: spells out the answer {ch.text!r}")
         if vid in covered:
             raise ValueError(f"{where}: variant already answered by rubric {covered[vid]!r}")
         covered[vid] = r.rubric_id

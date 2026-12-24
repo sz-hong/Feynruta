@@ -431,7 +431,10 @@
           "text": "看不出來"
         }
       ],
-      "source": "虛構測試資料，僅供程式與端對端測試"
+      "source": "虛構測試資料，僅供程式與端對端測試",
+      "invite": "換一晚的日誌，哪件事先做？",
+      "invite_status": "approved",
+      "invite_reviewer": "技術主管（測試資料）"
     }
   ]
 }

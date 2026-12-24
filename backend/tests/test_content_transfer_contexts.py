@@ -4,7 +4,7 @@
 - 只取已審核（`status: reviewed`）包的實質變式（含 reverse 或 control），且由該重點的活動引用（有判準）；
 - 永不回傳探針（`probe: true`，留給試玩比較）；
 - 排除 `seen` 裡的 variant_id 或 context_id；
-- 排序固定：含 reverse 者在前（遷移卡是「反推」），其餘依包內順序；
+- 只取 reverse（PM PR #82：control 變式只當練習），依包內順序；
 - 沒有就回空清單（不假裝有新內容），未知概念或重點也回空清單。"""
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def reviewed_harbor(tmp_path):
 
 def test_w5_5_seasons_solar_p2_reverse_first_no_probe():
     out = seasons().transfer_contexts("solar-altitude", "p2")
-    assert [t.variant_id for t in out] == ["sa-p2-bamboo", "sa-p2-two-poles"]
+    assert [t.variant_id for t in out] == ["sa-p2-bamboo"]           # PM PR #82：只取 reverse
     assert all(isinstance(t, TransferContext) for t in out)
     t = out[0]
     assert (t.concept_id, t.point_id, t.item_id, t.rubric_id) == ("solar-altitude", "p2", "sa-p2-flagpole",
@@ -57,8 +57,7 @@ def test_w5_5_probe_never_returned():
 
 def test_w5_5_seen_excludes_by_variant_or_context():
     pack = seasons()
-    assert [t.variant_id for t in pack.transfer_contexts("solar-altitude", "p2", seen={"sa-p2-bamboo"})] \
-        == ["sa-p2-two-poles"]
+    assert pack.transfer_contexts("solar-altitude", "p2", seen={"sa-p2-bamboo"}) == []
     assert pack.transfer_contexts("solar-altitude", "p2", seen=["sa-p2-bamboo", "sa-p2-two-poles"]) == []
 
 
