@@ -689,7 +689,7 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 ### 關主選題階段（`boss_phases`）
 
 `quiz`/`talk` → `fog` → `scenario`/`chain` 循環；同一回合全隊同階段、同題型；缺題跳階段，禁止連續同型。沒有合法輪替時停止抽題、
-記 `boss_material_shortage`，走現行結束規則。不新增訊息。
+記 `boss_material_shortage`，走現行結束規則。不新增訊息；因缺題而結束（開戰時或戰鬥中抽不到題）的那則公開 `EXP_BATTLE` 在 `battle` 裡 `retreat: true` 旁加 `reason: "material_shortage"`（只有這個值；回合用完或撤退不帶），讓 Client 說「題目用完了」而不是當成錯誤。不帶任何玩家或重點資料；沒有這欄的舊 Server 照現行撤退文字（Client 視為選填）。
 
 ### 迷霧怪證據追問（`fog_followups`）
 
