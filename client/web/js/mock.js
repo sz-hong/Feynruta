@@ -308,16 +308,20 @@
 
     // ------------------------------------------------------------------ 語音套件（PM-15）：?voicepack=1 才有（同 client/voice/pack_ctl.py 的事件）
     // &vpfail=1：第一次下載到 40% 斷線（看「繼續下載」）；&vpfree=MB：這台電腦可用空間；&vpschool=1：學校預先部署
+    // &vpinst=1：已經裝好；&vpleft=1：第一次移除有檔刪不掉（Windows 上開著的檔）
     const vpack = (() => {
       const on = params.get("voicepack") === "1";
       const MB = 1048576, DL = 207557382, INST = 160609290, NEED = DL + INST + 16 * MB;
-      const p = { installed: params.get("vpschool") === "1", school: params.get("vpschool") === "1", partial: 0, phase: "idle",
+      const p = { installed: params.get("vpschool") === "1" || params.get("vpinst") === "1", leftover: false,
+                  removeFail: params.get("vpleft") === "1", school: params.get("vpschool") === "1", partial: 0, phase: "idle",
                   done: 0, total: 0, error: null, failOnce: params.get("vpfail") === "1", cancel: false, installs: 0, removes: 0, timer: 0 };
-      const ERR = { network: "下載中斷了，可以按「繼續下載」接著下載。", cancelled: "已取消，沒有留下任何檔案。" };
+      const ERR = { network: "下載中斷了，可以按「繼續下載」接著下載。", cancelled: "已取消，沒有留下任何檔案。",
+                    remove: "有些檔案刪不掉（可能正在使用），請關閉遊戲後再開，再按一次「移除」。" };
       const free = () => (params.get("vpfree") ? Number(params.get("vpfree")) * MB : 12 * 1024 * MB);
       const out = () => on && emit({ kind: "voicepack", installed: p.installed, school: p.school, download_bytes: DL, install_bytes: INST,
         need_bytes: NEED, free_bytes: free(), partial_bytes: p.partial, phase: p.phase, done: p.done, total: p.total, error: p.error,
-        error_text: ERR[p.error] || "", env: "FEYNRUTA_VOICE_PACK_DIR", version: "sherpa-onnx-whisper-base@asr-models-2024-10-02",
+        error_text: ERR[p.error] || "", env: "FEYNRUTA_VOICE_PACK_DIR", leftover: p.leftover,
+        machine_dir: "/Library/Application Support/Feynruta/voice/sherpa-onnx-whisper-base", version: "sherpa-onnx-whisper-base@asr-models-2024-10-02",
         source: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
         files: ["base-encoder.int8.onnx", "base-decoder.int8.onnx", "base-tokens.txt"] });
       function step() {
@@ -342,7 +346,15 @@
           p.installs++; p.error = null; p.phase = "download"; p.done = p.partial; p.total = DL; out(); later(250, step);
         },
         cancel() { if (["download", "verify", "extract"].includes(p.phase)) p.cancel = true; },
-        remove() { if (!on || p.school) return; p.removes++; p.installed = false; p.partial = 0; p.phase = "idle"; p.error = null; p.done = 0; out(); },
+        remove() {
+          if (!on || p.school || ["starting", "download", "verify", "extract", "removing"].includes(p.phase)) return;
+          p.removes++; p.installed = false; p.partial = 0; p.phase = "removing"; p.error = null; p.done = 0; out();
+          later(250, () => {
+            if (p.removeFail) { p.removeFail = false; p.leftover = true; p.phase = "failed"; p.error = "remove"; }
+            else { p.leftover = false; p.phase = "idle"; }
+            out();
+          });
+        },
       };
     })();
     APP.mockVoicePack = vpack.p;

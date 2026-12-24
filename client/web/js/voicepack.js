@@ -2,7 +2,7 @@
  *
  *   APP.voicePack.onEvent(ev)   main.js 的 kind: "voicepack"（只有 Client 設定 FEYNRUTA_VOICE 開著才會來）：
  *                               {installed, school, download_bytes, install_bytes, need_bytes, free_bytes, partial_bytes,
- *                                source, version, env, files, phase, done, total, error, error_text}
+ *                                source, version, env, machine_dir, files, leftover, phase, done, total, error, error_text}
  *   APP.voicePack.entry()       港口選單裡的入口按鈕（沒有事件時藏起來）
  *   APP.voicePack.open()        打開安裝畫面
  *
@@ -16,9 +16,12 @@
   const ui = () => APP.ui;
   let st = null, body = null, entryBtn = null;
 
-  const mb = n => (typeof n === "number" && n >= 0 ? `${Math.round(n / 1048576)} MB` : "不明");
-  const RUNNING = ["starting", "download", "verify", "extract"];
-  const PHASE = { starting: "準備下載……", download: "下載中", verify: "檢查下載的檔案……", extract: "解開並逐一檢查……" };
+  const GB = 1073741824;
+  // 1 GB 以上用 GB（一位小數），以下用 MB（G11 審查 7）
+  const mb = n => (typeof n !== "number" || !(n >= 0) ? "不明" : n >= GB ? `${(n / GB).toFixed(1)} GB` : `${Math.round(n / 1048576)} MB`);
+  const RUNNING = ["starting", "download", "verify", "extract", "removing"];
+  const PHASE = { starting: "準備下載……", download: "下載中", verify: "檢查下載的檔案……", extract: "解開並逐一檢查……",
+    removing: "移除中……" };
 
   function onEvent(ev) {
     if (!ev || typeof ev !== "object") return;
@@ -68,7 +71,9 @@
     const short = typeof st.free_bytes === "number" && typeof st.need_bytes === "number"
       && st.free_bytes < st.need_bytes - (st.partial_bytes || 0) && !st.installed;
     if (short) parts.push(el("div.vpack-warn", { role: "alert" }, "這台電腦的空間不夠，請先清出空間。"));
-    if (running) {
+    if (st.phase === "removing") {
+      parts.push(el("div.vpack-phase", { role: "status", "aria-live": "polite" }, PHASE.removing));
+    } else if (running) {
       const pct = st.total > 0 ? Math.min(100, Math.floor((st.done / st.total) * 100)) : 0;
       const bar = el("div.bar.vpack-bar", { role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct),
         "aria-label": "語音套件安裝進度" }, [el("i", { style: { width: `${pct}%`, transition: "none" } })]);
@@ -78,10 +83,16 @@
     }
     if (st.error_text) parts.push(el("div.vpack-err", { role: "alert" }, st.error_text));
     const btns = [];
-    if (running) {
+    if (st.phase === "removing") {
+      // 移除在背景進行：這時候不給任何按鈕
+    } else if (running) {
       const c = button("取消安裝", () => APP.api.voicePackCancel(), "small ghost");
       c.dataset.voicepack = "cancel";
       btns.push(c);
+    } else if (st.leftover && !st.installed) {
+      const r = button("移除語音套件", () => APP.api.voicePackRemove(), "small ghost");
+      r.dataset.voicepack = "remove";
+      btns.push(r);
     } else if (!st.installed) {
       const again = (st.partial_bytes || 0) > 0;
       const b = button(again ? `繼續下載（已下載 ${mb(st.partial_bytes)}）` : `安裝（下載 ${mb(st.download_bytes)}）`, () => APP.api.voicePackInstall(), "small");
@@ -103,9 +114,12 @@
     const files = Array.isArray(st.files) ? st.files.filter(f => typeof f === "string") : [];
     parts.push(el("details.vpack-offline", [
       el("summary", "沒有網路？學校預先安裝的方法"),
-      el("p", `請老師先在有網路的電腦下載官方檔案，解開後把下面 ${files.length} 個檔放進同一個資料夾（可以設成唯讀），`
-        + `再把環境變數 ${String(st.env || "")} 設成那個資料夾。遊戲使用前一樣會檢查每個檔的雜湊值，不符就不使用。`),
+      el("p", `請老師先在有網路的電腦下載官方檔案，解開後把下面 ${files.length} 個檔放進同一個資料夾（可以設成唯讀）。`
+        + "遊戲使用前一樣會檢查每個檔的雜湊值，不符就不使用。"),
       el("ul", files.map(f => el("li", f))),
+      st.machine_dir ? el("p", "放在這台電腦的固定位置（所有使用者共用，不需要設定什麼）：") : null,
+      st.machine_dir ? el("code.vpack-path", String(st.machine_dir)) : null,
+      el("p", `也可以放在別的資料夾，再把環境變數 ${String(st.env || "")} 設成那個資料夾（各系統的設法見部署說明）。`),
       el("p.muted", `來源：${String(st.source || "")}`),
       el("p.muted", `版本：${String(st.version || "")}`),
     ]));

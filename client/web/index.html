@@ -109,7 +109,7 @@
   .nextstep.pulse { animation: nextIn .5s ease-out; }
   /* 左上角木牌（v12.2，RUN-uxredesign-005 P4）：所有區塊用同一條左緣 12px，上下間距 ≥ 8px；
      港口的「下一步」放在玩家名稱右邊同一列（--next-left 由 lobby.js 依名稱寬度算），港口選單在下一列 */
-  body.harbor-top .nextstep { top: 10px; left: var(--next-left, 12px); max-width: min(520px, calc(100vw - var(--next-left, 12px) - 480px)); }
+  body.harbor-top .nextstep { top: var(--next-top, 10px); left: var(--next-left, 12px); max-width: var(--next-max, min(520px, calc(100vw - var(--next-left, 12px) - 480px))); }
   .logbook { left: 12px !important; top: 58px !important; }
   /* 引導箭頭（v12.3，RUN-uxredesign-006）：發光的島不在畫面裡時，貼著邊緣指向它 */
   .guide-arrow { position: absolute; z-index: 5; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 2px;
@@ -196,6 +196,7 @@
   .vpack-note { font-size: 13px; color: var(--ink-soft); }
   .vpack-offline summary { cursor: pointer; font-weight: 700; }
   .vpack-offline p, .vpack-offline ul { font-size: 13px; margin: 4px 0; word-break: break-all; }
+  .vpack-offline .vpack-path { display: block; font-size: 12px; padding: 4px 8px; background: rgba(0,0,0,.08); border-radius: 4px; word-break: break-all; }
   @media (max-width: 640px) { .vpack-facts { grid-template-columns: minmax(0, 1fr); } }
   .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ffd77a, #3fbf6f); transition: width 1.2s; }
 
