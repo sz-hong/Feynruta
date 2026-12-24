@@ -25,7 +25,7 @@ READY_GRACE_S = 5.0                                    # §G.1: server starts th
 BOSS = "z0-boss"
 
 # Keys that are content-side only (§G.2) and must never reach a client frame (§A.2 "不得含正確順序、哪張是干擾、判準").
-CONTENT_ONLY_KEYS = ("answers", "distractor_reason", "examples", "goal", "status")
+CONTENT_ONLY_KEYS = ("answers", "distractor_reason", "examples", "goal", "status", "reviewer")
 COMPOSE_QUESTION_KEYS = {"qtype", "mode", "point_id", "point_name", "prompt", "evidence", "slots"}   # §A.2
 OFFER_KEYS = {"round", "options", "can_skip", "left_s"}                                            # §G.1
 
@@ -37,7 +37,9 @@ def compose_block(point_id: str) -> dict:
                "distractor_reason": "unrelated"})
     return {"goal": f"排出 {point_id} 的理由", "evidence": ev,
             "answers": [[f"{point_id}-e1", f"{point_id}-e2", f"{point_id}-e3"]],
-            "examples": {"ok": ["e1 e2 e3"], "wrong": ["x e1"]}, "status": "approved"}
+            "examples": {"ok": [[f"{point_id}-e1", f"{point_id}-e2", f"{point_id}-e3"]],
+                         "wrong": [[f"{point_id}-e3", f"{point_id}-e2", f"{point_id}-e1"]]},
+            "status": "approved", "reviewer": "qa test pack"}
 
 
 def compose_answer(point_id: str) -> list[str]:
@@ -61,14 +63,26 @@ def compose_packs(tmp_path, monkeypatch, approved: bool = True):
 
 
 def pin_talk_first(monkeypatch) -> None:
-    """Round 1 of every boss battle is a talk round; later rounds keep the real draw (no consecutive same type)."""
+    """Round 1 of every boss battle is a talk round; later rounds keep the real draw (no consecutive same type).
+    Wraps every round-type picker coop uses: boss_round_type (flags off), boss_phase_round (boss_phases on) and
+    boss_plain_round (talk dropped, §A.1). A round where talk is dropped (no approved compose) is not pinned."""
     from backend.game.expedition import coop
-    real = coop.boss_round_type
+    real_type, real_phase, real_plain = coop.boss_round_type, coop.boss_phase_round, coop.boss_plain_round
 
     def pinned(pack, concept_ids, round_no, last_type, rng, exclude=None, *a, **k):
-        cid, qtype = real(pack, concept_ids, round_no, last_type, rng, exclude, *a, **k)
+        cid, qtype = real_type(pack, concept_ids, round_no, last_type, rng, exclude, *a, **k)
         return (cid, "talk") if round_no == 0 else (cid, qtype)
+
+    def pinned_phase(pack, concept_ids, round_no, last_type, last_phase, rng, exclude=None, drop=()):
+        cid, qtype, ph = real_phase(pack, concept_ids, round_no, last_type, last_phase, rng, exclude=exclude, drop=drop)
+        return (cid, "talk", ph) if round_no == 0 and qtype is not None and "talk" not in drop else (cid, qtype, ph)
+
+    def pinned_plain(pack, concept_ids, round_no, last_type, rng, exclude=None, drop=()):
+        cid, qtype = real_plain(pack, concept_ids, round_no, last_type, rng, exclude=exclude, drop=drop)
+        return (cid, "talk") if round_no == 0 and qtype is not None and "talk" not in drop else (cid, qtype)
     monkeypatch.setattr(coop, "boss_round_type", pinned)
+    monkeypatch.setattr(coop, "boss_phase_round", pinned_phase)
+    monkeypatch.setattr(coop, "boss_plain_round", pinned_plain)
 
 
 def g08_server(tmp_path, n: int, *, side: str = "on", g08: bool = True, **kw) -> FlowServer:
@@ -165,6 +179,12 @@ def evidence_rows(srv: FlowServer, user: str) -> list[dict]:
     out = []
     for r in rows:
         d = dict(zip(cols, r))
+        try:                                           # SPEC-EVENT optional fields live in the JSON `detail` column
+            extra = json.loads(d.get("detail") or "{}")
+        except (TypeError, ValueError):
+            extra = {}
+        if isinstance(extra, dict):
+            d = {**{k: v for k, v in extra.items() if k not in d}, **d}
         blob = json.dumps({k: (v.decode("utf-8", "replace") if isinstance(v, bytes) else v) for k, v in d.items()},
                           ensure_ascii=False, default=str)
         if BOSS in blob:

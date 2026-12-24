@@ -154,9 +154,10 @@ def test_choice_just_before_deadline_wins_and_just_after_is_refused(g08):
     assert ok["type"] == "RESULT" and "next_question" in ok["payload"]
     srv.advance(0.02)
     late = g.mode(ben, "free", rnd)
-    assert late["type"] == "ERROR" and late["payload"]["code"] == "WRONG_STEP", late
+    # §G.1 一律拒絕; coordinator ruling (a): a late choice after the round's choice is settled → ALREADY_SUBMITTED
+    assert late["type"] == "ERROR" and late["payload"]["code"] == "ALREADY_SUBMITTED", late
     ans = ben.req("EXP_ANSWER", {"encounter_id": g.BOSS, "level": 1, "answer": "anything"})
-    assert ans["type"] == "ERROR", ans
+    assert ans["type"] == "ERROR" and ans["payload"]["code"] == "ALREADY_SUBMITTED", ans          # ruling (a)
     rows = g.evidence_rows(srv, ben.name)
     reasons = [r for r in rows if "unanswered_reason" in r["_text"]]
     assert len(reasons) == 1 and '"timeout"' in reasons[0]["_text"], rows   # one outcome only
@@ -169,9 +170,9 @@ def test_skip_then_answer_is_refused(g08):
     assert g.mode(amy, "skip", rnd)["type"] == "RESULT"
     for m in ("free", "compose", "skip"):
         r = g.mode(amy, m, rnd)
-        assert r["type"] == "ERROR" and r["payload"]["code"] in ("ALREADY_SUBMITTED", "WRONG_STEP"), (m, r)
+        assert r["type"] == "ERROR" and r["payload"]["code"] == "ALREADY_SUBMITTED", (m, r)
     r = amy.req("EXP_ANSWER", {"encounter_id": g.BOSS, "level": 1, "answer": "x"})
-    assert r["type"] == "ERROR", r
+    assert r["type"] == "ERROR" and r["payload"]["code"] == "ALREADY_SUBMITTED", r                # ruling (a)
     rows = g.evidence_rows(srv, amy.name)
     assert any('"skipped"' in r["_text"] for r in rows), rows              # §G.1 unanswered_reason skipped
 
@@ -223,7 +224,8 @@ def test_offer_and_compose_leak_nothing_and_modes_stay_private(g08):
     srv, o, (amy, ben, cal), marks = g08(3)
     for u, m in zip((amy, ben, cal), marks):
         for p in g.battle_payloads(u, m):                                  # before choosing: no item content
-            assert "next_question" not in p and "question" not in p and "point_id" not in str(p.get("mode_offer")), p
+            assert p.get("next_question") is None and p.get("question") is None, p      # null placeholder is no leak
+            assert "point_id" not in str(p.get("mode_offer")), p
     rnd = g.last_offer(amy, marks[0])["round"]
     nq = _choose(amy, "compose", rnd)["next_question"]
     _choose(ben, "free", rnd)

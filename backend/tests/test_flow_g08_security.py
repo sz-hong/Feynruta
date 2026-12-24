@@ -70,11 +70,13 @@ def test_boss_mode_outside_a_battle_or_for_another_round_is_wrong_step(g08):
     """§A.1.2: round 不是目前回合 → WRONG_STEP; also not in a battle / another encounter (no state change)."""
     srv, o, (amy, ben), marks = g08(2)
     rnd = g.last_offer(amy, marks[0])["round"]
-    for payload in ({"encounter_id": g.BOSS, "round": rnd + 1, "mode": "free"},
-                    {"encounter_id": g.BOSS, "round": rnd - 1, "mode": "free"},
-                    {"encounter_id": "z1-boss", "round": rnd, "mode": "free"}):
+    # rounds are 1-based (protocol: round ge=1), so round 0 is out of the model's range → INVALID_MESSAGE (§E)
+    for payload, codes in (({"encounter_id": g.BOSS, "round": rnd + 1, "mode": "free"}, ("WRONG_STEP",)),
+                           ({"encounter_id": g.BOSS, "round": rnd - 1, "mode": "free"},
+                            ("WRONG_STEP",) if rnd > 1 else ("INVALID_MESSAGE",)),
+                           ({"encounter_id": "z1-boss", "round": rnd, "mode": "free"}, ("WRONG_STEP",))):
         r = amy.req("EXP_BOSS_MODE", payload)
-        assert r["type"] == "ERROR" and r["payload"]["code"] == "WRONG_STEP", (payload, r)
+        assert r["type"] == "ERROR" and r["payload"]["code"] in codes, (payload, r)
     assert g.mode(amy, "free", rnd)["type"] == "RESULT"                  # the real choice still works
 
 
@@ -103,4 +105,5 @@ def test_ready_withheld_cannot_stall_the_team(g08):
     g.mode(amy, "free", rnd)
     srv.advance(g.READY_GRACE_S + g.TIMEOUT_S + 0.5)                     # ben never sends ready
     late = g.mode(ben, "free", rnd)
-    assert late["type"] == "ERROR" and late["payload"]["code"] == "WRONG_STEP", late
+    # §G.1 一律拒絕; coordinator ruling (a): a late choice after the round's choice is settled → ALREADY_SUBMITTED
+    assert late["type"] == "ERROR" and late["payload"]["code"] == "ALREADY_SUBMITTED", late
