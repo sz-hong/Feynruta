@@ -98,8 +98,7 @@ class GameBridge(QObject):
             self.win.set_screen(name)
             if name == "lobby":
                 self.win._refresh_rooms()
-            else:
-                self.win.refresh_learning()
+            # 圖書塔：learning.js enter() 會呼叫 loadLearning，這裡不再另外取（歷程 GET 有每分鐘上限）
 
     @Slot()
     def loadLearning(self) -> None:  # noqa: N802

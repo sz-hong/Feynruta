@@ -176,14 +176,15 @@ def _ready_apprentice(b, user, point="p2"):
 
 
 def test_w5_11_transfer_card_uses_the_unseen_reverse_context_prompt():
-    """W5-11：遷移卡＝範本＋所選 transfer_contexts 情境的 prompt；只取 reverse（今天只有 SA p2 的 sa-p2-bamboo）。"""
+    """W5-11、W5h：遷移卡只取 reverse（今天只有 SA p2 的 sa-p2-bamboo）；文字＝範本＋核可邀請句，沒有就是通用句。"""
     b = _box({SA: ("next.transfer", "p2")})
     c = _card(_leave(b, "amy"))
     ctx = b.g.pack.transfer_contexts(SA, "p2")[0]
     assert ctx.variant_id == BAMBOO and "reverse" in ctx.variant_kind
     assert c["kind"] == "transfer"
     assert c["target"] == {"concept_id": SA, "point_id": "p2", "context_id": ctx.context_key, "variant_id": BAMBOO}
-    assert c["text"].endswith(ctx.prompt)
+    assert ctx.prompt not in c["text"] and ctx.invite == ""        # W5h：不附完整題幹；邀請句未核可 → 通用句
+    assert c["text"] == port.TRANSFER_GENERAL.format(name=b.g.pack.concept(SA).point("p2").name)
     probes = [v for v in b.g.pack.variants if v.probe]
     assert all(v.prompt not in c["text"] for v in probes)          # 不描述試玩探針
 

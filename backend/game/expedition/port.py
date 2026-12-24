@@ -38,9 +38,11 @@ CARD_TEXT = {
     "sure_wrong": "上次你很有把握的「{name}」結果和預想不同，下次換個情境驗證看看？",
     "supported_retry": "上次你在提示後完成了「{name}」，這次能自己選出公平的比較嗎？",
     "try_yourself": "這次你看了大家怎麼做「{name}」，下次要自己試一次嗎？",
-    "transfer": "你已經能用「{name}」答對了，下次換一個新的情境試試：",
+    "transfer": "你已經能用「{name}」答對了，下次換一個新的情境試試：",       # ＋主題包核可的邀請句（invite）
     TEACH_KIND: "學徒想用「{name}」幫村民的忙，你要檢查牠的做法嗎？",
 }
+# W5h（PM PR #82 補充）：沒有核可邀請句時用通用句，不點名情境、不附完整題幹
+TRANSFER_GENERAL = "你已經能用「{name}」答對了，下次換一個新的情境試試看？"
 FREE_TEMPLATE = "port.free"
 FREE_TEXT = "這座島上沒有找到上次說好的任務，自由探索看看吧。"   # W5-17：只描述行為
 NO_TYPING_KINDS = ("villager",)        # 再登島：教具（world.activities）優先；文字村民其次
@@ -80,12 +82,94 @@ def port_state(eai: dict) -> dict:
     return st
 
 
-SEEN_MAX = 64
+SEEN_MAX = 256
+SEEN_VERSION = 1
+# 已見紀錄（W5h，PM PR #82 補充 §3.2）：本人、跨趟永久。結算事件的題號與情境＋曝光事件的 covers_item_ids
+SETTLE_VERBS = ("predicted", "answered", "revised", "provided_evidence", "variant")
+EXPOSURE_VERBS = ("hint_used", "answer_seen", "peer_result_seen", "revealed")
+# 「看過解法」（不是自己獨立做出來的）：觀摩揭曉、收到正解或示範、看到隊友結果
+SOLUTION_VERBS = ("answer_seen", "peer_result_seen")
+SOLUTION_ASSIST = ("seen_solution", "evidence_shown")
 
 
 def seen_of(st: Mapping) -> list:
-    """W5-11、W5-12：已見＝上一趟看過的情境＋本人實際被展示過的變式（更正變式、學徒新場景）。"""
-    return list(dict.fromkeys(list((st.get("last_context") or {}).values()) + list(st.get("seen_variants") or [])))
+    """W5-11、W5-12、W5h：已見＝看過的情境（全部，不只每重點最後一個）＋本人被展示過的變式＋本人結算或曝光過的題號。"""
+    return list(dict.fromkeys(list((st.get("last_context") or {}).values()) + list(st.get("seen_variants") or [])
+                              + list(st.get("seen_ids") or [])))
+
+
+def history_known(st: Mapping) -> bool:
+    """已見紀錄完整嗎？舊存檔（有紀錄但沒有版本）或曾被截斷 → 不明：不出遷移卡（不標為未見獨立遷移）。"""
+    return st.get("seen_v") == SEEN_VERSION and not st.get("seen_unknown") and not st.get("seen_trimmed")
+
+
+def _cap(st: dict, key: str, items: Iterable[str]) -> None:
+    merged = list(dict.fromkeys(list(st.get(key) or []) + [i for i in items if i]))
+    if not merged and key not in st:
+        return                                         # 舊欄位集合不變（新欄位用到才寫）
+    if len(merged) > SEEN_MAX:                         # 截斷就把歷程標為不明（不能讓忘掉的變成「未見」）
+        st["seen_trimmed"] = True
+        merged = merged[-SEEN_MAX:]
+    st[key] = merged
+
+
+def mark_history(st: dict, eai: Mapping, current_pkey: Optional[str], prior: Sequence[Mapping] = ()) -> None:
+    """第一次在新規則下碰到這份存檔：之前已有遊玩紀錄（存檔裡的舊欄位，或證據表裡本包的舊事件——例如 fresh
+    清掉存檔但學習紀錄還在）→ 歷程不明（永久，保守）；全新 → 已知。證據表讀得到的舊事件照樣併進已見。"""
+    if st.get("seen_v") == SEEN_VERSION:
+        return
+    older = [k for k in (eai.get("pending") or {}) if k != current_pkey]
+    st["seen_unknown"] = bool(st.get("last_context") or st.get("seen_variants") or older
+                              or eai.get("probes_seen") or st.get("card") or prior)
+    st["seen_v"] = SEEN_VERSION
+    if prior:
+        record_seen(st, prior, [])
+
+
+SEEN_KEYS = ("seen_ids", "seen_variants", "exposed_items", "seen_v", "seen_unknown", "seen_trimmed", "last_context")
+CARRY_EAI = ("solutions_seen", "probes_seen")       # 也是本人「看過什麼」：組句的遺跡解法、試玩探針
+
+
+def fresh_carry(save: Optional[Mapping]) -> Optional[dict]:
+    """開新的一局（fresh）：遊戲進度全清，只留本人永久的已見歷程（W5h；coordinator 審查）。回傳要整份寫回的存檔，
+    沒有任何歷程就 None（照舊刪除）。回港卡、拒絕清單、回顧紀錄、鎖與學徒照 spec 一起清掉。
+    沒有版本的舊存檔：玩過（有任何舊紀錄）就是歷程不明，帶著 seen_unknown 寫回，不會變成「已知且空白」。"""
+    eai = save.get("eai_v1") if isinstance(save, Mapping) else None
+    if not isinstance(eai, Mapping):
+        return None
+    raw = eai.get(PORT_KEY) if isinstance(eai.get(PORT_KEY), Mapping) else {}
+    st = {k: copy.deepcopy(raw[k]) for k in SEEN_KEYS if k in raw}
+    if st.get("seen_v") != SEEN_VERSION:
+        mark_history(st, {**eai, PORT_KEY: raw}, None)
+        st["seen_unknown"] = bool(st["seen_unknown"] or raw.get("card") or raw.get("declined") or raw.get("recap_used"))
+        if not st["seen_unknown"]:                      # 全新、沒有任何紀錄：不寫版本，登島時再用證據表判斷
+            st = {k: v for k, v in st.items() if k not in ("seen_v", "seen_unknown")}
+    out = {k: copy.deepcopy(eai[k]) for k in CARRY_EAI if eai.get(k)}
+    if any(st.get(k) for k in SEEN_KEYS) or st.get("seen_v") == SEEN_VERSION:
+        out[PORT_KEY] = st
+    if not out:
+        return None
+    return {"eai_v1": {"v": 1, **out}}
+
+
+def record_seen(st: dict, events: Iterable[Mapping], recs: Iterable[Mapping]) -> None:
+    """把本趟本人的結算、曝光與被展示的變式併進永久紀錄（重連、再登島沿用）。"""
+    ids, exposed = [], []
+    for e in events:
+        verb = e.get("verb")
+        if verb in SETTLE_VERBS:
+            ids += [e.get("item_id"), e.get("context_id")]
+        elif verb in EXPOSURE_VERBS:
+            cov = list(e.get("covers_item_ids") or [])
+            ids += cov
+            if verb in SOLUTION_VERBS or (verb == "revealed" and e.get("revealed_as") == "observing"):
+                exposed += cov
+    for item, r in recs:
+        ids += list(r.get("seen_variants") or [])
+        if set(r.get("assist") or ()) & set(SOLUTION_ASSIST):
+            exposed.append(item)
+    _cap(st, "seen_ids", ids)
+    _cap(st, "exposed_items", exposed)
 
 
 def _key(kind: str, concept_id: str, point_id: Optional[str]) -> list:
@@ -98,10 +182,12 @@ def card_id_for(visit_id: str) -> str:
 
 def choose_card(analysis: Optional[Mapping], pack, *, eai: Mapping, declined: Sequence, visit_id: str,
                 created_at, seen: Iterable[str] = (), transfer_seam: Callable = transfer_context,
-                teach_seam: Callable = teach_point) -> dict:
+                teach_seam: Callable = teach_point, known: bool = True, exposed: Iterable[str] = ()) -> dict:
     """一張回港卡。候選：每個概念的 analysis.next（§3.5），依 NEXT_ORDER、概念與重點的主題包順序排序；
     排除已拒絕的 (kind, concept, point)；遷移卡要有未見情境（接縫）。都沒有時看教學徒卡（接縫），
-    再沒有就是 kind none（只顯示回大廳）。純函式。"""
+    再沒有就是 kind none（只顯示回大廳）。純函式。
+    W5h：歷程不明（known False）或本人看過該活動的解法（exposed 含情境所屬的題）→ 不出遷移卡。"""
+    exposed = set(exposed)
     declined_set = {tuple(d) for d in declined}
     order = {c.concept_id: i for i, c in enumerate(pack.concepts)}
     point_rank = {(c.concept_id, p.point_id): j for c in pack.concepts for j, p in enumerate(c.points)}
@@ -117,7 +203,9 @@ def choose_card(analysis: Optional[Mapping], pack, *, eai: Mapping, declined: Se
             continue
         ctx = None
         if kind == "transfer":
-            ctx = transfer_seam(pack, cid, pid, seen)
+            ctx = transfer_seam(pack, cid, pid, seen) if known else None
+            if ctx is not None and getattr(ctx, "item_id", None) in exposed:
+                ctx = None
             if ctx is None:
                 continue                                  # W5-5、W5-11：沒有未見的反推情境 → 不出遷移卡
         cands.append((NEXT_ORDER.index(n["template_id"]), order[cid], point_rank.get((cid, pid), 999),
@@ -128,9 +216,10 @@ def choose_card(analysis: Optional[Mapping], pack, *, eai: Mapping, declined: Se
         _, _, _, kind, tid, cid, pid, basis, ctx = min(cands, key=lambda c: c[:7])
         target = {"concept_id": cid, "point_id": pid}
         text = _text(pack, kind, cid, pid)
-        if ctx is not None:                               # W5-11：範本＋所選情境的 prompt（不描述探針）
+        if ctx is not None:                               # W5h：範本＋主題包核可的邀請句；沒有就用通用句
             target.update(context_id=ctx.context_key, variant_id=ctx.variant_id)
-            text = (text + ctx.prompt)[:200]
+            invite = getattr(ctx, "invite", "") or ""
+            text = (text + invite)[:200] if invite else _text(pack, kind, cid, pid, TRANSFER_GENERAL)
         return {**base, "kind": kind, "template_id": tid, "reason_key": tid, "basis": basis,
                 "target": target, "text": text}
     for c in pack.concepts:                                # 教學徒卡：§3.5 沒有可行項時（W5-4、W5-12）
@@ -144,12 +233,12 @@ def choose_card(analysis: Optional[Mapping], pack, *, eai: Mapping, declined: Se
             "target": None, "text": ""}
 
 
-def _text(pack, kind: str, cid: str, pid: Optional[str]) -> str:
+def _text(pack, kind: str, cid: str, pid: Optional[str], template: Optional[str] = None) -> str:
     try:
         name = pack.concept(cid).point(pid).name if pid else pack.concept(cid).name
     except Exception:
         name = ""
-    return CARD_TEXT[kind].format(name=name)[:200]
+    return (template or CARD_TEXT[kind]).format(name=name)[:200]
 
 
 def card_public(card: Optional[Mapping]) -> Optional[dict]:
@@ -297,7 +386,9 @@ class PortMixin:
             return
         try:
             st = port_state(p.eai)
+            mark_history(st, p.eai, self._pkey())
             st["last_context"] = {**st["last_context"], **contexts_seen(p.events_mem)}
+            record_seen(st, p.events_mem, self._port_recs(p))
             st["card"] = self._port_card(p, st)
             p.eai[PORT_KEY] = st
         except Exception:                                   # 算卡失敗不影響離島與存檔（不記作答文字）
@@ -308,16 +399,32 @@ class PortMixin:
         與離島時算的卡同一套輸入（W5-19：中間沒有新事件就不矛盾）。"""
         shown = [v for recs in (p.eai.get("pending") or {}).values() for r in recs.values()
                  for v in (r.get("seen_variants") or [])]
-        st["seen_variants"] = list(dict.fromkeys(st["seen_variants"] + shown))[-SEEN_MAX:]
+        _cap(st, "seen_variants", shown)
         return choose_card(self.analysis_for(p), self.pack, eai=p.eai, declined=st["declined"],
                            visit_id=p.visit_id or "", created_at=round(self.clock(), 3), seen=seen_of(st),
-                           transfer_seam=self._port_transfer_seam, teach_seam=self._port_teach_seam)
+                           transfer_seam=self._port_transfer_seam, teach_seam=self._port_teach_seam,
+                           known=history_known(st), exposed=st.get("exposed_items") or ())
+
+    def _port_prior(self, p) -> list:
+        """本人在本包的舊事件（Hub 登島前讀好的 history_view；讀不到 → 空）。"""
+        view = (self.learning_ctx.get(p.user) or {}).get("history_view")
+        try:
+            rows = list(getattr(view, "rows", None) or [])
+        except Exception:
+            return []
+        pid = getattr(self.pack, "pack_id", None)
+        return [e for e in rows if isinstance(e, Mapping) and e.get("pack_id") in (None, pid)]
+
+    def _port_recs(self, p) -> list:
+        return [(item, r) for recs in (p.eai.get("pending") or {}).values() for item, r in recs.items()]
 
     def _recap_next(self, p) -> Optional[dict]:
         """W5-19：回顧的下一步＝離島時會出的那張卡（不改存檔）；沒有或 none → None。"""
         try:
             st = port_state(copy.deepcopy(p.eai))
+            mark_history(st, p.eai, self._pkey())
             st["last_context"] = {**st["last_context"], **contexts_seen(p.events_mem)}
+            record_seen(st, p.events_mem, self._port_recs(p))
             card = self._port_card(p, st)
         except Exception:
             log.exception("port: recap next failed")
@@ -345,6 +452,9 @@ class PortMixin:
         p.landing_goal = None
         if not self._port_on():
             return
+        st0 = port_state(p.eai)                             # W5h：登島前判定歷程是否完整（之後才有本趟紀錄）
+        mark_history(st0, p.eai, self._pkey(), self._port_prior(p))
+        p.eai[PORT_KEY] = st0
         st = port_state(p.eai) if isinstance(p.eai.get(PORT_KEY), dict) else None
         card = (st or {}).get("card")
         if not card or card.get("state") != "chosen" or not card.get("target"):
@@ -356,7 +466,7 @@ class PortMixin:
                               "state": "landed", "kind": TEACH_KIND, "encounter_id": None, "zone": zone,
                               "template_id": card["template_id"], "text": card["text"], "from_card": True}
             return
-        enc, swapped = self._port_find(p, card)
+        enc, swapped = self._port_find_transfer(p, card, st) if card["kind"] == "transfer" else self._port_find(p, card)
         card["state"] = "free" if enc is None else ("swapped" if swapped else "landed")
         card["landed_visit"] = p.visit_id
         if enc is None:                                     # 沒有可行任務 → 自由探索，不假裝有新內容（W5-17：仍送目標）
@@ -368,6 +478,43 @@ class PortMixin:
                           "state": card["state"], "kind": card["kind"],
                           "encounter_id": enc.encounter_id, "zone": enc.zone, "template_id": card["template_id"],
                           "text": card["text"], "from_card": True}
+
+    def _port_find_transfer(self, p, card, st) -> tuple:
+        """W5h：遷移卡只接受原本承諾的反推情境。新島上有掛著該情境的活動、本人仍未見過、主題包仍提供 → 那個活動；
+        否則 (None, False)（自由探索）。不換成 control 或探針，也不換村民。"""
+        t = card["target"]
+        vid = t.get("variant_id")
+        ctx = None
+        if vid and history_known(st):
+            try:
+                ctxs = self.pack.transfer_contexts(t.get("concept_id"), t.get("point_id"), seen=tuple(seen_of(st)))
+            except Exception:
+                log.exception("port: transfer_contexts failed")
+                ctxs = []
+            ctx = next((c for c in ctxs if c.variant_id == vid and "reverse" in c.variant_kind), None)
+        if ctx is None or ctx.item_id in set(st.get("exposed_items") or ()):
+            return None, False
+        for e in sorted(self.world.encounters.values(), key=lambda e: e.encounter_id):
+            if (self.world.activities.get(e.encounter_id) == ctx.item_id and self._unlocked(p, e)
+                    and e.encounter_id not in p.done and e.encounter_id not in self.busy):
+                card["landed_variant"] = vid
+                return e, False
+        return None, False
+
+    def port_transfer_seed(self, p, enc_id: str, item: str) -> Optional[str]:
+        """lab-engine 進實驗時：本趟登島目標是這個活動的遷移卡 → 回承諾的變式（直接從反推情境開始）。"""
+        goal = self.landing_goal_of(p) if p is not None else None
+        if not goal or goal.get("kind") != "transfer" or goal.get("encounter_id") != enc_id:
+            return None
+        card = (port_state(p.eai).get("card") or {})
+        vid = card.get("landed_variant")
+        if not vid or card.get("landed_visit") != p.visit_id:
+            return None
+        try:
+            act = self.pack.activity(item)
+        except KeyError:
+            return None
+        return vid if vid in act.variant_ids else None
 
     def _port_find(self, p, card) -> tuple:
         """新島上可行的任務：同重點的教具（原活動）→ 同重點的村民（同目標換任務）→ 無。
@@ -430,7 +577,7 @@ class PortMixin:
                 continue
             self._buffer_event(p, ev.verb, encounter_id=host, **ev.fields)
         if tc.exposed_variant_ids:
-            st["seen_variants"] = list(dict.fromkeys(st["seen_variants"] + list(tc.exposed_variant_ids)))[-SEEN_MAX:]
+            _cap(st, "seen_variants", tc.exposed_variant_ids)
             p.eai[PORT_KEY] = st
         return {"teach_check": view}, []
 

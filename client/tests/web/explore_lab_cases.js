@@ -324,6 +324,18 @@ const CASES = {
     return [ai.tags === 1 && ai.t.includes("AI 練習段落") && pack.tags === 0 && !pack.t.includes("AI 練習段落")
       && none.tags === 0 && odd.tags === 0 && !odd.t.includes("<b>x</b>"), r];
   },
+  async result_without_chosen_confidence_still_renders(page) {       // 重新載入後才到的判定、還沒作答隊友就打贏：沒有信心可寫
+    await island(page, "solo");
+    const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "monster" && e.zone === 0).encounter_id);
+    await approach(page, id);
+    await page.waitForFunction(() => { const d = APP.screens.explore.debug(); return d.enc && d.enc.phase === "question"; });
+    const r = await page.evaluate(id => {
+      APP.screens.explore.onExp({ type: "EXP_RESULT", payload: { encounter_id: id, verdict: "ok", lights: 1, detail: { error_id: null } } });
+      const k = document.querySelector(".exp-panel .kicker"), t = document.querySelector(".exp-panel .cardtitle");
+      return { kicker: k && k.textContent, title: t && t.textContent };
+    }, id);
+    return [!!r.title && r.title.includes("答對") && !/信心|undefined/.test(r.kicker || ""), r];
+  },
   async fog_origin_on_result_card(page) {
     await island(page, "solo");
     const id = await page.evaluate(() => APP.screens.explore.debug().world.encounters.find(e => e.kind === "monster" && e.zone === 0).encounter_id);

@@ -1409,6 +1409,16 @@ class Database:
         await self._run(lambda c: c.execute(
             "DELETE FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id)))
 
+    async def reset_expedition_save(self, username: str, pack_id: str, keep: dict | None) -> None:
+        """開新的一局（fresh）：整份存檔換成 keep（本人的已見歷程），沒有就刪除。單一語句：中途失敗舊存檔原樣保留，
+        不會有「刪了、還沒寫回」的空窗。"""
+        if keep is None:
+            await self.delete_expedition_save(username, pack_id)
+            return
+        text = json.dumps(keep, ensure_ascii=False)
+        now = datetime.now(timezone.utc).isoformat()
+        await self._run(lambda c: c.execute(_SAVE_EXPEDITION, (username, pack_id, text, now)))
+
     async def set_session_trial(self, session_id: int, trial: dict) -> None:
         """W5-7：本場次的固定分組（每場次一列，重算時覆寫）。"""
         now = datetime.now(timezone.utc).isoformat()

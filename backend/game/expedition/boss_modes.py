@@ -10,12 +10,13 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import random
-from typing import Optional
+from typing import Iterable, Optional
 
-from shared.protocol import ErrorCode, ProtocolError, check_compose_answer, server_message
+from shared.protocol import ErrorCode, ProtocolError, check_compose_answer, check_compose_reveal, server_message
 
 from ..base import Outbound, to_user
 
@@ -55,6 +56,55 @@ def compose_question(point, rng: random.Random) -> tuple[dict, list[list[str]]]:
     return q, answers
 
 
+SOLUTIONS_KEY = "solutions_seen"          # eai_v1：本人看過完整解法的因果鏈（句子集合的摘要；跨趟）
+SOLUTIONS_MAX = 64
+
+
+def solution_digest(texts: Iterable[str]) -> str:
+    """同一組句子不論順序同一個摘要（打亂卡片不算新題）。"""
+    return hashlib.sha256("\n".join(sorted(t.strip() for t in texts)).encode("utf-8")).hexdigest()[:16]
+
+
+def compose_digest(point) -> Optional[str]:
+    c = approved_compose(point)
+    if c is None:
+        return None
+    text = {e.evidence_id: e.text for e in c.evidence}
+    return solution_digest(text[i] for i in c.answers[0] if i in text)
+
+
+def compose_meta(point) -> dict:
+    """{evidence_id: {text, source, distractor}}：揭曉與指標用（不進題面）。"""
+    c = approved_compose(point)
+    return {e.evidence_id: {"text": e.text, "source": e.source, "reason": getattr(e, "distractor_reason", None)}
+            for e in c.evidence}
+
+
+def compose_reveal(answers: list[list[str]], ids: list[str], meta: dict) -> tuple[dict, dict]:
+    """(compose_reveal, 指標旗標)。顯示玩家排對的那一種合法順序，否則最接近的一種（同位置相同最多，平手取主題包順序）；
+    一個關鍵差異＝由左到右第一個不同的位置（干擾卡 → distractor＋審核過的理由，否則 misplaced）。規則式，不生成文字。
+    旗標：excluded_distractors＝沒選任何干擾卡；order_ok＝選到的真因果卡，照玩家的先後是某一種合法順序的子序列。"""
+    shown = ids if ids in answers else max(answers, key=lambda a: sum(x == y for x, y in zip(a, ids)))
+    valid = {i for a in answers for i in a}
+    diff = None
+    if ids != shown:
+        slot = next(k for k, (x, y) in enumerate(zip(ids, shown)) if x != y)
+        mine = ids[slot]
+        outside = mine not in shown                     # 不在顯示的順序裡 → distractor（合法於別種排法的卡沒有干擾理由）
+        diff = {"kind": "distractor" if outside else "misplaced", "slot": slot, "evidence_id": mine,
+                "expected_id": shown[slot],
+                "reason": (meta[mine].get("reason") or None) if outside and mine not in valid else None}
+    reveal = {"order": [{"evidence_id": i, "text": meta[i]["text"], "source": meta[i]["source"]} for i in shown],
+              "matched": ids == shown, "one_of_several": len(answers) > 1, "difference": diff}
+    true = [i for i in ids if i in valid]
+
+    def subseq(a):
+        it = iter(a)
+        return all(x in it for x in true)
+    flags = {"excluded_distractors": all(i in valid for i in ids), "order_ok": bool(true) and any(subseq(a) for a in answers)}
+    return reveal, flags
+
+
 def grade_compose(answers: list[list[str]], answer: list[str]) -> str:
     """ok：等於任一等價順序；partial：證據選對（同一組卡）但順序錯（同 chain 規則）；其餘 wrong。"""
     if answer in answers:
@@ -92,13 +142,47 @@ class BossModeMixin:
         now = self.clock()
         b["modes"] = {}
         for u in b["alive"]:
-            cur = self.players[u].current
+            p = self.players[u]
+            cur = p.current
             pt = next(x for x in self.pack.concept(cid).points if x.point_id == cur["key"]["point_id"])
+            pt = self._boss_compose_fresh(p, cid, pt, b)        # W5h：看過同組因果鏈的完整解法 → 同趟有等值新題就換
             cq, answers = compose_question(pt, self.rng)
             cur.update(free_question=cur["question"], compose_question=cq, compose_answers=answers,
+                       compose_meta=compose_meta(pt), compose_exposed=self._boss_solution_seen(p, pt),
                        question=None, boss_mode=None)
             cur["public"]["question"] = None
             b["modes"][u] = {"state": "offered", "sent_at": now, "ready_at": None}
+
+    def _boss_solution_seen(self, p, pt) -> bool:
+        d = compose_digest(pt)
+        return d is not None and d in (p.eai.get(SOLUTIONS_KEY) or [])
+
+    def _boss_compose_fresh(self, p, cid: str, pt, b: dict):
+        """同一概念另有核可、本人沒看過解法的組句 → 換那一題（自由講解題也一起換成同一重點）。都看過 → 原題（照洩答規則標記）。"""
+        if not self._boss_solution_seen(p, pt):
+            return pt
+        alt = next((x for x in compose_points(self.pack, cid) if x.point_id != pt.point_id
+                    and not self._boss_solution_seen(p, x)), None)
+        if alt is None:
+            return pt
+        from .questions import make_question
+        q, key = make_question(self.pack, "talk", cid, {"point_id": alt.point_id}, b["round"], self.rng)
+        p.current.update(key=key, question=q)
+        p.current.pop("pick_reason", None)                  # 選題原因指的是原重點：換題後不再附
+        return alt
+
+    def boss_record_solution(self, p, cur: dict) -> None:
+        """因果鏈（遺跡拼圖、懸崖）結算會把完整順序給本人看 → 記下這組句子（之後的組句不算未見）。"""
+        if not self.exp_ai or cur.get("qtype") != "chain":
+            return
+        q = cur.get("question") or (cur.get("public") or {}).get("question") or {}
+        cards = q.get("cards") or []
+        texts = [c.get("text") for c in cards if c.get("text")]
+        if not texts:
+            return
+        d = solution_digest(texts)
+        seen = [x for x in (p.eai.get(SOLUTIONS_KEY) or []) if x != d]
+        p.eai[SOLUTIONS_KEY] = (seen + [d])[-SOLUTIONS_MAX:]
 
     # ------------------------------------------------------------------ 本人欄位
 
@@ -220,17 +304,24 @@ class BossModeMixin:
         key = cur.get("key") or {}
         att = self._new_id("att")
         compose = mode == "compose"
+        assist = ["hint"] if cur.get("hint_used") else []
+        if compose and cur.get("compose_exposed"):
+            assist.append("answer")                          # 洩答規則：看過遺跡完整解法 → 不是未見的正式證據
+        extra = {}
+        flags = cur.get("compose_flags") or {}
+        if compose and flags:                                 # SPEC-EVENT 作答方式：組句的兩個試玩指標
+            extra = {f"compose_{k}": flags[k] for k in ("excluded_distractors", "order_ok")}
         self._buffer_event(p, "answered", occurred_at=cur.get("answered_at"), settled_at=self._iso(), path="boss",
                            encounter_id=cur["encounter_id"], item_id=key.get("item_id"),
                            # 關主題沒有情境（w4-rulings §1.3）；answered 要 context_id → 以題號代（待 G03 確認）
                            context_id=key.get("context_id") or key.get("item_id"), origin="pack", attempt_id=att, root_id=att,
                            qtype="talk", modality="operate" if compose else "text", stage="idle", stage_after="done",
-                           choice_ids=[], confidence=cur.get("level", 1),
-                           assistance=["hint"] if cur.get("hint_used") else [], verdict=verdict,
+                           choice_ids=list(cur.get("compose_ids") or []) if compose else [],
+                           confidence=cur.get("level", 1), assistance=assist, verdict=verdict,
                            judge="ai" if detail.get("judge") == "ai" else "auto", repair_offered=False,
                            answer_kind="compose" if compose else "explain",
                            input_mode=None if compose else cur.get("input_mode", "text"),
-                           concept_id=key.get("concept_id"), point_id=key.get("point_id"))
+                           concept_id=key.get("concept_id"), point_id=key.get("point_id"), **extra)
 
     def boss_hint_allowed(self, p, cur: dict) -> None:
         """提示卷：選方式之前會洩露藏起來的題目重點 → WRONG_STEP（不扣卷）；跳過或逾時後同樣拒絕。"""
@@ -253,6 +344,13 @@ class BossModeMixin:
             return None
         ids = check_compose_answer(answer, cur["question"])
         verdict = grade_compose(cur["compose_answers"], ids)
+        reveal, flags = compose_reveal(cur["compose_answers"], ids, cur["compose_meta"])
+        try:
+            check_compose_reveal(reveal)
+            cur["compose_reveal"] = reveal                   # 作答之後才送（RESULT.result，只給本人）
+        except ValueError:
+            log.exception("compose_reveal invalid")
+        cur["compose_ids"], cur["compose_flags"] = ids, flags
         texts = {e["evidence_id"]: e["text"] for e in cur["question"]["evidence"]}
         cur["answer_text"] = " → ".join(texts[i] for i in ids)
         cur["answer_kind"] = "compose"                 # A.3：記操作推理，不算講解掌握（log／visit／報表）

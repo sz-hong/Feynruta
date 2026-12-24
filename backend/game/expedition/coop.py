@@ -320,7 +320,7 @@ class CoopMixin:
             else:
                 cur.pop("pick_reason", None)
             for k in ("free_question", "compose_question", "compose_answers", "boss_mode", "answer_kind", "answered_at",
-                      "input_mode"):
+                      "input_mode", "compose_meta", "compose_exposed", "compose_reveal", "compose_ids", "compose_flags"):
                 cur.pop(k, None)
         if mode_round:
             self._boss_mode_setup(b, cid)

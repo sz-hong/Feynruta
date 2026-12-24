@@ -323,7 +323,8 @@ def test_g08_elite_second_followup_and_compose_on_the_test_island(tmp_path, monk
     monkeypatch.setattr(fh, "PACKS", d)
     g.pin_talk_first(monkeypatch)
     flags = {f: True for f in (*W4_FLAGS, *W5_OTHER, *G08)}
-    srv = FlowServer(tmp_path / f"elite-{n}.db", boss_mode_timeout_s=g.TIMEOUT_S, **flags)
+    # 測試包是 dev_only：只有開發／測試設定才載入（content-pack §1.15）
+    srv = FlowServer(tmp_path / f"elite-{n}.db", boss_mode_timeout_s=g.TIMEOUT_S, allow_pending_packs=True, **flags)
     try:
         o = Oracle(srv)
         users = [srv.user(x) for x in g.NAMES[:n]]

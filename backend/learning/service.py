@@ -638,7 +638,7 @@ async def _profile_paged(db, user: str, now: datetime, packs: Optional[dict]) ->
         "stages": await db.stages(user),
         "due_reviews": sum(1 for e in rv["lessons"] if e["due"] != "waiting") + len(rv["concepts_due"]),
         "learner_model": model,
-        "expedition_saves": [_save_summary(r) for r in await db.list_expedition_saves(user)],
+        "expedition_saves": [_save_summary(r) for r in await db.list_expedition_saves(user) if _has_progress(r)],
     }
 
 
@@ -662,8 +662,13 @@ async def _profile_full(db, user: str, now: datetime, packs: Optional[dict] = No
         "stages": await db.stages(user),
         "due_reviews": sum(1 for e in rv["lessons"] if e["due"] != "waiting") + len(rv["concepts_due"]),
         "learner_model": await learner_model(db, user, now, packs),
-        "expedition_saves": [_save_summary(r) for r in await db.list_expedition_saves(user)],
+        "expedition_saves": [_save_summary(r) for r in await db.list_expedition_saves(user) if _has_progress(r)],
     }
+
+
+def _has_progress(row: dict) -> bool:
+    """開新的一局後、島還沒存檔前，存檔只剩本人的已見歷程（eai_v1）：沒有進度可以繼續，不列出。"""
+    return bool(set(row["state"] or {}) - {"eai_v1"})
 
 
 def _save_summary(row: dict) -> dict:
