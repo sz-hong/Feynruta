@@ -154,7 +154,8 @@ async def test_real_active_travels_is_off_by_default(hub_for):
 
 # ---------------------------------------------------------------- game.flags（§12）
 
-FLAG_KEYS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled", "port_cards")   # W5：port_cards
+FLAG_KEYS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled", "port_cards",
+             "boss_explain_modes", "boss_phases", "fog_followups")   # W5：port_cards；G08
 
 
 @pytest.mark.parametrize("on", [False, True])
@@ -166,3 +167,15 @@ async def test_expedition_game_gets_flags_from_settings(hub_for, on):
     r = await h.send("alice", "CREATE_ROOM", {"mode": "expedition", "pack_id": SRC, "team_size": 4, "exp_ai_v1": True})
     assert r["type"] == "RESULT", r
     assert h.room("alice").game.flags == {k: on for k in FLAG_KEYS}
+
+
+async def test_expedition_game_gets_the_boss_mode_timing(hub_for):
+    """G08（SYNC §12）：boss_mode_timeout_s、boss_mode_ready_grace_s 放進 game.lab_cfg。"""
+    from backend.tests.core_hub import Harness
+    hub = await hub_for(boss_mode_timeout_s=12.0, boss_mode_ready_grace_s=2.0)
+    h = Harness(hub, hub.mono_clock)
+    await h.connect("alice")
+    r = await h.send("alice", "CREATE_ROOM", {"mode": "expedition", "pack_id": SRC, "team_size": 4, "exp_ai_v1": True})
+    assert r["type"] == "RESULT", r
+    cfg = h.room("alice").game.lab_cfg
+    assert (cfg["boss_mode_timeout_s"], cfg["boss_mode_ready_grace_s"]) == (12.0, 2.0)

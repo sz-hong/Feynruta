@@ -38,7 +38,7 @@ from shared.protocol import (
     check_lab_result,
     check_talk_result,
     check_log_result,
-    check_port_check_result,
+    check_boss_entry_result, check_boss_mode_result, check_port_check_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -62,11 +62,14 @@ from .game.plan import LabPlan, payload_hash
 from .learning.aggregate import LearningHistory
 from .learning import service as learning
 from .learning.review import lesson_due
+from .learning.events import row_to_event
+from .learning.metrics import boss_round_report
 from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Conflict, Database, Duplicate, StorageError, port_state
 from .game.expedition import port as port_mod
 from .ai import recap as ai_recap
+from .packs import typing_free as typing_free_mod
 from .ai.schemas import P1_SCHEMAS
 from .game.expedition.lab import event_log_payload
 
@@ -246,7 +249,8 @@ class Connection:
 
 
 W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
-            "port_cards")                                                                             # SYNC §12（W5：port_cards）
+            "port_cards", "boss_explain_modes", "boss_phases", "fog_followups")                      # SYNC §12（W5：port_cards、G08）
+BOSS_MODE_CFG = ("boss_mode_timeout_s", "boss_mode_ready_grace_s")                                   # SYNC §12（W5 G08）→ game.lab_cfg
 
 
 def _active_travels(packs, settings) -> dict:
@@ -383,14 +387,18 @@ class MoveHold:
 
 # SPEC-EXP-SYNC §4.3：計入每場次動作上限的訊息（EXP_PEER_* 另外以前綴判斷）；EXP_MOVE 不算
 SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP",
-                            "EXP_GUIDE", "EXP_IDLE"})
-EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
+                            "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"})
+EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"})     # 一般房回 WRONG_STEP
+FLAG_ONLY = {"EXP_BOSS_MODE": "boss_explain_modes"}                # W5 G08：旗標關 → WRONG_STEP，不交給狀態機
 IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
 RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
                  "EXP_TALK": check_talk_result,                                 # I-12：talk_result.correction
                  "EXP_LOG": check_log_result,                                   # W5：recap
-                 "EXP_PORT_CHECK": check_port_check_result}                     # W5-4：學徒檢查的畫面
-RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK"})                                         # 上表中是函式而非模型的
+                 "EXP_PORT_CHECK": check_port_check_result,                     # W5-4：學徒檢查的畫面
+                 "EXP_BOSS_MODE": check_boss_mode_result,                       # W5 G08：作答方式
+                 "EXP_INTERACT": check_boss_entry_result,                       # G08：進關主戰的本人欄位
+                 "EXP_RALLY_START": check_boss_entry_result}
+RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK", "EXP_BOSS_MODE", "EXP_INTERACT", "EXP_RALLY_START"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)
@@ -473,6 +481,8 @@ class Hub:
         self.login_fail = RateLimiter.per(settings.login_fail_per_user, 900)
         self.register_ip = RateLimiter.per(settings.register_per_hour, 3600)
         self.register_all = RateLimiter.per(settings.register_global_hour, 3600)
+        n = settings.history_reads_per_min                    # 讀個人歷程的 GET：依帳號、每個路由各自一個桶
+        self.history_reads = RateLimiter(n / 60, n, clock=lambda: self.mono_clock()) if n > 0 else None
         n = settings.session_actions_per_sec                  # SYNC §4.3：每位玩家每場次的動作上限
         self.session_actions = RateLimiter(n, n, clock=lambda: self.mono_clock()) if n > 0 else None
         self.packs = _servable_packs(load_packs(settings.packs_dir), settings)
@@ -502,7 +512,7 @@ class Hub:
         if isinstance(game, ExpeditionGame):
             game.clock = self.mono_clock
             game.wall_clock = self.clock                                        # 事件的 occurred_at（SYNC §1）
-            game.lab_cfg = {k: getattr(self.settings, k) for k in LAB_DEFAULTS}   # SYNC §13
+            game.lab_cfg = {k: getattr(self.settings, k) for k in (*LAB_DEFAULTS, *BOSS_MODE_CFG)}   # SYNC §13；G08 計時
             game.flags = {k: bool(getattr(self.settings, k)) for k in W4_FLAGS}   # SYNC §12 W4 開關
             game.trial = dict(TRIAL_DEFAULT)                 # W5-7：有人登島時由 _assign_trial 改寫
             pack_id = room.pack_id
@@ -511,6 +521,27 @@ class Hub:
                 return self._with_group(game, await self._load_learning_ctx(user, pack_id))
             game.learning_loader = loader
         return game
+
+    def _typing_free(self, room: Room) -> Optional[dict]:
+        """G08 D（AC-JNY-04、契約 §G.5）：島建好後，用實際主題包、種子與本房真的開啟的功能檢查免打字路徑。
+        回 {ok, gaps, teacher_notes}；只給開局紀錄與報告，不送給玩家。出錯只記錄，遊戲照常（回 None）。
+        純函式、只讀記憶體，很快，在建房流程裡直接算（不持房鎖）。"""
+        game = room.game
+        world = getattr(game, "world", None)
+        if room.mode != "expedition" or world is None:
+            return None
+        features = []
+        if self.exp_ai_of(room):
+            features.append(typing_free_mod.FEATURE_EXP_AI)
+            if (getattr(game, "flags", None) or {}).get("boss_explain_modes"):
+                features.append(typing_free_mod.FEATURE_COMPOSE)
+        try:
+            rep = typing_free_mod.typing_free(game.pack, world, features)
+            return {"ok": bool(rep["ok"]), "gaps": list(rep["gaps"]),
+                    "teacher_notes": list(typing_free_mod.teacher_notes(rep, world))}
+        except Exception:
+            log.exception("typing_free check failed for room %s pack %s; game continues", room.code, room.pack_id)
+            return None
 
     def _set_session(self, room: Room, session_id: int) -> None:
         """建立場次後：房間與狀態機都要知道 session_id（擴充房的事件列沒有它就不寫；SYNC §1）。"""
@@ -526,7 +557,7 @@ class Hub:
         attempts_by_lesson：{lesson_id: db.lesson_attempts(lesson_id)}。"""
         now = self.clock()
         view = await self.learning_history.handle(self.db, user)
-        lessons = [e for e in await self.db.lessons(user) if e["pack_id"] == pack_id and e.get("resolved_at") is None]
+        lessons = [e for e in await self.db.unresolved_lessons(user) if e["pack_id"] == pack_id]   # 不讀已結案（QA W5 漂移）
         ctx = {"history_view": view,
                "due_points": {(e["concept_id"], e["point_id"]) for e in lessons if lesson_due(e, now)},
                "lessons": lessons,
@@ -1585,6 +1616,9 @@ class Hub:
         if msg.type in EAI_ONLY or lab_entry:
             if not self.exp_ai_of(room):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        flag = FLAG_ONLY.get(msg.type)
+        if flag is not None and not getattr(self.settings, flag):
+            raise ProtocolError(ErrorCode.WRONG_STEP, f"{flag} is off")
         if lab_entry and self.storage_low:
             raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
 
@@ -1989,8 +2023,11 @@ class Hub:
                 self._setup = {}
             await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
-                self._set_session(room, await self.db.create_session(
-                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode}, [(user, "A")]))
+                start = {"concept_ids": room.concept_ids, "mode": room.mode}
+                tf = self._typing_free(room)                            # G08 D：只進開局紀錄，不送玩家
+                if tf is not None:
+                    start["typing_free"] = tf
+                self._set_session(room, await self.db.create_session(room.code, room.pack_id, start, [(user, "A")]))
             await conn.send(result(msg.req_id, {"code": room.code, "exp_ai": self.exp_ai_of(room)}))
             await self.dispatch(room, out)
             if room.mode == "expedition":
@@ -2291,12 +2328,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     @app.get("/debug/stats")
     async def debug_stats(authorization: Optional[str] = Header(default=None)):
         """SPEC-EXP-SYNC §11.4：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對 → 401。"""
-        token = settings.stats_token
-        if not token:
-            raise ApiError(404, ErrorCode.INVALID_MESSAGE, "not found")
-        scheme, _, given = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode()):
-            raise ApiError(401, ErrorCode.UNAUTHORIZED)
+        require_stats_token(authorization)
         running, queued = hub.ai_queue_depth()
         return {"room_lock_wait_ms": _pcts(hub.lock_wait_ms), "tx_ms": _pcts(hub.db.tx_ms),
                 "ai_queue": {"running": running, "queued": queued},
@@ -2304,21 +2336,56 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
                 "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped},
                 "events": _event_stats(hub), "learning_history": _history_stats(hub)}
 
+    def require_stats_token(authorization: Optional[str]) -> None:
+        """營運端（含教材報告）的授權：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對（含玩家的登入 token）→ 401。"""
+        token = settings.stats_token
+        if not token:
+            raise ApiError(404, ErrorCode.INVALID_MESSAGE, "not found")
+        scheme, _, given = (authorization or "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode()):
+            raise ApiError(401, ErrorCode.UNAUTHORIZED)
+
+    @app.get("/sessions/{session_id}/boss_report")
+    async def session_boss_report(session_id: int, authorization: Optional[str] = Header(default=None)):
+        """W5 G08（SPEC-EXP-LEARN §7.8）：教材報告的關主作答方式統計。只有彙總數字，沒有玩家名稱、沒有作答文字。
+        typing_free 取自開局紀錄；形狀不對 → null（未知），報告照常。"""
+        require_stats_token(authorization)
+        start = await hub.db.session_start(session_id)
+        if start is None:
+            raise ApiError(404, ErrorCode.ROOM_NOT_FOUND)
+        try:
+            tf = json.loads(start["settings_json"] or "{}").get("typing_free")
+        except (ValueError, AttributeError):
+            tf = None
+        events = [row_to_event(r) for r in await hub.db.session_evidence(session_id)]
+        try:
+            report = boss_round_report(events, typing_free=tf)
+        except ValueError:
+            log.warning("session %s: typing_free in the start record is malformed; reported as unknown", session_id)
+            report = boss_round_report(events, typing_free=None)
+        return {"session_id": session_id, "pack_id": start["pack_id"], "report": report}
+
+    def history_reader(authorization: Optional[str], route: str) -> str:
+        """讀個人歷程的 GET：先驗身分，再依帳號（不依 IP：一班共用一個 IP）、每個路由各自限次（history_reads_per_min）。"""
+        user = current_user(authorization)
+        too_many(hub.history_reads, f"{route}:{user}")
+        return user
+
     @app.get("/me/history")
     async def me_history(authorization: Optional[str] = Header(default=None)):
-        return await learning.history(hub.db, current_user(authorization))
+        return await learning.history(hub.db, history_reader(authorization, "history"))
 
     @app.get("/me/profile")
     async def me_profile(authorization: Optional[str] = Header(default=None)):
-        return await learning.profile(hub.db, current_user(authorization), hub.clock(), packs=hub.packs)
+        return await learning.profile(hub.db, history_reader(authorization, "profile"), hub.clock(), packs=hub.packs)
 
     @app.get("/me/review")
     async def me_review(authorization: Optional[str] = Header(default=None)):
-        return await learning.review(hub.db, current_user(authorization), hub.clock())
+        return await learning.review(hub.db, history_reader(authorization, "review"), hub.clock())
 
     @app.get("/sessions/{session_id}/replay")
     async def session_replay(session_id: int, authorization: Optional[str] = Header(default=None)):
-        user = current_user(authorization)
+        user = history_reader(authorization, "replay")
         try:
             return await learning.replay(hub.db, session_id, user)
         except KeyError:

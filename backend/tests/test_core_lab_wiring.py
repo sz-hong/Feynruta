@@ -119,7 +119,7 @@ async def test_r3_events_use_the_hubs_injected_date_clock(real_lab):
 async def test_r2_lab_cfg_comes_from_settings_and_non_default_takes_effect(real_lab):
     h = await real_lab(lab_predict_window_s=5)
     room, g, enc_id = await island(h)
-    assert set(g.lab_cfg) == set(LAB_DEFAULTS)
+    assert set(g.lab_cfg) == set(LAB_DEFAULTS) | {"boss_mode_timeout_s", "boss_mode_ready_grace_s"}   # G08 計時
     assert g.lab_cfg["lab_predict_window_s"] == 5
     assert all(g.lab_cfg[k] == getattr(h.hub.settings, k) for k in LAB_DEFAULTS)
     lab_id = await group_to_predict(h, enc_id)

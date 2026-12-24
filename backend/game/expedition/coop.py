@@ -17,6 +17,7 @@ import math
 from shared.protocol import ErrorCode, ProtocolError, server_message
 
 from ..base import ALL, Outbound, to_user
+from .boss_phases import boss_phase_round, boss_plain_round
 from .questions import LINES, boss_round_question, boss_round_type, grade, make_question
 
 log = logging.getLogger(__name__)
@@ -56,6 +57,11 @@ class CoopMixin:
             return {"rally": self._rally_public(self.rallies[cur["encounter_id"]])}
         if "jigsaw" in cur:
             return {"jigsaw": self._jigsaw_view(cur["jigsaw"], user)}
+        if "battle" in cur and cur["battle"].get("modes"):    # G08：本人的 mode_offer
+            out = {"encounter": cur["public"], **self.boss_owner_fields(user, cur["battle"])}
+            if cur.get("pick_reason") and "mode_offer" not in out and "unanswered" not in out:
+                out["pick_reason"] = cur["pick_reason"]          # 選題原因帶重點：選定方式之後才給（G08 G.2）
+            return out
         if cur.get("pick_reason"):                        # 關主第一回合：本人的選題原因只在本人的回覆
             return {"encounter": cur["public"], "pick_reason": cur["pick_reason"]}
         return {"encounter": cur["public"]}
@@ -217,28 +223,91 @@ class CoopMixin:
         for u in members:
             self.players[u].current = {"encounter_id": enc.encounter_id, "kind": "boss", "battle": b,
                                        "public": {**enc.public(), "line": LINES["boss"].format(boss=name), "boss_name": name}}
-        self._battle_questions(b)
+        self._boss_rules_check(b)                        # G08 G.3：新規則不能輪替 → 這一場照原規則（仍可打贏）
+        if not self._battle_questions(b):                # G.3：開戰就沒有合法題型 → 立刻撤退（不重抽）
+            out = self._battle_end(b)
+            return out + [Outbound(to_user(u), server_message("EXP_BATTLE", {
+                "encounter_id": enc.encounter_id, "battle": {**self._battle_public(b), "retreat": True,
+                                                                   "reason": "material_shortage"}}))
+                for u in members]                          # 發起者的 RESULT 是空的，同樣收一則
         out = [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": enc.encounter_id, "busy_by": members[0]}))]
         for u in members:
             if u != requester:
                 msg = {"encounter_id": enc.encounter_id, "start": True, "encounter": self.players[u].current["public"],
                        "battle": self._battle_public(b)}
-                if self.players[u].current.get("pick_reason"):          # 本人的副本（X-8）
-                    msg["pick_reason"] = self.players[u].current["pick_reason"]
+                if b.get("modes"):                                      # G08：本人的 mode_offer（只送本人）
+                    msg.update(self.boss_owner_fields(u, b))
+                if self.players[u].current.get("pick_reason") and not b.get("modes"):   # 本人的副本（X-8）；
+                    msg["pick_reason"] = self.players[u].current["pick_reason"]          # 方式回合選定後才給
                 out.append(Outbound(to_user(u), server_message("EXP_BATTLE", msg)))
         return out
 
-    def _battle_questions(self, b: dict) -> None:
-        """這一回合：每位在場的人各一題（同一種題型、不同題目）。"""
+    def _boss_phases_on(self) -> bool:
+        return bool(self.exp_ai and self.flags.get("boss_phases"))
+
+    def _boss_g08_on(self) -> bool:
+        return self._boss_phases_on() or self._boss_modes_on()
+
+    def _boss_rules_check(self, b: dict) -> None:
+        """開戰時判定一次（戰鬥中可用題型不變）：任一概念在 G08 規則下少於兩種可用題型 → 沒有合法輪替。
+        記 boss_material_shortage（每人每趟每關主一筆），這一場改用原規則（原題型含自由講解、不送 mode_offer、
+        不分階段），讓關主一定打得贏；回合中途的教材不足只留作安全網。"""
+        if not self._boss_g08_on():
+            return
+        from .boss_phases import boss_types_available
+        exclude = self.world.excluded or None
+        bad = next((cid for cid in b["concept_ids"]
+                    if len(boss_types_available(self.pack, cid, exclude, self._boss_mode_drop(cid))) < 2), None)
+        if bad is None:
+            return
+        b["legacy"] = True
+        self._boss_shortage(b, bad)
+
+    def _boss_shortage(self, b: dict, cid: str) -> None:
+        row = {"encounter_id": b["encounter_id"], "round": b["round"], "concept_id": cid, "last_type": b["last_type"]}
+        self.__dict__.setdefault("material_shortages", []).append(row)
+        log.warning("boss_material_shortage %s", row)
+        sent = self.__dict__.setdefault("_shortage_sent", set())
+        for u in b["alive"]:                             # SPEC-EVENT boss_material_shortage（每人每趟每關主一筆；不評量）
+            p = self.players[u]
+            if (u, p.visit_id, b["encounter_id"]) in sent:
+                continue
+            sent.add((u, p.visit_id, b["encounter_id"]))
+            self._buffer_event(p, "boss_material_shortage", encounter_id=b["encounter_id"], concept_id=cid,
+                               round=min(99, b["round"]))
+
+    def _battle_questions(self, b: dict) -> bool:
+        """這一回合：每位在場的人各一題（同一種題型、不同題目）。
+        G.3（旗標 boss_phases）：依階段定題型；沒有合法輪替 → 記教材不足、回 False（呼叫端以撤退結束）。"""
         exclude = self.world.excluded or None              # SPEC-PACK §1.9：擴充房的洩答排除（一般房為空）
-        cid, qtype = boss_round_type(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng,
-                                     exclude=exclude)
+        b["modes"] = None
+        legacy = bool(b.get("legacy"))                   # G08 G.3：這一場照原規則
+        drop = set() if legacy else self._boss_mode_drop(b["concept_ids"][b["round"] % len(b["concept_ids"])])
+        if (self._boss_phases_on() and not legacy) or drop:
+            if self._boss_phases_on():
+                cid, qtype, phase = boss_phase_round(self.pack, b["concept_ids"], b["round"], b["last_type"],
+                                                     b.get("phase"), self.rng, exclude=exclude, drop=drop)
+            else:
+                (cid, qtype), phase = boss_plain_round(self.pack, b["concept_ids"], b["round"], b["last_type"],
+                                                       self.rng, exclude=exclude, drop=drop), None
+            if qtype is None:
+                b["shortage"] = True                     # 安全網（開戰判定已排除可預見的情況）
+                self._boss_shortage(b, cid)
+                return False
+            if phase is not None:
+                b["phase"] = phase
+        else:
+            cid, qtype = boss_round_type(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng,
+                                         exclude=exclude)
         b["last_type"] = qtype
         pub = self._battle_public(b)
         # SPEC-AI §1.1 第 3 條：區域與最終關主的回合題只用主題包段落（一般房也適用）。
         # 候選照舊依 offset 產生（遊戲亂數序列不變），預設第 i 位拿第 i 題。
         qs = [boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i, ai_fogs=(), exclude=exclude)
               for i in range(len(b["alive"]))]
+        mode_round = qtype == "talk" and self._boss_modes_on() and not legacy
+        if mode_round:                                   # G08 A.1：講的回合只用有核可組句的重點
+            qs = self._boss_mode_round(b, cid, qs)
         picks = self._boss_picks(b, cid, qs)
         for i, u in enumerate(b["alive"]):
             cur = self.players[u].current
@@ -250,6 +319,12 @@ class CoopMixin:
                 cur["pick_reason"] = {"reason_key": reason, "point_id": key.get("point_id")}
             else:
                 cur.pop("pick_reason", None)
+            for k in ("free_question", "compose_question", "compose_answers", "boss_mode", "answer_kind", "answered_at",
+                      "input_mode"):
+                cur.pop(k, None)
+        if mode_round:
+            self._boss_mode_setup(b, cid)
+        return True
 
     def _boss_picks(self, b: dict, cid: str, qs: list) -> dict:
         """AC-EAI-07（P1）：learning.director.pick_boss_items 依本人歷程換題；全隊 (概念, 題型) 不變。
@@ -323,8 +398,14 @@ class CoopMixin:
         elif b["round"] >= BOSS_MAX_ROUNDS or not b["alive"]:
             end = {"retreat": True}
         else:
-            self._battle_questions(b)
-        pub = {**self._battle_public(b), **{k: True for k in ("won", "retreat") if k in end}}
+            if self._boss_modes_on():
+                self.boss_drop_disconnected(b)            # G08：方式回合中離線、還沒回來的人照離線規則退出
+            if not b["alive"]:
+                end = {"retreat": True}
+            elif not self._battle_questions(b):          # G.3 安全網：教材不足 → 撤退（reason 給客戶端）
+                end = {"retreat": True, "reason": "material_shortage"}
+        pub = {**self._battle_public(b), **{k: True for k in ("won", "retreat") if k in end},
+               **({"reason": end["reason"]} if "reason" in end else {})}
         # 結束時通知所有還在島上、沒有自己離開的參戰者（含被擊倒的人）；還沒結束時通知還在場的人
         notify = [u for u in b["members"] if u not in b["left"] and u in self.players] if end else list(b["alive"])
         out: list[Outbound] = []
@@ -332,7 +413,9 @@ class CoopMixin:
             msg: dict = {"battle": pub}
             if "gate_opened" in end:
                 msg["gate_opened"] = end["gate_opened"]
-            if not end:
+            if not end and b.get("modes"):
+                msg.update(self.boss_owner_fields(u, b))         # G08：mode_offer 取代題目（只在本人副本）
+            elif not end:
                 msg["next_question"] = self.players[u].current["question"]
                 if self.players[u].current.get("pick_reason"):          # 只在本人的副本
                     msg["pick_reason"] = self.players[u].current["pick_reason"]
@@ -382,6 +465,7 @@ class CoopMixin:
         b["alive"].remove(user)
         b["left"].append(user)
         b["answered"].pop(user, None)
+        (b.get("modes") or {}).pop(user, None)          # G08：離開的人不留倒數、不補未作答
         if not b["alive"]:
             return self._battle_end(b)
         if b["answered"] and all(u in b["answered"] for u in b["alive"]):
