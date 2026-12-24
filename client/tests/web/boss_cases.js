@@ -146,7 +146,11 @@ const CASES = {
         const diff = card.querySelector(".exp-cdiff"), mine = card.querySelector(".exp-compose-answer");
         const shown = card.querySelector(".exp-creveal"), lab = shown && shown.previousElementSibling;
         const srcs = shown ? [...shown.querySelectorAll("details.exp-source")].map(d => ({ open: d.open, t: d.textContent })) : [];
-        return { diff: diff && diff.textContent, diffFirst: !!diff && !!mine && all.indexOf(diff) < all.indexOf(mine), label: lab && lab.textContent,
+        const nb = [...card.querySelectorAll("button")].find(x => x.textContent.includes("下一回合")), cr = card.getBoundingClientRect();
+        const nr = nb && nb.getBoundingClientRect();
+        const navSeen = !!nr && card.scrollTop === 0 && nr.top >= cr.top && nr.bottom <= Math.min(cr.bottom, innerHeight) + 1
+          && document.elementFromPoint(nr.left + nr.width / 2, nr.top + nr.height / 2) === nb;      // 長的結果卡：「下一回合」不必捲就看得到
+        return { navSeen, diff: diff && diff.textContent, diffFirst: !!diff && !!mine && all.indexOf(diff) < all.indexOf(mine), label: lab && lab.textContent,
           items: shown ? [...shown.children].map(li => li.firstChild && li.firstChild.textContent) : [], srcs, text: card.textContent };
       });
     };
@@ -155,7 +159,7 @@ const CASES = {
     await page.click(".exp-panel button:has-text(\"下一回合\")");
     await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "mode");
     const b = await play(["e1", "e3", "e2"]);                 // 第 2 格順序不對
-    const okA = /第 2 格/.test(a.diff || "") && a.diff.includes("夏天地球離太陽比較近") && a.diff.includes("距離不是原因") && a.diffFirst
+    const okA = a.navSeen && /第 2 格/.test(a.diff || "") && a.diff.includes("夏天地球離太陽比較近") && a.diff.includes("距離不是原因") && a.diffFirst
       && a.label === "其中一種排法" && a.items.length === 3 && a.items[1] === "公轉時地軸指向的方向不變"
       && a.srcs.length === 3 && a.srcs.every(x => !x.open) && a.srcs[0].t.includes("課本第 3 章・地軸");
     const okB = /第 2 格/.test(b.diff || "") && b.diff.includes("公轉時地軸指向的方向不變") && b.diff.includes("陽光直射的半球白天較長") && b.diffFirst;
@@ -292,9 +296,11 @@ const CASES = {
         const others = [...document.querySelectorAll(".exp-bossbar, .exp-bossbar *, .exp-panel .cardx, .exp-mates, .exp-mate")].filter(vis);
         const hit = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
         const over = vis(ns) ? others.filter(o => hit(rect(ns), rect(o))).map(o => o.className || o.tagName) : [];
+        const bar = [...document.querySelectorAll(".exp-bossbar, .exp-panel .cardx")].filter(vis);      // 島上的浮動名牌也不可以蓋到關主列、卡片
+        const labels = [...document.querySelectorAll(".exp-label")].filter(vis).filter(l => bar.some(b => hit(rect(l), rect(b)))).map(l => l.textContent.slice(0, 10));
         const zone = [...document.querySelectorAll(".hud .zone, .exp-zone, .zonechip")].map(n => n.textContent).join("|")
           || [...document.querySelectorAll(".chip")].map(n => n.textContent).filter(t => t.includes("🏝️")).join("|");
-        return { step: vis(ns) ? ns.textContent : null, over, zone, meter: [...document.querySelectorAll(".exp-meter")].filter(vis).length };
+        return { step: vis(ns) ? ns.textContent : null, over, labels, zone, meter: [...document.querySelectorAll(".exp-meter")].filter(vis).length };
       });
       const mode = await measure();
       await page.click("[data-mode=free]");
@@ -304,7 +310,7 @@ const CASES = {
       out[w] = { mode, q };
       await page.goto("about:blank");
     }
-    const ok = Object.values(out).every(o => o.mode.over.length === 0 && o.q.over.length === 0 && !/村民|〈/.test(o.mode.step || "") && !/村民/.test(o.q.step || "")
+    const ok = Object.values(out).every(o => o.mode.over.length === 0 && o.q.over.length === 0 && !o.mode.labels.length && !o.q.labels.length && !/村民|〈/.test(o.mode.step || "") && !/村民/.test(o.q.step || "")
       && o.mode.meter === 0 && !/〈/.test(o.mode.zone));
     await page.setViewportSize({ width: 960, height: 600 });
     return [ok, out];

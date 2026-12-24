@@ -150,6 +150,7 @@
   }
 
   function teardownWorld() {
+    document.body.classList.remove("exp-bossfight");
     if (APP.expLantern && APP.expLantern.active()) { APP.expLantern.hide(); APP.world.setViewShift(0); }
     labels.forEach(l => l.remove());
     labels.clear();
@@ -1016,7 +1017,10 @@
   /** 審查第 2、3 項：關主戰（集合到結算）期間收起「下一步」（卡片自己說要做什麼，也不會蓋到回合、關主名稱）；
    *  選方式時島名列不顯示主題計量器（選之前不露題目）。 */
   const inBoss = () => !!(enc && enc.e && enc.e.data.kind === "boss");
-  function paintStep() { ui.nextStep(inBoss() ? "" : questText()); paintZone(); }
+  function paintStep() {
+    ui.nextStep(inBoss() ? "" : questText()); paintZone();
+    document.body.classList.toggle("exp-bossfight", inBoss());   // 關主戰期間島上的浮動名牌收起來，不蓋到回合、關主名稱
+  }
   function renderPanel() {
     renderPanelCard();
     paintStep();
@@ -1057,7 +1061,7 @@
       return;
     }
     if (enc.phase === "mode") return renderMode(card, head, nav, leave);
-    if (enc.phase === "unanswered") return renderUnanswered(card, head, nav, leave);
+    if (enc.phase === "unanswered") { card.classList.add("exp-stickynav"); return renderUnanswered(card, head, nav, leave); }
     if (enc.phase === "question") { renderQuestion(card, head, nav, leave); if (enc.q && (enc.q.mode === "compose" || enc.q.type === "fog")) moreCue(card); return; }
     if (enc.phase === "wait") {
       const villager = e.data.kind === "villager";       // 村民題：聽眾的反應，不出現老學者（M1）
@@ -1065,7 +1069,7 @@
         el("div.cardhint", "AI 判定通常只要幾秒；如果 AI 連不上，會改用自動比對。"), el("div.exp-spinner"));
       return;
     }
-    if (enc.phase === "result") { renderResult(card, head, nav); if (enc.q && enc.q.mode === "compose") moreCue(card, "▼ 往下還有排法和下一步"); return; }
+    if (enc.phase === "result") { if (enc.battle) card.classList.add("exp-stickynav"); return renderResult(card, head, nav); }   // 審查第 1 項：倒數在「下一回合」旁，看得到
     if (enc.phase === "talk") return renderTalk(card, head, nav);
     if (enc.phase === "talkwait") {
       card.append(head("判定中", `🧑‍🌾 ${e.name}正在想你說的話……`), el("div.exp-spinner"),
