@@ -81,10 +81,10 @@ def test_events_material_shortage_once(monkeypatch):
     for u in ("amy", "ben"):
         b.p(u).current = None
     b.deliver(b.g._battle_start(enc, ["amy", "ben"], None))
-    b.deliver(b.g._battle_resolve(b.g.battles["z2-boss"]))
+    b.deliver(b.g._battle_resolve(b.g.battles["z2-boss"]))     # 審查修正：開戰判定、這一場照原規則；只記一次
     rows = _events(b, {"boss_material_shortage"})
     _revalidate(rows)
-    assert sorted((e["username"], e["round"]) for e in rows) == [("amy", 1), ("ben", 1)]
+    assert sorted((e["username"], e["round"]) for e in rows) == [("amy", 0), ("ben", 0)]
     assert boss_round_report(_events(b))["material_shortage"] == {"n": 2, "encounters": ["z2-boss"]}
 
 

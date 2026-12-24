@@ -166,14 +166,20 @@ class BossModeMixin:
         if m["state"] != "offered" or user in b["answered"] or (dl is not None and now >= dl):
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "the answer mode is already settled")
         if pl.mode == "skip":
+            rnd = b["round"] + 1                         # 先取回合號：最後一個跳過會結算、回合加一
             out = self._boss_unanswered(user, b, "skip")
-            return {"my_mode": "skip", "unanswered": {"round": b["round"] + 1, "reason": "skipped"}}, out
+            return {"my_mode": "skip", "unanswered": {"round": rnd, "reason": "skipped"}}, out
         m["state"] = pl.mode
         m["chosen_ms"] = self._boss_open_ms(b, m)
         q = cur["free_question"] if pl.mode == "free" else cur["compose_question"]
         cur.update(question=q, boss_mode=pl.mode)
         cur["public"]["question"] = q
-        return {"my_mode": pl.mode, "next_question": q}, []
+        out: list[Outbound] = []
+        if cur.get("pick_reason"):                       # 選題原因帶重點：選定後才送（本人副本；RESULT 形狀不收）
+            out.append(Outbound(to_user(user), server_message("EXP_BATTLE", {
+                "encounter_id": b["encounter_id"], "battle": self._battle_public(b), "my_mode": pl.mode,
+                "next_question": q, "pick_reason": cur["pick_reason"]})))
+        return {"my_mode": pl.mode, "next_question": q}, out
 
     def _boss_open_ms(self, b: dict, m: dict) -> int:
         start = self._boss_start_at(b, m)               # 倒數起算時刻（尚未起算：送出時刻）
@@ -226,6 +232,13 @@ class BossModeMixin:
                            input_mode=None if compose else cur.get("input_mode", "text"),
                            concept_id=key.get("concept_id"), point_id=key.get("point_id"))
 
+    def boss_hint_allowed(self, p, cur: dict) -> None:
+        """提示卷：選方式之前會洩露藏起來的題目重點 → WRONG_STEP（不扣卷）；跳過或逾時後同樣拒絕。"""
+        b = cur.get("battle") if cur else None
+        m = (b.get("modes") or {}).get(p.user) if b else None
+        if m is not None and m["state"] not in ("free", "compose"):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "choose an answer mode before using a hint")
+
     def boss_check_answer(self, p, cur: dict, answer) -> Optional[tuple]:
         """EXP_ANSWER 進方式回合：還沒選 → WRONG_STEP；compose → (verdict, detail)；free → None（照現行）。"""
         b = cur.get("battle")
@@ -251,7 +264,7 @@ class BossModeMixin:
         if not self._boss_modes_on():
             return None
         ds = [self._boss_deadline(b, m) for b in self.battles.values() if not b["over"]
-              for m in (b.get("modes") or {}).values()]
+              for u, m in (b.get("modes") or {}).items() if u in b["alive"] and u not in b["answered"]]
         ds = [d for d in ds if d is not None]
         return min(ds) if ds else None
 
