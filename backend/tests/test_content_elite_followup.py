@@ -4,7 +4,7 @@
 content/packs/test/compose-test.json（虛構、預設不載入）有一個已核可活動，帶 m1 的核可診斷。"""
 from __future__ import annotations
 
-from backend.game.expedition.apprentice import MONSTER_PROMPT, monster_closing, monster_followup
+from backend.game.expedition.apprentice import MONSTER_CX_PROMPT, MONSTER_PROMPT, monster_closing, monster_followup
 from backend.packs.loader import load_packs
 
 CID = "lamp"
@@ -32,6 +32,10 @@ def test_c_elite_asks_twice_with_different_prompts_and_never_thrice():
     assert first is not None and second is not None
     assert first.prompt != second.prompt and first.key["monster_id"] != second.key["monster_id"]
     assert first.key["misconception_id"] == second.key["misconception_id"] == "m1"
+    # G08 W5h：第 2 則是問句，引用核可反例句原文（去句尾標點），不是單純的陳述句
+    cx = p.activity("lamp-p1-log").diagnoses[0].counterexamples[0]
+    assert second.prompt == MONSTER_CX_PROMPT.format(counterexample=cx.rstrip("。！？"))
+    assert second.prompt.endswith("？") and second.prompt != cx
     assert monster_followup(p, concept_id=CID, fog_id="f1",
                             asked=[first.key["monster_id"], second.key["monster_id"]]) is None
 

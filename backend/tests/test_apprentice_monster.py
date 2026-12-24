@@ -79,14 +79,14 @@ def test_g08_c_elite_second_differs_by_misconception():
 
 
 def test_g08_c_elite_single_error_uses_approved_counterexample_or_stops():
-    """精英但只有一個錯句：有已核可反例句才出第 2 則（題幹為反例句）；沒有或未核可就不出，不重複。"""
+    """精英但只有一個錯句：有已核可反例句才出第 2 則（題幹為反例句套固定問句框，G08 W5h）；沒有或未核可就不出，不重複。"""
     for p in (pack(elite={(SA, "f2")}), pack(elite={(SA, "f2")}, diag={**DIAG, "approval": "pending"})):
         f1 = ap.monster_followup(p, concept_id=SA, fog_id="f2")
         assert ap.monster_followup(p, concept_id=SA, fog_id="f2", asked=(f1.key["monster_id"],)) is None
     p = pack(elite={(SA, "f2")}, diag=APPROVED)
     g1 = ap.monster_followup(p, concept_id=SA, fog_id="f2")
     g2 = ap.monster_followup(p, concept_id=SA, fog_id="f2", asked=(g1.key["monster_id"],))
-    assert g2 is not None and g2.prompt == CEX
+    assert g2 is not None and g2.prompt == ap.MONSTER_CX_PROMPT.format(counterexample=CEX.rstrip("。"))
     assert g2.key["misconception_id"] == g1.key["misconception_id"] == "m2" and g2.prompt != g1.prompt
 
 
@@ -185,3 +185,23 @@ def test_g08_g8_generic_observation_invitation():
 def test_g08_c_public_passes_followup_view():
     from shared.protocol import FollowupView
     FollowupView.model_validate(ap.monster_followup(pack(), concept_id=SA, fog_id="f1").public())
+
+
+def test_g08_w5h_elite_second_prompt_is_a_question_that_quotes_the_counterexample():
+    """G08 W5h：第 2 則題幹不能只是陳述句，要把反例句（原文、去句尾標點）放進固定問句框，請玩家解釋；
+    monster_id 維持 `{fog}:{mis}:cx{i}.{j}`；80 字的最長反例套框後仍在追問題幹上限內。"""
+    from shared.protocol import FollowupView
+    limit = FollowupView.model_fields["prompt"].metadata
+    max_len = next(m.max_length for m in limit if getattr(m, "max_length", None))
+    assert ap.MONSTER_CX_PROMPT.endswith("？") and "{counterexample}" in ap.MONSTER_CX_PROMPT
+    p = pack(elite={(SA, "f2")}, diag=APPROVED)
+    g1 = ap.monster_followup(p, concept_id=SA, fog_id="f2")
+    g2 = ap.monster_followup(p, concept_id=SA, fog_id="f2", asked=(g1.key["monster_id"],))
+    assert g2.prompt.endswith("？") and CEX.rstrip("。") in g2.prompt and not g2.prompt.startswith(CEX)
+    assert "。」" not in g2.prompt
+    assert g2.key["monster_id"] == "f2:m2:cx0.0"
+    long_cx = "影" * 79 + "。"
+    q = ap.monster_followup(pack(elite={(SA, "f2")}, diag={**APPROVED, "counterexamples": [long_cx]}),
+                            concept_id=SA, fog_id="f2", asked=(g1.key["monster_id"],))
+    assert q.prompt == ap.MONSTER_CX_PROMPT.format(counterexample="影" * 79) and len(q.prompt) <= max_len
+    assert ap.MONSTER_PROMPT == "可是，{wrong}……不是嗎？"          # 村民／第 1 則句框不變

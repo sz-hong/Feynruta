@@ -90,6 +90,18 @@ def test_g08_g4_seasons_doc_lists_monster_closing_templates():
     assert MONSTER_CLOSING_EVIDENCE in doc and MONSTER_CLOSING_PLAIN in doc
 
 
+def test_g08_w5h_seasons_doc_lists_monster_counterexample_question_frame():
+    """G08 W5h：精英怪第 2 則的反例問句框列入 §2.6 待 PM 核可清單；§2.6.1 不再說反例句本身就是題幹。"""
+    from backend.game.expedition.apprentice import MONSTER_CX_PROMPT
+    doc = SEASONS_DOC.read_text(encoding="utf-8")
+    s26 = doc[doc.index("## 2.6 "):doc.index("### 2.6.1")]
+    assert MONSTER_CX_PROMPT in s26
+    row = next(x for x in s26.splitlines() if x.startswith("| 反例問句 |"))
+    assert "☐" in row
+    s261 = doc[doc.index("### 2.6.1"):doc.index("## 3. 需要 PM 決定")]
+    assert "這句就是第 2 則追問的題幹" not in s261 and MONSTER_CX_PROMPT in s261
+
+
 def test_c_seasons_doc_lists_elite_requirements_per_concept():
     """G08 §C：§2.6.1 說明作者要為真正的精英怪提供什麼，並逐概念列出現況（季節包目前沒有精英怪）。"""
     doc = SEASONS_DOC.read_text(encoding="utf-8")
