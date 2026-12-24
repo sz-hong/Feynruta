@@ -4,11 +4,10 @@ Sequence seen in D3's error_samples: amy, low on HP from boss rounds answered at
 sun and moves it to noon; at the reveal the server drops amy from `members` (only ben is left, `working`). amy then
 asks for ben's draft and gets NOT_YOUR_TURN "not a member of this lab".
 
-That is P12 (lab.py `_w_knock`): a wrong prediction that empties HP sends the player to the zone entrance with full HP
-and out of the group; afterwards every EXP_LAB action of hers in that lab is refused as a non-member (lab.py
+That is P12 (specs/expedition-lab.md, transition table: `locked` × HP = 0 after settlement → settle as P11, then
+knock out: release the encounter, back to the zone entrance, full HP, out of the group; lab.py `_w_knock`); afterwards every EXP_LAB action of hers in that lab is refused as a non-member (lab.py
 `lab_action`). Legitimate game outcome, not a race and not a defect. The load client read only `phase == revealed`
 and not its own membership; it now counts "knocked out at reveal (P12)" and skips draft_view and evidence.
-Ambiguity reported: P12 is stated in lab.py; I found no P12 text under docs/.
 """
 from __future__ import annotations
 
