@@ -529,6 +529,30 @@ Branch qa-w5g from c5cfcc3. Contract: docs/plans/w5-g08-contract.md (§G overrid
   - Restoring the chosen mode after a server restart (§A.5) is not covered, because boss battles are in-memory.
     That needs a G04 decision.
 
+### Result on 8a2f600 (server side merged)
+
+- All 16 strict xfails pass, so the markers are removed (e941004). Each case keeps its §G.7 owner in a comment.
+- The helpers changed only to match the real implementation: compose schema `examples` as id sequences plus
+  `reviewer`; the talk-first pin also wraps `boss_phase_round` / `boss_plain_round`; event `detail` decoded.
+- Coordinator rulings, now pinned in the tests:
+  - (a) A late free, compose, skip or answer after the round's choice is settled → ALREADY_SUBMITTED. Another round
+    or encounter → WRONG_STEP.
+  - (b) Round 0 → INVALID_MESSAGE (model `round ge=1`).
+  - (c) The field is `answers` (§G.2); §A.4's `answer` is superseded.
+- The server matches (a) everywhere it is tested.
+- `backend/tests/test_flow_g08_journey.py`: four players from landing through every zone, fog monsters, the shadow
+  lab and all four bosses to the summit and the harbour.
+  - Variants: all W4/W5 + G08 flags on; and each G08 flag alone, with the W4/W5 flags on.
+  - At each boss: amy composes, ben goes free, cal skips; dee times out, reconnects before choosing, reconnects
+    after choosing, then composes.
+  - Checked: one outcome per player per round; reasons as chosen; compose rows as operate; duplicate answers
+    refused; nothing private across players; each flag gates only its feature; one report and XP once.
+  - With the dev-compose-test island (1 and 2 players), the elite asks twice with different prompts and never a
+    third time, pays no lights, the closing line is shown, and the approved compose boss can be beaten.
+  - Not decided: the seasons pack has no elite with an approved diagnosis, so no second follow-up occurs there.
+    content-model already lists what it needs (seasons-misconceptions 2.6.1).
+- **Real failures: none.** Gates on qa-w5g-acc: flags off and on, all parts exit 0.
+
 ### Probes: `EXP_BOSS_MODE` (`backend/tests/test_flow_g08_security.py` + manual list)
 
 | # | Probe | Expected | State |

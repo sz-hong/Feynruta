@@ -626,3 +626,59 @@ p95.
   recorded them as errors before that client fix.
 - **Coverage gap:** no follow-up card (`result.followup`) was offered in about 1 300 completed labs, so the EXP_TALK
   stage=followup path is wired in the client but was never exercised under load.
+
+### W5.6 Re-measure on the fix (integration 6d6fdb5)
+
+All runs: Docker `--cpus 0.5 --memory 512m`, 50 rooms × 4 players, under suite.lock. P runs are 30 s warm-up + 210 s
+on copies of the soak DB. M runs are 30 + 150 s in one aging process (`new`, then `reuse`). EXP_LAB latency is in ms.
+
+| Run | Image | DB / users | p50 | p95 | p99 | Main thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| P1 before (ffe0210) | ffe0210 | soak DB, old users (~110 reports each) | 245 | 473 | — | `Database.reports` 17.2 % |
+| P3 before (ffe0210) | ffe0210 | session_results emptied | 15.5 | 100 | — | 0.5 % |
+| R1a | 6d6fdb5 | soak DB, old users, first session end per user included | 27 | 124 | 192 | `Database.reports` 0 %, `record_report` 0.8 % |
+| R1b | 6d6fdb5 | same | 10 | 99 | 167 | — |
+| R3a | 6d6fdb5 | session_results emptied | 29 | 114 | 189 | `record_report` 0.7 % |
+| R3b | 6d6fdb5 | same | 67 | 173 | 220 | — |
+| L1 / L2 / L3 before (ffe0210) | ffe0210 | aging process: old users → new users → old again | — | 213 / 198 / 264 | — | — |
+| M1 / M2 / M3 | 6d6fdb5 | the same aging sequence | 11 / 17 / 9 | 87 / 110 / 85 | 124 / 192 / 106 | — |
+
+- P1 ≈ P3 on the fix, inside run-to-run spread, so the drift is gone. There were no EXP_CHAT:BUSY errors and no
+  multi-second stall: other-p99 ≤ 205 ms.
+  - At e22dc1c, F1 had shown p99 915 ms and a 4 s minute. That did not reproduce at 6d6fdb5.
+- The aggregate rebuild (`report_page_sync`) runs only in worker threads: about 1 100 samples in R1a, 15 in R3a.
+  - Host load rose to 4–5 in the R1 runs, with no foreign pytest running. Throttled threads inside the container
+    count toward load.
+- The aging that grew within L1 (p95 125 → 270 ms per minute) is gone in M1–M3. Run D (268 ms, 400 users through
+  the 256-entry LRU, 762c0c8) fits the same cause: reports piling up per user. **Run D is closed** as explained by
+  W5.3.
+- Other runs at e22dc1c: F3 (P3) p95 68; F4 (new users) 133; F0 (empty DB) 102.
+
+### W5.7 Follow-up cards and the G08 boss traffic
+
+- **Follow-ups were missing (W4b) because of the traffic, not a defect.** W4b landed `fresh: true` every round.
+  - The probe outranks the follow-up (X-1 `game.ask_slot`) and is shown once per learner (`eai.probes_seen`).
+    `fresh: true` clears `probes_seen`.
+  - With rounds alternating fresh (9e243e8), follow-ups occur:
+    - W4c (ffe0210): 349 answers + 165 skips.
+    - W4d (6d6fdb5): 383 + 204, 0 errors, 0 / 0 duplicate / missing settlements, p95 100 ms.
+- **`--g08-traffic`** (2bf4a55 … 397b166): after each lab the room fights the zone-3 boss. In a talk round every
+  player picks compose, free, skip, no choice (timeout) or a reconnect before choosing. Choices and answers are
+  resent while the round is open and must get ALREADY_SUBMITTED (ruling a).
+  - Seams `boss_ready` and `boss_state` live in tools/loadserver.py.
+  - Server: 8a2f600 with all W4/W5/G08 flags on, `boss_mode_timeout_s=4` and grace 1 s to keep rounds short.
+    Packs dir: the seasons pack with approved test compose blocks. The shipped pack is `pending`, so it has no
+    talk rounds (§G.2).
+
+| Run | Boss battles | compose / free / skip / timeout / reconnect | Resends refused as expected | Errors | Duplicate answered / unanswered | Missing | EXP_LAB p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| G2 | 268 (+245 kept islands) | 262 / 272 / 107 / 83 / 48 | 245 answer + 129 choice | 3 × resend WRONG_STEP (client race, fixed 5ff16bb) | 0 / 0 | 0 (534 / 190 = DB) | 265 |
+| G3 | 276 | 275 / 313 / 128 / 103 / 67 | 245 + 142 | 1 late choice, 2 TOO_FAR, 1 seam keep-alive (client races, fixed 397b166) | 0 / 0 | 0 (DB had the one late-choice timeout: 232 vs 231) | 221 |
+| G4 | 281 (+244) | 275 / 313 / 103 / 109 / 72 | 260 + 141 | **0 G08**; 1 × `EXP_LAB solo move: INVALID_MESSAGE` (W4 path, open) | **0 / 0** | **0** (588 / 212 = DB) | 240 |
+
+- No server defect was found in the G08 traffic. Every refusal matched rulings (a) and (b).
+- The p95 of G2–G4 (220–265 ms) is above W4d (100 ms). Part of that is load-tool overhead: one `boss_state` seam
+  call per client per decision, taking the room lock. This is not yet isolated from the product. A run with the
+  same G08 battles and no seam polling, or a profile, would separate them.
+- The one W4 `solo move INVALID_MESSAGE` in G4 (1 of about 67 private copies) is not investigated. It may be the
+  client moving to the value the copy already has.
