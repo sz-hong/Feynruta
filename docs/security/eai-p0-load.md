@@ -772,7 +772,7 @@ The reply carries `result.knocked_out`, so a real client is told. The load clien
 "knocked out at reveal (P12)" and skips draft_view and evidence for that player.
 `backend/tests/test_flow_lab_knockout.py` pins the server side.
 
-Ambiguity: P12 is described only in lab.py; I found no P12 text under docs/.
+P12 is specified in specs/expedition-lab.md (lab state table, row P12): after settling as P11, knock out, which releases the encounter, sends the player to the zone entrance with full HP, and removes them from the group.
 
 #### Soak attempt: not a usable verdict, the host is saturated
 
