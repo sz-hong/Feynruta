@@ -863,8 +863,10 @@ class Room:
                         st.err(f"EXP_BOSS_MODE:{r['payload'].get('code')}")
                         continue
                     st.g08_count(f"mode {act}")
-                    if random.random() < 0.2:
-                        await self._resend(c, "EXP_BOSS_MODE", {**base, "mode": act})
+                    if random.random() < 0.2:                               # 回合還在才重送：最後一個 skip 會結算回合，
+                        now = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})   # 之後是別回合 → WRONG_STEP
+                        if now.get("in_battle") and now["round"] == rnd:
+                            await self._resend(c, "EXP_BOSS_MODE", {**base, "mode": act})
                     if act == "skip":
                         out[(c.name, "unanswered")] += 1
                         continue

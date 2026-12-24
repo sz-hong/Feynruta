@@ -210,3 +210,12 @@ def test_kept_island_with_the_boss_beaten_is_skipped(monkeypatch):
     assert asyncio.run(room._boss()) == {}
     assert not any(t == "EXP_INTERACT" for c in cs for t, _ in c.sent) and st.errors == {}
     assert st.g08_sent == {"boss already beaten (kept island)": 1}
+
+
+def test_no_resend_after_the_last_skip_settled_the_round(monkeypatch):
+    """The last player's skip settles the round; a resend then names a past round (WRONG_STEP by ruling a), so the
+    client does not send it (seen as EXP_BOSS_MODE resend:WRONG_STEP ×3 in the first 50-room run)."""
+    st, room, cs, _ = _boss_room(monkeypatch, {"a": "free", "b": "skip"})
+    asyncio.run(room._boss())
+    assert [p.get("mode") for t, p in cs[1].sent if t == "EXP_BOSS_MODE"] == ["ready", "skip"]
+    assert st.errors == {}
