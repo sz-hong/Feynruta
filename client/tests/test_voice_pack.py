@@ -110,7 +110,7 @@ def blob():
 
 def make(tmp_path, blob, server=None, free=10 ** 12, school=""):
     srv = server or Server(blob)
-    p = vp.VoicePack(base=tmp_path / "voice", spec=spec_for(blob), opener_factory=srv, disk_free=lambda _p: free, school_dir=school)
+    p = vp.VoicePack(base=tmp_path / "voice", spec=spec_for(blob), opener_factory=srv, disk_free=lambda _p: free, school_dir=school, machine_dir="")
     return p, srv
 
 

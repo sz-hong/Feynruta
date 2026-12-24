@@ -90,7 +90,7 @@ class VoiceController(QObject):
         self._caps = None
         if not self.caps()["stt"]:
             if hasattr(self.stt, "unload"):
-                self.stt.unload()
+                self.stt.unload(wait=False)            # 主執行緒不等轉寫的鎖；移除時由背景再確實放掉
             if self.on:
                 self.on = False
                 self.cancel("user")

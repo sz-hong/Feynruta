@@ -15,12 +15,13 @@ import logging
 import os
 import shutil
 import stat
+import sys
 import tarfile
 import threading
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Callable, Optional
 
 log = logging.getLogger("feynruta.client.voice")
@@ -103,6 +104,9 @@ ERROR_TEXT = {
     "url": "下載來源不對，已停止。",
     "io": "寫入語音套件時出錯，已清掉，請再試一次。",
     "cancelled": "已取消，沒有留下任何檔案。",
+    "paused": "上次沒下載完，可以按「繼續下載」接著下載。",
+    "busy": "正在安裝，請等安裝結束或先按「取消安裝」。",
+    "remove": "有些檔案刪不掉（可能正在使用），請關閉遊戲後再開，再按一次「移除」。",
 }
 
 
@@ -116,6 +120,22 @@ def default_base() -> Path:
     except Exception:  # noqa: BLE001
         pass
     return Path.home() / ".feynruta" / "voice"
+
+
+def default_machine_dir(platform: Optional[str] = None, env: Optional[dict] = None):
+    """學校預先部署的固定位置（整台電腦共用、唯讀；不需要環境變數，從 Finder／開始選單開啟也找得到）。
+    Windows：%ProgramData%\\Feynruta\\voice\\sherpa-onnx-whisper-base；macOS：/Library/Application Support/Feynruta/voice/…；
+    Linux：/usr/share/feynruta/voice/…。"""
+    platform = platform or sys.platform
+    env = os.environ if env is None else env
+    leaf = WHISPER_BASE.root
+    if platform.startswith("win"):
+        pd = env.get("ProgramData") or env.get("PROGRAMDATA")
+        cls = Path if sys.platform.startswith("win") else PureWindowsPath      # 在其他系統上只算路徑（測試用）
+        return cls(pd, "Feynruta", "voice", leaf) if pd else None
+    if platform == "darwin":
+        return Path("/Library/Application Support/Feynruta/voice") / leaf
+    return Path("/usr/share/feynruta/voice") / leaf
 
 
 def sha256_file(path: Path, cancel: Optional[threading.Event] = None) -> str:
@@ -181,13 +201,19 @@ class VoicePack:
 
     def __init__(self, base: Optional[Path] = None, spec: PackSpec = WHISPER_BASE,
                  opener_factory: Optional[Callable[[tuple], object]] = None,
-                 disk_free: Optional[Callable[[Path], int]] = None, school_dir: Optional[str] = None) -> None:
+                 disk_free: Optional[Callable[[Path], int]] = None, school_dir: Optional[str] = None,
+                 machine_dir: Optional[str] = None) -> None:
         self.base = Path(base) if base is not None else default_base()
         self.spec = spec
         self.opener_factory = opener_factory or https_opener
         self.disk_free = disk_free or (lambda p: shutil.disk_usage(p).free)
         self.school_dir = school_dir if school_dir is not None else os.environ.get(ENV_DIR, "")
+        if machine_dir is None:
+            m = default_machine_dir()
+            machine_dir = str(m) if m is not None else ""
+        self.machine_dir = machine_dir
         self.cancel_flag = threading.Event()
+        self.pause_flag = threading.Event()            # 關程式：停下但保留下載到一半的檔（下次續傳）
         self.busy = threading.Lock()
 
     # ------------------------------------------------------------ 位置
@@ -202,13 +228,20 @@ class VoicePack:
     def _staging(self) -> Path:
         return self.base / ".staging"
 
+    def schools(self) -> list:
+        """學校預先部署（唯讀、不會被移除）：環境變數優先，再來是整台電腦共用的固定位置。"""
+        return [Path(d) for d in (self.school_dir, self.machine_dir) if d]
+
     def school(self) -> Optional[Path]:
-        return Path(self.school_dir) if self.school_dir else None
+        for s in self.schools():
+            if files_present(s, self.spec):
+                return s
+        return None
 
     def folder(self) -> Optional[Path]:
         """可以使用的資料夾（學校預先部署優先）；只做快速檢查，SHA-256 在載入前比對。"""
         s = self.school()
-        if s is not None and files_present(s, self.spec):
+        if s is not None:
             return s
         if files_present(self.final_dir, self.spec):
             return self.final_dir
@@ -233,27 +266,59 @@ class VoicePack:
             "source": self.spec.url,
             "version": self.spec.version,
             "env": ENV_DIR,
+            "machine_dir": self.machine_dir,
+            "leftover": f is None and self.leftover(),
             "files": [f.name for f in self.spec.files],
         }
 
     # ------------------------------------------------------------ 安裝
+    def leftover(self) -> bool:
+        """沒裝好卻還有自己的檔案（例如移除時有檔刪不掉）。"""
+        return any(p.exists() for p in (self.final_dir, self.base / ".old", self._staging()))
+
     def cancel(self) -> None:
+        """玩家按「取消」：停下並清掉所有東西。"""
         self.cancel_flag.set()
+
+    def pause(self) -> None:
+        """關掉程式：停下，保留下載到一半的檔（大小不超過整包；下次用 Range 接著下載，整包雜湊照樣比對）。"""
+        self.pause_flag.set()
+
+    def _stopping(self) -> None:
+        if self.cancel_flag.is_set():
+            raise PackError("cancelled")
+        if self.pause_flag.is_set():
+            raise PackError("paused")
+
+    def _recover(self) -> None:
+        """上次在換上新版時當掉：把完整的舊版放回去；暫存資料夾一律清掉。"""
+        self._drop_staging()
+        old = self.base / ".old"
+        if not old.exists():
+            return
+        if not files_present(self.final_dir, self.spec) and files_present(old, self.spec):
+            if self.final_dir.exists():
+                _rmtree(self.final_dir)
+            os.replace(old, self.final_dir)
+        else:
+            _rmtree(old)
 
     def install(self, progress: Optional[Progress] = None) -> Path:
         """下載（可續傳）→ 驗整包 → 安全解開 → 驗每個檔 → 原子搬移。失敗丟 PackError（code 見 ERROR_TEXT）。"""
         if not self.busy.acquire(blocking=False):
             raise PackError("io", "already installing")
         self.cancel_flag.clear()
+        self.pause_flag.clear()
         progress = progress or (lambda *_: None)
         try:
             self.base.mkdir(parents=True, exist_ok=True)
+            self._recover()                              # 先收拾當掉留下的，再算空間
             have = self.partial_bytes()
             if self.disk_free(self.base) < self.spec.need_free - have:
                 raise PackError("space")
             self._download(progress)
             progress("verify", 0, self.spec.archive_size)
-            if sha256_file(self.part_path, self.cancel_flag) != self.spec.archive_sha256:
+            if self._hash_part() != self.spec.archive_sha256:
                 self._drop_part()
                 raise PackError("hash")
             self._extract(progress)
@@ -278,6 +343,14 @@ class VoicePack:
             raise PackError("io", type(e).__name__) from e
         finally:
             self.busy.release()
+
+    def _hash_part(self) -> str:
+        h = hashlib.sha256()
+        with self.part_path.open("rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                self._stopping()
+                h.update(block)
+        return h.hexdigest()
 
     def _download(self, progress: Progress) -> None:
         spec = self.spec
@@ -309,8 +382,7 @@ class VoicePack:
             got = have
             with self.part_path.open(mode) as out:
                 while True:
-                    if self.cancel_flag.is_set():
-                        raise PackError("cancelled")
+                    self._stopping()
                     try:
                         chunk = resp.read(256 * 1024)
                     except Exception as e:  # noqa: BLE001
@@ -341,8 +413,7 @@ class VoicePack:
             raise PackError("archive", type(e).__name__) from e
         with tf:
             while True:
-                if self.cancel_flag.is_set():
-                    raise PackError("cancelled")
+                self._stopping()
                 try:
                     m = tf.next()
                 except (tarfile.TarError, OSError, EOFError) as e:
@@ -371,8 +442,7 @@ class VoicePack:
                 dest = stage / pf.name
                 with src, dest.open("xb") as out:
                     while True:
-                        if self.cancel_flag.is_set():
-                            raise PackError("cancelled")
+                        self._stopping()
                         block = src.read(1 << 20)
                         if not block:
                             break
@@ -388,9 +458,16 @@ class VoicePack:
         old = self.base / ".old"
         if old.exists():
             _rmtree(old)
+        moved = False
         if self.final_dir.exists():
             os.replace(self.final_dir, old)
-        os.replace(stage, self.final_dir)                         # 原子搬移：全部驗過才出現
+            moved = True
+        try:
+            os.replace(stage, self.final_dir)                     # 原子搬移：全部驗過才出現
+        except OSError:
+            if moved:
+                os.replace(old, self.final_dir)                   # 換不上：把舊的放回去
+            raise
         if old.exists():
             _rmtree(old)
 
@@ -410,9 +487,11 @@ class VoicePack:
             _rmtree(self._staging())
 
     def remove(self) -> None:
-        """移除（含下載到一半的檔）。學校預先部署的唯讀資料夾不動。"""
-        self.cancel_flag.set()
-        with self.busy:
+        """移除（含下載到一半的檔）；在背景執行緒呼叫，呼叫前先放掉模型。學校預先部署的資料夾不動。
+        正在安裝：立刻丟 PackError("busy")（不等）。有檔刪不掉（Windows 上開著的檔）：丟 PackError("remove")。"""
+        if not self.busy.acquire(blocking=False):
+            raise PackError("busy")
+        try:
             self._drop_part()
             self._drop_staging()
             for d in (self.final_dir, self.base / ".old"):
@@ -422,7 +501,11 @@ class VoicePack:
                 self.base.rmdir()
             except OSError:
                 pass
-        self.cancel_flag.clear()
+            if self.leftover() or self.part_path.exists():
+                log.info("voice_pack_failed code=remove")
+                raise PackError("remove")
+        finally:
+            self.busy.release()
 
 
 def _rmtree(p: Path) -> None:

@@ -115,7 +115,7 @@ class MainWindow(QMainWindow):
         self.voice_pack = None
         if pack is not None:
             from client.voice.pack_ctl import PackController
-            self.voice_pack = PackController(pack, self.bridge.emit_event, self.voice.pack_changed, parent=self)
+            self.voice_pack = PackController(pack, self.bridge.emit_event, self.voice.pack_changed, stt=stt, parent=self)
         if self.page_guard is not None:
             self.page_guard.renderer_lost.connect(lambda: self.voice.on_renderer_lost())
         self.ws.message.connect(self._on_message)
@@ -126,7 +126,7 @@ class MainWindow(QMainWindow):
             self.page_guard.closing = True             # 關視窗時 renderer 結束不算當掉
         self.voice.shutdown()                          # 程式結束：麥克風釋放、朗讀停止
         if self.voice_pack is not None:
-            self.voice_pack.cancel()                   # 安裝到一半：停下（下次可以續傳）
+            self.voice_pack.pause()                    # 安裝到一半：停下、保留已下載的部分（下次續傳）；玩家按「取消」才清掉
         super().closeEvent(event)
 
     def changeEvent(self, event) -> None:  # noqa: N802 (Qt)

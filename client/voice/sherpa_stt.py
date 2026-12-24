@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import array
+import gc
 import logging
 import sys
 import threading
@@ -65,13 +66,27 @@ class SherpaWhisperTranscriber:
         self._convert = None
         self._bad: set = set()                          # SHA-256 不符的資料夾：之後一律不可用
         self._lock = threading.Lock()
+        self._retired = False                           # 正在移除：不再使用（不需要拿鎖）
+        self._drop_pending = False
         self.loads = 0
 
     def available(self) -> bool:
+        if self._retired:
+            return False
         f = self.folder()
         return f is not None and f not in self._bad and files_present(f, self.spec)
 
+    def retire(self) -> None:
+        """移除開始：立刻停用（主執行緒，不等鎖）；模型由背景的 unload(wait=True) 放掉。"""
+        self._retired = True
+
+    def revive(self) -> None:
+        """重新裝好：可以再用（模型仍然要到第一次轉寫才載入）。"""
+        self._retired = False
+
     def _load(self) -> None:
+        if self._retired:
+            raise TranscribeFailed("voice pack removed")
         f = self.folder()
         if f is None or f in self._bad or not files_present(f, self.spec):
             raise TranscribeFailed("voice pack missing")
@@ -94,14 +109,33 @@ class SherpaWhisperTranscriber:
 
     def transcribe(self, pcm: bytes, lang: str = "zh-TW") -> str:
         with self._lock:
-            self._load()
             try:
-                text = self._engine(pcm16_to_floats(pcm))
-            except Exception as e:  # noqa: BLE001
-                raise TranscribeFailed(type(e).__name__) from e
-            return self._convert(text.strip()) if text else ""
+                self._load()
+                try:
+                    text = self._engine(pcm16_to_floats(pcm))
+                except Exception as e:  # noqa: BLE001
+                    raise TranscribeFailed(type(e).__name__) from e
+                return self._convert(text.strip()) if text else ""
+            finally:
+                if self._drop_pending:
+                    self._drop()
 
-    def unload(self) -> None:
-        """移除語音套件時：放掉模型。"""
-        with self._lock:
-            self._engine, self._loaded_from, self._convert = None, None, None
+    def _drop(self) -> None:
+        self._engine, self._loaded_from, self._convert = None, None, None
+        self._drop_pending = False
+        gc.collect()                                    # 讓原生的模型馬上釋放（Windows 上檔案才刪得掉）
+
+    def unload(self, wait: bool = True) -> bool:
+        """放掉模型。wait=False（主執行緒）：拿不到鎖就交給正在跑的轉寫結束時放掉，不等。回傳是否已放掉。"""
+        if wait:
+            with self._lock:
+                self._drop()
+            return True
+        if self._lock.acquire(blocking=False):
+            try:
+                self._drop()
+            finally:
+                self._lock.release()
+            return True
+        self._drop_pending = True
+        return False

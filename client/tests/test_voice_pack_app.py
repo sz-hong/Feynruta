@@ -67,7 +67,7 @@ def rig(qtbot, tmp_path, blob=None):
     blob = blob or build_archive()
     w = window(qtbot)
     srv = Server(blob)
-    pack = vp.VoicePack(base=tmp_path / "voice", spec=spec_for(blob), opener_factory=srv, disk_free=lambda _p: 10 ** 12, school_dir="")
+    pack = vp.VoicePack(base=tmp_path / "voice", spec=spec_for(blob), opener_factory=srv, disk_free=lambda _p: 10 ** 12, school_dir="", machine_dir="")
     loads: list = []
 
     def engine(folder):
@@ -81,7 +81,7 @@ def rig(qtbot, tmp_path, blob=None):
     made: list = []
     w.voice = VoiceController(w, mic_factory=lambda: made.append(1) or mic, transcriber=stt, speaker_factory=lambda: spk,
                               clock=lambda: clk["t"], run=lambda job, done: done(job()))
-    w.voice_pack = PackController(pack, w.bridge.emit_event, w.voice.pack_changed, start=lambda job: job(), parent=w)
+    w.voice_pack = PackController(pack, w.bridge.emit_event, w.voice.pack_changed, stt=stt, start=lambda job: job(), parent=w)
     on_island(w)
     return SimpleNamespace(w=w, v=w.voice, pc=w.voice_pack, pack=pack, srv=srv, stt=stt, loads=loads, mic=mic, spk=spk,
                            clk=clk, made=made)
