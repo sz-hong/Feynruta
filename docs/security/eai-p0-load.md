@@ -797,3 +797,62 @@ load the reference sustains, or a quieter host.
 
 Not explained: 5 × `EXP_BOSS_MODE:ALREADY_SUBMITTED` during the stall. The client counts this code as expected only
 for its own resends.
+
+### W5.10 Host speed, capacity at 25 / 35 rooms, seed effect, late boss choice
+
+#### Host benchmarks (`scratchpad/hostbench`)
+
+| Benchmark | 19:08 | 20:35 | Earlier baseline |
+| --- | --- | --- | --- |
+| cpu.py, single thread, `--cpus 0.5` (median, 3 containers) | 179 / 187 / 190 ms | 120 / 116 / 117 ms | none saved |
+| cpu.py, unlimited | 70 ms | 113 ms | none saved |
+| bench.py on the host, ffe0210 code, soak DB copy: `_stats_from`, 117 reports | 13.4 ms | 9.5 ms | 8.4 ms (12-23 15:10) |
+| bench.py: `Database.reports`, 117 rows | 16.3 ms | 12.8 ms | 7.0 ms (12-23 15:10) |
+| Data volume: fsync of 4 KiB (p50 / p95) | 0.18 / 0.58 ms | 0.12 / 0.25 ms | none saved |
+| Data volume: SQLite WAL commit (p50) | 0.03 ms | 0.02 ms | none saved |
+
+What this shows:
+- The host's single-thread speed swings about 1.6× within an hour.
+- Against the only saved baseline (12-23), it is 1.1–2.3× slower.
+- No CPU or I/O benchmark was saved on the W4d day, so "slower than on W4d" can't be proven by a benchmark. The
+  same-image re-run (X2: 294 against 100 ms) is the evidence.
+- I/O is fast and not the bottleneck.
+
+#### Capacity: W4 traffic, W4 flags, 30 + 270 s
+
+| Run | Image | Rooms | Users | Lab p95 per minute (ms) | p50 / p95 / p99 | CPU | CPU ms per action | Throttled | WAL max | Errors |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A25 | 6d6fdb5 | 25 | aged | 101, 43, 61, 54, 60 | 5.5 / 68 / 103 | 36 % | 4.17 | 0.37 | 604 MB | 0 |
+| B25 | 6b9b465 | 25 | aged | 60, 26, 56, 28, 48 | 4.6 / 45 / 71 | 36 % | 4.04 | 0.32 | 467 MB | 0 |
+| F25 | 6b9b465 | 25 | fresh | 34, 39, 58, 33, 52 | 4.7 / 45 / 69 | 34 % | 3.79 | 0.31 | 159 MB | 0 |
+| A35 | 6d6fdb5 | 35 | aged | 182, 108, 102, 93, 83 | 20 / 113 / 186 | 48 % | 4.03 | 0.78 | 1 241 MB | 0 |
+| B35 | 6b9b465 | 35 | aged | 173, 65, 62, 63, 60 | 6.3 / 97 / 178 | 43 % | 3.44 | 0.57 | 586 MB | 0 |
+
+All five runs had 0 duplicate and 0 missing settlements.
+
+What the runs show:
+- **Code cost:** the newer code is not more expensive per action (4.04 / 3.44 ms against 4.17 / 4.03 ms on 6d6fdb5).
+  So today's high p95 at 50 rooms comes from host capacity (0.5 CPU on a slower host), not from our code.
+- **Stability:** 25 rooms is flat on both images. 35 rooms settles after the first minute, but the reference is near
+  saturation (48 % CPU, throttled 0.78).
+- **Aged users:**
+  - The server starts at about 430 MiB, against 60 MiB with a fresh DB.
+  - They cost about 6 % more CPU per action and about 3× the WAL.
+- **WAL:** it grows to 159–1 241 MB under continuous writes in every run and falls back to 64 MB only after traffic
+  stops. That is a product weakness, and G01 is working on it (g01-w5j).
+
+#### Late boss choice (the 5 ALREADY_SUBMITTED in the soak)
+
+- The choice arrives after the player's own deadline but before the server's timer has written the timeout. The
+  server refuses it by the deadline (ruling a); the mode still reads `offered`; then the one timeout row is written.
+- Legitimate race, no defect. `test_flow_g08_late_choice.py` pins it.
+- What the real client shows: the neutral notice "這一回合的作答方式已經定了。", then the timeout it gets pushed.
+- The load client now waits for that timeout and counts the late choice as expected.
+
+#### Soak proposal
+
+- **Load:** 25 rooms, all flags, W4 + G08 traffic, aged users. This is the highest load where the reference stays
+  flat today with headroom; G08 traffic adds load on top of the W4-only numbers above.
+- **Bracket:** a 25-room 6d6fdb5 reference run before and after.
+- **Pass criteria** (added): WAL at or below G01's bound on every 15 s sample, and back to 64 MB or less at the end.
+- **The 50-room result is reported separately** (§W5.9): it saturates on both images today.
