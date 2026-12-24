@@ -650,6 +650,27 @@
   .exp-cslot-tools { display: flex; gap: 2px; }
   .exp-compose-pool { display: flex; flex-wrap: wrap; gap: 6px; }
   .exp-ccard.used { opacity: .55; text-decoration: line-through; }
+  /* 審查第 5 項：組句的格子和證據卡要一起看得到（4 格、5 張卡，960×600 與 600×600 都不必捲）：行距收緊 */
+  .exp-compose > label { margin: 2px 0 0; font-size: 13px; }
+  .exp-compose-slots { margin: 2px 0 4px; gap: 3px; }
+  .exp-cslot { min-height: 28px; padding: 1px 6px; font-size: 14px; }
+  .exp-cslot-tools .btn.small { padding: 1px 8px; min-height: 24px; font-size: 13px; }
+  .exp-compose-pool { gap: 4px; }
+  .exp-compose-pool .exp-ccard { padding: 3px 9px; font-size: 13px; min-height: 26px; }
+  .exp-compose-pool .exp-ccard small { font-size: 11px; }
+  .exp-morecue { position: sticky; bottom: -10px; margin: 4px -16px -10px; padding: 4px 0 6px; text-align: center; font-size: 13px; font-weight: 700;
+                 color: #5a3410; background: linear-gradient(180deg, rgba(239,220,178,0), #efdcb2 45%); pointer-events: none; z-index: 2; }
+  .exp-morecue[hidden] { display: none; }
+  /* 審查第 4 項：窄的側邊卡（迷霧）裡信心三格平分寬度、字可以換行，「非常確定」不會被切掉 */
+  .exp-betrow .exp-bets { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+  .exp-betrow .exp-bet { flex: 1 1 0; min-width: 0; padding: 5px 8px; }
+  .exp-betrow .exp-bet > span { min-width: 0; overflow-wrap: anywhere; }
+  .exp-nextround { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .exp-nextround .exp-modetimer { font-size: 13px; }
+  .exp-roundpassed { margin-top: 6px; }
+  .exp-source { margin-top: 4px; font-size: 13px; }
+  .exp-source > summary { cursor: pointer; color: #5a3410; font-weight: 700; width: max-content; }
+  .exp-source > summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
   .btn:focus-visible { outline: 3px solid var(--gold-2, #f3c45a); outline-offset: 2px; }
   /* G11 語音列（ADR-0002）：只有 Python 說有轉寫器／zh-TW 語音時才出現 */
   .voicebar { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }

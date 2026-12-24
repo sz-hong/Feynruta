@@ -120,13 +120,15 @@ const CASES = {
     await page.click("[data-compose-send]");
     await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "result");
     const res = await panelText(page);
+    const src = await page.evaluate(() => { const d = document.querySelector(".exp-panel details.exp-source");   // PR #82：出處收起來、按了才展開
+      return d ? { open: d.open, summary: (d.querySelector("summary") || {}).textContent || "", text: d.textContent } : null; });
     const ans = await sent(page, "EXP_ANSWER");
-    const ok = gate0 && JSON.stringify(s1) === '["e2",null,null]' && JSON.stringify(s2) === '["e2","e1",null]' && JSON.stringify(s3) === '["e1","e2",null]'
+    const ok = src && !src.open && /出處/.test(src.summary) && src.text.includes("課本第 3 章") && gate0 && JSON.stringify(s1) === '["e2",null,null]' && JSON.stringify(s2) === '["e2","e1",null]' && JSON.stringify(s3) === '["e1","e2",null]'
       && focusAfterMove === "e1" && JSON.stringify(s4) === '["e1","e2","e4"]' && gate1 === false && focusAfterOut === "e4"
       && JSON.stringify(s5) === '["e1","e2","e3"]' && a11y.unnamed === 0 && a11y.used.every(t => t.includes("已放入")) && a11y.status.includes("3 / 3")
       && !gate2 && ans.length === 1 && JSON.stringify(ans[0].payload.answer) === '["e1","e2","e3"]'
       && res.includes("答對") && res.includes("出處：課本第 3 章") && res.includes("你排的說明");
-    return [ok, { gate0, s1, s2, s3, s4, s5, focusAfterMove, focusAfterOut, gate1, gate2, a11y, ans: ans.map(a => a.payload), res: res.slice(0, 400) }];
+    return [ok, { src, gate0, s1, s2, s3, s4, s5, focusAfterMove, focusAfterOut, gate1, gate2, a11y, ans: ans.map(a => a.payload), res: res.slice(0, 400) }];
   },
   async g3_skip_is_neutral_and_next_round_follows(page) {
     await modeScreen(page, "&g08=1&solo");
@@ -169,6 +171,151 @@ const CASES = {
     const ok = /還有 30 秒/.test(t0) && /還有 18 秒/.test(t1) && /還有 18 秒/.test(t2) && ready === 1
       && t.includes("時間到") && noWrong(t) && !/自由講解|證據組句/.test(bar);
     return [ok, { t0, t1, t2, ready, t: t.slice(0, 300), bar }];
+  },
+  // ---------------------------------------------------------------- 審查第 1 項：結果卡上收到下一回合（多人）
+  async r1_team_offer_on_result_card_ready_after_5s_visible_countdown_round_passes_twice_then_next_works(page) {
+    await modeScreen(page, "&g08=1");
+    await page.click("[data-mode=free]");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "question");
+    await page.fill(".exp-panel textarea", "地軸傾斜而且方向固定，所以陽光直射的位置會移動。");
+    await bet(page, 2);
+    await page.click(".exp-panel >> text=\"送出 ▸\"");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "result");
+    const nextBtn = () => page.evaluate(() => [...document.querySelectorAll(".exp-panel button")].some(b => b.textContent.includes("下一回合")));
+    const readies = async () => (await sent(page, "EXP_BOSS_MODE")).filter(s => s.payload.mode === "ready").map(s => s.payload.round);
+    const nextTimer = () => page.evaluate(() => { const t = document.querySelector(".exp-panel .exp-nexttimer"); const b = [...document.querySelectorAll(".exp-panel button")].find(x => x.textContent.includes("下一回合"));
+      if (!t || t.hidden) return null; const a = t.getBoundingClientRect(), c = b && b.getBoundingClientRect();
+      return { text: t.textContent, near: !!c && Math.abs((a.top + a.bottom) / 2 - (c.top + c.bottom) / 2) < 40 && Math.abs(a.right - c.left) < 260,
+        polite: !!t.parentElement.querySelector("[aria-live=polite]") }; });
+    const waitOffer = async () => { for (let i = 0; i < 200 && !(await nextBtn()); i++) await page.clock.runFor(100); return nextBtn(); };
+    const rounds = [];
+    for (const r of [2, 3]) {                                   // 兩回合都只讀結果、不按「下一回合」
+      const got = await waitOffer();
+      const before = await readies();
+      await page.clock.runFor(4600);
+      const at46 = await readies();
+      await page.clock.runFor(800);
+      const at54 = await readies();
+      await page.clock.runFor(600);
+      const t1 = await nextTimer();
+      let said = null;
+      await page.clock.runFor(19400);                            // 收到後 25.4 秒：剩 10 秒，有禮貌地唸一次
+      said = await page.evaluate(() => { const n = document.querySelector(".exp-panel .exp-nextround [aria-live=polite]"); return n ? n.textContent : null; });
+      await page.clock.runFor(9600);                             // 收到後 35 秒：時間到
+      await page.clock.runFor(200);
+      const passed = await panelText(page);
+      const btnAfter = await nextBtn();
+      const toasts = await page.evaluate(() => [...document.querySelectorAll(".toast")].map(n => n.textContent).join("|"));
+      rounds.push({ r, got, before, at46, at54, t1, said, passed: passed.slice(-220), btnAfter, toasts, ok: got && !at46.includes(r) && at54.filter(x => x === r).length === 1
+        && t1 && /\d+ 秒/.test(t1.text) && t1.near && t1.polite && /10 秒/.test(said || "") && new RegExp(`第 ${r} 回合`).test(passed) && /過了|過去/.test(passed)
+        && noWrong(passed) && !btnAfter && !/已經|settled/.test(toasts) });
+    }
+    const got4 = await waitOffer();                              // 之後的回合照常：打開選方式，倒數接著走，選得到
+    await page.clock.runFor(1200);
+    await page.click(".exp-panel button:has-text(\"下一回合\")");
+    await page.clock.runFor(600);
+    const e4 = await D(page), t4 = await timerText(page);
+    await page.click("[data-mode=free]");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "question");
+    const r4 = (await readies()).filter(x => x === 4).length;
+    const ok = rounds.every(x => x.ok) && got4 && e4.phase === "mode" && e4.modeOffer.round === 4 && /還有 (29|30) 秒/.test(t4 || "") && r4 === 1;
+    return [ok, { rounds, got4, e4: e4 && { phase: e4.phase, round: e4.modeOffer && e4.modeOffer.round }, t4, r4 }];
+  },
+  async r1_solo_offer_on_result_card_stays_untimed(page) {
+    await modeScreen(page, "&g08=1&solo");
+    await page.click("[data-mode=free]");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "question");
+    await page.fill(".exp-panel textarea", "地軸傾斜而且方向固定，所以陽光直射的位置會移動。");
+    await bet(page, 2);
+    await page.click(".exp-panel >> text=\"送出 ▸\"");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "result");
+    await page.clock.runFor(40000);
+    const t = await page.evaluate(() => { const n = document.querySelector(".exp-panel .exp-nexttimer"); return n && !n.hidden ? n.textContent : null; });
+    const readies = (await sent(page, "EXP_BOSS_MODE")).filter(s => s.payload.mode === "ready").map(s => s.payload.round);
+    await page.click(".exp-panel button:has-text(\"下一回合\")");
+    await page.clock.runFor(200);
+    const e2 = await D(page);
+    return [t === null && JSON.stringify(readies) === "[1]" && e2.phase === "mode" && (await timerText(page)) === null, { t, readies, phase: e2.phase }];   // 單人：結果卡上不自動 ready
+  },
+  // ---------------------------------------------------------------- 審查第 2、3 項：關主戰的「下一步」與概念晶片
+  async r2_r3_boss_fight_hint_never_overlaps_and_mode_hides_concept_chip(page) {
+    const out = {};
+    for (const [w, h] of [[960, 600], [600, 600]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await modeScreen(page, "&g08=1");
+      const measure = () => page.evaluate(() => {
+        const ns = document.querySelector(".nextstep"), rect = n => n.getBoundingClientRect();
+        const vis = n => n && n.getBoundingClientRect().width > 0 && getComputedStyle(n).visibility !== "hidden";
+        const others = [...document.querySelectorAll(".exp-bossbar, .exp-bossbar *, .exp-panel .cardx, .exp-mates, .exp-mate")].filter(vis);
+        const hit = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+        const over = vis(ns) ? others.filter(o => hit(rect(ns), rect(o))).map(o => o.className || o.tagName) : [];
+        const zone = [...document.querySelectorAll(".hud .zone, .exp-zone, .zonechip")].map(n => n.textContent).join("|")
+          || [...document.querySelectorAll(".chip")].map(n => n.textContent).filter(t => t.includes("🏝️")).join("|");
+        return { step: vis(ns) ? ns.textContent : null, over, zone, meter: [...document.querySelectorAll(".exp-meter")].filter(vis).length };
+      });
+      const mode = await measure();
+      await page.click("[data-mode=free]");
+      await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "question");
+      await page.clock.runFor(300);
+      const q = await measure();
+      out[w] = { mode, q };
+      await page.goto("about:blank");
+    }
+    const ok = Object.values(out).every(o => o.mode.over.length === 0 && o.q.over.length === 0 && !/村民|〈/.test(o.mode.step || "") && !/村民/.test(o.q.step || "")
+      && o.mode.meter === 0 && !/〈/.test(o.mode.zone));
+    await page.setViewportSize({ width: 960, height: 600 });
+    return [ok, out];
+  },
+  // ---------------------------------------------------------------- 審查第 4 項：迷霧卡的信心列（側邊版面）
+  async r4_fog_card_confidence_row_fully_visible_and_clickable_960(page) {
+    await island(page, "&solo");
+    const mid = await monster(page);
+    await openAt(page, mid);
+    await page.waitForFunction(() => APP.screens.explore.debug().enc && APP.screens.explore.debug().enc.phase === "question");
+    await page.clock.runFor(600);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "r4_fog_960x600.png") });
+    const cue = await page.evaluate(() => { const c = document.querySelector(".exp-panel .exp-morecue"); return !!c && !c.hidden && c.getBoundingClientRect().height > 0; });
+    await page.evaluate(() => document.querySelector(".exp-panel .exp-bets").scrollIntoView({ block: "center" }));   // 卡片可以捲：捲到信心列
+    await page.clock.runFor(100);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "r4_fog_bets_960x600.png") });
+    const r = await page.evaluate(() => {
+      const bets = document.querySelector(".exp-panel .exp-bets"), br = bets.getBoundingClientRect(), card = document.querySelector(".exp-panel .cardx").getBoundingClientRect();
+      return { side: !!document.querySelector(".exp-panel.exp-side"), bets: [...bets.querySelectorAll(".exp-bet")].map(b => { const r = b.getBoundingClientRect();
+        const cue = document.querySelector(".exp-panel .exp-morecue"), cr = cue && !cue.hidden ? cue.getBoundingClientRect() : null;
+        const covered = !!cr && cr.height > 0 && r.bottom > cr.top + 1 && r.top < cr.bottom - 1;     // 提示列不可以蓋住信心列
+        const hit = !covered && document.elementFromPoint(r.right - 4, r.top + r.height / 2);
+        return { t: b.textContent, inside: r.left >= br.left - 1 && r.right <= br.right + 1 && r.right <= card.right && r.bottom <= innerHeight && b.scrollWidth <= b.clientWidth + 1,
+          hit: !!hit && (hit === b || b.contains(hit)) }; }) };
+    });
+    await page.click(".exp-panel .exp-bet:nth-child(3)");
+    const sel = await page.evaluate(() => (document.querySelector(".exp-panel .exp-bet.sel") || {}).textContent || "");
+    return [r.bets.length === 3 && r.bets.every(b => b.inside && b.hit) && sel.includes("非常確定"), { ...r, sel, cue }];
+  },
+  // ---------------------------------------------------------------- 審查第 5 項：組句 4 格 5 張卡，不捲動就看得到
+  async r5_compose_four_slots_five_cards_visible_without_scroll_and_more_cue(page) {
+    const out = {};
+    for (const [w, h] of [[960, 600], [600, 600]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await modeScreen(page, "&g08=1&solo&g08slots=4");
+      await page.click("[data-mode=compose]");
+      await page.waitForFunction(() => APP.screens.explore.debug().enc.compose);
+      for (const id of ["e1", "e2", "e3"]) { await page.click(`[data-cadd][data-eid=${id}]`); await page.clock.runFor(30); }
+      await page.clock.runFor(400);
+      if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, `r5_compose_${w}x${h}.png`) });
+      out[w] = await page.evaluate(() => {
+        const card = document.querySelector(".exp-panel .cardx"), cr = card.getBoundingClientRect();
+        const ns = [...document.querySelectorAll(".exp-cslot, .exp-ccard")];
+        const seen = n => { const r = n.getBoundingClientRect(); return r.top >= Math.max(0, cr.top) - 1 && r.bottom <= Math.min(innerHeight, cr.bottom) + 1 && r.left >= 0 && r.right <= innerWidth; };
+        const scrollable = card.scrollHeight > card.clientHeight + 2;
+        const cue = document.querySelector(".exp-panel .exp-morecue");
+        const cueOn = !!cue && cue.getBoundingClientRect().height > 0 && getComputedStyle(cue).display !== "none" && cue.getBoundingClientRect().bottom <= innerHeight;
+        return { n: ns.length, all: ns.every(seen), hidden: ns.filter(n => !seen(n)).map(n => n.textContent.slice(0, 12)), top: card.scrollTop, scrollable, cueOn,
+          cueText: cue ? cue.textContent : null };
+      });
+      await page.goto("about:blank");
+    }
+    await page.setViewportSize({ width: 960, height: 600 });
+    return [Object.values(out).every(o => o.n === 9 && o.all && o.top === 0 && (!o.scrollable || o.cueOn)), out];
   },
   async g1_reload_restores_offer_question_or_unanswered(page) {
     await island(page, "&g08=1&solo");
@@ -245,7 +392,7 @@ const CASES = {
     const talks = (await sent(page, "EXP_TALK")).map(s => s.payload);
     const ok = card.t.includes("迷霧怪") && card.radios === 2 && card.text && card.skip
       && talks.length === 2 && talks[0].text && !("choice_id" in talks[0]) && talks[1].choice_id === "m_a" && !("text" in talks[1])
-      && r1.includes("出處：課本第 3 章・季節") && r1.includes("這次的重點") && r1.includes("迷霧怪還") === false && /想問你/.test(r1)
+      && r1.includes("出處：課本第 3 章・季節") && r1.split("課本第 3 章・季節").length === 2 && r1.includes("這次的重點") && r1.includes("迷霧怪還") === false && /想問你/.test(r1)
       && r2.includes("出處") && !/想問你 ▸/.test(r2);
     return [ok, { card, talks, r1: r1.slice(0, 400), r2: r2.slice(0, 300) }];
   },
@@ -313,4 +460,5 @@ const CASES = {
   },
 };
 
+CASES.r1_team_offer_on_result_card_ready_after_5s_visible_countdown_round_passes_twice_then_next_works.capMs = 90000;   // 兩個完整回合的遊戲時間
 require("./clocked").run(CASES, { gl: true, noRender: true, hasTouch: true, viewport: { width: 960, height: 600 }, warmup: page => island(page, "") });

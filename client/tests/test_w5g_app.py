@@ -145,6 +145,18 @@ def test_g08_settled_round_is_a_neutral_notice(isle, code):
     assert toasts and toasts[-1]["level"] == "info" and "錯" not in toasts[-1]["text"]
 
 
+@pytest.mark.parametrize("code", [ErrorCode.ALREADY_SUBMITTED, ErrorCode.WRONG_STEP])
+def test_g08_automatic_ready_refused_never_toasts(isle, code):
+    """審查第 7 項：重新載入後自動送的 ready 被拒（已選、已過）→ 不出任何提示；ready 不是玩家的動作。"""
+    offered(isle)
+    before = len([e for e in isle.bridge.sent if e["kind"] == "toast"])
+    isle.send("EXP_BOSS_MODE", {"encounter_id": BOSS, "round": 1, "mode": "ready"})
+    answer_reply(isle, error(1, code, "x"))
+    assert [e for e in isle.bridge.sent if e["kind"] == "toast"][before:] == []
+    reply = [e for e in isle.bridge.sent if e["kind"] == "reply"][-1]
+    assert reply["action"] == "EXP_BOSS_MODE" and reply["ok"] is False
+
+
 # ---------------------------------------------------------------- 重新載入
 def restored(w):
     before = len(battles(w))

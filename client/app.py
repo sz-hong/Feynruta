@@ -425,6 +425,8 @@ class MainWindow(QMainWindow):
                 text = self._exp_error_text(action, payload, code)
                 if action == "EXP_BOSS_MODE" and code in ("ALREADY_SUBMITTED", "WRONG_STEP"):
                     text, code = boss_rules.SETTLED_TEXT, "RATE_LIMITED"     # 截止、已選：中性說明（G.1），不是錯誤
+                    if payload.get("mode") == "ready":
+                        text = ""                                  # 審查第 7 項：自動送的 ready 被拒不是玩家的動作，不提示
                 if text:
                     self.toast(text, "info" if code == "RATE_LIMITED" else "error")
             else:

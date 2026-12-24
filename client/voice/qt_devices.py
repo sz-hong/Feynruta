@@ -103,6 +103,7 @@ class QtMic:
         self._ask = 0                                     # 第幾次要求權限；close() 或下一次 open() 之後，舊的回覆一律不理
         self._waiting = False
         self._refused = False
+        self._broken = False                               # 准了卻開不起來：下一次 read() 報 MicUnavailable
 
     def open(self, sample_rate: int = 16000) -> None:
         """權限「未決定」（macOS 第一次使用）：送出要求就回來（不擋視窗），准了才開始收音；
@@ -132,11 +133,11 @@ class QtMic:
         try:
             self._start(sample_rate)
         except MicUnavailable:
-            self._refused = False
+            self._broken = True                           # 審查第 8 項：下一次 read() 丟 MicUnavailable → 照常改用打字
 
     def _drop_request(self) -> None:
         self._ask += 1
-        self._waiting = self._refused = False
+        self._waiting = self._refused = self._broken = False
         forget = getattr(self._perms, "forget", None)
         if forget is not None:
             forget()
@@ -151,6 +152,9 @@ class QtMic:
         if self._refused:
             self._refused = False
             raise MicDenied("microphone permission denied")
+        if self._broken:
+            self._broken = False
+            raise MicUnavailable("could not start after permission was granted")
         if self._io is None:
             return b""
         if self._perms.check() == "denied":               # PM-18：收音中撤回權限

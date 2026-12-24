@@ -39,7 +39,8 @@
     const shared = { total: 0, reached: 0 };
     const NPC = "小華";
     // W5 G08（網址 &g08=1）：關主「講」回合先選作答方式；&g08=short：第一回合後題目用完；&g08left=秒數（預設 30）
-    const G08 = opts.g08 || null, G08_LEFT = Number(opts.g08left) || 30;
+    const G08 = opts.g08 || null, G08_LEFT = Number(opts.g08left) || 30, G08_SLOTS = Math.min(5, Math.max(1, Number(opts.g08slots) || 3));
+    const G08_GRACE = 5000;                                // 同 Server boss_mode_ready_grace_s：多人回合送出 5 秒後自己開始倒數
     const out = (type, payload) => emit({ kind: "exp", type, payload });
     const reply = (action, payload, ok = true) => later(120, () => emit({ kind: "reply", action, ok, payload }));
 
@@ -118,7 +119,7 @@
     }
     function monsterStart(id, name, key, n) {
       p.talk = { encounter_id: id, stage: "followup", point_name: name, original: null, question: "", peer_hint: false, monster: n,
-                 correction: n === 1 ? "霧裡那句話忽略了地軸傾斜：夏天北半球其實離太陽比較遠，季節是因為陽光入射角不同。"
+                 correction: n === 1 ? "霧裡那句話忽略了地軸傾斜：夏天北半球其實離太陽比較遠，季節是因為陽光入射角不同（課本第 3 章・季節）"   // 同實機：更正裡帶著出處
                    : "同一天南北半球季節相反，所以不可能是距離造成的。", source: "課本第 3 章・季節",
                  followup: { intent: "counterexample", asker: "monster", card: "why", modality: "choice", point_name: name, bonus_eligible: n === 1, allow_text: true,
                              prompt: n === 1 ? "嘿嘿，夏天就是因為離太陽比較近吧？你找得到反例嗎？" : "那南半球呢？同一天也是夏天嗎？",
@@ -312,24 +313,15 @@
       const ev = [["e1", "地球的自轉軸是傾斜的"], ["e2", "公轉時地軸指向的方向不變"], ["e3", "陽光直射的半球白天較長、受熱較多"],
                   ["e4", "夏天地球離太陽比較近"], ["e5", "月亮擋住了陽光"]];
       const compose = { q: { qtype: "talk", mode: "compose", point_id: pt.point_id, point_name: pt.name, prompt: "用證據卡排出季節變化的原因（從原因到結果）。",
-                             evidence: ev.map(([evidence_id, text]) => ({ evidence_id, text })), slots: 3 },
-                        key: { order: ["e1", "e2", "e3"], correction: "地軸傾斜而且方向固定，所以兩個半球輪流被陽光直射，形成季節。", source: "課本第 3 章" } };
+                             evidence: ev.map(([evidence_id, text]) => ({ evidence_id, text })), slots: G08_SLOTS },
+                        key: { order: ["e1", "e2", "e3", "e4", "e5"].slice(0, G08_SLOTS), correction: "地軸傾斜而且方向固定，所以兩個半球輪流被陽光直射，形成季節。", source: "課本第 3 章" } };
       return { free, compose };
     }
     /** 本人這一回合選了方式：回 owner 欄位。cur：p.cur（單人或合作都有）；b：合作戰鬥或 null。 */
     function g08Pick(cur, mode, b) {
       const round = cur.offer.round;
       if (mode === "ready") {
-        if (!cur.offer.deadline && b) {
-          cur.offer.deadline = Date.now() + G08_LEFT * 1000;
-          later(G08_LEFT * 1000, () => {                     // 時間到還沒選：這回合未作答（不扣分）
-            if (battle !== b || !cur.offer || cur.offer.round !== round || cur.offer.chosen) return;
-            cur.offer.chosen = "timeout";
-            b.answered[p.user] = { user: p.user, verdict: null, level: null, damage: 0 };
-            out("EXP_BATTLE", { encounter_id: b.id, battle: battlePub(), unanswered: { round, reason: "timeout" } });
-            if (b.alive.every(u => u in b.answered)) later(400, resolveBattle);
-          });
-        }
+        if (!cur.offer.deadline && b) g08Start(cur, b);
         return { mode_offer: offerOf(round, cur.offer.deadline ? Math.max(0, Math.ceil((cur.offer.deadline - Date.now()) / 1000)) : null) };
       }
       if (cur.offer.chosen) return { __err: { code: "ALREADY_SUBMITTED" } };
@@ -353,11 +345,29 @@
       cur.q = qs.q; cur.key = qs.key; cur.hint = false;
       return { my_mode: mode, next_question: qs.q };
     }
+    /** 多人回合的倒數：第一次 ready，或送出 5 秒後自己開始（同 Server）；時間到還沒選 → 這回合未作答（不扣分）。 */
+    function g08Start(cur, b) {
+      const offer = cur.offer, round = offer.round;
+      if (offer.deadline) return;
+      offer.deadline = Date.now() + G08_LEFT * 1000;
+      later(G08_LEFT * 1000, () => {
+        if (battle !== b || cur.offer !== offer || offer.chosen) return;
+        offer.chosen = "timeout";
+        b.answered[p.user] = { user: p.user, verdict: null, level: null, damage: 0 };
+        out("EXP_BATTLE", { encounter_id: b.id, battle: battlePub(), unanswered: { round, reason: "timeout" } });
+        if (b.alive.every(u => u in b.answered)) later(400, resolveBattle);
+      });
+    }
+    function g08Arm(cur, b) {
+      const offer = cur.offer;
+      later(G08_GRACE, () => { if (battle === b && cur.offer === offer && !offer.chosen) g08Start(cur, b); });
+    }
     /** 下一回合：題目用完就撤退（material_shortage），否則給選方式。res 會被改寫。 */
     function g08Next(cur, res) {
       if (G08 === "short") { res.battle.retreat = true; res.battle.reason = "material_shortage"; release(); battle = null; return; }
       cur.offer = { round: res.battle.round }; cur.q = null;
       res.mode_offer = offerOf(res.battle.round, null);
+      if (cur.battle && cur.battle.team && battle) g08Arm(cur, battle);
     }
 
     function release() {
@@ -401,6 +411,7 @@
       out("EXP_ENCOUNTER_UPDATE", { encounter_id: e.encounter_id, busy_by: p.user });
       if (G08) {
         p.cur.q = null; p.cur.offer = { round: 1 };
+        g08Arm(p.cur, battle);
         out("EXP_BATTLE", { encounter_id: e.encounter_id, start: true, battle: battlePub(), mode_offer: offerOf(1, null),
                             encounter: { ...e, line: d.line, boss_name: d.boss_name, question: null, battle: battlePub() } });
       } else

@@ -103,3 +103,17 @@ def test_already_denied_raises_and_granted_starts_at_once():
     m2, perms2, src2 = mic_with("granted")
     m2.open()
     assert not perms2.asked and src2.starts == 1
+
+
+def test_start_failure_after_grant_surfaces_as_mic_unavailable_on_read():
+    """審查第 8 項：准了但麥克風開不起來（MicUnavailable）→ 下一次 read() 丟 MicUnavailable，照常退回打字；
+    不可以吞掉、讓玩家一直按著卻沒有結果。"""
+    from client.voice.devices import MicUnavailable
+    perms, src = FakePerms("undetermined"), FakeSource()
+    src.start = lambda sample_rate: None                # 開不起來
+    m = QtMic(perms=perms, source=src)
+    m.open()
+    perms.answer("granted")
+    with pytest.raises(MicUnavailable):
+        m.read()
+    assert m.read() == b""                              # 只報一次

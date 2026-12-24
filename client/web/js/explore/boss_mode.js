@@ -9,6 +9,8 @@
  *   APP.expBoss.composeReady(q, placed)  每格都放了才可以送出（回錯誤字串或 null）。
  *   APP.expBoss.unansweredText(reason)   未作答的中性說明：跳過、時間到、離線（從不說「錯」）。
  *   APP.expBoss.leftNow(offer, at)       倒數剩幾秒（left_s 減去收到之後經過的秒數；null＝不限時或尚未起算）。
+ *   APP.expBoss.roundTimer(get)          結果卡、未作答卡上「下一回合」旁的倒數（文字；10、5 秒時有禮貌地唸一次）。
+ *                                        get() → {offer, at, spoken:Set} 或 null；與選方式畫面共用同一個倒數。
  */
 (function () {
   "use strict";
@@ -43,7 +45,8 @@
     const skip = offer.can_skip ? el("button.btn.small.ghost", { type: "button", onclick: () => pick("skip") }, "這回合先跳過") : null;
     if (skip) skip.dataset.mode = "skip";
     const buttons = [...picks, skip].filter(Boolean);
-    let done = false, iv = null, spoken = new Set();
+    let done = false, iv = null;
+    const spoken = o.spoken || new Set();                // 從結果卡打開時沿用：同一秒數不再唸第二次
     function pick(m) {
       if (done) return;
       done = true;
@@ -76,6 +79,25 @@
       if (r.width > 0 && r.height > 0) o.onReady();
       if (!root.contains(document.activeElement)) group.focus({ preventScroll: true });
     }));
+    return root;
+  }
+
+  function roundTimer(get) {
+    const { el } = APP.ui;
+    const t = el("span.exp-modetimer.exp-nexttimer", { role: "timer", "aria-live": "off" });
+    const say = el("span.sr-only", { "aria-live": "polite" });
+    const root = el("span.exp-nextround-timer", [t, say]);
+    const paint = () => {
+      const cur = get();
+      const left = cur ? leftNow(cur.offer, cur.at) : null;
+      if (left === null) { t.hidden = true; t.textContent = ""; return; }
+      t.hidden = false;
+      t.textContent = left > 0 ? `⏳ 下一回合：${left} 秒內選作答方式` : "⏳ 下一回合的時間到了";
+      t.classList.toggle("low", left <= 10);
+      if ((left === 10 || left === 5) && cur.spoken && !cur.spoken.has(left)) { cur.spoken.add(left); say.textContent = `下一回合還有 ${left} 秒可以選作答方式`; }
+    };
+    paint();
+    const iv = setInterval(() => { if (!root.isConnected) { clearInterval(iv); return; } paint(); }, 250);
     return root;
   }
 
@@ -119,7 +141,7 @@
       return b;
     }));
     return el("div.cardbody.exp-compose", [
-      el("div.cardhint", `從下面挑 ${q.slots} 張證據卡，照因果排好（有的卡用不到）。點卡片放進下一個空格；放好的可以上移、下移或拿回。`),
+      el("div.cardhint.exp-composehint", `挑 ${q.slots} 張證據卡照因果排好（有的用不到）；放好的可以上移、下移或拿回。`),
       el("label", `你的說明（已放 ${filled} / ${q.slots} 格）`), slots, el("label", "證據卡"), pool,
     ]);
   }
@@ -131,5 +153,5 @@
     return el("ol.list.exp-compose-answer", (ids || []).map(id => el("li.item.static", byId[id] || "")));
   }
 
-  APP.expBoss = { modeBody, composeBody, composeReady, composeAnswerList, unansweredText: r => REASON[r] || REASON.skipped, leftNow, MODE };
+  APP.expBoss = { modeBody, composeBody, composeReady, composeAnswerList, unansweredText: r => REASON[r] || REASON.skipped, leftNow, roundTimer, MODE };
 })();
