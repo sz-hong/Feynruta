@@ -1,5 +1,5 @@
 {
-  "format_version": 1,
+  "format_version": 2,
   "pack_id": "dev-compose-test",
   "title": "組句測試包（虛構，非教材）",
   "status": "reviewed",
@@ -103,19 +103,22 @@
             },
             "status": "approved",
             "reviewer": "技術主管（測試資料）"
-          }
+          },
+          "hint": "燈裡沒有油，點得著火嗎？"
         },
         {
           "point_id": "p2",
           "name": "再點火",
           "content": "有油之後才點火",
-          "source": "虛構測試資料，僅供程式與端對端測試"
+          "source": "虛構測試資料，僅供程式與端對端測試",
+          "hint": "還沒加油時可以點火嗎？"
         },
         {
           "point_id": "p3",
           "name": "打開遮板",
           "content": "點火後打開遮板，船才看得到燈",
-          "source": "虛構測試資料，僅供程式與端對端測試"
+          "source": "虛構測試資料，僅供程式與端對端測試",
+          "hint": "火點著了，船為什麼還看不到？"
         }
       ],
       "chain": [
@@ -231,7 +234,204 @@
           "explain": "燈芯要先修剪。",
           "source": "虛構測試資料，僅供程式與端對端測試"
         }
+      ],
+      "activities": [
+        {
+          "item_id": "lamp-p1-log",
+          "point_id": "p1",
+          "context_id": "lamp-log-box",
+          "npc_id": "keeper",
+          "model": "evidence_cards",
+          "model_version": 1,
+          "cooperation": "single_control",
+          "interactions": [
+            "compare",
+            "sequence"
+          ],
+          "strategy_ids": [
+            "inquiry"
+          ],
+          "prompt": "守燈人那晚先加油，還是先打開遮板？",
+          "parameters": {
+            "cards": [
+              {
+                "card_id": "log_oil",
+                "title": "守燈日誌甲",
+                "text": "燈裡加滿油。",
+                "date": "2026-01-05",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "card_id": "log_shutter",
+                "title": "守燈日誌乙",
+                "text": "打開遮板。",
+                "date": "2026-01-06",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "card_id": "sketch",
+                "title": "速寫丙",
+                "text": "燈塔亮著燈。",
+                "date": null,
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              }
+            ],
+            "predict_claims": {
+              "a_first": "log_oil",
+              "b_first": "log_shutter",
+              "cannot_tell": null
+            }
+          },
+          "predict_choices": [
+            {
+              "choice_id": "a_first",
+              "text": "加油在前"
+            },
+            {
+              "choice_id": "b_first",
+              "text": "遮板在前"
+            },
+            {
+              "choice_id": "cannot_tell",
+              "text": "看不出來"
+            }
+          ],
+          "evidence": {
+            "item_id": "lamp-p1-ev",
+            "prompt": "挑出有日期的日誌，依時間由早到晚排好。",
+            "card_ids": [
+              "log_oil",
+              "log_shutter",
+              "sketch"
+            ]
+          },
+          "variant_ids": [
+            "lamp-p1-other-night"
+          ],
+          "rubric_id": "lamp_log_v1",
+          "hint_pre": "翻日誌時，先看每一頁有沒有寫日期。",
+          "spoiler_refs": {
+            "scenario_ids": [],
+            "quiz_ids": [],
+            "fog_ids": []
+          },
+          "spoiler_terms": [
+            "1 月 5 日",
+            "1 月 6 日"
+          ],
+          "lines": [
+            {
+              "template_id": "locked",
+              "event": "locked",
+              "after_reveal_only": false,
+              "text": "大家都想好了，一起翻日誌吧。"
+            },
+            {
+              "template_id": "reveal_ok",
+              "event": "reveal_ok",
+              "after_reveal_only": true,
+              "text": "跟你想的一樣，日期排得出來。"
+            },
+            {
+              "template_id": "reveal_wrong",
+              "event": "reveal_wrong",
+              "after_reveal_only": true,
+              "text": "看看日期，跟你想的不一樣。"
+            },
+            {
+              "template_id": "ev_ok",
+              "event": "ev_ok",
+              "after_reveal_only": true,
+              "text": "有日期的照日期排，沒日期的放一邊。"
+            },
+            {
+              "template_id": "ev_sequence",
+              "event": "ev_sequence",
+              "after_reveal_only": true,
+              "text": "再看一次日期，哪頁比較早？"
+            }
+          ],
+          "effect_id": "keeper-lamp",
+          "source": "虛構測試資料，僅供程式與端對端測試",
+          "diagnoses": [
+            {
+              "choice_id": "b_first",
+              "observation": "日誌甲的日期比日誌乙早一天。",
+              "misconception_id": "m1",
+              "apprentice_lines": [
+                "你覺得先開遮板也一樣嗎？"
+              ],
+              "counterexamples": [
+                "有一晚遮板開了卻還沒加油，船整晚看不到燈。"
+              ],
+              "approval": "approved",
+              "reviewer": "技術主管（測試資料）",
+              "source": "虛構測試資料，僅供程式與端對端測試"
+            }
+          ]
+        }
       ]
+    }
+  ],
+  "rubrics": [
+    {
+      "rubric_id": "lamp_log_v1",
+      "version": 1,
+      "item_id": "lamp-p1-log",
+      "predict": {
+        "answer": "a_first",
+        "partial_rule": null,
+        "correction": "日誌甲的日期比日誌乙早，先加油。",
+        "source": "虛構測試資料，僅供程式與端對端測試"
+      },
+      "evidence": {
+        "item_id": "lamp-p1-ev",
+        "order": [
+          "log_oil",
+          "log_shutter"
+        ],
+        "exclude": [
+          "sketch"
+        ],
+        "partial_rule": "set_only"
+      },
+      "variants": {
+        "lamp-p1-other-night": {
+          "answer": [
+            "on_fire"
+          ],
+          "correction": "另一晚的日誌顯示先點火，之後才開遮板。",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      }
+    }
+  ],
+  "variants": [
+    {
+      "variant_id": "lamp-p1-other-night",
+      "concept_id": "lamp",
+      "point_id": "p1",
+      "context_id": "lamp-night-box",
+      "variant_kind": [
+        "reverse",
+        "numeric"
+      ],
+      "prompt": "另一晚的日誌寫 2 月 1 日晚上 6 點點火，同晚 7 點開遮板。哪件事先做？",
+      "choices": [
+        {
+          "choice_id": "on_fire",
+          "text": "點火"
+        },
+        {
+          "choice_id": "on_shutter",
+          "text": "開遮板"
+        },
+        {
+          "choice_id": "on_unknown",
+          "text": "看不出來"
+        }
+      ],
+      "source": "虛構測試資料，僅供程式與端對端測試"
     }
   ]
 }
