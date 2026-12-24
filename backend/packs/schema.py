@@ -797,6 +797,7 @@ class Pack(_Model):
     variants: list[Variant] = Field(default_factory=list)      # 版本 2（§1.6、§1.10）
     villagers: list[Villager] = Field(default_factory=list)  # P1（w4-content §4.1）；空時不序列化
     travels: list[Travel] = Field(default_factory=list)      # P1（w4-content §4.2）；空時不序列化
+    dev_only: StrictBool = False                               # §1.15：只限開發／測試，即使 reviewed 也不上線；false 時不序列化
     fictional: StrictBool = False                              # PM-3、I-9：明確宣告虛構練習內容；false 時不序列化
     practice_notice: Optional[PracticeNotice] = None           # PM-3；fictional 才可有，沒寫時補預設；未用時不序列化
     review_record: Optional[ReviewRecord] = None               # PM-3；未用時不序列化
@@ -854,10 +855,15 @@ class Pack(_Model):
     def _omit_empty_p1(self, handler):
         out = handler(self)
         if isinstance(out, dict):
-            for key in ("fictional", "villagers", "travels", "practice_notice", "review_record"):
+            for key in ("dev_only", "fictional", "villagers", "travels", "practice_notice", "review_record"):
                 if not out.get(key):
                     out.pop(key, None)
         return out
+
+    @property
+    def shippable(self) -> bool:
+        """§1.15：可以給正式房的包＝ reviewed 且不是 dev_only。"""
+        return self.status == "reviewed" and not self.dev_only
 
     def concept(self, concept_id: str) -> Concept:
         for c in self.concepts:

@@ -412,6 +412,18 @@ teacher_notes(report, world) -> list[str]
 - **先試已審核的替代再報缺口**：講解回合的改抽、核可組句、其他已審核迷霧段落都算。AI 迷霧段落、`pending` 的組句或段落、沒開的功能（組句、擴充房活動）與語音**一律不算**。
 - `teacher_notes`：不通過時第一行是「本局不支援全程免打字」，其後每個缺口一行（區名、原因、範圍）。通過時回空清單：要標「支援」須另有無 AI、無麥克風、無必填文字的全程測試佐證（§G.5），這個檢查不宣稱支援。
 
+### 1.15 只限開發／測試的包（`dev_only`，PM PR #82）
+
+港史包等練習或測試資料，即使改成 `status: reviewed` 並填 `review_record`，也**不得自動上線**。
+
+| 欄位 | 規則 |
+| --- | --- |
+| `dev_only` | 布林（嚴格），預設 `false`，`false` 時不序列化（既有包的 `pack_revision` 不變）。`true` 表示只給開發／測試島 |
+
+- `Pack.shippable` ＝ `status == "reviewed"` 且 `dev_only` 為 false。正式房只能用 shippable 的包。
+- 現況：預設載入目錄 `content/packs` 不讀 `content/packs/dev` 與 `content/packs/test`；但 Server 的 `_servable_packs` 只看 `status`，所以把 `FEYNRUTA_PACKS_DIR` 指到開發目錄或把檔案搬進根目錄時，reviewed 的港史包會上線。**待 backend-core**：`_servable_packs` 改用 `shippable`（`dev_only` 只在 `allow_pending_packs` 時放行）。
+- `content/packs/dev/harbor-history.json` 與 `content/packs/test/compose-test.json` 都標 `dev_only: true`。
+
 ## 2. 後續分檔與編輯器
 
 分檔是編輯方式，執行時只讀同一份正規化資料。後續載入器同時掃描根目錄單檔及下一層的 `manifest.json`。固定對應如下。
