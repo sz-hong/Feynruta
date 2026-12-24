@@ -825,6 +825,10 @@ class Room:
             await c.move_to(enc["x"], enc["z"] + 1)
         for c in cs:
             r = await c.req("EXP_INTERACT", {"encounter_id": G08_BOSS}, "other")
+            if r["type"] == "ERROR" and r["payload"].get("code") == "TOO_FAR":    # 位置還沒到（剛重連）：再走一次
+                await c.move_to(enc["x"], enc["z"] + 1)
+                await asyncio.sleep(0.5)
+                r = await c.req("EXP_INTERACT", {"encounter_id": G08_BOSS}, "other")
             if r["type"] == "ERROR":
                 st.err(f"EXP_INTERACT boss:{r['payload'].get('code')}")
                 return out
@@ -860,7 +864,15 @@ class Room:
                     r = await c.req("EXP_BOSS_MODE", {**base, "mode": act}, "other")
                     acted = True
                     if r["type"] == "ERROR":
-                        st.err(f"EXP_BOSS_MODE:{r['payload'].get('code')}")
+                        now = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+                        if r["payload"].get("code") in ("ALREADY_SUBMITTED", "WRONG_STEP") and (
+                                not now.get("in_battle") or now["round"] > rnd
+                                or (now["round"] == rnd and now.get("mode") in ("timeout", "disconnected"))):
+                            # 選擇晚於本人的截止（選前重連、慢回應）：Server 已記逾時，回合可能已結算（§G.1 裁定 a）
+                            out[(c.name, "unanswered")] += 1
+                            st.g08_count("late choice after own deadline (expected)")
+                        else:
+                            st.err(f"EXP_BOSS_MODE:{r['payload'].get('code')}")
                         continue
                     st.g08_count(f"mode {act}")
                     if random.random() < 0.2:                               # 回合還在才重送：最後一個 skip 會結算回合，
@@ -940,7 +952,10 @@ async def run_lab(args) -> dict:
     async with httpx.AsyncClient(base_url=base, timeout=60, limits=limits) as http:
 
         async def seam(method: str, path: str, body: dict | None = None) -> dict:
-            r = await http.request(method, path, json=body, headers=seam_h)
+            try:
+                r = await http.request(method, path, json=body, headers=seam_h)
+            except httpx.RemoteProtocolError:                     # keep-alive 連線剛被 Server 關掉：重送一次
+                r = await http.request(method, path, json=body, headers=seam_h)
             r.raise_for_status()
             return r.json()
 

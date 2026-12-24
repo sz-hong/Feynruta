@@ -219,3 +219,20 @@ def test_no_resend_after_the_last_skip_settled_the_round(monkeypatch):
     asyncio.run(room._boss())
     assert [p.get("mode") for t, p in cs[1].sent if t == "EXP_BOSS_MODE"] == ["ready", "skip"]
     assert st.errors == {}
+
+
+def test_choice_after_own_deadline_counts_the_servers_timeout(monkeypatch):
+    """A slow reconnect can land after the player's own deadline: the server records the timeout and may settle the
+    round, so the late choice is refused (ALREADY_SUBMITTED, or WRONG_STEP once the round moved on; ruling a).
+    The client counts the server's unanswered row instead of an error (G3: 1 such race, DB had one row more)."""
+    st, room, cs, _ = _boss_room(monkeypatch, {"a": "reconnect", "b": "free"})
+    script = cs[0].script
+
+    async def late(c):                                     # a's own deadline passes while it reconnects
+        script.mode["a"] = "timeout"
+        script.answered.add("a")
+        script.settle()
+    room._boss_reconnect = late
+    out = asyncio.run(room._boss())
+    assert out[("a", "unanswered")] == 1 and st.errors == {}, (out, st.errors)
+    assert st.g08_sent["late choice after own deadline (expected)"] == 1
