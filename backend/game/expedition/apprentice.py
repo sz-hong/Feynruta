@@ -805,6 +805,9 @@ def teach_check_act(pack, state: dict, action: str, *, choice_id: Optional[str] 
 
 MONSTER_MAX = {False: 1, True: 2}                  # FogSegment.elite → 最多幾則
 MONSTER_PROMPT = "可是，{wrong}……不是嗎？"          # 與村民反例同一句框（W4 起使用）
+# G08 W5h：精英怪第 2 則把已核可反例句（原文、去句尾標點）放進固定問句框，請玩家解釋。
+# 反例句上限 80 字，套框後 ≤ 92 字，在追問題幹上限（300）內。
+MONSTER_CX_PROMPT = "「{counterexample}」這件事，你要怎麼解釋？"
 # 收尾句框（列入 PM 內容審核清單）：只有已核可診斷的觀察才算「證據」，否則只說正解與出處
 MONSTER_CLOSING_EVIDENCE = "{evidence}，所以「{wrong}」不成立。正確說法：{correct}（{source}）"
 MONSTER_CLOSING_PLAIN = "正確說法：{correct}（{source}）"
@@ -842,7 +845,8 @@ def _monster_candidates(concept, seg) -> list[tuple[str, object, str, str]]:
     for m, source in mis_list:
         for i, d in enumerate(_approved_diagnoses(concept, m.id)):
             for j, cx in enumerate(d.counterexamples):
-                out.append((f"{seg.fog_id}:{m.id}:cx{i}.{j}", m, cx, source))
+                prompt = MONSTER_CX_PROMPT.format(counterexample=cx.rstrip("。！？.!?"))
+                out.append((f"{seg.fog_id}:{m.id}:cx{i}.{j}", m, prompt, source))
     return out
 
 
