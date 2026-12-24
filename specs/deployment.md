@@ -50,6 +50,8 @@ python -m client.main http://127.0.0.1:8000
 
 參數是 Server 的網址。省略時依序使用環境變數 `FEYNRUTA_SERVER`，再來是正式版 Server（`client/net/rest.py` 的 `DEFAULT_SERVER`，目前是部署在 Render 的 `https://feynruta.onrender.com`）。登入畫面不顯示 Server 網址。
 
+`FEYNRUTA_VOICE=1`（Client 端，預設關）開放選用語音（G11）。在 Windows x64 與 macOS arm64 實機驗證完成前，正式版不開：沒有設定時畫面不出現語音按鈕，也不建立系統語音。開放後，語音輸入與朗讀仍各自預設關閉。
+
 整個 Client 是一款 3D 遊戲：開場是夜晚的燈塔，登入後相機飛到群島上空的港口大廳，配對、各模式的遊戲、揭曉、結算、學習歷程都在同一片 3D 群島中進行（滑鼠拖曳可環視、滾輪縮放）。電腦需要支援 3D（QtWebEngine 與 WebGL）。
 
 Windows 上 Client 會自動改用 OpenGL 合成畫面（`QSG_RHI_BACKEND=opengl`）；Qt 6 預設的 Direct3D 11 會讓地圖、左側欄等面板閃爍。要換回來，啟動前自己設定 `QSG_RHI_BACKEND`（例如 `d3d11`）即可。

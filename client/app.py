@@ -99,10 +99,9 @@ class MainWindow(QMainWindow):
         self.port_card: Optional[dict] = None   # W5-1：港口裡眼前的回港卡（重新載入時重送）
         self._port_done: set[str] = set()        # 已選過（接受／先不要）的 card_id：之後的補送不再出現
         self.naval: dict = {}                   # 海上砲戰：最近一次的 SEA_START／SEA_END（畫面重新載入時重送）
-        from client.voice.controller import VoiceController
-        from client.voice.qt_devices import QtSpeaker
+        from client.voice.controller import VoiceController, default_speaker_factory
         # G11（ADR-0002）：預設全關；轉寫器（語音套件）不在這一版，沒有轉寫器時按鈕不出現、一切照舊
-        self.voice = VoiceController(self, speaker_factory=QtSpeaker if self.view is not None else None)
+        self.voice = VoiceController(self, speaker_factory=default_speaker_factory() if self.view is not None else None)
         if self.page_guard is not None:
             self.page_guard.renderer_lost.connect(lambda: self.voice.on_renderer_lost())
         self.ws.message.connect(self._on_message)

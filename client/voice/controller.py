@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -207,3 +208,11 @@ class _LazyMic:
 def _default_mic() -> MicDevice:
     from client.voice.qt_devices import QtMic
     return QtMic()
+
+
+def default_speaker_factory() -> Optional[Callable[[], Speaker]]:
+    """FEYNRUTA_VOICE（Client 設定，預設關）：實機驗證（PM-16、PM-17）前，語音功能不對一般玩家出現，也不碰系統語音。"""
+    if os.environ.get("FEYNRUTA_VOICE", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return None
+    from client.voice.qt_devices import QtSpeaker
+    return QtSpeaker
