@@ -171,6 +171,7 @@ CREATE INDEX IF NOT EXISTS ix_xp_ledger_user ON xp_ledger (username);
 -- QA W5（同類路徑）：每次場次結束都依使用者查錯題本與章節最近結果；沒有索引時是全表掃描（隨所有人的資料成長）
 CREATE INDEX IF NOT EXISTS ix_lesson_book_user ON lesson_book (username, resolved_at);
 CREATE INDEX IF NOT EXISTS ix_concept_results_recent ON concept_results (username, pack_id, chapter_id, played_at);
+CREATE INDEX IF NOT EXISTS ix_session_results_user_session ON session_results (username, session_id);
 """
 
 # ---------------------------------------------------------------------- 遷移（SPEC-EXP-SYNC §2.4）
@@ -498,6 +499,18 @@ class UnitOfWork:
             "ON CONFLICT (username) DO UPDATE SET version = excluded.version, n_reports = excluded.n_reports, "
             "max_rowid = excluded.max_rowid, agg_json = excluded.agg_json",
             (username, version, n_reports, agg_json, username, n_reports, username))
+
+    def store_report_agg(self, username: str, version: str, n_reports: int, max_rowid: int, agg_json: str) -> None:
+        """寫回重建好的報告彙總（QA W5，GET /me/profile）：只有本人 session_results 此刻仍是 (n_reports,
+        max_rowid) 時才寫；否則（重建期間又有報告寫入或刪除）什麼都不做，下次需要時再重建。"""
+        self.execute(
+            "INSERT INTO user_report_agg (username, version, n_reports, max_rowid, agg_json) "
+            "SELECT ?, ?, ?, ?, ? "
+            "WHERE (SELECT COUNT(*) FROM session_results WHERE username = ?) = ? "
+            "AND (SELECT COALESCE(MAX(rowid), 0) FROM session_results WHERE username = ?) = ? "
+            "ON CONFLICT (username) DO UPDATE SET version = excluded.version, n_reports = excluded.n_reports, "
+            "max_rowid = excluded.max_rowid, agg_json = excluded.agg_json",
+            (username, version, n_reports, max_rowid, agg_json, username, n_reports, username, max_rowid))
 
     def record_lab_action(self, session_id: int, username: str, action_id: str, lab_id: str, action: str,
                           payload_hash: str, result: dict) -> None:
@@ -1230,6 +1243,34 @@ class Database:
             return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"],
                      "_key": (r["ended_at"], r["session_id"], r["rowid"])} for r in rows]
         return self._read_sync(fn)
+
+    async def reports_for_session(self, username: str, session_id: int) -> list[dict]:
+        """本人在一場的報告（探險重播）：只讀、只解壓那一場的列；順序同 reports()。"""
+        rows = await self._read(lambda c: c.execute(
+            "SELECT session_id, report_json, ended_at FROM session_results WHERE username=? AND session_id=? "
+            "ORDER BY ended_at, session_id, rowid", (username, session_id)).fetchall())
+        return [{**_unpack_json(r["report_json"]), "session_id": r["session_id"], "ended_at": r["ended_at"]}
+                for r in rows]
+
+    def evidence_page_sync(self, username: str, after: Optional[tuple], limit: int) -> list[dict]:
+        """GET /me/profile 用（在執行緒呼叫）：本人證據的一頁，順序同 evidence()（occurred_at, event_id）。
+        after：上一頁最後一列的 (occurred_at, event_id)。"""
+        def fn(c):
+            if after is None:
+                rows = c.execute("SELECT * FROM expedition_evidence WHERE username=? "
+                                 "ORDER BY occurred_at, event_id LIMIT ?", (username, limit)).fetchall()
+            else:
+                rows = c.execute("SELECT * FROM expedition_evidence WHERE username=? AND (occurred_at, event_id) > (?, ?) "
+                                 "ORDER BY occurred_at, event_id LIMIT ?", (username, *after, limit)).fetchall()
+            return [dict(r) for r in rows]
+        return self._read_sync(fn)
+
+    def history_sync(self, username: str) -> list[dict]:
+        """同 history()，同步版（在執行緒呼叫；GET /me/profile）。"""
+        return self._read_sync(lambda c: [dict(r) for r in c.execute(
+            "SELECT r.session_id, s.pack_id, r.mode, r.stars, r.xp, r.ended_at FROM session_results r "
+            "JOIN sessions s ON s.id = r.session_id WHERE r.username=? ORDER BY r.ended_at DESC, r.session_id DESC",
+            (username,)).fetchall()])
 
     async def save_replay(self, session_id: int, replay: dict) -> None:
         await self._run(lambda c: c.execute(
