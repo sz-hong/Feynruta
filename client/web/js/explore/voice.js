@@ -1,8 +1,10 @@
 /* 裝置端選用語音（G11，ADR-0002；client-ui §7「語音選用」）。
  *
  *   APP.expVoice.onEvent(ev)      main.js 的 kind: "voice"：{caps:{stt,tts}, on, read_aloud, state, text, error, error_text}
- *   APP.expVoice.bar(confirm, turn) 講解文字欄位下方的語音列（同一個元素，換卡片時搬過去）；confirm(text) 回 Promise<錯誤字串>
+ *   APP.expVoice.bar(confirm, turn, opts) 講解文字欄位下方的語音列（同一個元素，換卡片時搬過去）；confirm(text) 回 Promise<錯誤字串>
  *                                 ＝與鍵入同一個送出函式，只是改走 APP.api.voiceConfirm（Python 只送一次）
+ *                                 opts.above()：預覽時放在「送出這段話」上方的元素（題目卡的信心）；預覽時鍵入框與卡片上的信心收起，
+ *                                 玩家送出的信心一定是預覽裡看得到的那一個
  *   APP.expVoice.say(text)        朗讀開著時唸 NPC 的話；字幕（卡片上的文字）永遠都在
  *
  * 預設全部關閉；Python 說沒有轉寫器（caps.stt false）就不顯示任何語音按鈕，畫面與鍵入完全照舊。
@@ -71,9 +73,10 @@
     const err = el("div.voice-err", { role: "status" });
     const row1 = el("div.voice-row", [mic, read]);
     const row2 = el("div.voice-row", [hold, cancel, status]);
-    const box = el("div.voice-preview-box", [plabel, preview, el("div.voice-row", [drop, send])]);
+    const above = el("div.voice-above");
+    const box = el("div.voice-preview-box", [plabel, preview, above, el("div.voice-row", [drop, send])]);
     root = el("div.voicebar", { role: "group", "aria-label": "語音" }, [row1, row2, hint, box, err]);
-    parts = { mic, read, hold, hint, status, cancel, preview, send, err, row2, box };
+    parts = { mic, read, hold, hint, status, cancel, preview, send, err, row2, box, above };
   }
 
   function show(n, on) { n.hidden = !on; }
@@ -96,6 +99,8 @@
     show(p.cancel, live && (s === "listening" || s === "transcribing"));
     p.status.textContent = !live ? "" : s === "listening" ? "正在聽……放開就停" : s === "transcribing" ? "正在轉成文字……" : "";
     show(p.box, live && s === "preview");
+    root.classList.toggle("previewing", live && s === "preview");     // CSS 依此收起鍵入框與卡片上的信心
+    if ((s === "preview") !== (lastState === "preview")) fillAbove();
     if (s === "preview" && lastState !== "preview") {
       p.preview.value = st.text;                            // value＝純文字
       setTimeout(() => {
@@ -110,6 +115,12 @@
     lastState = s;
   }
 
+  function fillAbove() {
+    const n = aboveFn && st.state === "preview" && st.on ? aboveFn() : null;       // 只在預覽時才有第二份信心
+    parts.above.replaceChildren(...(n ? [n] : []));
+    show(parts.above, !!n);
+  }
+
   function confirm() {
     if (sending || st.state !== "preview" || !confirmFn) return;
     const text = parts.preview.value;
@@ -121,7 +132,7 @@
   }
 
   /** confirm(text)：把 text 放進講解欄位，照鍵入的送出流程檢查，最後經 APP.api.voiceConfirm 送出；回 Promise<錯誤字串|空>。 */
-  function bar(confirm, turn) {
+  function bar(confirm, turn, opts) {
     if (!st.caps.stt && !st.caps.tts) return null;          // 沒有語音能力：畫面完全照舊
     if (typeof turn === "string" && turn !== lastTurn) {     // 換題：Python 讓進行中的語音作廢（PM-17）
       lastTurn = turn;
@@ -129,11 +140,13 @@
     }
     if (!root) build();
     confirmFn = typeof confirm === "function" ? confirm : null;
+    aboveFn = opts && typeof opts.above === "function" ? opts.above : null;
     paint();
+    fillAbove();
     return root;
   }
 
-  let lastSaid = "", lastTurn = null;
+  let lastSaid = "", lastTurn = null, aboveFn = null;
   function settle() {                                       // 畫面重畫後：語音列不在畫面上 → 告訴 Python 沒有題目
     if (root && document.contains(root)) return;
     if (lastTurn !== null && lastTurn !== "") { lastTurn = ""; if (APP.api.voiceTurn) APP.api.voiceTurn(""); }

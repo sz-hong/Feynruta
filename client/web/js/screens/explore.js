@@ -1312,7 +1312,7 @@
       meter();
       // G11：語音列（有轉寫器才出現）；確認後走同一個 submitAnswer，只是改由 Python 送一次
       const vb = APP.expVoice && APP.expVoice.bar(text => { enc.answer = text; ta.value = text; meter(); return submitAnswer(problem, APP.api.voiceConfirm); },
-        `${enc.id}:question:${(enc.q && (enc.q.id || enc.q.question_id || enc.q.prompt)) || ""}`);
+        `${enc.id}:question:${(enc.q && (enc.q.id || enc.q.question_id || enc.q.prompt)) || ""}`, { above: () => betRow({ compact: true }) });
       body = el("div.cardbody", vb ? [ta, m, vb] : [ta, m]);
       setTimeout(() => ta.focus(), 50);
     } else if (kind === "fog") {
@@ -1349,6 +1349,7 @@
     const hintBtn = !enc.hint && hints > 0 ? button(`💡 提示卷（${hints}）`, () => useItem("hint"), "small ghost") : null;
     card.append(betRow());
     const submit = button("送出 ▸", () => submitAnswer(problem), "small");
+    submit.dataset.answerSend = "1";
     if (compose) {
       submit.dataset.composeSend = "1";
       if (APP.expBoss.composeReady(q, enc.answer)) { submit.disabled = true; submit.title = APP.expBoss.composeReady(q, enc.answer); }
@@ -1370,7 +1371,8 @@
     return el("div.exp-betbox", [
       el("div.exp-betrow", [el("span.exp-betlabel", "信心"), el("div.exp-bets", boxes), charm]),
       // 第一次出現時一句提示，之後只在選了以後顯示這一格的得失（C4）
-      cur ? el("div.exp-betinfo", `${cur.gain}・${cur.loss}`)
+      opts.compact ? null                                   // 語音預覽：省一行，「送出這段話」不必捲動就看得到（得失寫在按鈕上）
+        : cur ? el("div.exp-betinfo", `${cur.gain}・${cur.loss}`)
         : !hudFlags.bet ? el("div.exp-betinfo", "越有把握，答對拿越多，答錯也扣越多。照實選最划算。") : null,
     ]);
   }
