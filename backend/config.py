@@ -19,6 +19,7 @@ class Settings:
     ai_model: str = "claude-opus-5-5"
     # 防濫用（specs/deployment.md「資安」）：0 表示不限。這裡的預設是「不限」，給測試直接建 Settings 用；
     # 正式啟動走 get_settings()，套用 PRODUCTION_LIMITS，可用環境變數 FEYNRUTA_<名稱大寫> 覆寫。
+    exp_private_calls_per_visit: int = 6   # SPEC-AI §8.6：每人每趟私人 AI 呼叫（含重試；目前只有 exp_recap）
     ai_per_user_hour: int = 0            # 每位玩家每小時最多觸發幾次 AI 呼叫，超過改用規則判定
     ai_global_hour: int = 0              # 整台伺服器每小時最多幾次 AI 呼叫
     login_per_min: int = 0               # 每個來源 IP 每分鐘最多登入幾次（不論成功失敗）
@@ -26,6 +27,7 @@ class Settings:
     register_per_hour: int = 0           # 每個來源 IP 每小時最多註冊幾個帳號
     register_global_hour: int = 0        # 整台伺服器每小時最多註冊幾個帳號（IP 判斷不到時的保底）
     ws_msgs_per_sec: float = 0           # 每條連線每秒平均最多幾則訊息（短時間可到 2 倍）
+    history_reads_per_min: int = 0       # 讀個人歷程的 GET（/me/*、replay）每位玩家每個路由每分鐘最多幾次；0 = 不限
     token_ttl_sec: float = 0             # 登入 token 的有效期限（秒）
     client_ip_header: str = ""           # 反向代理覆寫的來源 IP 標頭，例如 Render 用 True-Client-IP
     harbor_flush_sec: float = 0.1        # 港口合併廣播的間隔
@@ -37,6 +39,9 @@ class Settings:
     lab_continue_solo: bool = False      # 一人續做 continue_solo
     strategy_registry_enabled: bool = False   # 導演／學徒走策略登錄器
     port_cards: bool = False             # W5 G10：回港卡、登島目標與回顧（SYNC §12）
+    boss_explain_modes: bool = False     # W5 G08：關主「講」回合的作答方式（SYNC §12）
+    boss_phases: bool = False            # W5 G08：關主選題階段
+    fog_followups: bool = False          # W5 G08：迷霧怪證據追問
     trial_teams_path: str = ""           # W5-7：試玩隊伍登錄表（protocol「固定分組」）；空字串＝沒有登錄表
     # §11.4：有設定才提供 GET /debug/stats（Bearer）。直接讀環境變數，測試與正式啟動都一樣
     report_queue_max: int = 1000         # SYNC §2.3：報告重試佇列上限，滿了丟最舊的
@@ -52,6 +57,8 @@ class Settings:
     lab_evidence_tries: int = 2          # 挑證據次數
     lab_variant_max_per_island: int = 2  # 每島變式上限
     boss_invite_timeout_s: float = 30    # §9.3 關主邀請逾時
+    boss_mode_timeout_s: float = 30      # W5 G08：多人房選擇作答方式的時限（每人各自；單人不限時）
+    boss_mode_ready_grace_s: float = 5   # W5 G08：送出 mode_offer 後沒收到 ready 多久由 Server 起算
     storage_retry_s: float = 1           # ADR-0001 §5.4：伺服器端轉移交易失敗後多久重試
     storage_retry_max: int = 30          # 最多重試次數；超過記 CRITICAL
     storage_min_free_mb: float = 100     # §2.5：低於此可用空間拒絕建立新組
@@ -80,6 +87,7 @@ PRODUCTION_LIMITS = {
     "register_global_hour": 200,
     "ws_msgs_per_sec": 30,
     "token_ttl_sec": 7 * 24 * 3600,
+    "history_reads_per_min": 30,        # Client 每次回港口、進圖書塔各讀一次；正常使用遠低於此
 }
 
 
@@ -89,7 +97,7 @@ def get_settings() -> Settings:
     s.packs_dir = os.environ.get("FEYNRUTA_PACKS_DIR", s.packs_dir)
     s.ai = os.environ.get("FEYNRUTA_AI") or ("claude" if os.environ.get("ANTHROPIC_API_KEY") else "off")
     s.ai_model = os.environ.get("FEYNRUTA_AI_MODEL", s.ai_model)
-    for name in ("ai_per_user_hour", "ai_global_hour", "login_per_min", "login_fail_per_user",
+    for name in ("exp_private_calls_per_visit", "history_reads_per_min", "ai_per_user_hour", "ai_global_hour", "login_per_min", "login_fail_per_user",
                  "register_per_hour", "register_global_hour"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, int(os.environ["FEYNRUTA_" + name.upper()]))
@@ -103,7 +111,7 @@ def get_settings() -> Settings:
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, int(os.environ["FEYNRUTA_" + name.upper()]))
     for name in ("grace_sec", "lab_predict_window_s", "lab_control_idle_s", "lab_start_open_s", "lab_departed_hold_s",
-                 "lab_noon_any_s", "boss_invite_timeout_s", "storage_retry_s", "storage_min_free_mb",
+                 "lab_noon_any_s", "boss_invite_timeout_s", "boss_mode_timeout_s", "boss_mode_ready_grace_s", "storage_retry_s", "storage_min_free_mb",
                  "action_ledger_keep_h", "evidence_keep_days", "session_event_keep_days", "maintenance_interval_s",
                  "ai_queue_wait_s", "lab_move_coalesce_ms"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
@@ -111,7 +119,7 @@ def get_settings() -> Settings:
     if os.environ.get("FEYNRUTA_TRIAL_TEAMS_PATH"):
         s.trial_teams_path = os.environ["FEYNRUTA_TRIAL_TEAMS_PATH"]
     for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
-                 "port_cards", "allow_pending_packs"):
+                 "port_cards", "allow_pending_packs", "boss_explain_modes", "boss_phases", "fog_followups"):
         setattr(s, name, os.environ.get("FEYNRUTA_" + name.upper(), "").strip().lower() in ("1", "true", "yes", "on"))
     return s
 

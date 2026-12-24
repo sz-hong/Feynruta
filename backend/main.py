@@ -38,7 +38,7 @@ from shared.protocol import (
     check_lab_result,
     check_talk_result,
     check_log_result,
-    check_port_check_result,
+    check_boss_entry_result, check_boss_mode_result, check_port_check_result,
     is_private_only,
     register_lab_control_ids,
     parse_client_message,
@@ -55,17 +55,22 @@ from .config import Settings, get_settings, load_trial_teams
 from .game.expedition import ExpeditionGame
 from .game.expedition.lab import LAB_DEFAULTS
 from .game.harbor import Harbor
-from .game.base import AIRequest, BaseGame, Outbound
+from .game.base import AIRequest, BaseGame, Outbound, to_user
 from .game.lobby import Lobby, Room, default_machine
 from .game.naval import NavalGame
 from .game.plan import LabPlan, payload_hash
 from .learning.aggregate import LearningHistory
 from .learning import service as learning
 from .learning.review import lesson_due
+from .learning.events import row_to_event
+from .learning.metrics import boss_round_report
 from .packs.loader import load_packs
 from .security import AIBudget, RateLimiter, client_ip
 from .store.db import Conflict, Database, Duplicate, StorageError, port_state
 from .game.expedition import port as port_mod
+from .ai import recap as ai_recap
+from .packs import typing_free as typing_free_mod
+from .ai.schemas import P1_SCHEMAS
 from .game.expedition.lab import event_log_payload
 
 log = logging.getLogger("feynruta.hub")
@@ -244,7 +249,8 @@ class Connection:
 
 
 W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
-            "port_cards")                                                                             # SYNC §12（W5：port_cards）
+            "port_cards", "boss_explain_modes", "boss_phases", "fog_followups")                      # SYNC §12（W5：port_cards、G08）
+BOSS_MODE_CFG = ("boss_mode_timeout_s", "boss_mode_ready_grace_s")                                   # SYNC §12（W5 G08）→ game.lab_cfg
 
 
 def _active_travels(packs, settings) -> dict:
@@ -381,14 +387,18 @@ class MoveHold:
 
 # SPEC-EXP-SYNC §4.3：計入每場次動作上限的訊息（EXP_PEER_* 另外以前綴判斷）；EXP_MOVE 不算
 SESSION_CAPPED = frozenset({"EXP_LAB", "EXP_INTERACT", "EXP_ANSWER", "EXP_RALLY_START", "EXP_RALLY_SKIP",
-                            "EXP_GUIDE", "EXP_IDLE"})
-EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"})     # 一般房回 WRONG_STEP
+                            "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"})
+EAI_ONLY = frozenset({"EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"})     # 一般房回 WRONG_STEP
+FLAG_ONLY = {"EXP_BOSS_MODE": "boss_explain_modes"}                # W5 G08：旗標關 → WRONG_STEP，不交給狀態機
 IDLE_MIN_INTERVAL_S = 10.0          # protocol「Hub 路由與限次」：EXP_IDLE 每條連線至少間隔（Client 45 秒一次）
 RESULT_MODELS = {"EXP_IDLE": ExpIdleResult, "EXP_GUIDE": ExpGuideResult,     # RESULT 送出前驗證
                  "EXP_TALK": check_talk_result,                                 # I-12：talk_result.correction
                  "EXP_LOG": check_log_result,                                   # W5：recap
-                 "EXP_PORT_CHECK": check_port_check_result}                     # W5-4：學徒檢查的畫面
-RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK"})                                         # 上表中是函式而非模型的
+                 "EXP_PORT_CHECK": check_port_check_result,                     # W5-4：學徒檢查的畫面
+                 "EXP_BOSS_MODE": check_boss_mode_result,                       # W5 G08：作答方式
+                 "EXP_INTERACT": check_boss_entry_result,                       # G08：進關主戰的本人欄位
+                 "EXP_RALLY_START": check_boss_entry_result}
+RESULT_CHECKS = frozenset({"EXP_TALK", "EXP_LOG", "EXP_PORT_CHECK", "EXP_BOSS_MODE", "EXP_INTERACT", "EXP_RALLY_START"})                                         # 上表中是函式而非模型的
 
 
 @dataclass(eq=False)
@@ -458,7 +468,12 @@ class Hub:
         self._report_drain = asyncio.Lock()
         self._setup: dict = {}      # 建立狀態機前由 _prepare 填入（每日一橋的題目）
         self.ai = AIRunner(ai_backend) if ai_backend is not None else _make_ai(settings)
+        if self.ai is not None and _recap_flags(settings):
+            self.ai.timeouts.setdefault(ai_recap.KIND, ai_recap.TIMEOUT_S)      # SPEC-AI §8.5：5 秒、3 次
         self.ai_tasks: set[asyncio.Task] = set()
+        self._recap_tasks: dict[asyncio.Task, Room] = {}       # W5-16：進行中的 exp_recap → 房（算進 AI 佇列的進行中）
+        self._recap_asked: collections.OrderedDict = collections.OrderedDict()   # (user, visit_id)：每趟 1 次
+        self._private_calls: collections.OrderedDict = collections.OrderedDict() # (user, visit_id) → 已用次數
         self.db = db if db is not None else Database(settings.db_path)   # AC-EXT-07b：可替換儲存（測試替身）
         self.tokens = TokenStore(ttl=settings.token_ttl_sec or None)
         self.ai_budget = AIBudget(settings.ai_per_user_hour, settings.ai_global_hour)
@@ -466,6 +481,8 @@ class Hub:
         self.login_fail = RateLimiter.per(settings.login_fail_per_user, 900)
         self.register_ip = RateLimiter.per(settings.register_per_hour, 3600)
         self.register_all = RateLimiter.per(settings.register_global_hour, 3600)
+        n = settings.history_reads_per_min                    # 讀個人歷程的 GET：依帳號、每個路由各自一個桶
+        self.history_reads = RateLimiter(n / 60, n, clock=lambda: self.mono_clock()) if n > 0 else None
         n = settings.session_actions_per_sec                  # SYNC §4.3：每位玩家每場次的動作上限
         self.session_actions = RateLimiter(n, n, clock=lambda: self.mono_clock()) if n > 0 else None
         self.packs = _servable_packs(load_packs(settings.packs_dir), settings)
@@ -495,7 +512,7 @@ class Hub:
         if isinstance(game, ExpeditionGame):
             game.clock = self.mono_clock
             game.wall_clock = self.clock                                        # 事件的 occurred_at（SYNC §1）
-            game.lab_cfg = {k: getattr(self.settings, k) for k in LAB_DEFAULTS}   # SYNC §13
+            game.lab_cfg = {k: getattr(self.settings, k) for k in (*LAB_DEFAULTS, *BOSS_MODE_CFG)}   # SYNC §13；G08 計時
             game.flags = {k: bool(getattr(self.settings, k)) for k in W4_FLAGS}   # SYNC §12 W4 開關
             game.trial = dict(TRIAL_DEFAULT)                 # W5-7：有人登島時由 _assign_trial 改寫
             pack_id = room.pack_id
@@ -504,6 +521,27 @@ class Hub:
                 return self._with_group(game, await self._load_learning_ctx(user, pack_id))
             game.learning_loader = loader
         return game
+
+    def _typing_free(self, room: Room) -> Optional[dict]:
+        """G08 D（AC-JNY-04、契約 §G.5）：島建好後，用實際主題包、種子與本房真的開啟的功能檢查免打字路徑。
+        回 {ok, gaps, teacher_notes}；只給開局紀錄與報告，不送給玩家。出錯只記錄，遊戲照常（回 None）。
+        純函式、只讀記憶體，很快，在建房流程裡直接算（不持房鎖）。"""
+        game = room.game
+        world = getattr(game, "world", None)
+        if room.mode != "expedition" or world is None:
+            return None
+        features = []
+        if self.exp_ai_of(room):
+            features.append(typing_free_mod.FEATURE_EXP_AI)
+            if (getattr(game, "flags", None) or {}).get("boss_explain_modes"):
+                features.append(typing_free_mod.FEATURE_COMPOSE)
+        try:
+            rep = typing_free_mod.typing_free(game.pack, world, features)
+            return {"ok": bool(rep["ok"]), "gaps": list(rep["gaps"]),
+                    "teacher_notes": list(typing_free_mod.teacher_notes(rep, world))}
+        except Exception:
+            log.exception("typing_free check failed for room %s pack %s; game continues", room.code, room.pack_id)
+            return None
 
     def _set_session(self, room: Room, session_id: int) -> None:
         """建立場次後：房間與狀態機都要知道 session_id（擴充房的事件列沒有它就不寫；SYNC §1）。"""
@@ -519,7 +557,7 @@ class Hub:
         attempts_by_lesson：{lesson_id: db.lesson_attempts(lesson_id)}。"""
         now = self.clock()
         view = await self.learning_history.handle(self.db, user)
-        lessons = [e for e in await self.db.lessons(user) if e["pack_id"] == pack_id and e.get("resolved_at") is None]
+        lessons = [e for e in await self.db.unresolved_lessons(user) if e["pack_id"] == pack_id]   # 不讀已結案（QA W5 漂移）
         ctx = {"history_view": view,
                "due_points": {(e["concept_id"], e["point_id"]) for e in lessons if lesson_due(e, now)},
                "lessons": lessons,
@@ -631,6 +669,8 @@ class Hub:
             text = encode(ob.message)                   # 每則推送只序列化一次，所有收件人送同一份文字
             for c in conns:
                 await c.send_text(text)
+            if ob.message.get("type") == "EXP_CLEAR" and ob.audience.kind == "user":   # W5-16：規則回顧已送到本人
+                self._recap_shown(room, ob.audience.key, (ob.message.get("payload") or {}).get("recap"))
 
     # ------------------------------------------------------------ §4.3 轉動合併（持有房鎖）
 
@@ -913,19 +953,25 @@ class Hub:
     # ------------------------------------------------------------ AI 佇列（SPEC-EXP-SYNC §10）
 
     def ai_queue_depth(self) -> tuple[int, int]:
-        """(進行中, 排隊中)。"""
-        running = sum(1 for j in self._ai_jobs if j.state == "running")
+        """(進行中, 排隊中)。進行中含 exp_recap（W5-16：不排隊，但佔 ai_concurrency）。"""
+        running = sum(1 for j in self._ai_jobs if j.state == "running") + len(self._recap_tasks)
         return running, len(self._ai_queue)
+
+    def _ai_pending(self, room: Optional[Room] = None) -> int:
+        """「進行中＋排隊」：全站，或某一房（ai_queue_max／ai_room_pending_max 用）。含 exp_recap。"""
+        if room is None:
+            return len(self._ai_jobs) + len(self._recap_tasks)
+        return sum(1 for j in self._ai_jobs if j.room is room) + sum(1 for r in self._recap_tasks.values() if r is room)
 
     async def _ai_admit(self, room: Room, game: BaseGame, req: AIRequest) -> None:
         """准入：本房達 ai_room_pending_max 或全站達 ai_queue_max → 立即備案（queue_full）；
         全站滿載時，玩家在等的請求可淘汰一個排隊中、尚未開始的背景請求。"""
         st = self.settings
         waiting = game.ai_request_user(req.request_id) is not None
-        if sum(1 for j in self._ai_jobs if j.room is room) >= st.ai_room_pending_max:
+        if self._ai_pending(room) >= st.ai_room_pending_max:
             await self._ai_reject(room, AIJob(room, game, req, waiting), "queue_full", room)
             return
-        if len(self._ai_jobs) >= st.ai_queue_max:
+        if self._ai_pending() >= st.ai_queue_max:
             victim = next((j for j in self._ai_queue if not j.waiting), None) if waiting else None
             if victim is None:
                 await self._ai_reject(room, AIJob(room, game, req, waiting), "queue_full", room)
@@ -1552,6 +1598,8 @@ class Hub:
                                   str(exc).splitlines()[0])
                         raise ProtocolError(ErrorCode.WRONG_STEP, f"{msg.type} not available") from None
                 await conn.send(result(msg.req_id, data))
+                if msg.type == "EXP_LOG" and isinstance(data, dict):             # W5-16：規則回顧已送到本人
+                    self._recap_shown(room, user, data.get("recap"))
                 if room.session_id is not None:
                     self.db.submit_event(room.session_id, user, msg.type,      # W4-SEC-3：不存草稿文字
                                          event_log_payload(msg.type, msg.payload.model_dump(mode="json")))
@@ -1568,6 +1616,9 @@ class Hub:
         if msg.type in EAI_ONLY or lab_entry:
             if not self.exp_ai_of(room):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "not an extension room")
+        flag = FLAG_ONLY.get(msg.type)
+        if flag is not None and not getattr(self.settings, flag):
+            raise ProtocolError(ErrorCode.WRONG_STEP, f"{flag} is off")
         if lab_entry and self.storage_low:
             raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage low; try again later")
 
@@ -1776,17 +1827,121 @@ class Hub:
         conn.port_cards_sent.add(c["card_id"])
         await conn.send(msg)
 
-    async def on_recap_result(self, room_code: str, user: str, result: Optional[dict],
-                              templates: dict) -> Optional[dict]:
-        """AI 佇列的 exp_recap 結果回呼（AC-JNY-08）：房鎖內交給 lab-engine 的 port_recap_result
-        （它檢查已展示、未遲到、合法、分組不是 control、每趟一次）。房間或本人已不在 → None（丟棄）。"""
+    # ------------------------------------------------------------ W5-16：AI 改寫的回顧（SPEC-PROTOCOL「AI 改寫的回顧」）
+
+    def _recap_reject(self, room: Room, reason: str, adopted: bool = False) -> None:
+        self.stats.reject_reason[reason] = self.stats.reject_reason.get(reason, 0) + 1
+        if room.session_id is not None:
+            self.db.submit_event(room.session_id, None, "AI_FALLBACK",
+                                 {"kind": ai_recap.KIND, "reject_reason": reason, "adopted": adopted})
+
+    @staticmethod
+    def _remember(d: collections.OrderedDict, key, value) -> None:
+        d[key] = value
+        d.move_to_end(key)
+        while len(d) > 4096:
+            d.popitem(last=False)
+
+    def _recap_shown(self, room: Room, user: Optional[str], recap) -> None:
+        """本人的規則回顧剛送到（呼叫端持有房鎖，同步）：只做快照與檢查，AI 呼叫交給房鎖外的背景 task。"""
+        st = self.settings
+        if (user is None or self.ai is None or not _recap_flags(st) or not self.exp_ai_of(room)
+                or ai_recap.KIND not in self.ai.timeouts or not isinstance(recap, dict) or recap.get("source") != "rule"):
+            return
+        game = room.game
+        p = (getattr(game, "players", None) or {}).get(user)
+        visit = getattr(p, "visit_id", None)
+        if p is None or not visit or (user, visit) in self._recap_asked:
+            return
+        group = getattr(game, "recap_group", None)
+        if group is not None and group(user) == "control":            # 對照組只用規則句，不呼叫
+            return
+        req = ai_recap.build_request(recap, list(p.events_mem), game.pack, user=user, visit_id=visit)
+        if req is None:                                               # 沒有可用事實：不呼叫、不扣額度
+            return
+        self._remember(self._recap_asked, (user, visit), True)
+        if (self._ai_pending() >= st.ai_queue_max or self._ai_pending(room) >= st.ai_room_pending_max
+                or self.ai_queue_depth()[0] >= st.ai_concurrency):   # 不排隊：規則回顧已在畫面上，晚到的改寫沒有用
+            self._recap_reject(room, "queue_full")
+            return
+        task = asyncio.create_task(self._recap_job(room, game, user, req))
+        self._recap_tasks[task] = room
+        self.ai_tasks.add(task)
+        task.add_done_callback(self.ai_tasks.discard)
+        task.add_done_callback(self._recap_done)
+
+    def _recap_done(self, task: asyncio.Task) -> None:
+        """回顧結束：讓出 ai_concurrency 的位子，排隊中的 AI 請求接著開始。"""
+        self._recap_tasks.pop(task, None)
+        self._ai_finish_queue()
+
+    def _take_private_call(self, user: str, visit: str) -> Optional[str]:
+        """一次私人 AI 嘗試（含重試）：每趟上限 → 本人額度 → 全站額度。可以 → None；否則 reject_reason。"""
+        key = (user, visit)
+        if self._private_calls.get(key, 0) >= self.settings.exp_private_calls_per_visit:
+            return "budget_visit"
+        b = self.ai_budget
+        if b.user is not None and b.user.retry_after(user) > 0:
+            b.denied += 1
+            return "budget_user"
+        if not b.allow(user):
+            return "budget_global"
+        self._remember(self._private_calls, key, self._private_calls.get(key, 0) + 1)
+        return None
+
+    async def _recap_job(self, room: Room, game: BaseGame, user: str, req) -> None:
+        """房鎖外：build_request 的請求 → produce（AIRunner：5 秒、3 次；每次嘗試扣額度）→ on_recap_result。"""
+        _actor.set(None)
+        why = self._take_private_call(user, req.visit_id)
+        if why is not None:
+            self._recap_reject(room, why)
+            return
+        stop: list[str] = []
+        hub = self
+
+        class _Runner:                                                # 每次重試先扣額度，不夠就放棄
+            async def run(self, kind, data):
+                async def on_retry(attempt: int) -> None:
+                    w = hub._take_private_call(user, req.visit_id)
+                    if w is not None:
+                        stop.append(w)
+                        raise AIUnavailable(w)
+                return await hub.ai.run(kind, data, on_retry=on_retry)
+
+        result, why = await ai_recap.produce(_Runner(), req)
+        if result is None:
+            self._recap_reject(room, stop[0] if stop else (why or "timeout"))
+            return
+        out = await self.on_recap_result(room.code, user, result, req.templates(), visit_id=req.visit_id, game=game)
+        if out is None:
+            self._recap_reject(room, "late")
+        elif not out.get("adopted"):
+            self._recap_reject(room, out.get("reject_reason") or "validation")
+        elif room.session_id is not None:
+            self.db.submit_event(room.session_id, None, "AI_RESULT",
+                                 {"kind": ai_recap.KIND, "reject_reason": None, "adopted": True})
+
+    async def on_recap_result(self, room_code: str, user: str, result: Optional[dict], templates: dict,
+                              visit_id: Optional[str] = None, game=None) -> Optional[dict]:
+        """exp_recap 結果回呼（AC-JNY-08）：房鎖內交給 lab-engine 的 port_recap_result（已展示、未遲到、合法、
+        非 control、每趟一次）。房間、本人、同一局或同一趟（visit_id）已不在 → None（丟棄）。
+        採用 → 只送本人 EXP_RECAP；dispatch 之後照一般流程存檔。"""
         room = self.lobby.rooms.get(room_code)
-        game = getattr(room, "game", None)
-        fn = getattr(game, "port_recap_result", None)
-        if fn is None or self.lobby.room_of(user) is not room:
+        g = getattr(room, "game", None)
+        fn = getattr(g, "port_recap_result", None)
+        if fn is None or self.lobby.room_of(user) is not room or (game is not None and g is not game):
             return None
         async with self._room_lock(room):
-            return fn(user, result, templates)
+            if room.game is not g or self.lobby.room_of(user) is not room:
+                return None
+            p = (getattr(g, "players", None) or {}).get(user)
+            if visit_id is not None and getattr(p, "visit_id", None) != visit_id:
+                return None
+            out = fn(user, result, templates)
+            if out.get("adopted") and out.get("recap") is not None and p is not None:
+                await self.dispatch(room, [Outbound(to_user(user), server_message(
+                    "EXP_RECAP", {"visit_id": p.visit_id, "recap": out["recap"]}))])
+            return out
 
     @staticmethod
     def _port_teach_check(room: Room, user: str, pl):
@@ -1868,8 +2023,11 @@ class Hub:
                 self._setup = {}
             await self._harbor_out(self.harbor.leave(user))     # 進入場次就離開港口
             if room.status == "PLAYING":
-                self._set_session(room, await self.db.create_session(
-                    room.code, room.pack_id, {"concept_ids": room.concept_ids, "mode": room.mode}, [(user, "A")]))
+                start = {"concept_ids": room.concept_ids, "mode": room.mode}
+                tf = self._typing_free(room)                            # G08 D：只進開局紀錄，不送玩家
+                if tf is not None:
+                    start["typing_free"] = tf
+                self._set_session(room, await self.db.create_session(room.code, room.pack_id, start, [(user, "A")]))
             await conn.send(result(msg.req_id, {"code": room.code, "exp_ai": self.exp_ai_of(room)}))
             await self.dispatch(room, out)
             if room.mode == "expedition":
@@ -2053,15 +2211,22 @@ def _decode(text: str):
         raise ValueError("invalid JSON") from exc
 
 
+def _recap_flags(settings: Settings) -> bool:
+    """W5-16：exp_recap 只在 exp_ai_enabled 與 port_cards 都開時註冊（P1，預設關；AC-AI-09 的 P0 清單不變）。"""
+    return bool(settings.exp_ai_enabled and settings.port_cards)
+
+
 def _make_ai(settings: Settings) -> Optional[AIRunner]:
+    p1 = _recap_flags(settings)
     if settings.ai == "fake":
         from .ai.fake import FakeAI
-        return AIRunner(FakeAI())
+        return AIRunner(FakeAI(responses={ai_recap.KIND: ai_recap.fake_output} if p1 else None))
     if settings.ai == "claude":
         import anthropic
 
         from .ai.claude import ClaudeAI
-        return AIRunner(ClaudeAI(anthropic.AsyncAnthropic(max_retries=0), settings.ai_model))
+        extra = {"schemas": P1_SCHEMAS, "effort": {ai_recap.KIND: ai_recap.EFFORT}} if p1 else {}   # 只在旗標開時
+        return AIRunner(ClaudeAI(anthropic.AsyncAnthropic(max_retries=0), settings.ai_model, **extra))
     return None
 
 
@@ -2163,12 +2328,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     @app.get("/debug/stats")
     async def debug_stats(authorization: Optional[str] = Header(default=None)):
         """SPEC-EXP-SYNC §11.4：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對 → 401。"""
-        token = settings.stats_token
-        if not token:
-            raise ApiError(404, ErrorCode.INVALID_MESSAGE, "not found")
-        scheme, _, given = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode()):
-            raise ApiError(401, ErrorCode.UNAUTHORIZED)
+        require_stats_token(authorization)
         running, queued = hub.ai_queue_depth()
         return {"room_lock_wait_ms": _pcts(hub.lock_wait_ms), "tx_ms": _pcts(hub.db.tx_ms),
                 "ai_queue": {"running": running, "queued": queued},
@@ -2176,21 +2336,56 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
                 "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped},
                 "events": _event_stats(hub), "learning_history": _history_stats(hub)}
 
+    def require_stats_token(authorization: Optional[str]) -> None:
+        """營運端（含教材報告）的授權：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對（含玩家的登入 token）→ 401。"""
+        token = settings.stats_token
+        if not token:
+            raise ApiError(404, ErrorCode.INVALID_MESSAGE, "not found")
+        scheme, _, given = (authorization or "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode()):
+            raise ApiError(401, ErrorCode.UNAUTHORIZED)
+
+    @app.get("/sessions/{session_id}/boss_report")
+    async def session_boss_report(session_id: int, authorization: Optional[str] = Header(default=None)):
+        """W5 G08（SPEC-EXP-LEARN §7.8）：教材報告的關主作答方式統計。只有彙總數字，沒有玩家名稱、沒有作答文字。
+        typing_free 取自開局紀錄；形狀不對 → null（未知），報告照常。"""
+        require_stats_token(authorization)
+        start = await hub.db.session_start(session_id)
+        if start is None:
+            raise ApiError(404, ErrorCode.ROOM_NOT_FOUND)
+        try:
+            tf = json.loads(start["settings_json"] or "{}").get("typing_free")
+        except (ValueError, AttributeError):
+            tf = None
+        events = [row_to_event(r) for r in await hub.db.session_evidence(session_id)]
+        try:
+            report = boss_round_report(events, typing_free=tf)
+        except ValueError:
+            log.warning("session %s: typing_free in the start record is malformed; reported as unknown", session_id)
+            report = boss_round_report(events, typing_free=None)
+        return {"session_id": session_id, "pack_id": start["pack_id"], "report": report}
+
+    def history_reader(authorization: Optional[str], route: str) -> str:
+        """讀個人歷程的 GET：先驗身分，再依帳號（不依 IP：一班共用一個 IP）、每個路由各自限次（history_reads_per_min）。"""
+        user = current_user(authorization)
+        too_many(hub.history_reads, f"{route}:{user}")
+        return user
+
     @app.get("/me/history")
     async def me_history(authorization: Optional[str] = Header(default=None)):
-        return await learning.history(hub.db, current_user(authorization))
+        return await learning.history(hub.db, history_reader(authorization, "history"))
 
     @app.get("/me/profile")
     async def me_profile(authorization: Optional[str] = Header(default=None)):
-        return await learning.profile(hub.db, current_user(authorization), hub.clock(), packs=hub.packs)
+        return await learning.profile(hub.db, history_reader(authorization, "profile"), hub.clock(), packs=hub.packs)
 
     @app.get("/me/review")
     async def me_review(authorization: Optional[str] = Header(default=None)):
-        return await learning.review(hub.db, current_user(authorization), hub.clock())
+        return await learning.review(hub.db, history_reader(authorization, "review"), hub.clock())
 
     @app.get("/sessions/{session_id}/replay")
     async def session_replay(session_id: int, authorization: Optional[str] = Header(default=None)):
-        user = current_user(authorization)
+        user = history_reader(authorization, "replay")
         try:
             return await learning.replay(hub.db, session_id, user)
         except KeyError:

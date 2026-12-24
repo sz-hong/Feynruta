@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
+from .boss_modes import BossModeMixin
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
 from .port import PortMixin
@@ -254,12 +255,12 @@ def ask_slot(*, probe: bool, fog: bool, apprentice: bool) -> Optional[str]:
     return None
 
 
-class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
                               "EXP_PEER_CANCEL", "EXP_LOG", "EXP_CHAT", "EXP_RALLY_START", "EXP_JIGSAW_PLACE",
-                              "EXP_JIGSAW_AGREE", "EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE"}}
+                              "EXP_JIGSAW_AGREE", "EXP_LAB", "EXP_RALLY_SKIP", "EXP_GUIDE", "EXP_IDLE", "EXP_BOSS_MODE"}}
 
     def __init__(self, pack: Pack, creator: str, judge: str = "manual", rng: Optional[random.Random] = None,
                  grace_sec: float = 60, clock: Optional[Callable[[], float]] = None) -> None:
@@ -366,6 +367,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             p.talk["rid"] = None
         if self.exp_ai and p.current and p.current.get("lab"):
             rel = self.lab_on_disconnect(p)            # P08、P10、L07：留在組內（離線），不釋放實驗占用
+        elif self.exp_ai and self.boss_keep_on_disconnect(p):
+            rel = []                                   # G08 A.5／G.1：方式回合中斷線，倒數照走，寬限內可回來
         else:
             rel = self._release(p)
         self._saves.append((user, p.save()))
@@ -376,7 +379,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
         if user not in self.players:
             return []
         self.disconnected.discard(user)
-        extra = self.lab_on_reconnect(self.players[user]) if self.exp_ai else []
+        extra = (self.lab_on_reconnect(self.players[user]) + self.boss_on_reconnect(self.players[user])
+                 if self.exp_ai else [])
         return (self._welcome(user) + extra + [self._broadcast_pos(self.players[user], joined=True)]
                 + self._coop_recheck() + self._states_others(user))
 
@@ -628,8 +632,15 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for teammates")
         if pl.use_charm and p.items["charm"] <= 0:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
+        composed = self.boss_check_answer(p, cur, pl.answer) if self.exp_ai and "battle" in cur else None
         qtype, answer = cur["qtype"], pl.answer
         cur.update(level=pl.level, use_charm=pl.use_charm)
+        if cur.get("boss_mode"):                        # G08：answered 的 occurred_at 與輸入方式
+            cur["answered_at"] = self._iso()
+            cur["input_mode"] = getattr(pl, "input_mode", "text")
+        if composed is not None:                        # G08 A.3：組句（不需要 AI；記操作推理）
+            result, out = self._apply(p, cur, *composed)
+            return {"result": result}, out
         if cur.get("lab_text"):
             cur["answered_at"] = self._iso()            # SPEC-EVENT：answered 的 occurred_at 是送出時刻
         if qtype == "talk":
@@ -671,7 +682,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             self._close_talk_followup(p, t, "left")
             self._saves.append((p.user, p.save()))
             talk_left = {"encounter_id": t["encounter_id"], "stage": "followup", "left": True,
-                         "correction": followup_from(t["followup"]).correction()}
+                         "correction": self._talk_correction(t)}
         lab = self._lab_of(user) if self.exp_ai else None
         if talk_left is not None and lab is None:       # 離開也回到自由探索（導演觸發點，AC-EAI-08）
             out = self._release(p) if p.current is not None else []
@@ -818,9 +829,30 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
         if key in given:
             return {"landmark": None}, []
         given.add(key)
-        enc = next((e for e in sorted(self.world.encounters.values(), key=lambda e: e.encounter_id)
-                    if e.zone == zone and e.encounter_id not in p.done), None)
-        return {"landmark": {"landmark_id": enc.encounter_id, "zone": zone} if enc else None}, []
+        enc = self._idle_target(p, zone)
+        return {"landmark": {"landmark_id": enc.encounter_id, "zone": enc.zone} if enc else None}, []
+
+    IDLE_FIRST = ("flower",)                       # SPEC-JOURNEY §1：奇花或可操作教具優先
+    IDLE_THEN = ("cliff", "chest", "monster")      # 無候選改指遺跡、寶箱或教材迷霧
+
+    def _idle_target(self, p: Player, zone: int):
+        """G08 §G.8：可續做 → 本區可達、已解鎖、免打字、未完成（奇花／教具 → 遺跡／寶箱／迷霧）→ 沒有（None）。
+        要打字的村民、學者、關主不指；只回已在 EXP_WORLD 的遭遇 ID 與區號，不帶座標。"""
+        encs = sorted(self.world.encounters.values(), key=lambda e: e.encounter_id)
+        for e in encs:                                       # 1. 可續做（本島已有首答、未完成的活動）
+            item = self.world.activities.get(e.encounter_id)
+            if item and self._unlocked(p, e) and e.encounter_id not in p.done \
+                    and self._rec_ro(p, self._pkey(), item).get("stage") in ("locked", "evidence", "variant",
+                                                                            "retry_later"):
+                return e
+        here = [e for e in encs if e.zone == zone and self._unlocked(p, e) and e.encounter_id not in p.done
+                and e.encounter_id not in self.busy]
+        for tier in (lambda e: e.kind in self.IDLE_FIRST or e.encounter_id in self.world.activities,
+                     lambda e: e.kind in self.IDLE_THEN):
+            hit = next((e for e in here if tier(e)), None)
+            if hit is not None:
+                return hit
+        return None
 
     def reload_player(self, user: str, save: dict) -> list[Outbound]:
         """I-5：對帳失敗、房間已變時，Hub 以已提交的存檔重建本人：存檔欄位以存檔為準，位置與這一趟的暫態保留；
@@ -862,6 +894,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             return self.lab_hint(p)                     # P27：活動的 hint_pre
         elif item == "hint":
             cur = p.current
+            if self.exp_ai and cur and "battle" in cur:
+                self.boss_hint_allowed(p, cur)               # G08 G.2：選方式之前不給提示（不扣卷）
             if cur is None or "key" not in cur or cur.get("hint_used"):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint inside an encounter, once")
             cur["hint_used"] = True
@@ -879,13 +913,14 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
     def next_deadline(self) -> Optional[float]:
         if not self.exp_ai:
             return None
-        ds = [d for d in (self.lab_next_deadline(), self.rally_next_deadline()) if d is not None]
+        ds = [d for d in (self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline())
+              if d is not None]
         return min(ds) if ds else None
 
     def on_timer(self, now: float) -> list:
         if not self.exp_ai:
             return []
-        return self.rally_on_timer(now) + self.lab_on_timer(now)
+        return self.rally_on_timer(now) + self.boss_on_timer(now) + self.lab_on_timer(now)
 
     def on_timer_giveup(self, now: float) -> list[Outbound]:
         return self.lab_timer_giveup(now) if self.exp_ai else []
@@ -1024,6 +1059,49 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
                                      point_id=key["point_id"])
             p.talk["followup"] = dataclasses.asdict(fu)
 
+    # ------------------------------------------------------------------ G08 §C 迷霧怪證據追問
+
+    def _fog_followups_on(self) -> bool:
+        return bool(self.exp_ai and self.flags.get("fog_followups"))
+
+    def _monster_talk_start(self, p: Player, enc, key: dict) -> bool:
+        """迷霧遭遇結算後的一則怪物追問（companion：apprentice.monster_followup）；沒有可問的 → False。
+        只用主題包段落（origin ai 不問）；一般 ≤ 1、精英 ≤ 2；不給燈火、不重算傷害、不新增診斷。"""
+        if (key.get("origin") or "pack") != "pack":
+            return False
+        cid = key.get("concept_id")
+        try:
+            concept = self.pack.concept(cid)
+        except KeyError:
+            return False
+        seg = next((f for f in concept.fog if any(s.id == key.get("error_id") for s in f.sentences)), None)
+        if seg is None:
+            return False
+        return self._monster_offer(p, enc, cid, seg.fog_id, [])
+
+    def _monster_offer(self, p: Player, enc, cid: str, fog_id: str, asked: list) -> bool:
+        try:
+            fu = apprentice.monster_followup(self.pack, concept_id=cid, fog_id=fog_id, asked=tuple(asked))
+        except Exception:                                # 內容有誤不擋遊戲
+            log.exception("monster follow-up failed")
+            return False
+        if fu is None:
+            return False
+        p.talk = {"encounter_id": enc.encounter_id, "zone": enc.zone, "concept_id": cid, "point_id": "",
+                  "peer_hint": False, "awaiting": None, "stage": "followup", "point_name": "", "original": None,
+                  "question": fu.prompt, "card": fu.card, "key": fu.key, "wrongs": fu.key["wrongs"],
+                  "ai_original": fu.key["original"], "followup": dataclasses.asdict(fu), "asker": "monster",
+                  "monster_asked": [*asked, fu.key["monster_id"]]}
+        return True
+
+    def _talk_correction(self, t: dict) -> dict:
+        """talk_result.correction：怪物追問用收尾句（推翻錯句的證據、正解與出處），其餘照 Followup.correction()。"""
+        fu = followup_from(t["followup"])
+        if t.get("asker") == "monster":
+            c = apprentice.monster_closing(self.pack, fu)
+            return {"correction": c["text"][:600], "source": c["source"]}
+        return fu.correction()
+
     def _talk_public(self, p: Player) -> Optional[dict]:
         t = p.talk
         if t is None:
@@ -1060,7 +1138,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             self._close_talk_followup(p, t, "skipped")
             self._saves.append((p.user, p.save()))
             return {"talk_result": {"encounter_id": t["encounter_id"], "stage": t["stage"], "skipped": True,
-                                    "point_name": t["point_name"], "correction": fu.correction(), "lights": 0,
+                                    "point_name": t["point_name"], "correction": self._talk_correction(t), "lights": 0,
                                     "talk": None}}, [self._state_msg(p)]
         if t.get("awaiting"):
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for the result")
@@ -1074,7 +1152,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "choice_id only answers a choice follow-up")
         t["text"] = pl.text.strip()
         key = t["key"]
-        if self.judge == "ai":
+        if self.judge == "ai" and t.get("asker") != "monster":   # G08：怪物追問的文字一律自動比對（不叫 AI）
             t["awaiting"] = "ai"
             t["rid"] = self._request(VERIFY, {"items": [{"key": f"talk:{t['encounter_id']}", "concept_id": key["concept_id"],
                                               "point_id": key["point_id"], "chain": False, "text": t["text"],
@@ -1114,12 +1192,13 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
         gained, leveled = 0, False
         # 反問加成：每位村民每次登島最多一次；不算進區域燈火，所以不影響關主的開門條件（§4.2、§5）
         bkey = villagers.bonus_key(self, t["encounter_id"])     # w4-rulings G-6：有 npc_id 的村民以 npc_id 計
-        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus:
+        monster = t.get("asker") == "monster"
+        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus and not monster:   # G08：怪物追問不給燈火
             p.talk_bonus.add(bkey)
             gained, leveled, out = self._award(p, TALK_BONUS, None)
             out = list(out)
         repaired = stage == "retell" and verdict == "ok"
-        entry = {"encounter_id": t["encounter_id"], "kind": "villager", "qtype": stage, "concept_id": key["concept_id"],
+        entry = {"encounter_id": t["encounter_id"], "kind": "monster" if monster else "villager", "qtype": stage, "concept_id": key["concept_id"],
                  "point_id": key["point_id"], "prompt": t["question"], "answer": t["text"], "level": None,
                  "verdict": verdict, "lights": gained, "hp_loss": 0, "correction": key.get("correction"),
                  "source": key.get("source", ""), "original": t.get("original"), "repaired": repaired}
@@ -1132,13 +1211,17 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
         if leveled:
             result["level_up"] = p.level
         if stage == "followup" and t.get("followup"):   # I-12：答錯才帶更正物件；關閉時寫 followup_offered
-            result["correction"] = followup_from(t["followup"]).correction() if verdict != "ok" else None
+            result["correction"] = (self._talk_correction(t) if monster
+                                    else followup_from(t["followup"]).correction() if verdict != "ok" else None)
             self._close_talk_followup(p, t, "answered")
         if stage == "retell":
             enc = self.world.encounters[t["encounter_id"]]
             self._talk_start(p, enc, key, t["text"], retell=False)
         else:
             p.talk = None
+            if monster:                                  # 精英怪：答完才給第 2 則（略過、離開即結束）
+                enc = self.world.encounters[t["encounter_id"]]
+                self._monster_offer(p, enc, key["concept_id"], key["fog_id"], t["monster_asked"])
         result["talk"] = self._talk_public(p)
         out.append(self._state_msg(p))
         self._saves.append((p.user, p.save()))
@@ -1185,6 +1268,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
                  "correction": key.get("correction"), "source": key.get("source", "")}
         if origin is not None:                             # SPEC-AI §1.1 第 1 條：來源跟著段落進日誌與本趟紀錄
             entry["origin"] = origin
+        if cur.get("answer_kind") == "compose":            # G08 A.3：組句只算操作推理（stats 只進 by_concept）
+            entry["answer_kind"] = "compose"
         p.log.append(entry)
         p.visit.append({**entry, "calibration": calibration_points(level, success)})
         result = {"encounter_id": enc.encounter_id, "verdict": verdict, "detail": detail, "lights": gained,
@@ -1201,6 +1286,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
                             "correction": key.get("correction"), "source": key.get("source", ""), "level": level})
         out: list[Outbound] = list(shared_out)
         if "battle" in cur:
+            if self.exp_ai and cur.get("boss_mode"):
+                self.boss_answered_event(p, cur, verdict, detail)      # G08：answered {path: boss}
             out += self._battle_round(p, cur, verdict, level, result)
         else:
             out += self._encounter_outcome(p, cur, enc, verdict, first_try, result)
@@ -1214,6 +1301,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
             # 探針優先，提供探針時這次不再插入反問
             self._talk_start(p, enc, key, cur.get("text", ""), retell=verdict != "ok")
             result["talk"] = self._talk_public(p)
+        if ("battle" not in cur and enc.kind == "monster" and qtype == "fog" and p.hp > 0 and p.talk is None
+                and self._fog_followups_on() and self._monster_talk_start(p, enc, key)):
+            result["talk"] = self._talk_public(p)        # G08 §C：結算、釋放之後才追問（只本人）
         if "battle" not in cur and not cur.get("lab_text") and p.hp > 0:   # I-13／H-8：學徒主動示範（只本人）
             out += self._explore_demo(p, cur, key)
         if p.hp <= 0:
@@ -1349,7 +1439,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
                    "feedback": self.feedback(p)}
         if self.exp_ai:                                   # SPEC-EXP-LEARN：EXP_CLEAR 帶本趟的 analysis
             payload["analysis"] = self.analysis_for(p)
-            recap = self.recap_for(p)
+            recap = self.recap_for(p, final=True)            # W5-19：EXP_CLEAR 才有下一步
             if recap is not None:                         # G10（AC-JNY-08）：本人事實的回顧
                 payload["recap"] = recap
         return [Outbound(to_user(p.user), server_message("EXP_CLEAR", payload))]
@@ -1359,14 +1449,15 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, CoopMixin, PeerMixin, B
     def _visit_report(self, p: Player) -> dict:
         by_concept: dict[str, list] = {}
         for v in p.visit:
-            if v["qtype"] not in ("talk", "peer") or not v.get("concept_id"):
-                continue
+            if v["qtype"] not in ("talk", "peer") or not v.get("concept_id") or v.get("answer_kind") == "compose":
+                continue                                 # G08：組句不算講解的重點掌握
             by_concept.setdefault(v["concept_id"], []).append({
                 "point_id": v["point_id"], "bet": v["level"], "success": v["verdict"] == "ok",
                 "wrong_text": v["answer"], "correction": v["correction"], **self._point_extra(v)})
         # 非重點題（拆、因果、快問、應用）押 2–3 答錯：也進錯題本（對應到最接近的重點）
         for v in p.visit:
-            if v["qtype"] not in ("talk", "peer") and v["verdict"] == "wrong" and v["level"] >= 2 and v.get("concept_id"):
+            if ((v["qtype"] not in ("talk", "peer") or v.get("answer_kind") == "compose")
+                    and v["verdict"] == "wrong" and v["level"] >= 2 and v.get("concept_id")):
                 by_concept.setdefault(v["concept_id"], []).append({
                     "point_id": v["point_id"], "bet": v["level"], "success": False,
                     "wrong_text": v["prompt"][:120], "correction": v["correction"], **self._point_extra(v)})

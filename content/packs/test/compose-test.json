@@ -1,0 +1,437 @@
+{
+  "format_version": 2,
+  "pack_id": "dev-compose-test",
+  "title": "組句測試包（虛構，非教材）",
+  "status": "reviewed",
+  "fictional": true,
+  "practice_notice": {
+    "kind": "fictional_practice",
+    "label": "虛構練習",
+    "text": "本包是程式測試用的虛構資料，不是教材。"
+  },
+  "review_record": {
+    "reviewer": "技術主管（測試資料）",
+    "reviewed_on": "2026-12-23",
+    "scope": "僅限程式與端對端測試；不得用於正式房"
+  },
+  "chapters": [
+    {
+      "chapter_id": "t1",
+      "title": "燈塔點燈（虛構）",
+      "order": 1
+    }
+  ],
+  "concepts": [
+    {
+      "concept_id": "lamp",
+      "chapter_id": "t1",
+      "title": "燈塔點燈（虛構）",
+      "primer": "虛構的燈塔要先加油、再點火、最後打開遮板，船才看得到燈。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "先加油",
+          "content": "燈裡要先有油才能點火",
+          "source": "虛構測試資料，僅供程式與端對端測試",
+          "compose": {
+            "goal": "說明燈塔的燈怎樣讓船看得到",
+            "evidence": [
+              {
+                "evidence_id": "oil",
+                "text": "燈裡加滿油",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "evidence_id": "wick",
+                "text": "修剪燈芯",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "evidence_id": "fire",
+                "text": "點火",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "evidence_id": "shutter",
+                "text": "打開遮板，船看得到燈",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "evidence_id": "bell",
+                "text": "敲鐘三下",
+                "source": "虛構測試資料，僅供程式與端對端測試",
+                "distractor_reason": "敲鐘和燈亮不亮無關"
+              }
+            ],
+            "answers": [
+              [
+                "oil",
+                "wick",
+                "fire",
+                "shutter"
+              ],
+              [
+                "wick",
+                "oil",
+                "fire",
+                "shutter"
+              ]
+            ],
+            "examples": {
+              "ok": [
+                [
+                  "oil",
+                  "wick",
+                  "fire",
+                  "shutter"
+                ]
+              ],
+              "wrong": [
+                [
+                  "fire",
+                  "oil",
+                  "wick",
+                  "shutter"
+                ],
+                [
+                  "oil",
+                  "wick",
+                  "fire",
+                  "bell"
+                ]
+              ]
+            },
+            "status": "approved",
+            "reviewer": "技術主管（測試資料）"
+          },
+          "hint": "燈裡沒有油，點得著火嗎？"
+        },
+        {
+          "point_id": "p2",
+          "name": "再點火",
+          "content": "有油之後才點火",
+          "source": "虛構測試資料，僅供程式與端對端測試",
+          "hint": "還沒加油時可以點火嗎？"
+        },
+        {
+          "point_id": "p3",
+          "name": "打開遮板",
+          "content": "點火後打開遮板，船才看得到燈",
+          "source": "虛構測試資料，僅供程式與端對端測試",
+          "hint": "火點著了，船為什麼還看不到？"
+        }
+      ],
+      "chain": [
+        [
+          "p1",
+          "p2"
+        ],
+        [
+          "p2",
+          "p3"
+        ]
+      ],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "先打開遮板再加油也一樣",
+          "correct": "要先加油、點火，再打開遮板",
+          "why": "沒有火，打開遮板也沒有光",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "燈裡要先有油。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "不用點火，打開遮板就有光。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "點火後打開遮板，船看得到燈。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "沒有火就沒有光",
+            "燈裡不需要油",
+            "遮板一直開著"
+          ],
+          "correct_choice": 0,
+          "elite": true
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "燈裡要先有油。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "先打開遮板再加油也一樣。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "點火後船才看得到燈。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "要先加油、點火，再打開遮板",
+            "遮板可以不用開",
+            "燈不用點火"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "為什麼要先加油？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "沒有點火會怎樣？"
+        }
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "燈塔要先做哪件事？",
+          "choices": [
+            "加油",
+            "打開遮板"
+          ],
+          "answer": 0,
+          "explain": "要先加油。",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "燈芯還沒修剪就點火，會怎樣？",
+          "choices": [
+            "燈可能不穩",
+            "沒有差別"
+          ],
+          "answer": 0,
+          "explain": "燈芯要先修剪。",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      ],
+      "activities": [
+        {
+          "item_id": "lamp-p1-log",
+          "point_id": "p1",
+          "context_id": "lamp-log-box",
+          "npc_id": "keeper",
+          "model": "evidence_cards",
+          "model_version": 1,
+          "cooperation": "single_control",
+          "interactions": [
+            "compare",
+            "sequence"
+          ],
+          "strategy_ids": [
+            "inquiry"
+          ],
+          "prompt": "守燈人那晚先加油，還是先打開遮板？",
+          "parameters": {
+            "cards": [
+              {
+                "card_id": "log_oil",
+                "title": "守燈日誌甲",
+                "text": "燈裡加滿油。",
+                "date": "2026-01-05",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "card_id": "log_shutter",
+                "title": "守燈日誌乙",
+                "text": "打開遮板。",
+                "date": "2026-01-06",
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              },
+              {
+                "card_id": "sketch",
+                "title": "速寫丙",
+                "text": "燈塔亮著燈。",
+                "date": null,
+                "source": "虛構測試資料，僅供程式與端對端測試"
+              }
+            ],
+            "predict_claims": {
+              "a_first": "log_oil",
+              "b_first": "log_shutter",
+              "cannot_tell": null
+            }
+          },
+          "predict_choices": [
+            {
+              "choice_id": "a_first",
+              "text": "加油在前"
+            },
+            {
+              "choice_id": "b_first",
+              "text": "遮板在前"
+            },
+            {
+              "choice_id": "cannot_tell",
+              "text": "看不出來"
+            }
+          ],
+          "evidence": {
+            "item_id": "lamp-p1-ev",
+            "prompt": "挑出有日期的日誌，依時間由早到晚排好。",
+            "card_ids": [
+              "log_oil",
+              "log_shutter",
+              "sketch"
+            ]
+          },
+          "variant_ids": [
+            "lamp-p1-other-night"
+          ],
+          "rubric_id": "lamp_log_v1",
+          "hint_pre": "翻日誌時，先看每一頁有沒有寫日期。",
+          "spoiler_refs": {
+            "scenario_ids": [],
+            "quiz_ids": [],
+            "fog_ids": []
+          },
+          "spoiler_terms": [
+            "1 月 5 日",
+            "1 月 6 日"
+          ],
+          "lines": [
+            {
+              "template_id": "locked",
+              "event": "locked",
+              "after_reveal_only": false,
+              "text": "大家都想好了，一起翻日誌吧。"
+            },
+            {
+              "template_id": "reveal_ok",
+              "event": "reveal_ok",
+              "after_reveal_only": true,
+              "text": "跟你想的一樣，日期排得出來。"
+            },
+            {
+              "template_id": "reveal_wrong",
+              "event": "reveal_wrong",
+              "after_reveal_only": true,
+              "text": "看看日期，跟你想的不一樣。"
+            },
+            {
+              "template_id": "ev_ok",
+              "event": "ev_ok",
+              "after_reveal_only": true,
+              "text": "有日期的照日期排，沒日期的放一邊。"
+            },
+            {
+              "template_id": "ev_sequence",
+              "event": "ev_sequence",
+              "after_reveal_only": true,
+              "text": "再看一次日期，哪頁比較早？"
+            }
+          ],
+          "effect_id": "keeper-lamp",
+          "source": "虛構測試資料，僅供程式與端對端測試",
+          "diagnoses": [
+            {
+              "choice_id": "b_first",
+              "observation": "日誌甲的日期比日誌乙早一天。",
+              "misconception_id": "m1",
+              "apprentice_lines": [
+                "你覺得先開遮板也一樣嗎？"
+              ],
+              "counterexamples": [
+                "有一晚遮板開了卻還沒加油，船整晚看不到燈。"
+              ],
+              "approval": "approved",
+              "reviewer": "技術主管（測試資料）",
+              "source": "虛構測試資料，僅供程式與端對端測試"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "rubrics": [
+    {
+      "rubric_id": "lamp_log_v1",
+      "version": 1,
+      "item_id": "lamp-p1-log",
+      "predict": {
+        "answer": "a_first",
+        "partial_rule": null,
+        "correction": "日誌甲的日期比日誌乙早，先加油。",
+        "source": "虛構測試資料，僅供程式與端對端測試"
+      },
+      "evidence": {
+        "item_id": "lamp-p1-ev",
+        "order": [
+          "log_oil",
+          "log_shutter"
+        ],
+        "exclude": [
+          "sketch"
+        ],
+        "partial_rule": "set_only"
+      },
+      "variants": {
+        "lamp-p1-other-night": {
+          "answer": [
+            "on_fire"
+          ],
+          "correction": "另一晚的日誌顯示先點火，之後才開遮板。",
+          "source": "虛構測試資料，僅供程式與端對端測試"
+        }
+      }
+    }
+  ],
+  "variants": [
+    {
+      "variant_id": "lamp-p1-other-night",
+      "concept_id": "lamp",
+      "point_id": "p1",
+      "context_id": "lamp-night-box",
+      "variant_kind": [
+        "reverse",
+        "numeric"
+      ],
+      "prompt": "另一晚的日誌寫 2 月 1 日晚上 6 點點火，同晚 7 點開遮板。哪件事先做？",
+      "choices": [
+        {
+          "choice_id": "on_fire",
+          "text": "點火"
+        },
+        {
+          "choice_id": "on_shutter",
+          "text": "開遮板"
+        },
+        {
+          "choice_id": "on_unknown",
+          "text": "看不出來"
+        }
+      ],
+      "source": "虛構測試資料，僅供程式與端對端測試"
+    }
+  ]
+}

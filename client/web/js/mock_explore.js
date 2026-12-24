@@ -87,7 +87,18 @@
       const ok = p.log.filter(r => r.verdict === "ok").slice(-1)[0], fix = p.log.filter(r => r.repaired).slice(-1)[0];
       if (ok) facts.push({ fact_id: "f_ok", text: `你答對了：${String(ok.prompt || "").slice(0, 60)}` });
       if (fix) facts.push({ fact_id: "f_fix", text: `你修正了：${String(fix.prompt || "").slice(0, 60)}` });
-      return facts.length ? { facts, source: "rule" } : null;
+      const r = facts.length ? { facts, source: "rule" } : null;
+      if (r) aiRecapLater(r);
+      return r;
+    }
+    /** W5-16（&airecap=<毫秒>，至少 400，晚於規則回顧的回覆）：規則回顧送出後，假 AI 改寫一次（EXP_RECAP，只送本人、一趟一次）。 */
+    let aiSent = false;
+    function aiRecapLater(rule) {
+      let ms = null; try { ms = new URLSearchParams(location.search).get("airecap"); } catch (e) { /* 沒有網址 */ }
+      if (ms === null || aiSent) return;
+      aiSent = true;
+      later(Math.max(400, Number(ms) || 0), () => out("EXP_RECAP", { visit_id: "v_mock_1", recap: { source: "ai",
+        facts: rule.facts.map(f => ({ ...f, text: `（改寫）${f.text}`.slice(0, 200) })) } }));
     }
 
     // ------------------------------------------------------------------ 村民的「講 → 被問 → 修」（expedition §4.2）

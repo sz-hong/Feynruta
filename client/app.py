@@ -8,15 +8,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import QLabel, QMainWindow
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtWidgets import QLabel, QMainWindow, QStackedWidget
 
 from client.bridge import GameBridge
 from client.net.rest import DEFAULT_SERVER, RestClient
 from client.net.ws import WsClient
 from client.rules.lab import (sanitize_director, sanitize_draft, sanitize_effects, sanitize_guide, sanitize_idle_landmark, sanitize_lab, sanitize_pick_reason,
                               sanitize_private, sanitize_scene, sanitize_talk, sanitize_world_encounters)
-from client.rules.port import (PORT_CARD, PORT_CHOICE, TEACH_CHECK, sanitize_landing_goal, sanitize_port_card, sanitize_recap,
+from client.rules.port import (PORT_CARD, PORT_CHOICE, RECAP_AI, TEACH_CHECK, sanitize_exp_recap, sanitize_landing_goal, sanitize_port_card, sanitize_recap,
                                sanitize_teach_check, validate_port_choice, validate_teach_check)
 from client.rules.validate import validate, validate_expedition, validate_naval
 from client.state.game_state import GameState
@@ -68,6 +68,9 @@ class MainWindow(QMainWindow):
         self.conn = "disconnected"
         self.bridge = GameBridge(self)
         self.view = None
+        self.page_guard = None
+        self.stack = None
+        self.crash_label = None
         if load_page and WEBENGINE and INDEX_HTML.exists():
             self.view = QWebEngineView(self)
             s = self.view.settings()
@@ -78,24 +81,55 @@ class MainWindow(QMainWindow):
             url = QUrl.fromLocalFile(str(INDEX_HTML))
             url.setQuery("server=" + server)
             self.view.setUrl(url)
-            self.setCentralWidget(self.view)
+            from client.page_guard import CRASH_TEXT, PageGuard   # ADR-0002 §5.1：拿掉 Web Speech、拒絕網頁收音、renderer 當掉時重載
+            self.crash_label = QLabel(CRASH_TEXT)
+            self.crash_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.crash_label.setWordWrap(True)
+            self.stack = QStackedWidget(self)
+            self.stack.addWidget(self.view)
+            self.stack.addWidget(self.crash_label)
+            self.page_guard = PageGuard(self.view, lambda: self.stack.setCurrentWidget(self.crash_label))
+            self.setCentralWidget(self.stack)
         else:
             self.setCentralWidget(QLabel("此電腦無法顯示 3D 遊戲畫面（需要 QtWebEngine）。"))
         self.exp: dict = {}                     # 島嶼探險：最近一次的 EXP_WORLD／EXP_STATE（畫面重新載入時重送）
+        self._recap_visit: Optional[str] = None  # W5-16：這一次登島已轉過的 AI 回顧（一趟只轉第一則）
         self.features: list[str] = []            # AUTH 回覆的 features（SPEC-EXP-SYNC §5）
         self._lab_inflight: dict[str, dict] = {}  # 已送出、還沒回覆的 EXP_LAB（action_id → payload；SPEC-EXP-SYNC §1）
         self.port_card: Optional[dict] = None   # W5-1：港口裡眼前的回港卡（重新載入時重送）
         self._port_done: set[str] = set()        # 已選過（接受／先不要）的 card_id：之後的補送不再出現
         self.naval: dict = {}                   # 海上砲戰：最近一次的 SEA_START／SEA_END（畫面重新載入時重送）
+        from client.voice.controller import VoiceController, default_speaker_factory
+        # G11（ADR-0002）：預設全關；轉寫器（語音套件）不在這一版，沒有轉寫器時按鈕不出現、一切照舊
+        self.voice = VoiceController(self, speaker_factory=default_speaker_factory() if self.view is not None else None)
+        if self.page_guard is not None:
+            self.page_guard.renderer_lost.connect(lambda: self.voice.on_renderer_lost())
         self.ws.message.connect(self._on_message)
         self.ws.status_changed.connect(self._on_status)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt)
+        if self.page_guard is not None:
+            self.page_guard.closing = True             # 關視窗時 renderer 結束不算當掉
+        self.voice.shutdown()                          # 程式結束：麥克風釋放、朗讀停止
+        super().closeEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt)
+        from PySide6.QtCore import QEvent
+
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self.voice.cancel("blur")                  # 視窗失焦：收音中等同取消，預覽保留
+        super().changeEvent(event)
 
     # ------------------------------------------------------------------ 推送給 3D 畫面
 
     def set_screen(self, name: str) -> None:
         assert name in SCREENS, name
+        if name != "explore":
+            self.voice.cancel("leave")                 # 離開島嶼（離房、被踢、結束）：麥克風釋放、預覽丟棄
         self.screen = name
         self.push_state({"screen"})
+        if name == "explore":
+            self.voice.push()
 
     def push_state(self, changed: set[str]) -> None:
         self.bridge.emit_event("state", screen=self.screen, changed=sorted(changed), conn=self.conn,
@@ -109,6 +143,7 @@ class MainWindow(QMainWindow):
             for t in ("EXP_WORLD", "EXP_SCENE", "EXP_LAB", "EXP_STATE", "EXP_GUIDE"):   # SPEC-EXP-SYNC §6.1 順序（W4 加 GUIDE）
                 if t in self.exp:
                     self.bridge.emit_event("exp", type=t, payload=self.exp[t])
+            self.voice.push()                          # G11：語音只在島上（講解）
         if self.screen == "lobby" and self.port_card:
             self.bridge.emit_event("port", card=self.port_card)
         if self.screen == "naval":
@@ -279,7 +314,9 @@ class MainWindow(QMainWindow):
             self.set_screen("room")
 
     def _leave_room(self) -> None:
+        self.voice.cancel("leave")
         self.exp = {}
+        self._recap_visit = None
         self._lab_inflight = {}
         self.naval = {}
         self.ws.send("LEAVE_ROOM", {})
@@ -316,6 +353,8 @@ class MainWindow(QMainWindow):
         """先做合法性檢查（課程 Client 4），合法才送出；回傳 None 或白話錯誤訊息。"""
         if action == PORT_CHOICE:                       # W5-2：港口裡的回港卡（不在島上）
             return self._port_send(payload)
+        if action == "EXP_LEAVE_ENCOUNTER":
+            self.voice.cancel("leave")                 # 離開遭遇：麥克風釋放、預覽丟棄
         if action in EXP_ACTIONS:
             return self._exp_send(action, payload)
         if action in NAVAL_ACTIONS:
@@ -478,6 +517,13 @@ class MainWindow(QMainWindow):
             pass
 
     def _on_exp_message(self, t: str, payload: dict) -> None:
+        if t == RECAP_AI:                                  # W5-16：AI 回顧只在島上、一趟一則；不快取（之後的 EXP_LOG 回採用後的版本）
+            recap = sanitize_exp_recap(payload)
+            if recap is None or self.screen != "explore" or "EXP_WORLD" not in self.exp or self._recap_visit is not None:
+                return
+            self._recap_visit = recap["visit_id"]
+            self.bridge.emit_event("exp", type=t, payload=recap)
+            return
         if t == "EXP_LAB":                                 # 縱深防禦：只留白名單（SPEC-EXP-LAB §3.1）
             payload = {"lab": sanitize_lab(payload.get("lab"))}
             self._cache_lab(payload)
@@ -622,6 +668,8 @@ class MainWindow(QMainWindow):
             self.push_state(changed)
 
     def _on_status(self, status: str) -> None:
+        if status != "connected":
+            self.voice.cancel("disconnect")            # 斷線：未確認的音訊與預覽丟棄，重連後不自動送（AC-EAI-09）
         self.state.connected = status == "connected"
         self.conn = status
         self.push_state({"conn"})

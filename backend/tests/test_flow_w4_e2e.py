@@ -203,7 +203,7 @@ def harbor_packs(tmp_path, monkeypatch):
 @pytest.mark.parametrize("side", SIDE_IDS)
 def test_w4_harbor_evidence_cards_lab(tmp_path, harbor_packs, side, n):
     """AC-EXT-08a via the Hub: page control (all cards seen → reveal, G-1), roles reader/organizer when on."""
-    srv = FlowServer(tmp_path / f"harbor-{side}-{n}.db", **SIDES[side])
+    srv = FlowServer(tmp_path / f"harbor-{side}-{n}.db", allow_pending_packs=True, **SIDES[side])   # PM-3：測試島（W4-SEC-1）
     try:
         o = Oracle(srv)
         users = [srv.user(x) for x in NAMES[:n]]

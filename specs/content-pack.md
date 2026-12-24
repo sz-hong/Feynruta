@@ -286,7 +286,7 @@ P1 的句框、槽位與詞庫白名單 schema 見 [SPEC-AI §8.1](ai.md)，P0 �
 | `origin` | `"pack"`（預設） | 主題包檔案只能是 `"pack"`。寫 `"ai"` 時載入失敗並指出 `fog_id`（AC-AI-04）。`"ai"` 只由 Server 在開島時加給 `generate_fog` 的段落（[SPEC-AI §1.1](ai.md)） |
 | `review` | `"approved"`／`"pending"`；預設跟隨包的 `status`：`reviewed` → `approved`，其他 → `pending` | 只有 `approved` 可上正式島 |
 | `source` | 字串，預設 `""` | 新攻防、反例與證據攻防只可引用 `origin: "pack"`、`review: "approved"` 且 `source` 非空的段落 |
-| `elite` | 布林，預設 `false` | P0 只解析不使用；P1 精英追問上限 2 次，未標一律一般 |
+| `elite` | 布林（嚴格，不接受字串），預設 `false`；不序列化差異：預設值照舊輸出 | 迷霧怪證據追問上限：`elite: true` 最多 2 次，未標一律 1 次（[w5-g08-contract §C](../docs/plans/w5-g08-contract.md)）。查詢：`Pack.fog_followup_limit(concept_id, fog_id) -> int`（未知段落 `KeyError`）。精英怪不額外發燈火或圖鑑（PM-12） |
 
 ### 1.9 提前洩答的排除規則
 
@@ -346,6 +346,59 @@ Pack.transfer_contexts(concept_id: str, point_id: str, seen: Iterable[str] = ())
 - 回傳順序固定：含 `reverse` 者在前（遷移卡是「反推」），其餘依包內 `variants` 順序。
 - 沒有符合者、或概念與重點不存在，回空清單。這時不出遷移卡，改走「同目標的可行任務」或無建議（W5-5），不得臨時生成內容。
 - 各包各重點目前有無遷移情境、缺的待補項目，見 [docs/content-review/transfer-contexts.md](../docs/content-review/transfer-contexts.md)。
+
+### 1.13 組句判準（關主「講」回合，G08）
+
+依 [w5-g08-contract §A.4、§G.2](../docs/plans/w5-g08-contract.md)。每個重點可選填 `compose`，給關主「講」回合的組句作答方式用（`EXP_BOSS_MODE` 選 `compose`）。
+
+```json
+"compose": {
+  "goal": "說明燈塔的燈怎樣讓船看得到",
+  "evidence": [
+    {"evidence_id": "oil",  "text": "燈裡加滿油", "source": "…"},
+    {"evidence_id": "bell", "text": "敲鐘三下",   "source": "…", "distractor_reason": "敲鐘和燈亮不亮無關"}
+  ],
+  "answers":  [["oil", "wick", "fire", "shutter"], ["wick", "oil", "fire", "shutter"]],
+  "examples": {"ok": [["oil", "wick", "fire", "shutter"]], "wrong": [["fire", "oil", "wick", "shutter"]]},
+  "status": "approved",
+  "reviewer": "…"
+}
+```
+
+| 欄位 | 規則（違反即 PackError，路徑如 `concepts[0].points[0].compose.answers[1]`） |
+| --- | --- |
+| `goal` | 1–60 字純文字，題目要玩家說明的事 |
+| `evidence` | 3–8 張卡，`evidence_id` 不重複；`text` 1–60 字純文字；`source` **必填**非空。帶 `distractor_reason`（1–80 字）者是干擾卡，至少 1 張；非干擾卡至少 2 張，且每張都要出現在答案裡 |
+| `answers` | 1–6 個**等價**的正確順序，任一個都判 `ok`。每個答案只引用已知卡、不含干擾卡、同一張不重複、長度相同（＝`slots`，即全部非干擾卡的一種排列），任兩個答案不得相同。多種順序都合理卻列不完時先改題 |
+| `examples` | `ok` 至少 1 個且每個都在 `answers` 裡；`wrong` 至少 1 個且都不在 `answers` 裡，只引用已知卡。供審稿與測試 |
+| `status` | `approved`／`pending`（預設）。`approved` 必須有 `reviewer`，而且只能在 `status: reviewed` 的包裡 |
+
+- **只有核可的算數**：`pending` 先照上表驗證，通過後當作不存在（同 PM-8），不序列化，`pack_revision` 不變。未核可時全隊在抽題時就改抽非文字題型（§G.2）。
+- **共用閘門**：`Pack.compose_for(concept_id, point_id) -> Compose | None`。lab-engine 判斷要不要送 `mode_offer`、改抽，與免打字檢查（§1.14）都只用這個查詢。
+- **判定**：`Compose.grade(answer) -> "ok" | "partial" | "wrong"`。等於任一答案為 `ok`；恰好選了全部非干擾卡、沒有干擾卡但順序不在答案中為 `partial`（選對證據、順序錯）；其餘（含干擾卡、張數不對、重複、非字串清單）為 `wrong`。`Compose.slots` 是要排的張數，`Compose.distractors()` 是干擾卡。
+- 題面只送 `{evidence_id, text}` 並打亂順序；`source`、`distractor_reason`、`answers`、`examples` 不送 Client（揭曉後才可給 `source`）。
+- 正式包未經自然科教材審查者與 PM 逐條核可前不得標 `approved`；程式與端對端測試用 `content/packs/test/compose-test.json`（虛構、不在預設載入目錄）。季節包候選與審核清單見 [docs/content-review/boss-compose.md](../docs/content-review/boss-compose.md)。
+
+### 1.14 開局免打字路徑檢查（AC-JNY-04，G08 §D、§G.5）
+
+開局建島後，Server 用**當次種子建出的 world、實際主題包與實際開啟的功能**檢查能否不打字、不用麥克風、不靠 AI 走完全島。純函式，不改 world、不耗亂數、**不影響遊戲**；結果只寫入開局紀錄與教材報告，並給教材頁。不新增訊息。
+
+```python
+from backend.packs.typing_free import typing_free, teacher_notes, REASONS
+typing_free(pack, world, features: Iterable[str]) -> {"ok": bool, "gaps": [{"zone": int, "reason": str, "scope": "seed" | "pack"}]}
+teacher_notes(report, world) -> list[str]
+```
+
+| 檢查 | 通過條件 | 不通過的 `reason` |
+| --- | --- | --- |
+| 每區開門 | 排除洩答題後（建島時已排除）的非文字遭遇：迷霧怪、遺跡、奇花、寶箱；`exp_ai` 開啟時再加掛了活動的村民。至少 `BOSS_MIN_DONE`（3）個 | `zone_nontext_short` |
+| 關主講解回合 | `boss_explain_modes` 開啟（有核可組句就能組句，否則全隊改抽，§1.13） | `boss_talk_needs_text`（`scope: pack`） |
+| 關主可輪替 | 每個概念排除本島洩答後仍有題的非文字題型（`quiz`、`fog`、`chain`、`scenario`；組句開啟且有核可組句時另加 `talk`）至少兩種，才能不連續同型 | `boss_material_shortage` |
+
+- `zone` 是區索引；`-1` 是山頂守塔者（檢查全部概念）。
+- `scope: "seed"`：同一包、同一組功能，換種子可能就夠。`scope: "pack"`：怎樣都不夠（整包缺題，或需要的功能沒開）。
+- **先試已審核的替代再報缺口**：講解回合的改抽、核可組句、其他已審核迷霧段落都算。AI 迷霧段落、`pending` 的組句或段落、沒開的功能（組句、擴充房活動）與語音**一律不算**。
+- `teacher_notes`：不通過時第一行是「本局不支援全程免打字」，其後每個缺口一行（區名、原因、範圍）。通過時回空清單：要標「支援」須另有無 AI、無麥克風、無必填文字的全程測試佐證（§G.5），這個檢查不宣稱支援。
 
 ## 2. 後續分檔與編輯器
 

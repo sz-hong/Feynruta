@@ -464,6 +464,7 @@
   @media (max-width: 920px) { .port-check.invite { width: auto; }
     .port-check.invite .port-title, .port-check.invite .port-text { display: none; } }
   body.tc-open .bubble, body.tc-open .keyhint { display: none; }   /* 檢查中：對話框與按鍵提示先收起，檢查完再顯示 */
+  body:has(#modal.open) .bubble { display: none; }         /* 視窗（紀錄、回顧）開著：對話框先收起，關掉後恢復（W5d） */
   body.exp-focus .port-check { display: none; }
   /* W4 P1-A：史料卡片（evidence_cards view）；矮視窗只捲卡片清單，不把按鈕推出畫面 */
   .lab-cardlist { display: grid; gap: 6px; margin: 6px 0; max-height: 40vh; overflow-y: auto; }
@@ -631,6 +632,16 @@
   .rule-core { margin: 0 0 6px; padding: 6px 10px; background: rgba(255,215,122,.35); }
   .exp-say { font-size: 13px; color: var(--ink-soft); font-style: italic; margin: -2px 0 8px; line-height: 1.5; }
   .exp-say::before { content: "「"; } .exp-say::after { content: "」"; }
+  /* G11 語音列（ADR-0002）：只有 Python 說有轉寫器／zh-TW 語音時才出現 */
+  .voicebar { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .voicebar[hidden], .voicebar [hidden] { display: none !important; }
+  .voice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .voicebar [data-voice="hold"] { touch-action: none; user-select: none; }
+  .voicebar [data-voice="hold"].on { box-shadow: 0 0 0 3px var(--gold-2, #f3c45a); }
+  .voicebar .btn:focus-visible, .voice-preview:focus-visible { outline: 3px solid var(--gold-2, #f3c45a); outline-offset: 2px; }
+  .voice-hint, .voice-status { font-size: 12px; color: var(--ink-soft); }
+  .voice-preview { width: 100%; box-sizing: border-box; }
+  .voice-err { font-size: 12px; color: #c0392b; }
   .exp-judge { margin-top: 6px; font-size: 13px; color: #7a5a2a; }
   .exp-feedback { margin: 8px 0 4px; padding: 8px 12px; border-radius: 10px; background: rgba(120,80,20,.12); font-size: 14px; }
   .exp-feedback ul { margin: 4px 0 0; padding-left: 20px; } .exp-feedback li { margin: 2px 0; }
@@ -752,6 +763,7 @@
 <script src="js/explore/analysis.js"></script>
 <script src="js/explore/assist.js"></script>
 <script src="js/explore/port.js"></script>
+<script src="js/explore/voice.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
 <script src="js/mock_naval.js"></script>

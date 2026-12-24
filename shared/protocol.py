@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer, model_validator
 
@@ -256,6 +256,7 @@ class ExpAnswerPayload(_Strict):
     level: int = Field(ge=1, le=3)
     answer: ExpFogAnswer | list[str] | int | str
     use_charm: bool = False
+    input_mode: Literal["text", "voice"] = "text"      # G11 預留：只記錄，不影響判定（protocol「EAI W5（G08）」）
 
     @model_validator(mode="after")
     def _check(self):
@@ -263,6 +264,8 @@ class ExpAnswerPayload(_Strict):
             raise ValueError("answer text must be 1-160 characters")
         if isinstance(self.answer, list) and len(self.answer) > 8:
             raise ValueError("too many cards")
+        if self.input_mode == "voice" and not isinstance(self.answer, str):
+            raise ValueError("input_mode voice goes with a text answer only")
         return self
 
 
@@ -274,9 +277,12 @@ class ExpTalkPayload(_Strict):
     text: Optional[str] = None
     choice_id: Optional[str] = Field(None, pattern=_ID)
     skip: bool = False
+    input_mode: Literal["text", "voice"] = "text"      # G11 預留：只記錄，不影響判定
 
     @model_validator(mode="after")
     def _check(self):
+        if self.input_mode == "voice" and (self.skip or self.text is None):
+            raise ValueError("input_mode voice goes with text only")
         if self.skip:
             return self
         if self.choice_id is not None:
@@ -488,6 +494,140 @@ class ExpLabDraft(_Exact):
     text: str = Field(min_length=1, max_length=DRAFT_MAX)
 
 
+# ---------------------------------------------------------------- W5 G08：關主作答方式（protocol「EAI W5（G08）」）
+
+BOSS_MODE_OPTIONS = ("free", "compose")
+BOSS_ROUND_MAX = 64
+UNANSWERED_REASONS = ("skipped", "timeout", "disconnected")
+# 只在本人的 EXP_BATTLE 副本（頂層）；公開 battle 與推播類型任何層級都不得出現
+BOSS_OWNER_KEYS = frozenset({"mode_offer", "my_mode", "next_question", "unanswered"})
+_BOSS_OWNER_FREE_TYPES = frozenset({"EXP_RALLY", "EXP_ENCOUNTER_UPDATE", "EXP_WORLD", "EXP_PLAYERS", "EXP_SHARED",
+                                    "EXP_SCENE", "EXP_LAB"})
+
+
+class ExpBossModePayload(_Exact):
+    """C→S：ready＝選擇畫面已可操作（起算倒數）；free／compose＝作答方式；skip＝這回合先跳過。"""
+    encounter_id: str = Field(min_length=1, max_length=40)
+    round: int = Field(ge=1, le=BOSS_ROUND_MAX)
+    mode: Literal["ready", "free", "compose", "skip"]
+
+
+class ModeOffer(_Exact):
+    """EXP_BATTLE.mode_offer（本人）：不含題目、重點、概念或證據。left_s = null：不限時或尚未起算。"""
+    round: int = Field(ge=1, le=BOSS_ROUND_MAX)
+    options: list[Literal["free", "compose"]] = Field(min_length=1, max_length=2)
+    can_skip: bool
+    left_s: Optional[int] = Field(ge=0, le=3600)
+
+    @model_validator(mode="after")
+    def _distinct(self):
+        if len(set(self.options)) != len(self.options):
+            raise ValueError("mode_offer.options must be distinct")
+        return self
+
+
+class ComposeEvidence(_Exact):
+    evidence_id: str = Field(pattern=_ID)
+    text: str = Field(min_length=1, max_length=200)
+
+
+class ComposeQuestion(_Exact):
+    """組句題（next_question，mode = compose）：不得含正確順序、干擾說明、範例、審核狀態或出處。"""
+    qtype: Literal["talk"]
+    mode: Literal["compose"]
+    point_id: str = Field(pattern=_ID)
+    point_name: str = Field(min_length=1, max_length=80)
+    prompt: str = Field(min_length=1, max_length=300)
+    evidence: list[ComposeEvidence] = Field(min_length=2, max_length=12)
+    slots: int = Field(ge=1, le=8)
+
+    @model_validator(mode="after")
+    def _check(self):
+        ids = [e.evidence_id for e in self.evidence]
+        if len(set(ids)) != len(ids):
+            raise ValueError("evidence ids must be distinct")
+        if self.slots > len(ids):
+            raise ValueError("slots must not exceed the evidence cards")
+        return self
+
+
+class BossUnanswered(_Exact):
+    round: int = Field(ge=1, le=BOSS_ROUND_MAX)
+    reason: Literal["skipped", "timeout", "disconnected"]
+
+
+class ExpBossModeResult(_Exact):
+    """EXP_BOSS_MODE 的 RESULT：mode_offer 與 my_mode 恰好一個；next_question 只跟 free／compose。"""
+    mode_offer: Optional[ModeOffer] = None
+    my_mode: Optional[Literal["free", "compose", "skip"]] = None
+    next_question: Optional[dict] = None
+    unanswered: Optional[BossUnanswered] = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if (self.mode_offer is None) == (self.my_mode is None):
+            raise ValueError("send exactly one of mode_offer and my_mode")
+        if (self.next_question is not None) != (self.my_mode in BOSS_MODE_OPTIONS):
+            raise ValueError("next_question goes with my_mode free or compose only")
+        if self.unanswered is not None and self.my_mode != "skip":
+            raise ValueError("unanswered goes with my_mode skip only")
+        return self
+
+
+def _check_boss_owner(payload: dict) -> None:
+    """本人的 EXP_BATTLE 副本或 EXP_BOSS_MODE 的 RESULT：欄位彼此一致；組句題以 ComposeQuestion 驗證。"""
+    offer, mode, q = payload.get("mode_offer"), payload.get("my_mode"), payload.get("next_question")
+    if offer is not None:
+        ModeOffer.model_validate(offer)
+        if q is not None or mode is not None:
+            raise ValueError("mode_offer comes before the question and before a mode is chosen")
+        if payload.get("pick_reason") is not None:        # pick_reason 帶 point_id：選方式前不洩題目重點
+            raise ValueError("pick_reason must not come with mode_offer (it names the point before the choice)")
+    if mode is not None and mode not in ("free", "compose", "skip"):
+        raise ValueError("my_mode must be free, compose or skip")
+    if isinstance(q, dict):
+        if q.get("mode") == "compose" or mode == "compose":
+            if mode not in (None, "compose"):
+                raise ValueError("next_question does not match my_mode")
+            ComposeQuestion.model_validate(q)
+    elif q is not None and mode is not None:
+        raise ValueError("next_question must be an object")
+    if mode == "skip" and q is not None:
+        raise ValueError("a skipped round has no question")
+    if payload.get("unanswered") is not None:
+        BossUnanswered.model_validate(payload["unanswered"])
+
+
+def check_boss_entry_result(payload: dict) -> None:
+    """EXP_INTERACT／EXP_RALLY_START 的 RESULT（本人進關主戰的樣子）：帶本人欄位時同 EXP_BATTLE 本人副本的規則；
+    不合格拋 ValueError。"""
+    if not isinstance(payload, dict):
+        return
+    if any(k in payload for k in BOSS_OWNER_KEYS):
+        try:
+            _check_boss_owner(payload)
+        except ValidationError as exc:
+            raise ValueError(f"invalid boss entry result: {exc.errors()[0].get('msg', 'invalid')}") from exc
+
+
+def check_boss_mode_result(payload: dict) -> None:
+    """EXP_BOSS_MODE 的 RESULT（lab-engine 回傳、Hub 送出前）；不合格拋 ValueError。"""
+    try:
+        ExpBossModeResult.model_validate(payload)
+        _check_boss_owner(payload)
+    except ValidationError as exc:
+        raise ValueError(f"invalid EXP_BOSS_MODE result: {exc.errors()[0].get('msg', 'invalid')}") from exc
+
+
+def check_compose_answer(answer, question: Mapping) -> list[str]:
+    """組句題的 EXP_ANSWER.answer：證據 ID 不重複、長度等於 slots、都在本題 evidence 裡；否則 INVALID_MESSAGE。"""
+    ids = {e["evidence_id"] for e in question.get("evidence") or ()}
+    if (not isinstance(answer, list) or len(answer) != question.get("slots")
+            or len(set(answer)) != len(answer) or any(not isinstance(a, str) or a not in ids for a in answer)):
+        raise ProtocolError(ErrorCode.INVALID_MESSAGE, "compose answer must order distinct evidence ids, one per slot")
+    return list(answer)
+
+
 class FollowupChoice(_Exact):
     choice_id: str = Field(pattern=_ID)
     text: str = Field(min_length=1, max_length=200)
@@ -496,13 +636,14 @@ class FollowupChoice(_Exact):
 class FollowupView(_Exact):
     """I-12：companion Followup.public()（EXP_STATE.talk.followup、實驗 result.followup）。不含答案卡、正解、更正、迷思 ID。"""
     intent: str = Field(pattern=_ID)
-    asker: Literal["apprentice", "villager"]
+    asker: Literal["apprentice", "villager", "monster"]          # monster：W5 G08 迷霧怪證據追問
     card: str = Field(pattern=_ID)
     prompt: str = Field(min_length=1, max_length=300)
     modality: Literal["text", "choice"]
     point_name: str = Field(max_length=80)
     bonus_eligible: bool
     choices: Optional[list[FollowupChoice]] = Field(None, min_length=2, max_length=8)
+    allow_text: bool = False                     # W5 G08：選項之外也可文字回應（迷霧追問）
 
     @model_validator(mode="after")
     def _choices_iff_choice(self):
@@ -728,6 +869,18 @@ class Recap(_Exact):
     source: Literal["rule", "ai"]
 
 
+class ExpRecapPayload(_Exact):
+    """S→C EXP_RECAP（W5-16，只送本人）：lab-engine 採用的 AI 回顧，取代同一趟畫面上的規則回顧。"""
+    visit_id: str = Field(pattern=_ID)
+    recap: Recap
+
+    @model_validator(mode="after")
+    def _ai_only(self):
+        if self.recap.source != "ai":
+            raise ValueError("EXP_RECAP carries only an adopted AI recap")
+        return self
+
+
 class PortCheckResult(_Exact):
     teach_check: Optional[TeachCheckView]
 
@@ -813,15 +966,16 @@ def _check_talk_state(talk) -> None:
                 raise ValueError(f"EXP_STATE.talk must not carry {k} before the followup is answered")
 
 
-PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD"})
+PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD", "EXP_RECAP"})
 
 
 def is_private_only(message: dict) -> bool:
-    """這則 S→C 訊息只能送給單一玩家（to_user）嗎？EXP_BATTLE 帶 pick_reason 的副本也算。"""
+    """這則 S→C 訊息只能送給單一玩家（to_user）嗎？EXP_BATTLE 帶 pick_reason 或 G08 本人欄位的副本也算。"""
     t = message.get("type")
     if t in PRIVATE_ONLY_TYPES:
         return True
-    return t == "EXP_BATTLE" and "pick_reason" in (message.get("payload") or {})
+    payload = message.get("payload") or {}
+    return t == "EXP_BATTLE" and ("pick_reason" in payload or any(k in payload for k in BOSS_OWNER_KEYS))
 
 
 def _check_server_payload(msg_type: str, payload: dict) -> None:
@@ -832,6 +986,8 @@ def _check_server_payload(msg_type: str, payload: dict) -> None:
             raise ValueError(f"{msg_type} must not carry the player's port fields (key {hit!r})")
     if msg_type == "EXP_PORT_CARD":
         PortCard.model_validate(payload)
+    elif msg_type == "EXP_RECAP":
+        ExpRecapPayload.model_validate(payload)
     elif msg_type == "EXP_STATE":
         private = payload.get("private")
         if isinstance(private, dict) and private.get("landing_goal") is not None:
@@ -846,6 +1002,14 @@ def _check_server_payload(msg_type: str, payload: dict) -> None:
     elif msg_type == "EXP_BATTLE":
         if payload.get("pick_reason") is not None:
             PickReason.model_validate(payload["pick_reason"])
+        hit = _key_in(payload.get("battle"), BOSS_OWNER_KEYS)
+        if hit:
+            raise ValueError(f"the public battle must not carry {hit!r} (owner copy only)")
+        _check_boss_owner(payload)
+    if msg_type in _BOSS_OWNER_FREE_TYPES:
+        hit = _key_in(payload, BOSS_OWNER_KEYS)
+        if hit:
+            raise ValueError(f"{msg_type} must not carry the boss owner field {hit!r}")
     if msg_type in _DRAFT_FREE_TYPES:
         hit = _draft_key(payload)
         if hit:
@@ -879,6 +1043,7 @@ CLIENT_PAYLOADS: dict[str, type[BaseModel]] = {
     "EXP_MOVE": ExpMovePayload,
     "EXP_INTERACT": ExpInteractPayload,
     "EXP_ANSWER": ExpAnswerPayload,
+    "EXP_BOSS_MODE": ExpBossModePayload,          # W5 G08：關主「講」回合的作答方式
     "EXP_LEAVE_ENCOUNTER": EmptyPayload,
     "EXP_TALK": ExpTalkPayload,
     "EXP_USE_ITEM": ExpUseItemPayload,
@@ -918,7 +1083,7 @@ SERVER_TYPES = {
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT",
     "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW", "EXP_LAB", "EXP_SCENE",
-    "EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD",
+    "EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD", "EXP_RECAP",
     "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",
     "SESSION_PAUSED", "SESSION_RESUMED", "PEER_DISCONNECTED",
     "PEER_RECONNECTED", "SESSION_SYNC", "SESSION_END", "KICKED",

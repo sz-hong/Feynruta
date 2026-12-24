@@ -36,7 +36,87 @@
           "name": "入射角與能量",
           "content": "陽光入射角越大（越直射），單位面積接收的能量越多，溫度越高",
           "source": "課本 第 2 章",
-          "hint": "手電筒直照和斜照，光斑大小有什麼不同？"
+          "hint": "手電筒直照和斜照，光斑大小有什麼不同？",
+          "compose": {
+            "goal": "說明陽光入射角怎樣造成季節",
+            "evidence": [
+              {
+                "evidence_id": "tilt",
+                "text": "地球自轉軸傾斜約 23.5 度",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "fixed",
+                "text": "公轉時地軸方向保持不變",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "turns",
+                "text": "南北半球輪流比較朝向太陽",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "angle",
+                "text": "陽光入射角度隨季節改變",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "energy",
+                "text": "單位面積得到的能量不同，形成季節",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "near",
+                "text": "夏天比較熱是因為地球離太陽比較近",
+                "source": "課本 第 2 章",
+                "distractor_reason": "季節與日地距離關係不大，北半球夏天時地球反而離太陽較遠"
+              }
+            ],
+            "answers": [
+              [
+                "tilt",
+                "fixed",
+                "turns",
+                "angle",
+                "energy"
+              ],
+              [
+                "fixed",
+                "tilt",
+                "turns",
+                "angle",
+                "energy"
+              ]
+            ],
+            "examples": {
+              "ok": [
+                [
+                  "tilt",
+                  "fixed",
+                  "turns",
+                  "angle",
+                  "energy"
+                ]
+              ],
+              "wrong": [
+                [
+                  "turns",
+                  "tilt",
+                  "fixed",
+                  "angle",
+                  "energy"
+                ],
+                [
+                  "tilt",
+                  "fixed",
+                  "turns",
+                  "angle",
+                  "near"
+                ]
+              ]
+            },
+            "status": "pending"
+          }
         },
         {
           "point_id": "p4",
@@ -279,7 +359,77 @@
           "name": "晝夜長短變化的原因",
           "content": "地軸傾斜使一年中晝夜長短發生變化",
           "source": "課本 第 2 章",
-          "hint": "如果地軸不傾斜，晝夜會怎樣？"
+          "hint": "如果地軸不傾斜，晝夜會怎樣？",
+          "compose": {
+            "goal": "說明為什麼一年中晝夜長短會改變",
+            "evidence": [
+              {
+                "evidence_id": "tilt",
+                "text": "地軸傾斜",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "subsolar",
+                "text": "公轉時太陽直射點在南北回歸線之間移動",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "terminator",
+                "text": "晝夜分界線不通過地軸",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "result",
+                "text": "各地白天與黑夜的長短隨季節改變",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "same",
+                "text": "全世界一年四季的晝夜都一樣長",
+                "source": "課本 第 2 章",
+                "distractor_reason": "除了赤道附近，各地晝夜長短隨季節改變"
+              }
+            ],
+            "answers": [
+              [
+                "tilt",
+                "subsolar",
+                "terminator",
+                "result"
+              ],
+              [
+                "tilt",
+                "terminator",
+                "subsolar",
+                "result"
+              ]
+            ],
+            "examples": {
+              "ok": [
+                [
+                  "tilt",
+                  "subsolar",
+                  "terminator",
+                  "result"
+                ]
+              ],
+              "wrong": [
+                [
+                  "result",
+                  "tilt",
+                  "subsolar",
+                  "terminator"
+                ],
+                [
+                  "tilt",
+                  "subsolar",
+                  "terminator",
+                  "same"
+                ]
+              ]
+            },
+            "status": "pending"
+          }
         },
         {
           "point_id": "p2",
@@ -553,7 +703,71 @@
           "name": "高度角與能量",
           "content": "高度角越大，單位面積接收的太陽能量越多",
           "source": "課本 第 2 章",
-          "hint": "光斜斜地照，會分散到多大的面積？"
+          "hint": "光斜斜地照，會分散到多大的面積？",
+          "compose": {
+            "goal": "說明為什麼太陽高度角越大，單位面積得到的能量越多",
+            "evidence": [
+              {
+                "evidence_id": "higher",
+                "text": "太陽高度角變大",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "direct",
+                "text": "陽光越接近直射",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "smaller",
+                "text": "同樣的光照在較小的面積上",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "more",
+                "text": "單位面積得到的能量變多",
+                "source": "課本 第 2 章"
+              },
+              {
+                "evidence_id": "weak",
+                "text": "太陽高度角越小，陽光越強",
+                "source": "課本 第 2 章",
+                "distractor_reason": "高度角小時，同樣的陽光分散到較大的面積上"
+              }
+            ],
+            "answers": [
+              [
+                "higher",
+                "direct",
+                "smaller",
+                "more"
+              ]
+            ],
+            "examples": {
+              "ok": [
+                [
+                  "higher",
+                  "direct",
+                  "smaller",
+                  "more"
+                ]
+              ],
+              "wrong": [
+                [
+                  "higher",
+                  "smaller",
+                  "direct",
+                  "more"
+                ],
+                [
+                  "weak",
+                  "direct",
+                  "smaller",
+                  "more"
+                ]
+              ]
+            },
+            "status": "pending"
+          }
         }
       ],
       "chain": [

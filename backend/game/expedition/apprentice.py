@@ -52,7 +52,7 @@ INTENTS = ("new_condition", "causal_link", "counterexample", "original", "observ
 # observe（PM-8：只描述觀察並邀請驗證）依 I-8 記為 SPEC-EVENT 的獨立 followup_kind observe
 EVENT_FOLLOWUP_KIND = {"new_condition": "new_condition", "causal_link": "causal_link",
                        "counterexample": "counterexample", "original": "original", "observe": "observe"}
-OBSERVE_TEMPLATE = "換個條件再觀察「{name}」，看看會怎麼變？"   # 沒有教具活動時的觀察邀請（只含重點名稱）
+OBSERVE_TEMPLATE = "你想用哪一筆觀察來檢查剛才的想法？"   # G08 §G.8：沒有逐重點覆寫、也沒有教具時的通用觀察邀請
 OUTCOMES = ("answered", "skipped", "left")                              # rulings learning 3：只有 skipped 算略過
 
 FACT_KINDS = ("talk_answered", "retell", "predicted", "evidence", "variant", "item_done", "observed_reveal",
@@ -348,6 +348,7 @@ class Followup:
     answer_choice: Optional[str] = None
     concept_id: str = ""
     point_id: str = ""
+    allow_text: bool = False                       # 點選式也可改用文字回應（迷霧追問，G08 §C）
 
     def public(self) -> dict:
         """給本人畫面的部分：不含答案卡、正解或更正。"""
@@ -356,6 +357,8 @@ class Followup:
                "bonus_eligible": self.bonus_eligible}
         if self.choices:
             out["choices"] = [dict(ch) for ch in self.choices]
+        if self.allow_text:
+            out["allow_text"] = True
         return out
 
     def correction(self) -> dict:
@@ -375,10 +378,12 @@ def _point_followup(concept, point, ask_point, card: str) -> tuple[str, dict]:
     return prompt, key
 
 
-def _observe_followup(concept, point) -> tuple[str, dict]:
-    """PM-8：不指認錯因，只邀請再觀察。有教具活動時用活動已核可的證據題幹，否則用觀察範本。"""
+def _observe_followup(concept, point, override=None) -> tuple[str, dict]:
+    """PM-8：不指認錯因，只邀請再觀察。G08 §G.8：逐重點覆寫句（`override(concept_id, point_id)`，日後由主題包提供）
+    優先；其次有教具活動時用活動已核可的證據題幹；都沒有時用通用句。"""
     act = next((a for a in concept.activities if a.point_id == point.point_id), None)
-    prompt = act.evidence.prompt if act is not None else OBSERVE_TEMPLATE.format(name=point.name)
+    custom = override(concept.concept_id, point.point_id) if override is not None else None
+    prompt = custom or (act.evidence.prompt if act is not None else OBSERVE_TEMPLATE)
     key = {**_base(concept, point), "answer_card": {"name": point.name, "content": point.content},
            "wrongs": [m.wrong for m in concept.misconceptions], "original": None,
            "correction": point.content, "source": point.source or (act.source if act else "")}
@@ -425,7 +430,8 @@ def _choice_followup(pack, concept, point) -> Optional[tuple[str, dict, tuple, s
     return line.text, key, choices, order[0]
 
 
-def followup_candidate(eai: dict, pack, ctx: FollowupCtx, rules: Rules = DEFAULT_RULES) -> Optional[Followup]:
+def followup_candidate(eai: dict, pack, ctx: FollowupCtx, rules: Rules = DEFAULT_RULES,
+                       observe_override: Optional[Callable[[str, str], Optional[str]]] = None) -> Optional[Followup]:
     """H-2／H-4：本事件可以問的追問候選（是否真的問由 `ask_slot` 決定）。純讀取，不改存檔。"""
     if ctx.probe_offered:
         return None
@@ -448,7 +454,7 @@ def followup_candidate(eai: dict, pack, ctx: FollowupCtx, rules: Rules = DEFAULT
     if ctx.misconception_candidates is not None:
         known = [m for m in ctx.misconception_candidates if any(x.id == m for x in concept.misconceptions)]
         if len(known) != 1:
-            prompt, key = _observe_followup(concept, point)
+            prompt, key = _observe_followup(concept, point, observe_override)
             return Followup("observe", card="observe", prompt=prompt, key=key, bonus_eligible=False, **common)
         mis_id = known[0]
     mis = next((m for m in concept.misconceptions if m.id == mis_id), None)
@@ -793,3 +799,105 @@ def teach_check_act(pack, state: dict, action: str, *, choice_id: Optional[str] 
             st["used"] = st["used"] + [nxt]
             events, exposed = _tc_exposure(st), (nxt,)
     return TeachCheck(st, _tc_view(pack, st, m), events, exposed)
+
+
+# ---------------------------------------------------------------------- G08 §C、§G.4 迷霧怪證據追問
+
+MONSTER_MAX = {False: 1, True: 2}                  # FogSegment.elite → 最多幾則
+MONSTER_PROMPT = "可是，{wrong}……不是嗎？"          # 與村民反例同一句框（W4 起使用）
+# 收尾句框（列入 PM 內容審核清單）：只有已核可診斷的觀察才算「證據」，否則只說正解與出處
+MONSTER_CLOSING_EVIDENCE = "{evidence}，所以「{wrong}」不成立。正確說法：{correct}（{source}）"
+MONSTER_CLOSING_PLAIN = "正確說法：{correct}（{source}）"
+
+
+def _segment(pack, concept_id: str, fog_id: str):
+    try:
+        concept = pack.concept(concept_id)
+    except KeyError:
+        return None, None
+    return concept, next((f for f in concept.fog if f.fog_id == fog_id), None)
+
+
+def _approved_diagnoses(concept, mis_id: str) -> list:
+    return [d for a in concept.activities for d in a.diagnoses
+            if d.misconception_id == mis_id and d.approval == "approved" and d.reviewer]
+
+
+def _monster_candidates(concept, seg) -> list[tuple[str, object, str, str]]:
+    """(monster_id, 迷思, 題幹, 出處)，依順序：每個錯句的反例句，再各迷思已核可診斷的反例句。"""
+    if seg.origin != "pack" or seg.review != "approved":
+        return []
+    out, seen = [], set()
+    mis_list = []
+    for s in seg.sentences:
+        if not s.is_error or s.misconception in seen:
+            continue
+        m = next((x for x in concept.misconceptions if x.id == s.misconception), None)
+        source = seg.source or (m.source if m is not None else "")
+        if m is None or not source:
+            continue
+        seen.add(m.id)
+        mis_list.append((m, source))
+        out.append((f"{seg.fog_id}:{m.id}:base", m, MONSTER_PROMPT.format(wrong=m.wrong.rstrip("。！？")), source))
+    for m, source in mis_list:
+        for i, d in enumerate(_approved_diagnoses(concept, m.id)):
+            for j, cx in enumerate(d.counterexamples):
+                out.append((f"{seg.fog_id}:{m.id}:cx{i}.{j}", m, cx, source))
+    return out
+
+
+def _stable(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def monster_followup(pack, *, concept_id: str, fog_id: str, asked: Iterable[str] = ()) -> Optional[Followup]:
+    """G08 §C：迷霧遭遇結算後的一則怪物追問。`asked` 是本遭遇已提出的 `key["monster_id"]`（依序）。
+    只用 origin pack、已審核、有出處的段落；一般 ≤ 1、精英 ≤ 2；第 2 則換錯句的迷思或已核可反例句，
+    都沒有就 None（不重複、不生成）。不給加成，不新增診斷。"""
+    concept, seg = _segment(pack, concept_id, fog_id)
+    if seg is None:
+        return None
+    asked = list(asked)
+    if len(asked) >= MONSTER_MAX[bool(seg.elite)]:
+        return None
+    used_prompts = set()
+    cands = _monster_candidates(concept, seg)
+    for mid, _, prompt, _ in cands:
+        if mid in asked:
+            used_prompts.add(prompt)
+    used_mis = {mid.split(":")[1] for mid in asked}
+    fresh = [c for c in cands if c[0] not in asked and c[2] not in used_prompts]
+    # 先換迷思，再換同迷思的反例句
+    fresh.sort(key=lambda c: (c[1].id in used_mis,))
+    if not fresh:
+        return None
+    monster_id, m, prompt, source = fresh[0]
+    opts = [m.correct] + [x.wrong for x in concept.misconceptions if x.id != m.id][:3]
+    opts = sorted(dict.fromkeys(opts), key=_stable)
+    choices = tuple({"choice_id": f"c{i + 1}", "text": t} for i, t in enumerate(opts))
+    answer = next(ch["choice_id"] for ch in choices if ch["text"] == m.correct)
+    key = {"concept_id": concept.concept_id, "point_id": "", "point_name": "", "monster_id": monster_id,
+           "fog_id": seg.fog_id, "misconception_id": m.id,
+           "answer_card": {"name": m.wrong, "content": m.correct}, "wrongs": [m.wrong], "original": m.wrong,
+           "correction": m.correct, "source": source}
+    common = dict(intent="counterexample", asker="monster", card="misconception", prompt=prompt, key=key,
+                  bonus_eligible=False, concept_id=concept.concept_id, point_id="")
+    if len(choices) < 2:
+        return Followup(**common)
+    return Followup(**common, modality="choice", choices=choices, answer_choice=answer, allow_text=True)
+
+
+def monster_closing(pack, f: Followup) -> dict:
+    """G08 §G.4：追問收尾（答完、略過或離開都一樣）。證據只取該迷思已核可診斷的觀察；沒有就只說正解與出處。"""
+    concept = pack.concept(f.key["concept_id"])
+    m = next(x for x in concept.misconceptions if x.id == f.key["misconception_id"])
+    source = f.key["source"]
+    diags = _approved_diagnoses(concept, m.id)
+    evidence = diags[0].observation if diags else None
+    if evidence:
+        text = MONSTER_CLOSING_EVIDENCE.format(evidence=evidence.rstrip("。"), wrong=m.wrong, correct=m.correct,
+                                               source=source)
+    else:
+        text = MONSTER_CLOSING_PLAIN.format(correct=m.correct, source=source)
+    return {"text": text, "evidence": evidence, "wrong": m.wrong, "correct": m.correct, "source": source}

@@ -545,9 +545,45 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 `Recap {facts: [{fact_id, kind?: success | repair | next, text}] (0–3 筆), source: "rule" | "ai"} | null`；`fact_id` 是本人本趟的事件 ID
 （ID 格式外加 `:`、`.`，至多 128 字），`text` 1–200 字。本趟沒有可說的事實時 `facts` 是空的（不創造沒做過的事）。只本人。
 
-`exp_recap` 生成結果（P1，旗標預設關）：AI 佇列拿到結果後呼叫 `Hub.on_recap_result(room_code, user, result, templates)`，
-Hub 在房鎖內交給 lab-engine 的 `port_recap_result(user, result, templates)`（已展示、未遲到、合法、分組不是 `control`、每趟一次才採用）；
-房間或本人已不在 → 丟棄。
+#### AI 改寫的回顧（`exp_recap`，W5-16，P1）
+
+只在 `exp_ai_enabled`、`port_cards` 都開、房間是擴充房、且 Hub 有 AI 時才有；任一關閉時行為與沒有這一節完全相同（不呼叫、不送新訊息）。
+
+1. **觸發**：本人的規則回顧（`source: "rule"`）實際送到本人連線之後——`EXP_CLEAR` 推送或 `EXP_LOG` 的 `RESULT`。
+   Hub 在房鎖內只做快照（已展示的回顧、本人本趟事件、`visit_id`），交給 `backend/ai/recap.py build_request`；
+   AI 呼叫一律在房鎖外的背景 task（`produce`）。
+2. **不呼叫的情況**（不扣額度）：沒有可用事實（`build_request` 回 None）；本人分組是 `control`（`learning_ctx[user]["ai_group"]`）；
+   本趟已呼叫過一次（每人每趟最多 1 次 `exp_recap`）；本人本趟私人 AI 呼叫已達 `exp_private_calls_per_visit`（預設 6，SPEC-AI §8.6）；
+   本人或全站的 AI 額度（`AIBudget`）不足；AI 佇列滿了（見下）。每一次嘗試（含重試）各算一次私人呼叫、各扣一次額度；
+   重試時額度不足就放棄（`budget_visit`／`budget_user`／`budget_global`），規則回顧不變。
+   - **AI 佇列（SPEC-EXP-SYNC §10）**：進行中的 `exp_recap` 算進 `ai_concurrency`（`ai_queue_depth()` 的「進行中」）、
+     本房的 `ai_room_pending_max` 與全站的 `ai_queue_max`（「進行中＋排隊」）；其他 AI 請求的准入與開始也把它算進去，
+     回顧結束時排隊中的請求接著開始。回顧**不排隊**：開始時任一上限已滿就記 `queue_full`、不呼叫——規則回顧已經在畫面上，
+     晚到的改寫沒有用，排隊只會和玩家正在等的請求搶位子。
+   - **回顧的累加（W5-18，lab-engine `recap_for`）**：空的回顧不凍結——登島後先開 `EXP_LOG` 得到空回顧，之後玩完實驗再開就有事實。
+     已展示過的事實同趟保留 `fact_id`、順序與文字（含已採用的 AI 句子），不改寫；之後每次展示（`EXP_LOG` 或 `EXP_CLEAR`）
+     把**尚未展示過的種類**（`success`、`repair`、`next` 的順序）接在後面，合計至多 3 筆，所以 `EXP_CLEAR` 涵蓋整趟。
+     `repair` 只在本趟該重點**先有**答錯或部分對時才有（不創造沒做過的修正）；全部做對只有 `success`。
+     **`next`（W5-19）**：只在 `EXP_CLEAR`（`EXP_LOG` 永遠不帶），且已有 `success` 或 `repair` 時才加；取自與回港卡同一個
+     SPEC-EXP-LEARN §3.5 選擇、用回港卡的核可範本句，`fact_id` 為 `{visit_id}:next:{template_id}`；沒有下一步就不加。
+     `next` 不是本人事件：不送進 `exp_recap` 請求，也不會單獨觸發呼叫。
+     AI 仍是每人每趟至多 1 次，由**第一次非空**的規則回顧觸發；採用依 `fact_id` 套在當下已展示的回顧上（之後接上的事實保留規則句）。
+     採用後 `source` 一直是 `"ai"`，之後接上新事實也不再觸發第二次呼叫。新的一趟（新 `visit_id`）從空的開始。
+3. **結果**：AI 回來後 Hub 取房鎖，確認本人仍在同一房、同一趟（`visit_id` 相同），再呼叫 `Hub.on_recap_result(room_code, user, result, templates)`
+   → lab-engine `port_recap_result`（已展示、未遲到、合法、非 `control`、每趟一次才採用）。房間或本人已不在、重連到另一趟、沒有採用 → 丟棄，不送任何訊息。
+4. **採用時**送 `EXP_RECAP` 給本人：
+
+| 訊息 | payload（模型） | 何時 |
+| --- | --- | --- |
+| `EXP_RECAP`（S→C，只送本人） | `ExpRecapPayload {visit_id, recap: Recap}`，`recap.source` 必須是 `"ai"` | 採用的那一刻一次 |
+
+- `EXP_RECAP` 屬 `PRIVATE_ONLY_TYPES`：只能 `to_user`，`ALL`／`team` 一律丟棄並記 ERROR。Client 收到後以它取代本人畫面上同一趟（`visit_id`）的回顧；`visit_id` 不是目前這一趟就忽略。
+- 之後同一趟的 `EXP_LOG`（含重連後）回的 `recap` 就是採用後的版本；`EXP_CLEAR` 已送出的不重送。
+- 採用時 lab-engine 把事實 ID 記進 `port.recap_used`（`p.eai`）；採用本身不排存檔，`p.eai` 在下一次照一般流程的存檔（最晚離島）寫進資料庫。
+  **伺服器在採用後、存檔前當掉**：這一筆 `recap_used` 遺失。玩家看不到差別——`recap_used` 目前只寫不讀（沒有任何規則依它挑事實或擋重複）；
+  每趟一次靠的是記憶體裡的 `recap_shown` 與 `visit_id`，重啟後重新登島是新的一趟（新 `visit_id`、新事件），舊一趟的回顧不會再出現，
+  所以不會看到錯的或重複的回顧。`AI_RESULT` 事件照常寫入，稽核不缺。日後若有規則讀 `recap_used`（例如跨趟不重複），要先改成採用時立即存檔。
+- 結果記 `AI_RESULT`／`AI_FALLBACK` 事件（`kind: exp_recap`、`reject_reason`、`adopted`），不記句子內容。
 
 ### 私人性
 
@@ -572,3 +608,111 @@ Hub 在房鎖內交給 lab-engine 的 `port_recap_result(user, result, templates
 ### 私人性的驗收（金絲雀）
 
 每一種新訊息各一個測試：在本人的私人欄位放金絲雀字串，逐一檢查同島其他每位收件人收到的每一則訊息都不含它；Hub 對錯誤地址（`ALL`、`team`）的私人訊息一律不送。
+
+## EAI W5（G08）　關主作答方式、階段與迷霧追問
+
+> 依 [G08 契約](../docs/plans/w5-g08-contract.md)（PM 已核可；§G 優先於前文）。全部只在擴充房（`exp_ai = 1`）且對應旗標開啟時出現
+> （SPEC-EXP-SYNC §12：`boss_explain_modes`、`boss_phases`、`fog_followups`，預設全關，Hub 放進 `game.flags`）。旗標關閉、一般房、
+> 舊 Client：行為與訊息與沒有這一節完全相同。`shared/protocol.py` 的模型都是嚴格的（`extra="forbid"`、確切 JSON 型別）：
+> C→S 不合格回 `INVALID_MESSAGE`；S→C 由 `server_message` 建立時驗證，不合格是 Server 的錯誤（拋例外，不送出）。
+> 分工：回合狀態機、階段、改抽、追問行為與重連還原屬 lab-engine；本節定訊息、路由、計時與存檔的介面。
+
+### 關主「講」回合的作答方式（`boss_explain_modes`）
+
+回合抽到 `talk` 而該重點有已核可的組句判準時，本人副本的 `EXP_BATTLE` **不帶題目**，改帶 `mode_offer`；沒有核可判準時全隊在抽題時就改抽
+非文字題型（不送 `mode_offer`，契約 A.1）。
+
+**C→S `EXP_BOSS_MODE`**（模型 `ExpBossModePayload`）
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `encounter_id` | str（1–40） | 正在打的關主 |
+| `round` | int（1–64） | 目前回合，與 `battle.round` 相同（從 1 起） |
+| `mode` | `"ready" \| "free" \| "compose" \| "skip"` | `ready`＝選擇畫面已可操作（起算倒數）；`skip`＝這回合先跳過 |
+
+| 情況 | 回應 |
+| --- | --- |
+| `ready`（第一次或重複） | `RESULT {mode_offer}`；已選過則回 `RESULT {my_mode, next_question?}`。重複的 `ready` 不重新計時、不改狀態 |
+| `free`／`compose`（在 `mode_offer.options` 內） | `RESULT {my_mode, next_question}`：`free` 是現行 talk 題，`compose` 是組句題（下方） |
+| `skip` | `RESULT {my_mode: "skip", unanswered: {round, reason: "skipped"}}`；本回合本人未作答 |
+| 本回合已選、已跳過、已逾時或已作答，再送 `free`／`compose`／`skip` | `ALREADY_SUBMITTED`（選定後不可切換；截止後才到的一律拒絕） |
+| `round` 不是目前回合、不在戰鬥中、本回合不是方式選擇、旗標關、`mode` 不在 `options` | `WRONG_STEP` |
+
+`RESULT` 的形狀是 `ExpBossModeResult`（`check_boss_mode_result` 驗證）：`mode_offer` 與 `my_mode` 恰好一個；`next_question` 只跟 `free`／`compose`。
+
+**選方式前不洩重點**：`pick_reason` 帶 `point_id`，不得和 `mode_offer` 出現在同一則（本人的 `EXP_BATTLE` 副本、`EXP_BOSS_MODE` 的 `RESULT`、進關主戰的 `EXP_INTERACT`／`EXP_RALLY_START` 的 `RESULT`）；選完（`my_mode` 為 free／compose）才可附。Hub 送 `RESULT` 前以 `check_boss_entry_result` 驗 `EXP_INTERACT`／`EXP_RALLY_START`（帶本人欄位時規則同 `EXP_BATTLE` 本人副本），不合格不送、記 ERROR、回 `WRONG_STEP`；推送由 `_check_server_payload` 擋。
+
+**作答**：沿用 `EXP_ANSWER`。`free` 照舊文字；`compose` 的 `answer` 是證據 ID 的順序 `list[str]`：不重複、長度等於 `slots`、每個都在
+本題 `evidence` 裡（`check_compose_answer`，不合格 `INVALID_MESSAGE`）。還沒選方式就送 `EXP_ANSWER` → `WRONG_STEP`；跳過或逾時後 →
+`ALREADY_SUBMITTED`。同隊各人可選不同方式；首答鎖定、信心、難度、傷害規則都不變。
+
+**S→C `EXP_BATTLE` 本人副本的新欄位**（只在收件人自己的副本；`battle` 公開快照、隊友的副本、`EXP_RALLY`、`EXP_ENCOUNTER_UPDATE`、
+`EXP_WORLD`、`EXP_PLAYERS`、`EXP_SHARED`、`EXP_SCENE`、`EXP_LAB` 任何層級都不得出現）
+
+| 欄位 | 形狀（模型） | 何時 |
+| --- | --- | --- |
+| `mode_offer` | `ModeOffer {round, options: ["free", "compose"], can_skip: true, left_s: int \| null}` | 本人本回合還沒選。`left_s = null`：不限時（單人）或尚未起算。不含題目、重點、概念或證據 |
+| `my_mode` | `"free" \| "compose" \| "skip"` | 本人本回合已選（重連時取代 `mode_offer`） |
+| `next_question` | 現行 talk 題；`compose` 時為 `ComposeQuestion` | 已選 `free`／`compose`，或本回合不是方式選擇（現行） |
+| `unanswered` | `BossUnanswered {round, reason: "skipped" \| "timeout" \| "disconnected"}` | 本人該回合以未作答收場 |
+
+`mode_offer` 與 `next_question` 不同時出現；`mode_offer` 與 `my_mode` 不同時出現。帶這四個欄位任一個的 `EXP_BATTLE` 屬只送本人的訊息
+（`is_private_only`），Hub 對 `ALL`／`team` 一律丟棄並記 ERROR。
+
+**組句題 `ComposeQuestion`**：`{qtype: "talk", mode: "compose", point_id, point_name, prompt, evidence: [{evidence_id, text}] (2–12), slots: int (1–8)}`。
+嚴格白名單：**不得**含正確順序（`answers`）、哪張是干擾（`distractor_reason`）、`examples`、`status`、`source` 或任何人的答案。
+
+**計時（PM-9，契約 G.1）**
+
+- 多人房（開戰名單 ≥ 2）：每人各自 `boss_mode_timeout_s`（預設 30）。從 Server **第一次收到本人的 `ready`** 起算；送出 `mode_offer` 後
+  `boss_mode_ready_grace_s`（預設 5）秒仍沒收到 `ready`，由 Server 自行起算。選定（`free`／`compose`）即取消倒數，之後沿用原答題規則（無期限）。
+- 單人：不限時（`left_s = null`）。
+- 截止由 Hub 的計時器驅動（狀態機的 `next_deadline()`／`on_timer()`，注入的時鐘），在房鎖內處理；與同時送達的選擇或答案以房鎖內先處理者為準，只有一個結果。
+- 到期：本人在線記 `timeout`，離線記 `disconnected`。斷線期間倒數照走；重連不重新計時。
+- 未作答（三種原因）都不推定自由講解、不記概念錯誤、不影響掌握、不當成 `wrong`；對戰鬥的影響沿用現行「未作答」規則。全員未選或都跳過：
+  回合照常結算進入下一回合，不卡住、不無限重抽。
+- 事件（SPEC-EVENT，learning 擴充）：未作答記 `unanswered_reason`，並記選擇畫面起算後經過的毫秒數 `mode_open_ms`；`compose` 作答記
+  `answer_kind: compose`、`modality: operate`。
+
+**重連**：未選者拿回 `mode_offer`（`left_s` 為剩餘秒數）；已選者拿回 `my_mode` 與該方式的 `next_question`；已作答者照現行等待結算。
+
+**存檔（backend-core 裁定，W5 G08）**：關主戰現在只在記憶體裡（不寫 `eai_v1`、不經 ADR-0001 的交易；伺服器重啟後戰鬥本來就不存在，
+島上狀態由存檔還原，關主回到可挑戰）。所以：
+
+- 選定的方式與起算時刻寫進**記憶體中的回合狀態**，和首答鎖定在同一次房鎖內的同一個狀態機呼叫裡改（中間沒有 `await`），
+  所以截止、重送、同時送達都只有一個結果；同一個行程內的斷線重連都能還原。狀態機回 `(reply, outbound)`，不回 `LabPlan`；
+  截止由 `on_timer` 回 `Outbound`。
+- **伺服器重啟**：與現行關主戰相同，進行中的戰鬥（含選定的方式）不還原，該回合不結算、不記未作答；玩家重新集合開戰。
+  契約 A.5「伺服器重啟後都能還原」在關主戰持久化之前做不到，這一點已回報 PM（要做須先把整場戰鬥寫進存檔，另立工作）。
+- 稽核：Hub 照常為每則 `EXP_BOSS_MODE` 記事件列（只有 C→S 的 `{encounter_id, round, mode}`），未作答原因由狀態機的學習事件記。
+
+### 關主選題階段（`boss_phases`）
+
+`quiz`/`talk` → `fog` → `scenario`/`chain` 循環；同一回合全隊同階段、同題型；缺題跳階段，禁止連續同型。沒有合法輪替時停止抽題、
+記 `boss_material_shortage`，走現行結束規則。不新增訊息；因缺題而結束（開戰時或戰鬥中抽不到題）的那則公開 `EXP_BATTLE` 在 `battle` 裡 `retreat: true` 旁加 `reason: "material_shortage"`（只有這個值；回合用完或撤退不帶），讓 Client 說「題目用完了」而不是當成錯誤。不帶任何玩家或重點資料；沒有這欄的舊 Server 照現行撤退文字（Client 視為選填）。
+
+### 迷霧怪證據追問（`fog_followups`）
+
+迷霧怪遭遇結算之後，走 I-12 的追問通道：`EXP_STATE.talk.followup` 的 `asker` 加 `"monster"`（`FollowupView`），`intent: "counterexample"`。
+回應沿用 `EXP_TALK {stage: "followup", choice_id | text | skip}`。一般怪最多 1 次、`elite: true` 最多 2 次；不發燈火、不重算傷害，原遭遇只結算一次。
+
+### 開局免打字檢查（G08 D，AC-JNY-04；不新增訊息）
+
+探險房建房、島建好之後（擴充房以掛上活動的島），Hub 呼叫 `backend.packs.typing_free.typing_free(pack, world, features)`，
+`features` 只放本房真的開啟的功能：擴充房 `exp_ai`，再加上 `boss_explain_modes` 開啟時的 `boss_explain_modes`（一般房是空的；語音永遠不算）。
+結果 `{ok, gaps: [{zone, reason, scope}], teacher_notes: [str]}`（`teacher_notes` 是 `teacher_notes(report, world)`，通過時為 `[]`）
+寫進場次的開局紀錄 `sessions.settings_json.typing_free`，報告與教材頁由 learning 從這裡讀。**不送給任何玩家**；檢查出錯只記 ERROR，
+開局紀錄不帶這個鍵，遊戲照常。其他模式不檢查。
+
+### 教材報告：關主作答方式統計（REST）
+
+`GET /sessions/{session_id}/boss_report`，授權與 `GET /debug/stats` 相同（營運端的 `FEYNRUTA_STATS_TOKEN`，Bearer）：沒設定 → 404；
+Bearer 不對，**包括任何玩家的登入 token** → 401（目前沒有老師帳號；老師頁由營運端轉交）。場次不存在 → 404。
+回應 `{session_id, pack_id, report}`，`report` 是 learning 的 `metrics.boss_round_report(events, typing_free)`（SPEC-EXP-LEARN §7.8）：
+`events` 是該場次 `expedition_evidence` 全部列，`typing_free` 取自 `sessions.settings_json.typing_free`。只有彙總數字：沒有玩家名稱、
+沒有作答文字。開局紀錄的 `typing_free` 形狀不對或讀不出來 → `report.typing_free = null`（未知，不當作支援），其他欄位照常。
+
+### 鍵入講解的輸入方式（G11 預留）
+
+`EXP_ANSWER`（`answer` 是文字時）與 `EXP_TALK`（帶 `text` 時）可帶 `input_mode: "text" | "voice"`，預設 `"text"`；其他值、或沒有文字卻帶
+`"voice"` → `INVALID_MESSAGE`。只供記錄（事件欄位由 learning 定），**不影響判定**、不新增 AI 呼叫、不扣額度。

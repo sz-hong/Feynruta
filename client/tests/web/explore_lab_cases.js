@@ -658,6 +658,97 @@ const CASES = {
       && JSON.stringify(s) === JSON.stringify([{}, { action: "change_condition" }, { action: "missing_evidence", choice_id: "k_wind" }, { action: "finish" }])
       && !NUDGE.test(all), { goal, v0: v0.slice(0, 200), r1, r2, s, end }];
   },
+  async w5_16_ai_recap_replaces_open_rule_recap_in_place(page) {   // W5-16：同一則開著的回顧就地換字；焦點、捲動不動；全部當文字
+    await island(page);
+    const LOG = { log: Array.from({ length: 30 }, (_, i) => ({ encounter_id: "z0-flower-0", kind: "flower", verdict: i % 2 ? "ok" : "wrong", question: `第 ${i} 題`, t: i })),
+      mistakes: [], exploration: { done: 1, total: 3 }, lights: 1, level: 1, stars: 0,
+      recap: { facts: [{ fact_id: "f1", text: "規則句一" }, { fact_id: "f2", text: "規則句二" }], source: "rule" } };
+    await page.evaluate(p => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: p }), LOG);
+    await page.waitForSelector("#modal.open .exp-recap");
+    const before = await page.evaluate(() => {
+      const sc = document.querySelector("#modal .scroll"); sc.scrollTop = 120;
+      window.__box = document.querySelector("#modal .exp-recap"); window.__modal = document.querySelector("#modal .scroll").firstElementChild;
+      const btns = [...document.querySelectorAll("#modal button")]; const f = btns[btns.length - 1]; f.focus(); window.__focus = f;
+      return { top: sc.scrollTop };
+    });
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: [
+      { fact_id: "f1", kind: "success", text: "<img src=x onerror=window.__xss=1>你自己量了兩次影子" }, { fact_id: "f2", text: "你把<b>先後</b>改對了" }], source: "ai" } });
+    await page.clock.runFor(200);
+    const r = await page.evaluate(() => {
+      const box = document.querySelector("#modal.open .exp-recap");
+      return { li: box ? [...box.querySelectorAll("li")].map(n => n.textContent) : null, same: box === window.__box,
+        modalSame: document.querySelector("#modal .scroll").firstElementChild === window.__modal,
+        focus: document.activeElement === window.__focus, top: document.querySelector("#modal .scroll").scrollTop,
+        tags: box ? box.querySelectorAll("img, b li, li b").length : -1, xss: !!window.__xss };
+    });
+    const ok = r.li && r.li[0] === "<img src=x onerror=window.__xss=1>你自己量了兩次影子" && r.li[1] === "你把<b>先後</b>改對了" && r.li.length === 2
+      && r.same && r.modalSame && r.focus && r.top === before.top && r.tags === 0 && !r.xss;
+    return [ok, { before, r }];
+  },
+  async w5_16_ai_recap_after_close_does_not_reopen(page) {          // W5-16：關掉之後才到 → 不重開、不換
+    await island(page);
+    await page.evaluate(() => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: { log: [], mistakes: [], exploration: { done: 0, total: 3 },
+      lights: 0, level: 1, stars: 0, recap: { facts: [{ fact_id: "f1", text: "規則句" }], source: "rule" } } }));
+    await page.waitForSelector("#modal.open .exp-recap");
+    await page.keyboard.press("Escape");
+    await page.clock.runFor(300);
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: [{ fact_id: "f1", text: "遲到的 AI 句" }], source: "ai" } });
+    await page.clock.runFor(500);
+    const r = await page.evaluate(() => ({ open: !!document.querySelector("#modal.open"), text: document.body.textContent.includes("遲到的 AI 句") }));
+    return [!r.open && !r.text, r];
+  },
+  async w5_16_ai_recap_duplicate_and_unknown_ignored(page) {         // W5-16：同一趟只換一次；格式不對的不理
+    await island(page);
+    await page.evaluate(() => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: { log: [], mistakes: [], exploration: { done: 0, total: 3 },
+      lights: 0, level: 1, stars: 0, recap: { facts: [{ fact_id: "f1", text: "規則句" }], source: "rule" } } }));
+    await page.waitForSelector("#modal.open .exp-recap");
+    const li = () => page.evaluate(() => [...document.querySelectorAll("#modal.open .exp-recap li")].map(n => n.textContent));
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: [{ fact_id: "f1", text: "格式不對" }], source: "rule" } });
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: "x", source: "ai" } });
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_0", recap: { facts: [{ fact_id: "f9", text: "別趟的事實" }], source: "ai" } });   // 事實不同＝不是這一則
+    await page.clock.runFor(200);
+    const a = await li();
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: [{ fact_id: "f1", text: "AI 句" }], source: "ai" } });
+    await page.clock.runFor(200);
+    const b = await li();
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: [{ fact_id: "f1", text: "重複的第二則" }], source: "ai" } });
+    await page.clock.runFor(200);
+    const c = await li();
+    return [JSON.stringify(a) === '["規則句"]' && JSON.stringify(b) === '["AI 句"]' && JSON.stringify(c) === '["AI 句"]', { a, b, c }];
+  },
+  async w5_16_ai_recap_during_clear_cutscene_shows_when_opened(page) { // W5-16：通關動畫中到 → 通關畫面一打開就是 AI 版
+    await island(page);
+    await inject(page, "EXP_CLEAR", { stars: 2, exploration: { done: 3, total: 3 }, lights: 4, level: 2, log: [], mistakes: [], feedback: [],
+      recap: { facts: [{ fact_id: "f1", text: "規則：你點亮了燈塔" }], source: "rule" } });
+    await page.clock.runFor(1000);
+    await inject(page, "EXP_RECAP", { visit_id: "v_alice_1", recap: { facts: [{ fact_id: "f1", text: "AI：你靠自己的證據點亮了燈塔" }], source: "ai" } });
+    await page.waitForSelector("#modal.open .exp-recap", { timeout: 30000 });
+    const t = await page.evaluate(() => document.querySelector("#modal.open .exp-recap").textContent);
+    return [t.includes("AI：你靠自己的證據") && !t.includes("規則："), t];
+  },
+  async w5d_recap_modal_not_covered_by_bubble(page) {     // AC-JNY-08：回顧（紀錄視窗）開著時，長老的對話框不能蓋在上面
+    await island(page);
+    const out = {};
+    for (const w of [960, 600]) {
+      await page.setViewportSize({ width: w, height: 600 });
+      await page.evaluate(() => APP.ui.bubble("🧓 村長", "這裡有 3 位村民想聽你講〈季節成因〉，每人想聽一個重點。講給他們聽，就能挑戰北邊的巨蟹守衛。", { ok: "好", ms: 0 }));
+      await page.evaluate(() => APP.screens.explore.onReply({ action: "EXP_LOG", ok: true, payload: { log: [], mistakes: [], exploration: { done: 0, total: 3 },
+        lights: 0, level: 1, stars: 0, recap: { facts: [{ fact_id: "f1", text: "你選對了同高的桿子" }], source: "rule" } } }));
+      await page.waitForSelector("#modal .exp-recap");
+      await page.clock.runFor(100);
+      out[w] = await page.evaluate(() => {
+        const b = document.querySelector(".bubble"), m = document.querySelector("#modal .scroll");
+        const shown = !!b && getComputedStyle(b).display !== "none" && b.getBoundingClientRect().width > 0;
+        const r = shown && b.getBoundingClientRect(), q = m.getBoundingClientRect();
+        return { shown, hit: !!shown && r.left < q.right && q.left < r.right && r.top < q.bottom && q.top < r.bottom };
+      });
+      await page.keyboard.press("Escape");
+      await page.clock.runFor(100);
+      out[w].after = await page.evaluate(() => { const b = document.querySelector(".bubble"); return !!b && getComputedStyle(b).display !== "none"; });
+      await page.evaluate(() => APP.ui.closeBubble());
+    }
+    return [Object.values(out).every(o => !o.hit && o.after), out];
+  },
   async w5b_check_panel_clear_of_bubble_wide_and_narrow(page) {  // 長老的登島對話框不能蓋住學徒檢查面板（960×600 與 600×600）
     const overlap = () => page.evaluate(() => {           // 對話框與按鍵提示（WASD）都不能蓋住面板
       const b = document.querySelector(".port-check");

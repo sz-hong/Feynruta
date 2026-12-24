@@ -219,8 +219,10 @@ def test_lab_goals_and_recaps_fit_the_models(seasons):
         assert server_message("EXP_STATE", state(g))
     with pytest.raises(ValueError):
         server_message("EXP_STATE", state({**goals[0], "zone": None}))     # 綁遭遇的目標一定有區域
-    ev = [{"verb": "answered", "verdict": "ok", "concept_id": "solar-altitude", "point_id": "p2",
+    ev = [{"verb": "answered", "verdict": "ok", "concept_id": "solar-altitude", "point_id": "p1",
            "event_id": "att_a:answered:1"},
+          {"verb": "answered", "verdict": "wrong", "concept_id": "solar-altitude", "point_id": "p2",
+           "event_id": "att_a:answered:3"},                     # W5-19：修正要先有答錯
           {"verb": "variant", "verdict": "ok", "concept_id": "solar-altitude", "point_id": "p2",
            "event_id": "att_a:variant:2"}]
     for recap in (port.rule_recap(None, ev, seasons), port.rule_recap(None, [], seasons)):
@@ -240,3 +242,21 @@ def test_w5_17_landing_goal_state_is_required():
                 {**GOAL, "state": "landed", "zone": None}):              # 綁遭遇一定有區域
         with pytest.raises(ValueError):
             server_message("EXP_STATE", state(bad))
+
+
+# ---------------------------------------------------------------- W5-16：EXP_RECAP（AI 改寫的回顧，只送本人）
+
+AI_RECAP = {"facts": [{"fact_id": "att_a:answered:1", "kind": "success", "text": "你獨立完成了「正午」。"}],
+            "source": "ai"}
+
+
+def test_w5_16_exp_recap_is_private_and_strict():
+    assert server_message("EXP_RECAP", {"visit_id": "v_1", "recap": AI_RECAP})
+    assert "EXP_RECAP" in P.PRIVATE_ONLY_TYPES and P.is_private_only({"type": "EXP_RECAP"})
+    for bad in ({"visit_id": "v_1", "recap": {**AI_RECAP, "source": "rule"}},     # 只送 AI 採用的版本
+                {"visit_id": "v_1", "recap": None},
+                {"recap": AI_RECAP},
+                {"visit_id": "v_1", "recap": AI_RECAP, "user": "bob"},
+                {"visit_id": "v 1", "recap": AI_RECAP}):
+        with pytest.raises(ValueError):
+            server_message("EXP_RECAP", bad)
