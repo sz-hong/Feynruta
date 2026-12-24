@@ -314,3 +314,12 @@ def test_compose_reveal_drops_unknown_card_fields(isle):
     order = [{**REVEAL["order"][0], "is_key": True}, REVEAL["order"][1]]
     r = compose_answered(isle, {**REVEAL, "order": order, "extra": 1})
     assert r["compose_reveal"] == REVEAL                             # 多出來的欄位一律拿掉（同模型白名單）
+
+
+def test_g08_cached_countdown_not_replaced_by_a_later_null_left_s(isle):
+    """實機 2 人：已知的倒數之後又來一份 left_s null 的同回合副本 → 快取照舊往下算（G.1 倒數只往下走）。"""
+    offered(isle, left_s=30)
+    isle.clk["t"] += 4
+    offered(isle, left_s=None)
+    isle.clk["t"] += 2
+    assert restored(isle)[0]["mode_offer"]["left_s"] == 24

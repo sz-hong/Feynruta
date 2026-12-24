@@ -243,15 +243,26 @@ const CASES = {
         && noWrong(passed) && !btnAfter && !/已經|settled/.test(toasts) });
     }
     const got4 = await waitOffer();                              // 之後的回合照常：打開選方式，倒數接著走，選得到
-    await page.clock.runFor(1200);
+    await page.clock.runFor(6200);                               // 自動 ready 已經回來了才按（實機 2 人 600 寬時，按下去倒數不見了）
     await page.click(".exp-panel button:has-text(\"下一回合\")");
+    const left4 = (await D(page)).modeOffer.left_s;              // 按下去那一刻就帶著 ready 回覆的倒數（不是畫卡片時的舊值）
     await page.clock.runFor(600);
     const e4 = await D(page), t4 = await timerText(page);
     await page.click("[data-mode=free]");
     await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "question");
     const r4 = (await readies()).filter(x => x === 4).length;
-    const ok = rounds.every(x => x.ok) && got4 && e4.phase === "mode" && e4.modeOffer.round === 4 && /還有 (29|30) 秒/.test(t4 || "") && r4 === 1;
-    return [ok, { rounds, got4, e4: e4 && { phase: e4.phase, round: e4.modeOffer && e4.modeOffer.round }, t4, r4 }];
+    const ok = rounds.every(x => x.ok) && got4 && e4.phase === "mode" && e4.modeOffer.round === 4 && left4 === 30 && /還有 2[7-9] 秒/.test(t4 || "") && r4 === 1;
+    return [ok, { rounds, got4, left4, e4: e4 && { phase: e4.phase, round: e4.modeOffer && e4.modeOffer.round }, t4, r4 }];
+  },
+  async r1_known_countdown_is_not_replaced_by_a_later_null_left_s(page) {   // 實機 2 人 600：ready 的回覆之後又來一份還沒起算的副本
+    await modeScreen(page, "&g08=1");
+    await page.clock.runFor(800);
+    const t0 = await timerText(page);
+    await page.evaluate(id => { const d = APP.screens.explore.debug(), b = d.coop.battle;
+      APP.mockEmit({ kind: "exp", type: "EXP_BATTLE", payload: { encounter_id: id, battle: b, mode_offer: { round: 1, options: ["free", "compose"], can_skip: true, left_s: null } } }); }, BOSS);
+    await page.clock.runFor(1300);
+    const t1 = await timerText(page);
+    return [/還有 30 秒/.test(t0 || "") && /還有 (28|29) 秒/.test(t1 || ""), { t0, t1 }];
   },
   async r1_solo_offer_on_result_card_stays_untimed(page) {
     await modeScreen(page, "&g08=1&solo");

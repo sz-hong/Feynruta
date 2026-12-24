@@ -562,6 +562,10 @@ class MainWindow(QMainWindow):
             return p
         if own.get("mode_offer") or own.get("my_mode") or own.get("unanswered"):
             prev = self.boss if self.boss and self.boss.get("encounter_id") == eid else {}
+            old = (prev.get("owner") or {}).get("mode_offer") if prev else None
+            new = own.get("mode_offer")
+            if old and new and old["round"] == new["round"] and old.get("left_s") is not None and new.get("left_s") is None:
+                return p                                  # 已知的倒數不被還沒起算的副本蓋掉（G.1 只往下走）
             enc = inner.get("encounter") if isinstance(inner.get("encounter"), dict) else prev.get("encounter")
             self.boss = {"encounter_id": eid, "encounter": enc, "battle": battle or prev.get("battle"),
                          "owner": own, "at": self.clock()}

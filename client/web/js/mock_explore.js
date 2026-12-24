@@ -345,7 +345,7 @@
       const round = cur.offer.round;
       if (mode === "ready") {
         if (!cur.offer.deadline && b) g08Start(cur, b);
-        return { mode_offer: offerOf(round, cur.offer.deadline ? Math.max(0, Math.ceil((cur.offer.deadline - Date.now()) / 1000)) : null) };
+        return { mode_offer: offerOf(round, cur.offer.deadline ? Math.min(G08_LEFT, Math.max(0, Math.ceil((cur.offer.deadline - Date.now()) / 1000))) : null) };
       }
       if (cur.offer.chosen) return { __err: { code: "ALREADY_SUBMITTED" } };
       cur.offer.chosen = mode;

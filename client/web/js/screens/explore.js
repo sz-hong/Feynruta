@@ -776,8 +776,15 @@
   const READY_AFTER_MS = 5000;
   const multiRound = () => !!(enc && enc.battle && Array.isArray(enc.battle.members) && enc.battle.members.length >= 2);
   const readyKey = offer => `${enc.id}:${offer.round}`;
+  /** 同一回合的新副本：已知的倒數不被「還沒起算」（left_s null）的副本蓋掉（實機 2 人 600 寬時遇到；G.1 倒數只往下走）。 */
+  const staleNull = (old, offer) => !!(old && old.round === offer.round && typeof old.left_s === "number" && offer.left_s == null);
+  function setOffer(offer) {
+    if (staleNull(enc.modeOffer, offer)) return;
+    enc.modeOffer = offer; enc.offerAt = performance.now();
+  }
   function holdOffer(offer, at) {
     if (!enc) return;
+    if (enc.pend && staleNull(enc.pend.mode_offer, offer)) return;
     const same = !!(enc.pend && enc.pend.mode_offer.round === offer.round);
     enc.pend = { mode_offer: offer, at: at || performance.now(), spoken: same ? enc.pend.spoken : new Set() };
     // 過了的那一回合的說明留著（隊友都答完時下一回合馬上就來，不留就看不到）；按「下一回合」才收起
@@ -831,7 +838,8 @@
     const pend = enc.pend, n = pend || enc.next;
     if (!n) return null;
     const b = ui.button("下一回合 ▸", () => {
-      if (pend) { const sp = pend.spoken; applyRound({ mode_offer: pend.mode_offer }, pend.at); enc.spoken = sp; }   // 倒數接著走
+      const cur = enc.pend;                                  // 按下去那一刻的（ready 的回覆會換掉 enc.pend，不用畫卡片時的舊值）
+      if (cur) { const sp = cur.spoken; applyRound({ mode_offer: cur.mode_offer }, cur.at); enc.spoken = sp; }   // 倒數接著走
       else { applyRound(n); if (n.next_question && !n.my_mode) { resetAnswer(); enc.q = n.next_question; enc.phase = "question"; } }
       renderPanel();
     }, "small");
@@ -1667,7 +1675,7 @@
       const sameRound = enc.modeOffer && p.mode_offer && p.mode_offer.round === enc.modeOffer.round;
       if (p.unanswered && enc.pend && p.unanswered.round === enc.pend.mode_offer.round) roundPassed(p.unanswered);   // 收著的那一回合過了
       else if (p.unanswered && (enc.phase === "mode" || enc.phase === "unanswered")) applyRound(p);       // 時間到、離線
-      else if (sameRound) { enc.modeOffer = p.mode_offer; enc.offerAt = performance.now(); }       // 同一回合（ready 的回覆、重送）
+      else if (sameRound) setOffer(p.mode_offer);                                                // 同一回合（ready 的回覆、重送）
       else if (p.mode_offer && (enc.phase === "unanswered" || enc.result)) holdOffer(p.mode_offer);
       else if (p.mode_offer && enc.phase !== "mode") applyRound(p);
       else if (p.my_mode && p.next_question && enc.phase === "mode") applyRound(p);              // 選定的回覆沒收到（重連）
@@ -2467,7 +2475,7 @@
     if (ev.action === "EXP_USE_ITEM" && labCtl) return;
     if (ev.action === "EXP_BOSS_MODE") {                                      // G08：選定（或 ready 的回覆）
       if (!ev.ok || !enc) return;
-      if (p.mode_offer && enc.phase === "mode") { enc.modeOffer = p.mode_offer; enc.offerAt = performance.now(); return; }
+      if (p.mode_offer && enc.phase === "mode") { if (enc.modeOffer && enc.modeOffer.round === p.mode_offer.round) setOffer(p.mode_offer); return; }
       if (enc.pend && p.mode_offer && p.mode_offer.round === enc.pend.mode_offer.round) { holdOffer(p.mode_offer); return; }   // 結果卡上的 ready 回覆：倒數換成 Server 的
       if (enc.pend && p.unanswered && p.unanswered.round === enc.pend.mode_offer.round) { roundPassed(p.unanswered); renderPanel(); return; }
       if (enc.phase === "mode") { applyRound(p); renderPanel(); }
