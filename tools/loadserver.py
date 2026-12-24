@@ -169,7 +169,9 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
             if p is None:
                 raise HTTPException(status_code=409, detail="user is not on an extension island")
             p.zone_lights[zone] = max(p.zone_lights.get(zone, 0), 6)
-        return {"zone": zone}
+            opened = any(e.zone == zone and e.kind == "boss" and e.encounter_id in room.game.opened
+                         for e in room.game.world.encounters.values())
+        return {"zone": zone, "opened": opened}            # 沿用存檔的島：這一區的關主可能已經打倒
 
     @app.post("/_loadtest/boss_state")
     async def boss_state(body: dict, authorization: Optional[str] = Header(default=None)):

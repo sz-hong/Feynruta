@@ -197,3 +197,16 @@ def test_check_db_counts_boss_outcomes(tmp_path):
     # distinct outcomes, so a duplicate never hides a missing one: a 1 of 2, c 1 of 2, d 0 of 1 → 3 missing
     assert out["g08_missing"] == 3
     assert out["g08_answered_rows"] == 2 and out["g08_unanswered_rows"] == 3
+
+
+def test_kept_island_with_the_boss_beaten_is_skipped(monkeypatch):
+    """--w4-traffic alternates fresh: false; a kept island may already have the zone-3 boss opened."""
+    st, room, cs, calls = _boss_room(monkeypatch, {"a": "free", "b": "free"})
+
+    async def seam(method, path, body=None):
+        calls.append(path)
+        return {"opened": True}
+    room.seam = seam
+    assert asyncio.run(room._boss()) == {}
+    assert not any(t == "EXP_INTERACT" for c in cs for t, _ in c.sent) and st.errors == {}
+    assert st.g08_sent == {"boss already beaten (kept island)": 1}

@@ -817,7 +817,10 @@ class Room:
         if enc is None:
             st.err("g08: no zone-3 boss in EXP_WORLD")
             return out
-        await self.seam("POST", "/_loadtest/boss_ready", {"user": cs[0].name, "zone": G08_ZONE})
+        ready = await self.seam("POST", "/_loadtest/boss_ready", {"user": cs[0].name, "zone": G08_ZONE})
+        if ready.get("opened"):                                    # fresh: false 沿用的島，關主已打倒
+            st.g08_count("boss already beaten (kept island)")
+            return out
         for c in cs:
             await c.move_to(enc["x"], enc["z"] + 1)
         for c in cs:
