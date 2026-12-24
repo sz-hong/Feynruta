@@ -172,6 +172,25 @@ def test_a_file_that_cannot_be_deleted_is_reported_not_hidden(tmp_path, monkeypa
     assert not (tmp_path / "voice").exists() and p.describe()["leftover"] is False
 
 
+def test_a_failed_remove_leaves_the_folder_openable_so_the_next_one_can_work(tmp_path, monkeypatch):
+    """CI（一般使用者）抓到：刪不掉時把資料夾改成 0600，少了進入權限，之後怎麼按「移除」都失敗。root 看不出來，所以直接看權限。"""
+    p, _ = installed(tmp_path, build_archive())
+    real_unlink = os.unlink
+
+    def locked(path, *a, **kw):
+        if str(path).endswith("dec.onnx"):
+            raise PermissionError(32, "in use")
+        return real_unlink(path, *a, **kw)
+    monkeypatch.setattr(os, "unlink", locked)
+    with pytest.raises(vp.PackError):
+        p.remove()
+    assert p.final_dir.stat().st_mode & 0o700 == 0o700
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    p.final_dir.chmod(0o600)                                         # 舊版留下的壞權限也救得回來
+    p.remove()
+    assert not (tmp_path / "voice").exists()
+
+
 def test_app_shows_the_remove_error_and_keeps_offering_remove(qtbot, tmp_path, monkeypatch):
     r = live_rig(qtbot, tmp_path)
     r.w.bridge.voicePackInstall()

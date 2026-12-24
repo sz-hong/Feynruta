@@ -509,10 +509,18 @@ class VoicePack:
 
 
 def _rmtree(p: Path) -> None:
-    def onerr(func, path, exc):                  # 唯讀檔：先改成可寫再刪
+    """刪掉自己的資料夾。先把權限打開：資料夾要能進入與修改（0700），檔案要可寫（Windows 的唯讀檔刪不掉）。
+    刪不掉的留著，由呼叫端檢查並回報。"""
+    def allow(path: str, mode: int) -> None:
         try:
-            os.chmod(path, stat.S_IWUSR | stat.S_IRUSR)
-            func(path)
+            if not os.path.islink(path):
+                os.chmod(path, mode)
         except OSError:
             pass
-    shutil.rmtree(p, onexc=onerr)
+    allow(str(p), stat.S_IRWXU)
+    for root, dirs, files in os.walk(p):
+        for d in dirs:
+            allow(os.path.join(root, d), stat.S_IRWXU)
+        for f in files:
+            allow(os.path.join(root, f), stat.S_IWUSR | stat.S_IRUSR)
+    shutil.rmtree(p, ignore_errors=True)
