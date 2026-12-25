@@ -102,6 +102,11 @@ class MainWindow(QMainWindow):
         self.exp: dict = {}                     # 島嶼探險：最近一次的 EXP_WORLD／EXP_STATE（畫面重新載入時重送）
         self._recap_visit: Optional[str] = None  # W5-16：這一次登島已轉過的 AI 回顧（一趟只轉第一則）
         self.features: list[str] = []            # AUTH 回覆的 features（SPEC-EXP-SYNC §5）
+        # W5q（protocol「啟用與版本協商」）：重連回島後重新宣告 pos_batch_v1，並丟掉 Server 重送的那一輪快照
+        self._exp_code: Optional[str] = None    # 目前這座探險島的代號（CREATE_ROOM／JOIN_ROOM 的 RESULT）
+        self._redeclare: Optional[str] = None   # None／armed（等登入後第一則 EXP_WORLD）／sent／drop_world／drop_rest／drop_battle
+        self._redeclare_ok = 0
+        self._battle_eid: Optional[str] = None  # 本人進行中的關主回合（最近一則沒結束的 EXP_BATTLE）
         self._lab_inflight: dict[str, dict] = {}  # 已送出、還沒回覆的 EXP_LAB（action_id → payload；SPEC-EXP-SYNC §1）
         self.port_card: Optional[dict] = None   # W5-1：港口裡眼前的回港卡（重新載入時重送）
         self._port_done: set[str] = set()        # 已選過（接受／先不要）的 card_id：之後的補送不再出現
@@ -143,6 +148,7 @@ class MainWindow(QMainWindow):
         assert name in SCREENS, name
         if name != "explore":
             self.voice.cancel("leave")                 # 離開島嶼（離房、被踢、結束）：麥克風釋放、預覽丟棄
+            self._redeclare = None                      # W5q：不在島上就不補宣告、也不丟快照
         self.screen = name
         self.push_state({"screen"})
         if name == "explore":
@@ -296,6 +302,7 @@ class MainWindow(QMainWindow):
 
     def _declare(self, payload: dict) -> dict:
         """SPEC-EXP-SYNC §5：只有 AUTH 回覆帶 exp_ai_v1 時，探險的 CREATE_ROOM／JOIN_ROOM 才宣告能力。"""
+        self._redeclare = None                           # W5q：自己送了入房，就不再補宣告
         if EXP_AI_FEATURE in self.features:
             payload["exp_ai_v1"] = True
         if POS_BATCH_FEATURE in self.features:           # W5m：其他人的移動改收 EXP_PLAYERS_BATCH（explore.js 兩種都處理）
@@ -303,10 +310,66 @@ class MainWindow(QMainWindow):
         return payload
 
     def _exp_reply(self, msg: dict) -> None:
+        if msg["type"] == "RESULT":                      # W5q：記下島的代號（重連後重新宣告用）
+            p = msg.get("payload") or {}
+            code = p.get("code") if isinstance(p.get("code"), str) else (p.get("room") or {}).get("code")
+            if isinstance(code, str) and code:
+                self._exp_code = code
         if msg["type"] == "ERROR":
             self.toast(error_text(msg["payload"]["code"]), "error")
         elif (msg.get("payload") or {}).get("exp_ai") == 0 and EXP_AI_FEATURE in self.features:
             self.toast(LAB_TEXT["DOWNGRADED"])           # SPEC-EXP-SYNC §5：降為一般房
+
+    # ------------------------------------------------------------------ W5q：重連回島後重新宣告
+    def _redeclare_send(self) -> None:
+        """登入後第一則 EXP_WORLD（Server 把人放回原島）之後：對原島再送一次 JOIN_ROOM，不帶 fresh。"""
+        self._redeclare = "sent"
+        payload = {"code": self._exp_code, "team": "A"}
+        if EXP_AI_FEATURE in self.features:
+            payload["exp_ai_v1"] = True
+        payload["pos_batch_v1"] = True
+
+        def reply(msg: dict) -> None:
+            if self._redeclare != "sent":
+                return                                   # 之後又斷線重連了：這一則已經過時
+            if msg["type"] == "RESULT":
+                self._redeclare = "drop_world"           # 接著來的那一輪快照丟掉
+                self._redeclare_ok += 1
+            else:
+                self._redeclare = None                   # 失敗：不提示，留在島上照舊收逐則位置
+        self.ws.send("JOIN_ROOM", payload, reply)
+
+    def _redeclare_drop(self, t: str, payload: dict) -> bool:
+        """Server 對已在房內的 JOIN_ROOM 只對本人重送 EXP_WORLD → EXP_LAB → EXP_STATE（→ 進行中關主回合的 EXP_BATTLE）。
+        登入時那一輪已經套用過、之後的回覆與推送也已到達，所以這一輪整個丟掉；中間夾著的其他訊息照常。"""
+        st = self._redeclare
+        if st == "drop_world" and t == "EXP_WORLD":
+            self._redeclare = "drop_rest"
+            return True
+        if st == "drop_rest" and t == "EXP_LAB":
+            return True
+        if st == "drop_rest" and t == "EXP_STATE":
+            self._redeclare = "drop_battle" if self._battle_eid is not None else None
+            return True
+        if st == "drop_battle":
+            self._redeclare = None
+            # 只有緊接著、同一場、帶遭遇資料（boss_on_reconnect 的副本）的那一則；回合結算的推送不帶 encounter
+            return t == "EXP_BATTLE" and payload.get("encounter_id") == self._battle_eid and "encounter" in payload
+        return False
+
+    def _track_battle(self, t: str, payload: dict) -> None:
+        """記下本人是否有進行中的關主回合（Server 重送快照時才會多送那一則 EXP_BATTLE）。"""
+        if t == "EXP_WORLD":
+            self._battle_eid = None
+            return
+        inner = payload.get("result") if t == "EXP_RESULT" and isinstance(payload.get("result"), dict) else payload
+        battle = inner.get("battle") if isinstance(inner, dict) else None
+        if not isinstance(battle, dict):
+            return
+        if battle.get("won") or battle.get("retreat"):
+            self._battle_eid = None
+        elif t == "EXP_BATTLE" and isinstance(inner.get("encounter_id"), str):
+            self._battle_eid = inner["encounter_id"]
 
     def _join_room(self, code: str, team: str) -> None:
         room = next((r for r in getattr(self, "rooms", []) if r.get("code") == code), None)
@@ -340,6 +403,7 @@ class MainWindow(QMainWindow):
 
     def _leave_room(self) -> None:
         self.voice.cancel("leave")
+        self._exp_code, self._redeclare, self._battle_eid = None, None, None
         self.exp = {}
         self.boss = None
         self._recap_visit = None
@@ -607,6 +671,10 @@ class MainWindow(QMainWindow):
         return out
 
     def _on_exp_message(self, t: str, payload: dict) -> None:
+        if self._redeclare is not None and self._redeclare_drop(t, payload if isinstance(payload, dict) else {}):
+            return
+        if isinstance(payload, dict):
+            self._track_battle(t, payload)
         if t == RECAP_AI:                                  # W5-16：AI 回顧只在島上、一趟一則；不快取（之後的 EXP_LOG 回採用後的版本）
             recap = sanitize_exp_recap(payload)
             if recap is None or self.screen != "explore" or "EXP_WORLD" not in self.exp or self._recap_visit is not None:
@@ -659,6 +727,8 @@ class MainWindow(QMainWindow):
         if t == "EXP_WORLD" and self.screen != "explore":
             self.set_screen("explore")
         self.bridge.emit_event("exp", type=t, payload=payload)
+        if t == "EXP_WORLD" and self._redeclare == "armed":
+            self._redeclare_send()                       # W5q：Server 已把人放回原島
 
     # ------------------------------------------------------------------ 海上砲戰（specs/naval.md）
 
@@ -723,6 +793,9 @@ class MainWindow(QMainWindow):
         if t == "RESULT" and msg.get("req_id") == 0:       # AUTH 回覆：記下 features（SPEC-EXP-SYNC §5）
             feats = (msg.get("payload") or {}).get("features")
             self.features = [f for f in feats if isinstance(f, str)] if isinstance(feats, list) else []
+            # W5q：重連時人在島上、這次登入有 pos_batch_v1 → 等 Server 放回原島（第一則 EXP_WORLD）再重新宣告
+            self._redeclare = ("armed" if POS_BATCH_FEATURE in self.features and self.screen == "explore"
+                               and self._exp_code else None)
         if t in ("BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT"):   # BOAT_BATCH：定時合併的多艘船位置
             self.bridge.emit_event("boat", type=t, **(msg.get("payload") or {}))
             return

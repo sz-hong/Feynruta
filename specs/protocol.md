@@ -336,6 +336,11 @@ sequenceDiagram
 - （W5m，位置合併）`exp_ai_enabled` 開啟時 `features` 另帶 `"pos_batch_v1"`（開關關閉時照舊沒有 `features`，AC-SYNC-21 不變）。Client 看到後，探險的 `CREATE_ROOM`、`JOIN_ROOM` 帶 `pos_batch_v1: true`；不論房間是不是擴充房都可以宣告。能力跟著**目前這條連線最後一次**的宣告：每次 `CREATE_ROOM`／`JOIN_ROOM`（含已在房內重送的 `JOIN_ROOM`）依這次的欄位重設；新登入（重連、被第二次登入踢掉）在重新宣告前一律視為沒有宣告。
   - 宣告過的人：其他人的移動改由 `EXP_PLAYERS_BATCH` 合併送達，不再收逐則的移動 `EXP_PLAYERS`。登島（`joined: true`）、被浪打回入口、閘門關閉時補送等非移動的 `EXP_PLAYERS` 照舊逐則送給所有人。
   - 沒宣告的人（舊 Client、開關關閉、舊 Server）：完全照舊收逐則的 `EXP_PLAYERS`。房間裡沒有人宣告時，Server 的移動處理與 W5k 完全相同（不排合併計時器）。
+  - （W5q，重連後重新宣告）斷線重連、Server 把人放回原島（新登入之後的第一則 `EXP_WORLD`）時，Client 若在**這次** `AUTH` 的 `features` 看到 `pos_batch_v1`，就對原島再送**一次** `JOIN_ROOM {code, team: "A", exp_ai_v1?, pos_batch_v1: true}`（不帶 `fresh`），讓這條新連線重新拿到合併位置。規則：
+    - 每次登入最多一次；不是重連回島（第一次登入、重連後被移到大廳、島已關閉、Client 自己已經送了 `CREATE_ROOM`／`JOIN_ROOM`、不在島上畫面、不知道島的代號）都不送；這次 `AUTH` 沒有 `pos_batch_v1`（舊 Server、開關關閉）也不送。
+    - Server 對已在房內的 `JOIN_ROOM` 回同樣的 `RESULT`，再只對本人重送快照（§2 `JOIN_ROOM`）。Client **丟掉這一輪快照**：`RESULT` 之後的第一則 `EXP_WORLD`、它和下一則 `EXP_STATE` 之間的 `EXP_LAB`、那則 `EXP_STATE`；本人有進行中的關主回合（最近一則 `EXP_BATTLE` 沒有 `won`／`retreat`）時，再丟緊接著、同一場、帶 `encounter` 的那一則 `EXP_BATTLE`（重送的副本；回合結算的推送不帶 `encounter`，關主方式開關關著時 Server 也不重送，所以不會誤丟）。重連登入時的第一輪快照已經套用過，其後的回覆與推送也都已經到了，所以丟掉它不會少任何狀態；畫面上的實驗（含拖到一半的拉桿）、探針、導演卡、菁英與關主戰、聊天草稿、自己的化身位置、重送中的離線動作都不受影響，不論重送與 `JOIN_ROOM` 誰先誰後。中間夾著的其他訊息（例如 `EXP_PLAYERS_BATCH`、聊天）照常處理。
+    - 舊版 Server（`JOIN_ROOM` 已在房內時再跑一次重連流程）多送的本人 `EXP_PLAYERS {joined: true}`，網頁本來就略過自己那一筆。
+    - `JOIN_ROOM` 失敗：不提示、不換畫面，留在島上照舊收逐則的 `EXP_PLAYERS`。
   - 看得見的代價：網頁依 `age_ms` 把合併的位置畫在 250 ms 之前並依時間內插（第一筆、或停下超過 300 ms 再走時，先以畫面上的位置補一個起點，不往回跳也不一步跨完）。其他人的化身因此比逐則的指數平滑多晚約 0.09 秒，走路速度更均勻；自己的化身不受影響。
 
 
