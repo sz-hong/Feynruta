@@ -130,7 +130,7 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000 --env-file .env
 | `FEYNRUTA_AI` | 有金鑰時為 `claude`，否則 `off` | `off`：不用 AI（自動比對）；`fake`：假 AI，不連網也能試玩 AI 流程；`claude`：使用 Claude |
 | `FEYNRUTA_AI_MODEL` | `claude-opus-5-5` | 使用的模型，例如改成 `claude-sonnet-5-5` 可降低成本與延遲 |
 | `FEYNRUTA_DB_PATH` | `feynruta.db` | SQLite 資料庫位置 |
-| `FEYNRUTA_DB_WAL_MAX_MB` | `64` | WAL 超過幾 MB 就在背景 checkpoint 後短暫停寫截斷（見「資料庫的耐久性」的 WAL 上限） |
+| `FEYNRUTA_DB_WAL_MAX_MB` | `64` | WAL 的上限（MB）：用到 1/4 就讓 WAL 從頭重用，超過 4 倍才截斷（見「資料庫的耐久性」的 WAL 上限） |
 | `FEYNRUTA_PACKS_DIR` | `content/packs` | 主題包目錄 |
 | `FEYNRUTA_ALLOW_PENDING_PACKS` | （關） | 設 `1` 才載入 `status: pending` 的包，只用於開發與測試；正式版不設（W4-SEC-1） |
 
@@ -376,20 +376,41 @@ flowchart LR
 - 整台機器斷電或作業系統當掉：可能遺失最後幾筆 `COMMIT`，但資料庫不會損毀，重開後是某個一致的時間點。
 - `/data` 旁會有 `feynruta.db-wal`、`feynruta.db-shm`，屬於資料庫的一部分；備份或搬移時三個檔一起，或用 `VACUUM INTO`。
 
-**WAL 的上限**（W5.9）：`db_wal_max_mb`（環境變數 `FEYNRUTA_DB_WAL_MAX_MB`，預設 64）。
+**WAL 的上限**（W5.9，W5.10 改成重用而不截斷）：`db_wal_max_mb`（環境變數 `FEYNRUTA_DB_WAL_MAX_MB`，預設 64）。
 
-- 背景 checkpoint 每 200 筆寫入一次；兩次之間每 8 筆看一次 WAL 大小，超過上限就提前做。先 PASSIVE（不擋寫入），
-  WAL 仍超過上限就短暫拿寫入鎖與主讀取連線的鎖做 `wal_checkpoint(TRUNCATE)`，WAL 截成 0。只做 PASSIVE 時，
-  持續寫入下 WAL 永遠不會從頭重用，soak 長到 974 MB。
-- 停寫時間：寫入在這段期間改到執行緒等，事件迴圈不卡；`_read_sync` 改用臨時連線，讀取不等。本機實測（64 MB 上限、
-  另有讀取執行緒）：5 MB/s 寫入時每次 TRUNCATE 停寫 p50 約 100 ms、最長約 130 ms；伺服器映像檔、`--cpus 0.5`、3–10 MB/s 各 60 秒：WAL 最大 64 MB、每次停寫 p50 約 145–185 ms、最長 271 ms（每 10–20 秒一次）。
-- 上限：checkpoint 跟得上時 WAL 不超過 `db_wal_max_mb` 加上一輪 checkpoint 期間的寫入。寫入快過 checkpoint 時，
+- 只做 PASSIVE checkpoint 時，持續寫入（加上不斷的讀取）下 WAL 永遠不會從頭重用，soak 長到 974 MB。
+- 背景 checkpoint 每 50 筆寫入一次（兩次之間每 8 筆看一次 WAL 檔大小，超過上限就提前做）。在鎖外連做 PASSIVE
+  （不擋寫入，最多 6 次），直到一次只寫回不到 32 頁。WAL 裡的頁數到上限的 1/4，且估計的尾巴（還沒寫回的頁＋上一次寫回的量）
+  不超過 128 頁時，短暫停寫：先拿主讀取連線的鎖（等讀取結束時寫入照常）、再拿寫入鎖，只做一次 PASSIVE 寫回尾巴。
+  全部寫回就算成功（`wal_restarts`），下一筆寫入從頭重用 WAL；檔案不截斷，停在用過的最高點（約上限的 1/4–3/4）。
+  尾巴太長這一輪不停寫，下一輪再追。
+- 真正的 `wal_checkpoint(TRUNCATE)`（`wal_truncations`）只在：啟動時（上次留下的 WAL；別的程序在讀就最多等 0.2 秒、放棄、照常啟動）、
+  關閉時（最後一條連線關閉時 SQLite 寫回並刪除 WAL）、WAL 檔超過上限的 4 倍時（被釘住過）。
+- `journal_size_limit` ＝ 上限：WAL 曾被釘住而超過上限時，放開後第一次重用的那筆寫入在自己的 `COMMIT` 內把檔案截回上限
+  （ftruncate）。伺服器映像檔、`--cpus 0.5` 實測：225 MB 截到 64 MB 的那筆寫入 47 ms，只發生一次（舊做法：TRUNCATE 停寫 301 ms）。
+- 停寫時間（W5.10 實測，伺服器映像檔、`--cpus 0.5`、64 MB 上限、一個每 2 ms 讀一次的執行緒、每筆交易 10 頁、各 60 秒）：
+
+  | 寫入速度 | 舊（W5.9 TRUNCATE）停寫 p50 / 最長 | 新 停寫 p50 / p95 / 最長 | 寫入呼叫最長 舊 → 新 | WAL 最大 舊 → 新 |
+  |---|---|---|---|---|
+  | 3 MB/s | 111 / 113 ms | 3.0 / 14.2 / 14.2 ms | 111 → 50 ms | 64 → 28 MB |
+  | 5 MB/s | 137 / 204 ms | 3.1 / 10.9 / 13.5 ms | 254 → 47 ms | 64 → 26 MB |
+  | 10 MB/s | 124 / 149 ms | 3.2 / 16.7 / 54 ms | 192 → 54 ms | 64 → 50 MB |
+
+  舊做法停寫的 110–130 ms 裡，60–100 ms 是 CFS 節流（拿著鎖時用完 0.5 CPU 的配額），其餘是鎖內寫回 PASSIVE 之後又進來的頁與
+  ftruncate；fsync 本身不到 1 ms。先拿寫入鎖再等讀取鎖時，停寫的大半在等讀取鎖（最長 70 ms），所以改成先拿讀取鎖。
+  寫入呼叫的最長約 50 ms 是 CFS 節流（行程已用滿 0.5 CPU），不是停寫。checkpoint 的 CPU：每分鐘 0.25–0.8 秒（0.4–1.3% 的
+  一顆 CPU），和每 200 筆一次時（0.2–0.7 秒）差不多——寫回的總頁數相同，多出來的只是次數（每分鐘 92–307 次，各兩次 fsync）。
+- 停寫期間：寫入改到執行緒等，事件迴圈不卡；`_read` 改到執行緒等、`_read_sync` 改用臨時連線，讀取不等。
+- `GET /debug/stats` 的 `wal`（同 stats token 規則）：`bytes`（WAL 檔大小）、`log_bytes`（上次 checkpoint 看到 WAL 裡的頁數 × 4120）、
+  `pause_ms` 與 `pause_ms_10s`（停寫的 p50/p95/max/count，後者只算最近 10 秒）、`truncations`、`restarts`、`skips`、
+  `over_hard`、`write_waits`。
+- 上限：checkpoint 跟得上時 WAL 檔約為上限的 1/4 加上一輪 checkpoint 期間的寫入。寫入快過 checkpoint 時，
   WAL 到上限的 4 倍、checkpoint 又還在跑，新的寫入先等它做完（非同步等，不卡事件迴圈），所以約 4 × `db_wal_max_mb`。
-  **這不是無條件的硬上限**：別的連線的讀取交易一直開著（或別的程序在讀），TRUNCATE 等 0.2 秒等不到就放棄，
+  **這不是無條件的硬上限**：別的連線的讀取交易一直開著（或別的程序在讀），寫回不完或 TRUNCATE 等 0.2 秒等不到就放棄，
   5 秒內不再試；這段期間寫入照常，WAL 可以超過 4 倍。此時記 WARNING「WAL is … could not be truncated」（每分鐘最多一則），
   並累計 `wal_over_hard`。同一程序內的讀取都很短，不會造成這種情況。
 - 耐久性不變：checkpoint 只把已 `COMMIT` 的頁面搬回資料庫檔，仍是 WAL＋`synchronous=NORMAL`。
-- 清除（啟動時與每小時）分批刪除，每批 2000 列一筆交易，批與批之間 WAL 超過上限就先截斷。一筆交易的 WAL 截不掉：
+- 清除（啟動時與每小時）分批刪除，每批 2000 列一筆交易，批與批之間 WAL 檔超過上限就先等（或做）一次 checkpoint。一筆交易的 WAL 截不掉：
   伺服器映像檔的 SQLite（Debian 套件）編譯時開了 `SQLITE_SECURE_DELETE`，預設 `secure_delete=1`，刪除會把釋放的頁面
   補零寫一遍；soak 的種子資料庫在啟動清除時一次寫了 350 MB WAL（同一個清除在 `secure_delete=0` 時只寫 30 MB）。
 

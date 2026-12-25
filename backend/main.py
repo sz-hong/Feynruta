@@ -150,6 +150,29 @@ def _pcts(values) -> dict:
     return {"p50": pick(0.5), "p95": pick(0.95), "count": len(v)}
 
 
+def _pause_stats(values) -> dict:
+    v = sorted(values)
+    out = _pcts(v)
+    out["max"] = round(v[-1], 3) if v else None
+    return out
+
+
+WAL_STATS_WINDOW_S = 10.0
+
+
+def _wal_stats(db) -> dict:
+    """W5.10：WAL 的大小與停寫（拿著寫入鎖寫回最後幾頁或截斷）的時間；pause_ms_10s 只算最近 10 秒（§11.3 的視窗）。"""
+    if not hasattr(db, "wal_pause_ms"):
+        return {}
+    pauses, at = list(db.wal_pause_ms), list(db.wal_pause_at)
+    now = db.clock()
+    recent = [p for p, t in zip(pauses, at) if now - t <= WAL_STATS_WINDOW_S]
+    return {"bytes": db._wal_size(), "log_bytes": db.wal_log_bytes, "max_bytes": db.wal_max_bytes,
+            "pause_ms": _pause_stats(pauses), "pause_ms_10s": _pause_stats(recent),
+            "truncations": db.wal_truncations, "restarts": db.wal_restarts, "skips": db.wal_truncate_skips,
+            "over_hard": db.wal_over_hard, "write_waits": db.wal_write_waits}
+
+
 class BodyLimit:
     """REST 請求的 body 上限（deployment.md REST）：以實際收到的位元組計算，分塊上傳也算。
 
@@ -2392,7 +2415,7 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
                 "ai_queue": {"running": running, "queued": queued},
                 "reject_reason": dict(hub.stats.reject_reason), "storage_retry": hub.stats.storage_retry,
                 "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped},
-                "events": _event_stats(hub), "learning_history": _history_stats(hub)}
+                "events": _event_stats(hub), "learning_history": _history_stats(hub), "wal": _wal_stats(hub.db)}
 
     def require_stats_token(authorization: Optional[str]) -> None:
         """營運端（含教材報告）的授權：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對（含玩家的登入 token）→ 401。"""
