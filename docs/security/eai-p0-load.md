@@ -913,3 +913,87 @@ read cgroup `memory.stat` and `/proc/<pid>/status`.
   - The same error appeared 2× each in the earlier G08 runs B1 and G3.
   - The load client already retries once after a move. A second miss is most likely its position race after a
     reconnect, not a product defect, but this is not proven: no samples were kept for this error.
+
+### W5.12 TOO_FAR at the boss: a dropped move (defect, lab-engine)
+
+The 4 × `EXP_INTERACT boss: TOO_FAR` in the soak are not caused by the load client.
+
+**Evidence.** The load client now keeps samples: the server position comes from the `/_loadtest/pos` seam, and each
+client keeps its recent events. All 4 TF1 cases (50 rooms, W4 + G08) show the same pattern:
+1. The client walks, then sends its final position next to the boss.
+2. That move reaches `_on_exp_move` 8–32 ms after the previous processed move, which is inside `MOVE_INTERVAL`
+   (0.05 s).
+3. The move is dropped. x, z and `last_move` keep the earlier walking position, about 15 units away.
+4. EXP_INTERACT returns TOO_FAR.
+5. The immediate retry move falls in the same window and is dropped too.
+
+There was no reconnect, knock-out or zone change in any of the 4 cases.
+
+**Real client.**
+- explore.js sends EXP_MOVE at most every 100 ms while walking, and only when the position changed.
+- On Enter it sends one more move, then EXP_INTERACT 80 ms later (client-ui.md §1: "按 Enter 先送一次最新位置再送
+  `EXP_INTERACT`").
+- If that move lands inside the window, the player standing at the Enter prompt sees "離得太遠了，再走近一點。".
+  Other players see the older position. A second Enter works.
+
+**Pin.** `backend/tests/test_flow_move_throttle.py`, 3× green:
+- Strict xfail: the latest move arrives 20 ms after the previous one, at distance 2.0, and EXP_INTERACT should
+  succeed.
+- A passing test pins today's behaviour.
+
+**Ruling** (coordinator): the server always keeps the newest position; the 0.05 s interval limits only the broadcast.
+Assigned to lab-engine on g04-w5k.
+
+### W5.13 Formal §11.1 run on 357573c: FAIL (WAL truncation pause)
+
+**Setup.** As §W4.1:
+- 50 rooms × 4, W4 traffic, all flags, AI off, faults all, `--check-db`.
+- Docker `--cpus 0.5 --memory 512m`, fresh DB, 60 + 600 s.
+- The chain was CPU bench → 6d6fdb5 reference (FAR1) → 357573c (FAM) → reference (FAR2) → CPU bench. Each step held
+  `suite.lock` on its own, and no other test process ran during it.
+
+**Host.** Fast all through the chain:
+- CPU bench at 0.5 CPU: median 113 ms before and 122 ms after.
+- Unlimited: 58 → 63 ms.
+- `Database.reports`: 8.8 → 10.3 ms. For comparison, the slow day was 179–190 ms and 113 ms (§W5.10).
+
+| §11.3 row | Threshold | FAM (357573c, 600 s) | Result |
+| --- | --- | --- | --- |
+| Other messages RTT p95 | < 300 ms | 494.5 ms (p50 117.5, p99 978.4; n 65 105) | **FAIL** |
+| `EXP_LAB` RESULT p95 / p99 | < 500 ms / < 1 s | 467.2 / 782.5 ms (p50 132.9; n 25 479) | PASS |
+| Transaction p95 | < 50 ms | median of 10 s windows 0.76 ms; 27 of 60 measured windows over 50 ms; max 376.87 ms | **FAIL** |
+| Room-lock wait p95 | < 100 ms | median 0.003 ms; 23 of 60 windows over 100 ms; max 334.48 ms | **FAIL** |
+| Non-injected errors and disconnects | 0 | 0 | PASS |
+| Duplicate settlements | 0 | 0 | PASS |
+| Missing settlements | 0 | 0 (2 948 locked = 2 948 `predicted`) | PASS |
+| RSS | < 400 MB | 75 → 144 MB | PASS |
+
+Other numbers from FAM:
+- Groups: 1 556, all finished by clients; DB 173.8 MB.
+- CPU 48.4 % of the 0.5 quota; 0.95 of CFS periods throttled.
+- `EXP_LAB` p95 by minute: 307, 383, 673, 676, 515, 475, 488, 238, 214, 176 ms.
+
+**References.**
+
+| Run | `EXP_LAB` p95 | tx max | Lock max | Throttled |
+| --- | --- | --- | --- | --- |
+| FAR1 (6d6fdb5, 50 rooms, 30 + 180 s) | 105.7 ms | 2.04 ms | 0.001 ms | 0.78 |
+| FAR2 (6d6fdb5, 50 rooms, 30 + 180 s) | 170.6 ms | 1.68 ms | 0.001 ms | 0.85 |
+
+Neither reference had a tx or lock window over threshold.
+
+**Cause of the tx and lock rows.** Two 50-room, 30 + 180 s runs on 357573c, with the WAL size sampled every 2 s:
+
+| Run | Setup | tx max | Lock max | WAL max | Other p95 | Throttled |
+| --- | --- | --- | --- | --- | --- | --- |
+| FD2 | defaults, no G08 env | 190.33 ms (5 of 19 windows > 50 ms) | 106.42 ms | 63 MB | 205.5 ms | 0.90 |
+| FD1 | `FEYNRUTA_DB_WAL_MAX_MB=100000` (truncation off) | 2.03 ms | 0.001 ms | 405 MB | 190.9 ms | 0.91 |
+
+- G01's bounded WAL truncates whenever the WAL passes 64 MB. At 50 rooms that happens every few tens of seconds.
+- `_truncate_wal` holds the write lock during `wal_checkpoint(TRUNCATE)`. At 0.5 CPU that takes about 100–380 ms.
+- Transactions and room locks queue behind it, so the window p50 reaches 280 ms.
+- Owner: G01 / backend-core, fixing on g01-w5l; G01 writes the red test. `wal_pause_ms` and `wal_truncations` are not
+  yet in `/debug/stats`.
+
+**Remaining risk.** Even with truncation off, 50 rooms with W4 traffic runs at about 0.9 of periods throttled. The
+other-p95 row may still fail over 10 minutes after the fix; this needs the formal re-run on the fixed hash.
