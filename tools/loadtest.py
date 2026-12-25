@@ -695,6 +695,7 @@ class Room:
         self.idx, self.clients, self.st, self.args, self.seam = idx, clients, st, args, seam
         self.next_disconnect = time.perf_counter() + random.uniform(30, args.disconnect_every)
         self.rounds = 0
+        self.island_rounds = 0                                   # 這座島上做了幾輪（--rounds-per-island）
         self.final_wait_s = 5.0                                  # 最後位置：停下後最多等幾秒（測試設 0）
         self.code: str | None = None                  # --no-room-churn：沿用的房號
         self.kept_outcomes: collections.Counter = collections.Counter()   # --no-room-churn：收工前的關主結果
@@ -810,7 +811,13 @@ class Room:
         fresh = self.fresh_for_round()
         self.rounds += 1
         marks = [c.injected_closes for c in self.clients]
+        rpi = getattr(self.args, "rounds_per_island", 0)
+        if self.code is not None and rpi and self.island_rounds >= rpi:   # 附加變體：這座島做滿了，收工換新島
+            self.st.pos_count("islands finished after --rounds-per-island")
+            outcomes, self.kept_outcomes = self.kept_outcomes, collections.Counter()
+            await self.leave_all(outcomes)
         keep = bool(getattr(self.args, "no_room_churn", False)) and self.code is not None
+        self.island_rounds = self.island_rounds + 1 if keep else 1
         if keep:                                                  # 同一座島再做一輪（§11.2 的循環不含換島）
             self.st.pos_count("rounds on the kept island")
             for c in self.clients:
@@ -1356,7 +1363,7 @@ async def run_lab(args) -> dict:
            "client_loop_lag": pcts([d for _, d in st.loop_lag]),
            "w4_traffic": st.w4, "w4_sent": dict(sorted(st.w4_sent.items())),
            "g08_traffic": st.g08, "g08_sent": dict(sorted(st.g08_sent.items())),
-           "pos_batch": getattr(args, "pos_batch", "auto"), "room_churn": not getattr(args, "no_room_churn", False),
+           "pos_batch": getattr(args, "pos_batch", "auto"), "room_churn": not getattr(args, "no_room_churn", False), "rounds_per_island": getattr(args, "rounds_per_island", 0),
            "positions": dict(sorted(st.pos.items())),
            "positions_late_ms": sorted(st.pos_late),
            "positions_late_at": st.pos_late_at,
@@ -1444,6 +1451,10 @@ def _check_g08(con, expect: dict) -> dict:
 def validate_args(args) -> None:
     """選項組合檢查。_check_g08 的 unanswered 以 (場次, 關主, 回合) 區分：同一場次反覆打同一位關主會誤判重複與遺漏，
     所以 --no-room-churn 不能和 --g08-traffic 一起用。"""
+    if getattr(args, "rounds_per_island", 0) and not getattr(args, "no_room_churn", False):
+        raise SystemExit("--rounds-per-island needs --no-room-churn")
+    if getattr(args, "rounds_per_island", 0) < 0:
+        raise SystemExit("--rounds-per-island must be >= 0")
     if getattr(args, "no_room_churn", False) and getattr(args, "g08_traffic", False):
         raise SystemExit("--no-room-churn cannot be combined with --g08-traffic "
                          "(the G08 DB check needs one battle per session)")
@@ -1583,6 +1594,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-room-churn", action="store_true",
                     help="lab：同一房、同一座島反覆做實驗（§11.2 的循環），不在輪與輪之間 LEAVE_ROOM／CREATE_ROOM／JOIN_ROOM；"
                          "預設照舊換島，結果才能和之前的跑次比")
+    ap.add_argument("--rounds-per-island", type=int, default=0,
+                    help="lab，配 --no-room-churn：同一座島做幾輪就收工換新島（0＝不換）。附加變體："
+                         "實際一趟最多約 6–8 組輪（每人每活動首答＋2 變式），不是 §11.2 的正式條件")
     ap.add_argument("--g08-blind", action="store_true",
                     help="lab：配合 --g08-traffic；回合狀態只從收到的 EXP_BATTLE／RESULT 推，不問 seam（量測工具本身的負擔）。"
                          "不知道正解，照題面形狀隨意作答；不重送作答")

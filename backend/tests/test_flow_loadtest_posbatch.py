@@ -322,3 +322,36 @@ def test_no_re_declaration_on_a_first_login_or_after_the_client_sent_create_or_j
     room.declare(a, {"code": "R2"})                                   # the client joins by itself
     assert a.redeclare is None and a.pos_batch_auto is True
     assert _redeclare_run(a, [{"type": "EXP_WORLD", "payload": {}}]) == []
+
+
+# ------------------------------------------------------------------ additional variant: realistic rounds per island
+
+def test_rounds_per_island_needs_no_room_churn_and_is_not_negative():
+    with pytest.raises(SystemExit):
+        loadtest.validate_args(_args("--rounds-per-island", "8"))
+    with pytest.raises(SystemExit):
+        loadtest.validate_args(_args("--no-room-churn", "--rounds-per-island", "-1"))
+    loadtest.validate_args(_args("--no-room-churn", "--rounds-per-island", "8"))
+
+
+def test_after_n_rounds_on_one_island_the_room_leaves_and_a_new_island_follows(monkeypatch):
+    """Additional variant (not the §11.2 condition): a real visit allows about 6-8 group rounds per lab activity;
+    after N kept-island rounds the tool closes the island (LEAVE_ROOM with the kept outcomes) and starts a new one."""
+    room, st, clients = _room(_args("--no-room-churn", "--rounds-per-island", "2"))
+    calls = []
+
+    async def leave_all(outcomes):
+        calls.append(("leave", dict(outcomes)))
+        room.code = None
+    monkeypatch.setattr(room, "leave_all", leave_all)
+    room.code, room.island_rounds = "R1", 2
+    room.kept_outcomes.update({("a", "answered"): 1})
+
+    async def stop_after_decision():
+        try:
+            await room.round()
+        except Exception:                                            # noqa: BLE001 - the fake clients cannot go on
+            pass
+    asyncio.run(stop_after_decision())
+    assert calls == [("leave", {("a", "answered"): 1})]
+    assert room.island_rounds == 1 and st.pos.get("islands finished after --rounds-per-island") == 1
