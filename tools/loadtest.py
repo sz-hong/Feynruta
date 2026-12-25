@@ -327,6 +327,10 @@ class LabStats:
     g08_sent: dict[str, int] = field(default_factory=dict)
     g08_closed: dict[str, dict[str, int]] = field(default_factory=dict)     # 已收工場次：每人 answered／unanswered
     samples: list[dict] = field(default_factory=list)
+    pos: dict[str, int] = field(default_factory=dict)                      # W5m：位置訊框與最後位置檢查（覆蓋率）
+
+    def pos_count(self, name: str, n: int = 1) -> None:
+        self.pos[name] = self.pos.get(name, 0) + n
 
     def w4_count(self, name: str) -> None:
         self.w4_sent[name] = self.w4_sent.get(name, 0) + 1
@@ -379,6 +383,9 @@ class LabClient:
         self.expect_close = False                     # 注入的斷線／被踢：不算非注入斷線
         self.closed_code: int | None = None
         self.injected_codes: list[int] = []          # 每次注入關閉預期的 close code；open() 不清（R-5）
+        self.features: list[str] = []                 # AUTH 的 features（SPEC-PROTO 啟用與版本協商）
+        self.seen_pos: dict[str, tuple[float, float]] = {}   # 收到的其他人最後位置（EXP_PLAYERS／EXP_PLAYERS_BATCH）
+        self.last_sent: tuple[float, float] | None = None
         self.boss_reset()
 
     # ------------------------------------------------------------ --g08-blind：只靠收到的訊框推回合狀態
@@ -452,6 +459,8 @@ class LabClient:
         r = await self.req("AUTH", {"token": self.token})
         if r["type"] != "RESULT":
             raise RuntimeError(f"AUTH {r}")
+        feats = (r.get("payload") or {}).get("features")
+        self.features = [f for f in feats if isinstance(f, str)] if isinstance(feats, list) else []
         self.note("auth ok")
 
     @property
@@ -486,8 +495,19 @@ class LabClient:
                     self.world = p
                     self.world_ev.set()
                     self.note("EXP_WORLD", p.get("seed"))
-                elif t == "EXP_PLAYERS" and isinstance(p, dict) and p.get("user") == self.name:
-                    self.note("moved by server", p.get("x"), p.get("z"))
+                elif t == "EXP_PLAYERS" and isinstance(p, dict):
+                    if p.get("user") == self.name:
+                        self.note("moved by server", p.get("x"), p.get("z"))
+                    elif isinstance(p.get("user"), str):
+                        self.seen_pos[p["user"]] = (p.get("x"), p.get("z"))
+                        if not p.get("joined"):
+                            self.st.pos_count("EXP_PLAYERS frames (per move)")
+                elif t == "EXP_PLAYERS_BATCH" and isinstance(p, dict):
+                    self.st.pos_count("EXP_PLAYERS_BATCH frames")
+                    for q in p.get("players") or []:
+                        if isinstance(q, dict) and isinstance(q.get("user"), str) and q["user"] != self.name:
+                            self.seen_pos[q["user"]] = (q.get("x"), q.get("z"))
+                            self.st.pos_count("EXP_PLAYERS_BATCH entries")
                 if t == "ERROR" and isinstance(p, dict) and p.get("code") == "TOO_FAR":
                     self.note("TOO_FAR")
                 if t in ("RESULT", "EXP_LAB", "EXP_STATE") and isinstance(p, dict) and knocked_out(p):
@@ -538,6 +558,7 @@ class LabClient:
 
     async def move_to(self, x: float, z: float) -> None:
         self.note("move", x, z)
+        self.last_sent = (x, z)
         await self.ws.send(json.dumps({"type": "EXP_MOVE", "payload": {"x": x, "z": z, "heading": 0}}))
 
     async def drop(self, code: int = 1000) -> None:
@@ -616,6 +637,34 @@ class Room:
         self.idx, self.clients, self.st, self.args, self.seam = idx, clients, st, args, seam
         self.next_disconnect = time.perf_counter() + random.uniform(30, args.disconnect_every)
         self.rounds = 0
+        self.code: str | None = None                  # --no-room-churn：沿用的房號
+        self.kept_outcomes: collections.Counter = collections.Counter()   # --no-room-churn：收工前的關主結果
+
+    def declare(self, c: LabClient, payload: dict) -> dict:
+        """client/app.py _declare：AUTH features 有 pos_batch_v1 才宣告（--pos-batch off：照舊 Client）。"""
+        if getattr(self.args, "pos_batch", "auto") == "auto" and "pos_batch_v1" in c.features:
+            payload["pos_batch_v1"] = True
+        return payload
+
+    async def check_final_positions(self, marks: list[int]) -> None:
+        """W5m：移動停下後，每位其他玩家都要收到每位走動者最後送出的位置（逐則或合併）。注入斷線的人不算。"""
+        await asyncio.sleep(0.5)                                  # 合併每 0.1 秒一則；待送的位置由計時器送出
+        movers = self.clients[2:]
+        for m in movers:
+            if m.last_sent is None or not m.alive or m.injected_closes != marks[self.clients.index(m)]:
+                continue
+            want = (round(m.last_sent[0], 2), round(m.last_sent[1], 2))
+            for o in self.clients:
+                if o is m or not o.alive or o.injected_closes != marks[self.clients.index(o)]:
+                    continue
+                got = o.seen_pos.get(m.name)
+                if got is not None and all(isinstance(v, (int, float)) for v in got) \
+                        and abs(got[0] - want[0]) <= 0.011 and abs(got[1] - want[1]) <= 0.011:
+                    self.st.pos_count("final position seen")
+                else:
+                    self.st.pos_count("final position MISSING")
+                    self.st.sample("final position", observer=o.name, mover=m.name, want=want, got=got,
+                                   batch=("pos_batch_v1" in o.features), mover_events=list(getattr(m, "ev_hist", []))[-5:])
 
     def fresh_for_round(self) -> bool:
         """--w4-traffic：隔輪沿用存檔。探針（每人一次，存在 eai.probes_seen）優先於學徒追問（X-1），
@@ -672,21 +721,32 @@ class Room:
         a, b = self.clients[0], self.clients[1]
         fresh = self.fresh_for_round()
         self.rounds += 1
-        for c in self.clients:
-            c.world, c.world_ev, c.labs = None, asyncio.Event(), {}
-        r = await a.req("CREATE_ROOM", {"mode": "expedition", "pack_id": self.args.pack, "team_size": 4,
-                                        "exp_ai_v1": True, "fresh": fresh}, "other")
-        if r["type"] != "RESULT" or r["payload"].get("exp_ai") != 1:
-            self.st.err(f"CREATE_ROOM {r['payload'].get('code')}")
-            await asyncio.sleep(1)
-            return
-        code = r["payload"]["code"]
-        for c in self.clients[1:]:
-            j = await c.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "fresh": fresh}, "other")
-            if j["type"] != "RESULT":
-                self.st.err(f"JOIN_ROOM {j['payload'].get('code')}")
-        await asyncio.gather(*(asyncio.wait_for(c.world_ev.wait(), 20) for c in self.clients))
-        await self.seam("POST", "/_loadtest/open_gates", {"user": a.name})
+        marks = [c.injected_closes for c in self.clients]
+        keep = bool(getattr(self.args, "no_room_churn", False)) and self.code is not None
+        if keep:                                                  # 同一座島再做一輪（§11.2 的循環不含換島）
+            self.st.pos_count("rounds on the kept island")
+            for c in self.clients:
+                c.labs = {}
+            await self.seam("POST", "/_loadtest/reset_round", {"user": a.name, "encounter_id": LAB_ENC,
+                                                               "boss": G08_BOSS if self.st.g08 else None})
+        else:
+            for c in self.clients:
+                c.world, c.world_ev, c.labs = None, asyncio.Event(), {}
+            r = await a.req("CREATE_ROOM", self.declare(a, {"mode": "expedition", "pack_id": self.args.pack,
+                                                            "team_size": 4, "exp_ai_v1": True, "fresh": fresh}), "other")
+            if r["type"] != "RESULT" or r["payload"].get("exp_ai") != 1:
+                self.st.err(f"CREATE_ROOM {r['payload'].get('code')}")
+                await asyncio.sleep(1)
+                return
+            code = r["payload"]["code"]
+            for c in self.clients[1:]:
+                j = await c.req("JOIN_ROOM", self.declare(c, {"code": code, "team": "A", "exp_ai_v1": True,
+                                                              "fresh": fresh}), "other")
+                if j["type"] != "RESULT":
+                    self.st.err(f"JOIN_ROOM {j['payload'].get('code')}")
+            await asyncio.gather(*(asyncio.wait_for(c.world_ev.wait(), 20) for c in self.clients))
+            await self.seam("POST", "/_loadtest/open_gates", {"user": a.name})
+            self.code = code
         enc = next(e for e in a.world["encounters"] if e["encounter_id"] == LAB_ENC)
         stop = asyncio.Event()
         mv = asyncio.create_task(self.movers(enc, stop))
@@ -695,7 +755,15 @@ class Room:
         finally:
             stop.set()
             await mv
+        await self.check_final_positions(marks)
         outcomes = await self._boss() if self.st.g08 else collections.Counter()
+        if getattr(self.args, "no_room_churn", False):
+            self.kept_outcomes.update(outcomes)                   # 收工（最後離房）時才算進已收工場次
+            return
+        await self.leave_all(outcomes)
+
+    async def leave_all(self, outcomes: collections.Counter) -> None:
+        self.code = None
         left = 0
         for c in self.clients:
             if c.alive:
@@ -1090,12 +1158,18 @@ class Room:
                     self.st.err(f"round aborted by injected close: {type(exc).__name__}", injected=True)
                 else:
                     self.st.err(f"round {type(exc).__name__}: {exc}"[:100])
+                self.code, self.kept_outcomes = None, collections.Counter()    # 這一島的結果不算收工
                 for c in self.clients:
                     try:
                         if c.alive:
                             await c.req("LEAVE_ROOM", {}, timeout=10)
                     except Exception:                             # noqa: BLE001
                         pass
+        if self.code is not None and all(c.alive for c in self.clients):     # --no-room-churn：最後才離房收工
+            try:
+                await self.leave_all(self.kept_outcomes)
+            except Exception as exc:                              # noqa: BLE001
+                self.st.err(f"final LEAVE_ROOM {type(exc).__name__}")
 
 
 async def run_lab(args) -> dict:
@@ -1177,6 +1251,8 @@ async def run_lab(args) -> dict:
            "client_loop_lag": pcts([d for _, d in st.loop_lag]),
            "w4_traffic": st.w4, "w4_sent": dict(sorted(st.w4_sent.items())),
            "g08_traffic": st.g08, "g08_sent": dict(sorted(st.g08_sent.items())),
+           "pos_batch": getattr(args, "pos_batch", "auto"), "room_churn": not getattr(args, "no_room_churn", False),
+           "positions": dict(sorted(st.pos.items())),
            "client_loop_lag_p95_by_minute": by_minute(st.loop_lag, st.t0 + st.warmup),
            "errors": st.errors, "error_samples": st.samples, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
            "server_samples": st.server, "inflight_sessions_at_end": final.get("inflight_sessions", [])}
@@ -1256,6 +1332,14 @@ def _check_g08(con, expect: dict) -> dict:
                                           "WHERE verb = 'unanswered' GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1)"),
             "g08_client_outcomes": {k: sum(d.get(k, 0) for d in expect.values()) for k in ("answered", "unanswered")},
             "g08_missing": missing}
+
+
+def validate_args(args) -> None:
+    """選項組合檢查。_check_g08 的 unanswered 以 (場次, 關主, 回合) 區分：同一場次反覆打同一位關主會誤判重複與遺漏，
+    所以 --no-room-churn 不能和 --g08-traffic 一起用。"""
+    if getattr(args, "no_room_churn", False) and getattr(args, "g08_traffic", False):
+        raise SystemExit("--no-room-churn cannot be combined with --g08-traffic "
+                         "(the G08 DB check needs one battle per session)")
 
 
 def kicks_enabled(args) -> bool:
@@ -1386,6 +1470,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--g08-traffic", action="store_true",
                     help="lab：每輪實驗後全房打第三區關主，講的回合各自選 compose／free／skip／不選（逾時）／選前重連，"
                          "並重送（應得 ALREADY_SUBMITTED）。Server 要開 boss_explain_modes（可再開 boss_phases）")
+    ap.add_argument("--pos-batch", choices=["auto", "off"], default="auto",
+                    help="lab：auto＝AUTH features 有 pos_batch_v1 時在 CREATE_ROOM／JOIN_ROOM 宣告（同 client/app.py）；"
+                         "off＝照舊 Client，收逐則 EXP_PLAYERS")
+    ap.add_argument("--no-room-churn", action="store_true",
+                    help="lab：同一房、同一座島反覆做實驗（§11.2 的循環），不在輪與輪之間 LEAVE_ROOM／CREATE_ROOM／JOIN_ROOM；"
+                         "預設照舊換島，結果才能和之前的跑次比")
     ap.add_argument("--g08-blind", action="store_true",
                     help="lab：配合 --g08-traffic；回合狀態只從收到的 EXP_BATTLE／RESULT 推，不問 seam（量測工具本身的負擔）。"
                          "不知道正解，照題面形狀隨意作答；不重送作答")
@@ -1397,6 +1487,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 async def main() -> None:
     args = build_parser().parse_args()
+    validate_args(args)
     if args.scenario == "lab":
         await main_lab(args)
         return

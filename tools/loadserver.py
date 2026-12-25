@@ -151,6 +151,31 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
             room.game.opened |= GATES
         return {"opened": sorted(room.game.opened)}
 
+    @app.post("/_loadtest/reset_round")
+    async def reset_round(body: dict, authorization: Optional[str] = Header(default=None)):
+        """--no-room-churn（qa W5）：同一座島上再做一輪，不離房重建。§11.2 的循環只寫實驗本身；換島的
+        CREATE_ROOM／JOIN_ROOM／LEAVE_ROOM 是工具加的。這裡把房內每人這位村民的個人紀錄清回 idle（換島時
+        新的 pending 鍵也是 idle），body.boss 給了就把那位關主改回沒打倒（--g08-traffic 每輪要打一場）。"""
+        check(authorization)
+        room = _island(str(body.get("user", "")))
+        enc_id, boss = str(body.get("encounter_id", "")), body.get("boss")
+        async with hub._room_lock(room):
+            g = room.game
+            cleared = 0
+            for p in g.players.values():
+                if p.current is not None:
+                    continue
+                item = g.activity_for(p, enc_id)
+                recs = (p.eai.get("pending") or {}).get(g._pkey()) or {}
+                if item is not None and recs.pop(item, None) is not None:
+                    cleared += 1
+            if boss:
+                g.opened.discard(str(boss))
+                b = g.battles.get(str(boss))
+                if b is not None and b.get("over"):
+                    g.battles.pop(str(boss), None)
+        return {"cleared": cleared}
+
     def _island(user: str):
         room = hub.lobby.room_of(user)
         if room is None or room.game is None or not hasattr(room.game, "opened") or not hub.exp_ai_of(room):
