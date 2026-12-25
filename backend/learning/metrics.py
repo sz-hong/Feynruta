@@ -435,7 +435,8 @@ def voluntary_extra(events: Iterable[Mapping], excluded_encounters: set[str]) ->
     """§7.2 已可過關後自願再接一題：gate_reached 之後，同一趟又進入非關主、非老學者的遭遇並提交。
 
     分母：gate_reached（每人每趟每區 1 次）。提交：該遭遇的 predicted／answered（見交付報告：非教具題型
-    在 P0 不寫結算事件，寶箱等提交需 W2 決定以何事件代表）。"""
+    在 P0 不寫結算事件，寶箱等提交需 W2 決定以何事件代表）。「又進入」：關門後 resume=false 的進入；
+    resume=true（重新連線）只在該遭遇本趟關門前沒有進入過時才算（重連回到關門前就開始的遭遇不是又進入）。"""
     num = den = 0
     for (_, _), evs in _by_visit(events).items():
         gates = {}
@@ -445,35 +446,68 @@ def voluntary_extra(events: Iterable[Mapping], excluded_encounters: set[str]) ->
         for g in gates.values():
             den += 1
             tg = order_key(g)
+            before = {e["encounter_id"] for e in evs if e["verb"] == "encounter_entered" and order_key(e) <= tg}
             entered = {e["encounter_id"] for e in evs if e["verb"] == "encounter_entered" and order_key(e) > tg
-                       and e["encounter_id"] not in excluded_encounters}
+                       and e["encounter_id"] not in excluded_encounters
+                       and (not e.get("resume") or e["encounter_id"] not in before)}
             if any(e["verb"] in FIRST_VERBS and e.get("encounter_id") in entered and order_key(e) > tg for e in evs):
                 num += 1
     return ratio(num, den)
 
 
+def _union_seconds(intervals: list[tuple[datetime, datetime]], since: Optional[datetime] = None) -> float:
+    """區間聯集的秒數（重疊不重複計）；since：只計這個時刻之後的部分。"""
+    total, cur_s, cur_e = 0.0, None, None
+    for s_, e_ in sorted(intervals):
+        if since is not None:
+            s_ = max(s_, since)
+            if e_ <= s_:
+                continue
+        if cur_e is None or s_ > cur_e:
+            if cur_e is not None:
+                total += (cur_e - cur_s).total_seconds()
+            cur_s, cur_e = s_, e_
+        else:
+            cur_e = max(cur_e, e_)
+    if cur_e is not None:
+        total += (cur_e - cur_s).total_seconds()
+    return total
+
+
 def continuation_stats(events: Iterable[Mapping], continuation_labs: set[str]) -> dict:
-    """§7.2 離組續做至離開的總歷時：本人進入續做實例（P24）到離開該實例的停留秒數；另列從本人提前揭曉
+    """§7.2 離組續做至離開的總歷時：本人在續做實例（P24）內的停留秒數；另列從本人提前揭曉
     到收尾的秒數；離線寬限期滿另列中斷（不當成已恢復）。continuation_labs：續做實例的 lab_id（W2 提供）。
-    旗標開的 continue_solo（W4 整合裁定 I-6）與 P24 一樣以 left_reason=leave 離開，照同一規則計。"""
+    旗標開的 continue_solo（W4 整合裁定 I-6）與 P24 一樣以 left_reason=leave 離開，照同一規則計。
+
+    §7「時間」：每人、每趟、每個續做實例一個樣本＝各段停留（encounter_entered 到下一筆本實例的
+    encounter_left）的聯集秒數：離線不算，重新連線（resume）不另成樣本，沒有離開就再進入（新的登入取代
+    半開的連線）的重疊不重複計。最後一段沒有離開，或最後的離開是 disconnect 且本趟寬限期滿結束：
+    記中斷一次、不出樣本。揭曉到收尾：每個實例最多一個樣本＝第一筆揭曉之後的停留秒數。"""
     totals, wraps, interrupted = [], [], 0
     for (_, _), evs in _by_visit(events).items():
         ended_grace = any(e["verb"] == "visit_ended" and e.get("end_reason") == "grace_expired" for e in evs)
-        for i, e in enumerate(evs):
-            if e["verb"] != "encounter_entered" or e.get("lab_id") not in continuation_labs:
-                continue
-            # I-6：continue_solo 同一時刻先寫原組的 encounter_left {leave, 原組 lab_id}；帶 lab_id 的離開只認本實例
-            leave = next((x for x in evs[i + 1:] if x["verb"] == "encounter_left"
-                          and x.get("encounter_id") == e["encounter_id"]
-                          and x.get("lab_id") in (None, e["lab_id"])), None)
-            if leave is None or (leave.get("left_reason") == "disconnect" and ended_grace):
+        stays: dict[tuple, list] = {}                 # (lab_id, encounter_id) → [(進入, 離開或 None)]
+        last_leave: dict[tuple, Mapping] = {}
+        open_: dict[tuple, datetime] = {}
+        for e in evs:
+            if e["verb"] == "encounter_entered" and e.get("lab_id") in continuation_labs:
+                k = (e["lab_id"], e["encounter_id"])
+                stays.setdefault(k, [])
+                open_.setdefault(k, _t(e["occurred_at"]))       # 已在內（沒有離開）：重疊，不另起一段
+            elif e["verb"] == "encounter_left":
+                # I-6：continue_solo 同一時刻先寫原組的 encounter_left {leave, 原組 lab_id}；帶 lab_id 的離開只認本實例
+                for k in [k for k in open_ if k[1] == e.get("encounter_id") and e.get("lab_id") in (None, k[0])]:
+                    stays[k].append((open_.pop(k), _t(e["occurred_at"])))
+                    last_leave[k] = e
+        for k, iv in stays.items():
+            leave = last_leave.get(k)
+            if k in open_ or leave is None or (leave.get("left_reason") == "disconnect" and ended_grace):
                 interrupted += 1
                 continue
-            t_in, t_out = _t(e["occurred_at"]), _t(leave["occurred_at"])
-            totals.append((t_out - t_in).total_seconds())
-            rv = next((x for x in evs[i + 1:] if x["verb"] == "revealed" and x.get("lab_id") == e["lab_id"]), None)
-            if rv is not None and _t(rv["occurred_at"]) <= t_out:
-                wraps.append((t_out - _t(rv["occurred_at"])).total_seconds())
+            totals.append(_union_seconds(iv))
+            rv = next((x for x in evs if x["verb"] == "revealed" and x.get("lab_id") == k[0]), None)
+            if rv is not None and _t(rv["occurred_at"]) <= max(b for _, b in iv):
+                wraps.append(_union_seconds(iv, since=_t(rv["occurred_at"])))
     return {"total": quantiles(totals), "reveal_to_wrap": quantiles(wraps), "interrupted": interrupted}
 
 
