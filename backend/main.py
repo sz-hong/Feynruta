@@ -2093,7 +2093,8 @@ class Hub:
         if room.game is not None:
             async with self._room_lock(room):
                 self._set_pos_batch(room, user, pos_batch)             # W5m：這次的宣告為準
-                await self.dispatch(room, room.game.on_reconnect(user))
+                again = getattr(room.game, "resync", room.game.on_reconnect)   # 探險：只重送快照，不當成又一次重連
+                await self.dispatch(room, again(user))
         else:
             await conn.send(self.lobby._status(room).message)
 

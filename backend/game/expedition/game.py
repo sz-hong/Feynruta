@@ -421,6 +421,13 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         return (self._welcome(user) + extra + [self._broadcast_pos(self.players[user], joined=True)]
                 + self._coop_recheck() + self._states_others(user))
 
+    def resync(self, user: str) -> list[Outbound]:
+        """連線中的人又送一次 JOIN_ROOM（protocol §2，例如重連後重新宣告能力）：只把目前的快照重送給他。
+        重連本身登入時已經處理過（on_reconnect），再做一次會多寫一筆 encounter_entered {resume: true}。"""
+        if user not in self.players or user in self.disconnected:
+            return self.on_reconnect(user)
+        return self._welcome(user) + (self.boss_on_reconnect(self.players[user]) if self.exp_ai else [])
+
     def on_grace_expired(self, user: str) -> list[Outbound]:
         if user not in self.disconnected:
             return []
