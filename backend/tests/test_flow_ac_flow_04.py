@@ -9,10 +9,8 @@ Asserted:
 * every mode can be entered from the harbour and left back to it (no room left, HARBOR_ENTER works again);
 * the old lesson keeps its original entry: it is the same lesson_book row after naval, bluff and the daily bridge
   (SYNC §2.6, PM Q12), exactly one lesson_attempts row for the round and the round's review XP paid once
-  (AC-SYNC-06d). Defect pinned as a strict xfail at the end of this file: a correct naval answer on the lesson's
-  point never reaches challenge() (NavalGame.learning_report lists only wrong answers at bet 2-3), so the row's
-  source is the daily bridge, not naval. The bluff report carries no concepts at all (FibGame.learning_report), so
-  bluff never challenges either;
+  (AC-SYNC-06d). The naval and bluff reports carry `lesson_checks` (every graded answer of the player, with its
+  time), so the row's source is naval when amy answered the lesson's point at sea, otherwise bluff or daily;
 * old saves and history are readable: the old save restores in the extension room and in the general room
   (ruin_zones derived from done, SPEC expedition §3), /me/history and /me/profile read the legacy report.
 """
@@ -199,10 +197,10 @@ def test_ac_flow_04_harbour_four_modes_and_old_room_with_v0_database(tmp_path, m
         assert len(att) == 1 and att[0][:2] == (1, "d1"), att                      # one row for the round
         assert xp == 4, xp                                                         # REVIEW_XP once
         assert o.naval_hit                                                         # amy answered the point at sea
-        # The row's source is whoever challenged first. Today that is the daily bridge: a correct naval answer
-        # never reaches the lesson (pinned below as a strict xfail, AC-SYNC-06d), and the bluff report has none.
+        # The row's source is whoever challenged first: naval (amy answered the point correctly at sea).
         assert srv.rows("SELECT COUNT(*) FROM lesson_book WHERE username = ?", AMY) == [(1,)]
         assert srv.rows("SELECT concept_id, point_id FROM lesson_book WHERE id = ?", lid) == [LESSON]
+        assert att[0][3] == "naval", att                                         # AC-SYNC-06d
         if att[0][3] != "daily":
             assert not mine or all(i.get("lesson_id", lid) == lid for i in mine), mine
         else:
@@ -230,10 +228,10 @@ def test_ac_flow_04_harbour_four_modes_and_old_room_with_v0_database(tmp_path, m
         srv.close()
 
 
-def _naval_hit_only(tmp_path, monkeypatch, name):
+def _naval_hit_only(tmp_path, monkeypatch, name, side="off"):
     fa.packs(tmp_path, monkeypatch, villagers=False)
     _old_database(str(tmp_path / f"{name}.db"))
-    srv = fa.server(tmp_path, name, wall=fa.Wall())
+    srv = fa.server(tmp_path, name, wall=fa.Wall(), **SIDES[side])
     o = Oracle(srv)
     (lid,), = srv.rows("SELECT id FROM lesson_book WHERE username = ?", AMY)
     amy, ben = srv.user(AMY), srv.user(BEN)
@@ -245,14 +243,12 @@ def _naval_hit_only(tmp_path, monkeypatch, name):
     return srv, lid
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "AC-SYNC-06d / PM Q12: NavalGame.learning_report only lists wrong answers at bet 2-3, so a correct naval "
-    "answer on a due lesson point never reaches challenge(); owner: naval.py (game core) with learning"))
-def test_ac_flow_04_defect_correct_naval_answer_on_a_due_lesson_is_the_rounds_d1_pass(tmp_path, monkeypatch):
+@pytest.mark.parametrize("side", SIDE_IDS)
+def test_ac_flow_04_correct_naval_answer_on_a_due_lesson_is_the_rounds_d1_pass(tmp_path, monkeypatch, side):
     """AC-FLOW-04 / AC-SYNC-06d: harbour → naval room → repair draws until one is on the old lesson's point (D1
     window open) → answer it correctly at bet 1 → match ends on time → back in harbour. Expected: exactly one
     lesson_attempts row (1, d1, success) with source naval and REVIEW_XP once."""
-    srv, lid = _naval_hit_only(tmp_path, monkeypatch, "flow04-naval")
+    srv, lid = _naval_hit_only(tmp_path, monkeypatch, f"flow04-naval-{side}", side)
     try:
         att, xp = _review(srv, lid)
         assert att == [(1, "d1", 1, "naval")] and xp == 4, (att, xp)

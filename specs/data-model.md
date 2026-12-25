@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS lesson_attempts (
 | 第 k 輪（k ≥ 2） | 只有 D7：`[due_d7, ∞)` | 寫 `(k, 'd7')`，規則同上。`k` = 1 + 已有的 D7 失敗筆數 |
 | 窗口之外 | 例如 D7 失敗後、本輪未到期前 | 不寫嘗試、不發 XP |
 
-- 合格作答：本人、同重點、`origin = pack`、無提示的結算事件，每日一橋的錯題題目，或海上砲戰、吹牛大會報告中同重點的結果（PM Q12 保留現行行為）。窗口一律以 `occurred_at` 判定。
+- 合格作答：本人、同重點、`origin = pack`、無提示的結算事件，每日一橋的錯題題目，或海上砲戰、吹牛大會報告 `lesson_checks` 中同重點的結果（PM Q12 保留現行行為；`session_results.report_json` 多這個欄位，見 SPEC-IFACE `learning_report()`，舊報告沒有）。窗口一律以 `occurred_at` 判定（砲戰、吹牛大會為各筆的作答時刻）。
 - 同一主鍵已存在時不覆寫，後到者只算一般練習。每日一橋與探險同時提交時，以先提交的交易為準。
 - 與 `xp_ledger` 及事件寫入同一交易（[ADR 0001](../docs/adr/0001-expedition-unit-of-work.md)）。
 - **遷移**（PM：保留原到期資料）：只新增 `d1_end` 欄並回填 `created_at + 7 天`（現行建立時固定寫 `created_at + 1／+7 天`，`backend/learning/service.py:107-109`）。**不改寫**任何既有欄位，所以不需可逆備份也能退版。舊列不補嘗試紀錄；舊的 D7 失敗沒有紀錄，所以這類錯題的下一筆嘗試仍記為第 1 輪，報告標示「含舊版紀錄」。`d1_end IS NULL`（退版期間舊版新增的列）讀作 `created_at + 7 天`。

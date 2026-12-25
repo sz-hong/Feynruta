@@ -280,6 +280,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
                 for _ in range(AI_FOG_PER_CONCEPT):
                     self._request_fog(zn.concept_id)
         self.chat: list[dict] = []                # 島上的聊天（最近 CHAT_KEEP 則，登島時一起送）
+        self.move_due: dict[str, float] = {}      # 位置已更新、廣播被節流：user → 最晚送出時間（§EXP_MOVE）
         self.shared_total = 0                     # 全島共同燈火：這座島上所有人拿到的燈火（§7.1，不存檔）
         self.shared_reached = 0
         self._last_chat: dict[str, float] = {}
@@ -338,6 +339,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             return []
         peer_out = self._peer_cancel_for(user)          # 先通知對方（之後這個人就不在島上了）
         p = self.players.pop(user)
+        self.move_due.pop(user, None)                   # 離開後不再送待送的位置
         if self.exp_ai:
             self._lab_before_remove(p)
             self._port_on_remove(p)                      # G10：回港卡存進本人存檔，Hub 投遞（W5-1）
@@ -509,11 +511,12 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         return p
 
     def _on_exp_move(self, user, pl) -> tuple[dict, list[Outbound]]:
+        """位置一律立即套用（同樣的邊界、前線、遭遇與互問檢查）；MOVE_INTERVAL 只限廣播：間隔內的移動標記待送，
+        間隔到（遊戲計時器）或本人下一個動作之前送出最新位置，每人每間隔最多一則（coordinator W5k 裁定）。"""
         p = self._player(user)
         now = self.clock()
-        if now - p.last_move < MOVE_INTERVAL or p.current is not None or self.in_peer(user, active_only=True):
+        if p.current is not None or self.in_peer(user, active_only=True):
             return {}, []
-        p.last_move = now
         b = self.world.bounds()
         x = max(b["x0"], min(b["x1"], pl.x))
         fr = self.frontier(p)
@@ -521,10 +524,51 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         z = max(north_limit, min(b["z1"], pl.z))
         zone_before = self.world.zone_of_z(p.z)
         p.x, p.z, p.heading = x, z, math.remainder(pl.heading, 2 * math.pi)
-        out = [self._broadcast_pos(p)]
+        if now - p.last_move >= MOVE_INTERVAL:
+            p.last_move = now                                  # 上一次廣播的時間
+            self.move_due.pop(user, None)
+            out = [self._broadcast_pos(p)]
+        else:
+            self.move_due.setdefault(user, p.last_move + MOVE_INTERVAL)
+            out = []
         if self.world.zone_of_z(p.z) != zone_before:          # 導演觸發點：進區（SPEC-EXP-AI §3.4）
             out += self.direct_for(p, "zone_entered")
         return {}, out
+
+    MOVE_TIMER = True                                       # Hub：一般房也為待送的位置排計時器
+
+    def move_deadline(self) -> Optional[float]:
+        return min(self.move_due.values()) if self.move_due else None
+
+    def _pos_to_others(self, p: Player) -> list[Outbound]:
+        msg = self._broadcast_pos(p).message
+        return [Outbound(to_user(u), msg) for u in self.online() if u != p.user]
+
+    def flush_moves(self, now: float, user: Optional[str] = None) -> list[Outbound]:
+        """送出待送的最新位置：到期的全部（計時器），或只送 user 的（本人下一個動作之前）。離開的人不送。"""
+        out: list[Outbound] = []
+        for u in sorted(self.move_due):
+            if (user is not None and u != user) or (user is None and self.move_due[u] > now):
+                continue
+            self.move_due.pop(u)
+            p = self.players.get(u)
+            if p is None:
+                continue
+            p.last_move = now
+            out += self._pos_to_others(p)
+        return out
+
+    def handle(self, user: str, msg_type: str, payload):
+        if msg_type == "EXP_MOVE" or user not in self.move_due:
+            return super().handle(user, msg_type, payload)
+        res = super().handle(user, msg_type, payload)          # 失敗（ProtocolError）時待送的位置留給計時器
+        if isinstance(res, tuple):
+            reply, out = res
+            return reply, self.flush_moves(self.clock(), user) + list(out)
+        if getattr(res, "is_noop", True):
+            return res
+        orig = res.outbound                                    # LabPlan：交易成功、apply 之後才送（失敗就留給計時器）
+        return dataclasses.replace(res, outbound=lambda: self.flush_moves(self.clock(), user) + orig())
 
     def _boss_ready(self, p: Player, zone: int) -> bool:
         """全隊一起算（§3）：島上在線的人在這一區完成的遭遇（聯集）≥ 3，或在這一區拿到的燈火合計 ≥ 6。"""
@@ -914,16 +958,17 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         return self.lab_action(user, pl)
 
     def next_deadline(self) -> Optional[float]:
-        if not self.exp_ai:
-            return None
-        ds = [d for d in (self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline())
-              if d is not None]
+        ds = [self.move_deadline()]
+        if self.exp_ai:
+            ds += [self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline()]
+        ds = [d for d in ds if d is not None]
         return min(ds) if ds else None
 
     def on_timer(self, now: float) -> list:
+        moves = self.flush_moves(now)
         if not self.exp_ai:
-            return []
-        return self.rally_on_timer(now) + self.boss_on_timer(now) + self.lab_on_timer(now)
+            return moves
+        return moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.lab_on_timer(now)
 
     def on_timer_giveup(self, now: float) -> list[Outbound]:
         return self.lab_timer_giveup(now) if self.exp_ai else []

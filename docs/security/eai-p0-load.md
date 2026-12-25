@@ -856,3 +856,60 @@ What the runs show:
 - **Bracket:** a 25-room 6d6fdb5 reference run before and after.
 - **Pass criteria** (added): WAL at or below G01's bound on every 15 s sample, and back to 64 MB or less at the end.
 - **The 50-room result is reported separately** (§W5.9): it saturates on both images today.
+
+### W5.11 Startup memory and the 30-minute soak on 357573c
+
+**Startup memory is page cache.** The probe ran with the aged seed (DB file 580 MB) and no traffic. Every second it
+read cgroup `memory.stat` and `/proc/<pid>/status`.
+
+| Image | anon (`rss`) | Page cache | cgroup usage | Healthy after |
+| --- | --- | --- | --- | --- |
+| 6d6fdb5 | 50–51 MiB | 449–454 MiB | 511 MiB (the limit) | — |
+| 6b9b465 | 49–52 MiB | 451–456 MiB | 511 MiB | 20 s |
+| 357573c | 49–50 MiB | 451 MiB | 511 MiB | 18 s |
+
+- The uvicorn process RssAnon is about 52 MB.
+- The roughly 430 MiB seen at start is the DB file, read into the page cache in the first 10 s. It is reclaimable,
+  and no run was OOM-killed.
+- A larger database is not a start-up OOM risk on this account; its page cache is reclaimed earlier.
+- **What reads it:** the start-up `Database.purge`. In py-spy, 1 070 of about 1 300 db.py samples are on the
+  `exp_lab_actions` DELETE (db.py:943). The seed holds 75 714 rows, with 84 MB of `result_json`.
+- **WAL after start:**
+  - On 6b9b465 the purge left a 367 MB WAL right after start. This is the "first WAL sample" in B25 and B35.
+  - On 357573c (G01's batched purge) the WAL is 32 MB after start.
+
+**Soak.** Each part held `suite.lock` on its own. The setup:
+- 25 rooms, aged users, all flags.
+- W4 + G08 traffic.
+- 30 minutes on 357573c, with a 270 s 6d6fdb5 reference run before and after.
+- anon and the WAL sampled every 10 s; throttling from `cpu.stat`.
+- No other load: no pytest samples, host load at most 1.9.
+
+| Run | lab p95 | p95 first 5 min (median) | p95 last 5 full min (median) | anon start → end | WAL max | samples > 64 MiB | Throttled |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SREF1 6d6fdb5 | 38 ms | per minute 59 → 14 | — | → 97 MiB | 553 MiB | 28 / 35 | 0.31 |
+| SOAK 357573c | 58 ms | 65 ms | 51 ms | 79 → 112 MiB | 65 MiB | 1 / 188 | 0.43 |
+| SREF2 6d6fdb5 | 12 ms | per minute 12 → 14 | — | → 97 MiB | 391 MiB | 20 / 34 | 0.23 |
+
+- **p95 shows no upward drift.** The last minute is partial and left out. Minutes 20–22 dipped to 13–23 ms, in step
+  with a quieter host (SREF2 is also far below SREF1). The absolute level is not comparable to the references: the
+  soak adds G08 traffic.
+- **anon memory:**
+  - It climbs to 107 MiB in the first 10 minutes, then holds 110–112 MiB for the last 20 minutes (+2 MiB).
+  - It plateaus; there is no steady growth.
+  - The W4-only references reach 97 MiB within 5 minutes.
+- **WAL:**
+  - The maximum is 65 MiB, well under the 4 × 64 MB hard bound.
+  - Over the bound: 0 samples. Over 64 MiB: 1 of 188 samples.
+  - After the clean stop there is no `-wal` file left.
+  - "could not be truncated" warnings: 0 in the full server log.
+  - `wal_over_hard` is not exposed over HTTP; the warning is its only outward sign.
+- **Correctness:**
+  - 0 duplicate and 0 missing settlements.
+  - G08 table and client agree with no duplicates or gaps: 2 528 answered, 880 unanswered.
+  - BUSY 0, Traceback 0, WARNING/ERROR lines 0.
+  - Stop: `docker stop` gives ExitCode 0, OOMKilled false.
+- **Errors:** 4 × `EXP_INTERACT boss:TOO_FAR` out of 1 271 boss battles.
+  - The same error appeared 2× each in the earlier G08 runs B1 and G3.
+  - The load client already retries once after a move. A second miss is most likely its position race after a
+    reconnect, not a product defect, but this is not proven: no samples were kept for this error.

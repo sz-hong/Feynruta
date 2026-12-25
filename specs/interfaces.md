@@ -713,7 +713,7 @@ too_close(fake: str, truth: str) -> bool        # 模組層級函式
 - `FIB_RESULT.options[].votes` 為票數；不揭露作者與投票者。
 - `ADVANCE`（建立者）：`FIB_WRITE` 中強制進入投票（沒寫的人該輪沒有選項）；`FIB_VOTE` 中強制公布（沒投的人該輪 0 分）。
 - 斷線、暫停、寬限逾時同 §6.2；放棄的玩家不再被等待。
-- `learning_report()`：`{"mode": "fib", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "counts": {"fog_hits": truth_hits, "fib_fooled": fooled}, "fib": {"rounds", "truth_hits", "fooled"}}`。`replay_data()`：`{"mode": "fib", "rounds": [{round, point_id, prompt, correction, options(含 is_truth、votes)}]}`（不含作者與投票者）。
+- `learning_report()`：`{"mode": "fib", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "lesson_checks", "counts": {"fog_hits": truth_hits, "fib_fooled": fooled}, "fib": {"rounds", "truth_hits", "fooled"}}`。`lesson_checks`（AC-SYNC-06d）：本人每一輪的投票 `{concept_id, point_id, success, ago_s}`，`success`＝押中真話；該輪除了真話之外沒有別人的說法可選（只剩真話）、或沒投票，不列。`replay_data()`：`{"mode": "fib", "rounds": [{round, point_id, prompt, correction, options(含 is_truth、votes)}]}`（不含作者與投票者）。
 
 ### 7.3 大廳、Hub、學習紀錄
 
@@ -742,7 +742,8 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `remaining()`：剩餘秒數；`leaderboard()`：兩隊戰績（naval.md §6）；模組函式 `in_arc(x, z, heading, tx, tz)`：側舷射界與射程。
 - 動作：`SEA_STEER`、`SEA_HELM`、`SEA_DRAW`、`SEA_ANSWER`、`SEA_CANCEL`（naval.md §5、§7）。
 - 斷線不暫停（船長放開舵、作答中的題目作廢）；`on_reconnect` 重送 `SEA_START`（或 `SEA_END`）；`on_grace_expired`／`on_leave` 移除玩家；一隊沒人時另一隊以 `forfeit` 獲勝；沒人時 `finished=True` 且 `score_public=None`（不寫紀錄）。
-- `learning_report()`：`{"mode": "naval", "stars": 0, "xp", "concepts"（信心 2–3 卻沒答對的題目）, "calibration", "flags": [], "counts": {"naval_damage", "naval_answers", "naval_wins"}, "naval": {team, winner, reason, won, score, damage, healed, self_damage, answers, correct, feedback}}`。`replay_data()`：`{"mode": "naval", "winner", "reason", "ships", "leaderboard", "events": [{kind, team, user, amount, volley?}]}`。
+- `learning_report()`：`{"mode": "naval", "stars": 0, "xp", "concepts"（信心 2–3 卻沒答對的題目）, "calibration", "flags": [], "lesson_checks", "counts": {"naval_damage", "naval_answers", "naval_wins"}, "naval": {team, winner, reason, won, score, damage, healed, self_damage, answers, correct, feedback}}`。`replay_data()`：`{"mode": "naval", "winner", "reason", "ships", "leaderboard", "events": [{kind, team, user, amount, volley?}]}`。
+- `lesson_checks`（砲戰與吹牛大會，AC-SYNC-06d、PM Q12）：本人每一筆已判定的作答，依作答順序 `[{concept_id, point_id, success: bool, ago_s: float}]`。砲戰：`ok`／`partial`／`wrong` 都列（`success` 只有 `ok`；逾時、取消不列；`origin = ai` 的題目不列），`point_id` 是題目 key 的重點（同錯題本的對應）。`ago_s`＝作答到產生報告（對局結束）的秒數，以遊戲時鐘計；`record_report` 以 `now − ago_s` 作為作答時刻（`occurred_at`）判定窗口。**只給 `challenge()` 用**：不進 `concepts`，掌握度、錯題本、校準、雷達、XP 與現行相同；有這個欄位的報告，錯題再挑戰只看它（`concepts` 不再挑戰），沒有這個欄位的舊報告照舊。不含題目、答案或他人資料，不送給 Client、不進重播。
 - 經驗值：`("naval", max(0, 傷害＋修船−炸膛))`；獲勝隊伍中沒離開的人另加 `("naval_win", 3)`。
 
 ### 8.2 大廳與 Hub
