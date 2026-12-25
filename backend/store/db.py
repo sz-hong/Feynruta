@@ -1369,6 +1369,8 @@ class Database:
 
         if self._ckpt_task is not None:
             await self._await_checkpoint(self._ckpt_task)
+        while self._drainer is not None and not self._drainer.done():   # W5.16：排隊的寫入（含呼叫端已取消的）先做完再關連線
+            await asyncio.shield(self._drainer)
 
         def task():
             with self._ckpt_lock:

@@ -25,19 +25,31 @@ async def db(tmp_path):
     await d.close()
 
 
-def _hold(d, seconds, ended):
-    def run():
-        with d._lock:
-            time.sleep(seconds)
-        ended.append(time.perf_counter())
-    t = threading.Thread(target=run)
-    t.start()
-    return t
+class _Hold:
+    """另一個執行緒拿著寫入鎖，直到 release()。結果不看機器快慢。"""
+
+    def __init__(self, d):
+        self._go, held = threading.Event(), threading.Event()
+
+        def run():
+            with d._lock:
+                held.set()
+                self._go.wait(30)
+        self._t = threading.Thread(target=run)
+        self._t.start()
+        assert held.wait(30)
+
+    def release(self):
+        self._go.set()
+
+    def join(self):
+        self.release()
+        self._t.join()
 
 
 async def test_after_a_hold_the_queued_writes_run_on_the_loop_in_order(db):
     loop_thread = threading.current_thread()
-    off_loop, order, done_at = [], [], {}
+    off_loop, order = [], []
 
     def write(i):
         def task():
@@ -50,49 +62,65 @@ async def test_after_a_hold_the_queued_writes_run_on_the_loop_in_order(db):
 
     async def one(i):
         assert await db._write(write(i)) == i
-        done_at[i] = time.perf_counter()
 
-    ended: list = []
-    holder = _hold(db, 0.07, ended)
-    await asyncio.sleep(0.005)
-    jobs, issued_at = [], {}
-    for i in range(120):                                   # 每 2 ms 一筆，持續 240 ms（hold 之後還有 170 ms）
-        issued_at[i] = time.perf_counter()
+    holder = _Hold(db)
+    jobs = []
+    for i in range(120):                                   # 前 35 筆在鎖被拿著時到，其餘在放開之後（排空期間）到
         jobs.append(asyncio.create_task(one(i)))
         await asyncio.sleep(0.002)
+        if i == 34:
+            assert order == []
+            holder.release()
     await asyncio.gather(*jobs)
     holder.join()
     assert order == list(range(120))                      # 嚴格依到達順序
-    assert sum(off_loop) <= 2, sum(off_loop)               # 不走執行緒（以前幾乎全部）
-    queued = [i for i in issued_at if issued_at[i] < ended[0]]
-    drained = max(done_at[i] for i in queued) - ended[0]
-    assert drained < 0.06, drained                         # hold 結束後很快排空
+    assert not any(off_loop), sum(off_loop)                # 沒有一筆走執行緒（以前約一半）
     n = await db._run(lambda c: c.execute("SELECT COUNT(*) FROM w").fetchone()[0])
     assert n == 120
 
 
 async def test_the_loop_keeps_running_while_the_lock_is_held(db):
-    ended: list = []
-    holder = _hold(db, 0.2, ended)
-    await asyncio.sleep(0.005)
+    holder = _Hold(db)
     job = asyncio.create_task(db._write(lambda: 1))
-    t0 = time.perf_counter()
-    await asyncio.sleep(0.02)
-    assert time.perf_counter() - t0 < 0.1 and not job.done()   # 事件迴圈沒有卡在鎖上
+    await asyncio.sleep(0.02)                              # 事件迴圈卡在鎖上的話，走不到下面的 release
+    assert not job.done()
+    holder.release()
     assert await job == 1
     holder.join()
 
 
+async def test_close_finishes_queued_writes_even_if_their_callers_were_cancelled(tmp_path):
+    d = Database(str(tmp_path / "close.db"))
+    await d.init()
+    await d._run(lambda c: c.execute("CREATE TABLE w(i INTEGER)"))
+    holder = _Hold(d)
+    job = asyncio.create_task(d._write(lambda: d._connect().execute("INSERT INTO w VALUES (1)")))
+    await asyncio.sleep(0.01)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    closing = asyncio.create_task(d.close())
+    await asyncio.sleep(0.05)
+    assert not closing.done()
+    holder.join()
+    await closing
+    assert d._conn is None and not d._wq                   # 關閉之後沒有寫入再把連線打開
+    again = Database(str(tmp_path / "close.db"))
+    await again.init()
+    assert await again._run(lambda c: c.execute("SELECT COUNT(*) FROM w").fetchone()[0]) == 1
+    await again.close()
+
+
 async def test_a_failing_queued_write_raises_for_its_caller_only(db):
-    ended: list = []
-    holder = _hold(db, 0.05, ended)
-    await asyncio.sleep(0.005)
+    holder = _Hold(db)
 
     def boom():
         raise ValueError("x")
     a = asyncio.create_task(db._write(lambda: "a"))
     b = asyncio.create_task(db._write(boom))
     c = asyncio.create_task(db._write(lambda: "c"))
+    await asyncio.sleep(0.01)
+    holder.release()
     assert await a == "a" and await c == "c"
     with pytest.raises(ValueError):
         await b
@@ -103,9 +131,7 @@ async def test_a_failing_queued_write_raises_for_its_caller_only(db):
 
 async def test_a_cancelled_queued_writer_still_has_its_write_done_as_before(db):
     """以前：取消時 to_thread 裡的寫入照樣做完（呼叫端拿到 CancelledError）。排隊之後也一樣，鎖照常放開。"""
-    ended: list = []
-    holder = _hold(db, 0.05, ended)
-    await asyncio.sleep(0.005)
+    holder = _Hold(db)
     job = asyncio.create_task(db._write(lambda: db._connect().execute("INSERT INTO w VALUES (-7)")))
     await asyncio.sleep(0.01)
     job.cancel()

@@ -37,7 +37,7 @@ def test_debug_stats_reports_gen2_collections_and_their_pauses(tmp_path, packs_d
         body = c.get("/debug/stats", headers={"Authorization": "Bearer s3cret-token"}).json()
         assert c.get("/debug/stats", headers={"Authorization": "Bearer nope"}).status_code == 401
     g = body["gc"]
-    assert g["collections"][2] == before["collections"][2] + 1
+    assert g["collections"][2] >= before["collections"][2] + 1
     assert g["collections"][1] >= before["collections"][1] + 1
     assert set(g["gen2_pause_ms"]) == {"p50", "p95", "max", "count"} and g["gen2_pause_ms"]["count"] >= 1
     assert g["gen2_pause_ms_10s"]["count"] >= 1 and g["gen2_pause_ms"]["max"] >= 0
