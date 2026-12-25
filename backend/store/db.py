@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import gc
 import contextlib
 import contextvars
 import copy as _copy
@@ -33,6 +34,7 @@ WAL_HARD_FACTOR = 4          # WAL 檔到上限的這麼多倍：checkpoint 還�
 WAL_RESTART_FRACTION = 0.25  # WAL 裡的頁數到上限的這個比例：鎖外寫回到剩幾頁，再短暫停寫寫回最後幾頁，下一筆寫入從頭重用
 WAL_PASSES = 6               # 鎖外最多連做幾次 PASSIVE，直到剩下的頁不超過 WAL_TAIL_FRAMES
 WAL_TAIL_FRAMES = 32
+WRITE_DRAIN_BUDGET_S = 0.02  # 排隊的寫入一次在事件迴圈上做多久，再讓出一次迴圈（W5.16）
 WAL_FINISH_MAX_FRAMES = 4 * WAL_TAIL_FRAMES   # 鎖外追不到剩這麼多頁以內：這一輪不停寫，下一輪再追（鎖內最多寫回這麼多頁＋鎖等待期間的寫入）
 WAL_FRAME_BYTES = 4096 + 24  # 一個 WAL 頁框（頁 4 KB＋頁框標頭）
 PURGE_CHUNK = 2000           # 清除每筆交易最多刪幾列（W5.9）
@@ -683,6 +685,8 @@ class Database:
         self._fault = fault
         self._lost = 0
         self.tx_ms: collections.deque = collections.deque(maxlen=1000)   # 最近的交易耗時（毫秒）
+        self._wq: collections.deque = collections.deque()      # W5.16：等寫入鎖的寫入（_queued、_drain）
+        self._drainer: Optional[asyncio.Task] = None
         # 非權威的 events 紀錄（聊天、一般房訊息、AI_RESULT…）：排進佇列，由一個背景 task 成批寫入（SYNC §11.5）
         self.event_queue_max = EVENT_QUEUE_MAX
         self.events_dropped = 0
@@ -743,18 +747,60 @@ class Database:
         if ck is not None and not ck.done() and self._wal_size() > WAL_HARD_FACTOR * self.wal_max_bytes:
             self.wal_write_waits += 1
             await self._await_checkpoint(ck)
-        if not threaded and self._lock.acquire(blocking=False):
+        if threaded:
+            def locked():
+                with self._lock:
+                    return task()
+            out = await asyncio.to_thread(locked)
+        elif not self._wq and self._lock.acquire(blocking=False):
             try:
                 out = task()
             finally:
                 self._lock.release()
         else:
-            def locked():
-                with self._lock:
-                    return task()
-            out = await asyncio.to_thread(locked)
+            out = await self._queued(task)
         self._after_write()
         return out
+
+    async def _queued(self, task):
+        """W5.16：寫入鎖被拿著（checkpoint 停寫、執行緒裡的清除）或前面已有人排隊：排進 FIFO，由 _drain 在事件迴圈上做。
+        以前改到執行緒等：之後每筆新寫入都看到鎖被執行緒裡的寫入拿著，也改走執行緒，0.5 CPU 下每筆都付 GIL 交接、
+        執行緒池等待與回到迴圈的代價，直到寫入暫停為止（QA DG5：最長 235 筆、2.0 s）。
+        取消：和以前（to_thread 裡的寫入照樣做完）一樣，排進去的寫入照樣做，呼叫端拿到 CancelledError。"""
+        fut = asyncio.get_running_loop().create_future()
+        self._wq.append((task, fut))
+        if self._drainer is None or self._drainer.done():
+            self._drainer = asyncio.get_running_loop().create_task(self._drain())
+        return await fut
+
+    async def _drain(self) -> None:
+        """一次拿鎖、依序做完排隊的寫入（每段最多 WRITE_DRAIN_BUDGET_S，超過就讓出一次迴圈，鎖仍拿著，
+        新到的寫入照樣排在後面）。鎖被別人拿著時由一個執行緒替整個佇列等（事件迴圈不卡在鎖上）。"""
+        loop = asyncio.get_running_loop()
+        while self._wq:
+            if not self._lock.acquire(blocking=False):
+                got = loop.run_in_executor(None, self._lock.acquire)
+                try:
+                    await asyncio.shield(got)
+                except asyncio.CancelledError:              # 關閉時被取消：等到的鎖要放開
+                    got.add_done_callback(lambda f: f.cancelled() or self._lock.release())
+                    raise
+            try:
+                t0 = time.perf_counter()
+                while self._wq and time.perf_counter() - t0 < WRITE_DRAIN_BUDGET_S:
+                    task, fut = self._wq.popleft()
+                    try:
+                        out = task()
+                    except BaseException as exc:            # noqa: BLE001  交給這一筆的呼叫端
+                        if not fut.done():
+                            fut.set_exception(exc)
+                    else:
+                        if not fut.done():
+                            fut.set_result(out)
+                if self._wq:
+                    await asyncio.sleep(0)                  # 讓迴圈服務別人一次；鎖仍拿著，順序不變
+            finally:
+                self._lock.release()
 
     async def _await_checkpoint(self, ck: asyncio.Future) -> None:
         """等背景 checkpoint 做完；checkpoint 自己失敗或被取消不影響呼叫端，呼叫端被取消則照常往外拋（不再寫入）。"""
@@ -841,9 +887,13 @@ class Database:
             self._wal_skip("write lock busy")
             return False
         self._stopped_at = time.perf_counter()             # 停寫從拿到寫入鎖算起
+        self._gc_was_on = gc.isenabled()                   # W5.16：停寫期間不開始 GC（全量回收曾在停寫中停 678 ms）
+        gc.disable()
         return True
 
     def _resume_writes(self) -> None:
+        if self._gc_was_on:
+            gc.enable()
         self._lock.release()
         self._rlock.release()
         self._record_pause(self._stopped_at)
