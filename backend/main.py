@@ -9,6 +9,7 @@ import collections
 import hmac
 import contextlib
 import copy
+import gc
 import contextvars
 import json
 import logging
@@ -59,7 +60,7 @@ from .game.harbor import Harbor
 from .game.base import AIRequest, BaseGame, Outbound, to_user
 from .game.lobby import Lobby, Room, default_machine
 from .game.naval import NavalGame
-from .game.plan import LabPlan, payload_hash
+from .game.plan import ActionLedger, LabPlan, payload_hash, result_text
 from .learning.aggregate import LearningHistory
 from .learning import service as learning
 from .learning.review import lesson_due
@@ -159,6 +160,58 @@ def _pause_stats(values) -> dict:
 
 
 WAL_STATS_WINDOW_S = 10.0
+
+
+class GcWatch:
+    """W5.16：GC 的回收次數與暫停（gc.callbacks）。QA 50 房、0.5 CPU：gen-2 在事件迴圈上停 297–993 ms，
+    每個請求都等它；長度跟著追蹤的物件數。/debug/stats 的 gc 讀這裡。"""
+
+    def __init__(self) -> None:
+        self.collections = [0, 0, 0]
+        self.collected = [0, 0, 0]
+        self.uncollectable = 0
+        self.gen2_ms: collections.deque = collections.deque(maxlen=1000)
+        self.gen2_at: collections.deque = collections.deque(maxlen=1000)
+        self._t0 = 0.0
+
+    def __call__(self, phase: str, info: dict) -> None:
+        if phase == "start":
+            self._t0 = time.perf_counter()
+            return
+        gen = info.get("generation", 0)
+        self.collections[gen] += 1
+        self.collected[gen] += info.get("collected", 0)
+        self.uncollectable += info.get("uncollectable", 0)
+        if gen == 2:
+            self.gen2_ms.append((time.perf_counter() - self._t0) * 1000)
+            self.gen2_at.append(time.monotonic())
+
+    def install(self) -> None:
+        if self not in gc.callbacks:
+            gc.callbacks.append(self)
+
+    def remove(self) -> None:
+        with contextlib.suppress(ValueError):
+            gc.callbacks.remove(self)
+
+    def stats(self) -> dict:
+        now = time.monotonic()
+        recent = [p for p, t in zip(list(self.gen2_ms), list(self.gen2_at)) if now - t <= WAL_STATS_WINDOW_S]
+        return {"collections": list(self.collections), "collected": list(self.collected),
+                "uncollectable": self.uncollectable, "gen2_pause_ms": _pause_stats(list(self.gen2_ms)),
+                "gen2_pause_ms_10s": _pause_stats(recent), "frozen": gc.get_freeze_count(),
+                "thresholds": list(gc.get_threshold()), "counts": list(gc.get_count())}
+
+
+def freeze_static_heap() -> None:
+    """W5.16：啟動完成後（主題包、資料庫、第一次清除之後）呼叫一次：先回收啟動期間的垃圾，再把現有物件移到永久代，
+    之後的全量回收不再掃它們（主題包、模組、設定等靜態內容）。關閉時 thaw_static_heap。"""
+    gc.collect()
+    gc.freeze()
+
+
+def thaw_static_heap() -> None:
+    gc.unfreeze()
 
 
 def _wal_stats(db) -> dict:
@@ -531,6 +584,7 @@ class Hub:
         self.learning_history = LearningHistory(self.packs)   # DEFECT-6：每位玩家的證據增量彙總（ADR-0001 §10）
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
         self._rooms_cache: tuple = (None, "[]")                 # W5.15：LIST_ROOMS（_rooms_text）
+        self.gc_watch = GcWatch()                                # W5.16：/debug/stats 的 gc
         self.travel_links: dict = _active_travels(self.packs, settings)
         control_ids = pack_control_ids(self.packs, default_registry())      # protocol「EAI P1-A」：登錄控制 ID
         if control_ids:
@@ -1711,7 +1765,7 @@ class Hub:
         if ledger.session_id is None:
             ledger.session_id = room.session_id
         digest = payload_hash(pl)
-        previous = ledger.check(user, pl.action_id, digest)          # 同 id 不同雜湊 → INVALID_MESSAGE
+        previous = ledger.check_text(user, pl.action_id, digest)     # 同 id 不同雜湊 → INVALID_MESSAGE
         if previous is not None:
             await self._send_duplicate(conn, room, msg.req_id, previous)
             return
@@ -1746,9 +1800,11 @@ class Hub:
         elif self.exp_ai_of(room) and isinstance(getattr(game, "learning_ctx", None), dict):
             game.learning_ctx[user] = self._with_group(game, await self._load_learning_ctx(user, room.pack_id))
 
-    async def _send_duplicate(self, conn: Connection, room: Room, req_id, previous: dict) -> None:
-        """§4.2：同 action_id、同雜湊 → 原 RESULT 加 duplicate: true，再推本人 EXP_LAB → EXP_STATE；不重演副作用。"""
-        await conn.send(result(req_id, {**previous, "duplicate": True}))
+    async def _send_duplicate(self, conn: Connection, room: Room, req_id, previous: str) -> None:
+        """§4.2：同 action_id、同雜湊 → 原 RESULT 加 duplicate: true，再推本人 EXP_LAB → EXP_STATE；不重演副作用。
+        previous：帳本裡原 payload 的 JSON 文字（W5.16）；送出的文字與 conn.send(result(req_id, {**原, duplicate})) 相同。"""
+        conn.replied = req_id
+        await conn.send_text(ActionLedger.replay(req_id, previous))
         await self.dispatch(room, room.game.lab_resync(conn.user))
 
     async def _run_action_plan(self, conn: Connection, room: Room, msg, plan: LabPlan,
@@ -1775,8 +1831,8 @@ class Hub:
             if row is not None and row["payload_hash"] != digest:
                 raise ProtocolError(ErrorCode.INVALID_MESSAGE, "action_id reused")      # §4.2：同 id、不同雜湊
             if row is not None:
-                room.game.action_ledger.record(user, action_id, digest, row["result"])
-                await self._send_duplicate(conn, room, msg.req_id, row["result"])
+                text = room.game.action_ledger.record(user, action_id, digest, row["result"])
+                await self._send_duplicate(conn, room, msg.req_id, text)
                 return
             # 這個 action_id 沒處理過：撞到的是已存在的結算證據（同一 attempt 被別的路徑先結算）。
             # 內部錯誤：只記房號與動作種類，不記內容；標記已結算後重新規劃一次，否則照「交易失敗」回 STORAGE_RETRY。
@@ -1806,9 +1862,12 @@ class Hub:
             await conn.send(error(msg.req_id, ErrorCode.STORAGE_RETRY, "storage unavailable; resend",
                                   {"action_id": action_id} if action_id else None))
             return
-        if msg.type == "EXP_LAB":
-            room.game.action_ledger.record(user, action_id, digest, plan.reply)
-        await conn.send(result(msg.req_id, plan.reply))          # 請求者的 RESULT 不合併（§4.3）
+        if msg.type == "EXP_LAB":                                 # 帳本存編碼後的文字，第一次的 RESULT 用同一份（W5.16）
+            conn.replied = msg.req_id
+            await conn.send_text(result_text(msg.req_id, room.game.action_ledger.record(user, action_id, digest,
+                                                                                        plan.reply)))
+        else:
+            await conn.send(result(msg.req_id, plan.reply))      # 請求者的 RESULT 不合併（§4.3）
         try:
             out = plan.outbound()
             if msg.type == "EXP_LAB" and pl.action == "move" and self._hold_move(room, user, out):
@@ -2353,7 +2412,13 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
     async def lifespan(app: FastAPI):
         await hub.db.init()
         await hub.start_maintenance()
-        yield
+        hub.gc_watch.install()
+        freeze_static_heap()
+        try:
+            yield
+        finally:
+            hub.gc_watch.remove()
+            thaw_static_heap()
         await hub.shutdown()
 
     app = FastAPI(title="Feynruta", lifespan=lifespan)
@@ -2448,7 +2513,8 @@ def create_app(settings: Optional[Settings] = None, ai_backend: Optional[AIBacke
                 "ai_queue": {"running": running, "queued": queued},
                 "reject_reason": dict(hub.stats.reject_reason), "storage_retry": hub.stats.storage_retry,
                 "reports": {"queued": len(hub._reports), "dropped": hub.stats.reports_dropped},
-                "events": _event_stats(hub), "learning_history": _history_stats(hub), "wal": _wal_stats(hub.db)}
+                "events": _event_stats(hub), "learning_history": _history_stats(hub), "wal": _wal_stats(hub.db),
+                "gc": hub.gc_watch.stats()}
 
     def require_stats_token(authorization: Optional[str]) -> None:
         """營運端（含教材報告）的授權：FEYNRUTA_STATS_TOKEN 沒設 → 404；Bearer 不對（含玩家的登入 token）→ 401。"""

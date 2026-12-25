@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import math
@@ -115,27 +114,59 @@ def payload_hash(payload: Any) -> str:
 
 # ---------------------------------------------------------------------- 去重帳本（§4.2）
 
+def encode_payload(payload: dict) -> str:
+    """RESULT payload 的 JSON 文字：與 Hub 送出時（main.encode、starlette send_json）同一格式。"""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def result_text(req_id, payload_text: str) -> str:
+    """與 encode(result(req_id, payload)) 相同的文字（payload_text＝encode_payload(payload)）。"""
+    return f'{{"type":"RESULT","req_id":{json.dumps(req_id)},"payload":{payload_text}}}'
+
+
 class ActionLedger:
-    """本場次已成功的動作：(username, action_id) → (payload_hash, 原 RESULT payload)。
+    """本場次已成功的動作：(username, action_id) → (payload_hash, 原 RESULT payload 的 JSON 文字)。
 
     只記成功的動作：驗證錯誤、STALE_REVISION、STORAGE_RETRY 一律不 record，所以同 action_id 重送視為新動作。
-    房間不跨重啟存活，重啟後不需要從資料表重建（§2.1）。"""
+    房間不跨重啟存活，重啟後不需要從資料表重建（§2.1）。
+    W5.16：每一筆存成一個字串（不可變、GC 不追蹤、不必 deepcopy）。QA 50 房：每筆約 7 KB 的小 dict 整個場次都留著，
+    gen-2 GC 的暫停跟著追蹤的物件數變長。記憶體約為「本場次成功動作數 × 編碼後的 RESULT 大小」。"""
 
     def __init__(self, session_id: Optional[int] = None) -> None:
         self.session_id = session_id
-        self._done: dict[tuple[str, str], tuple[str, dict]] = {}
+        self._done: dict[tuple[str, str], tuple[str, str]] = {}
 
     def __len__(self) -> int:
         return len(self._done)
 
-    def check(self, username: str, action_id: str, digest: str) -> Optional[dict]:
-        """新動作回 None；同雜湊回原結果（副本）；同 id 不同雜湊拋 INVALID_MESSAGE。"""
+    def check_text(self, username: str, action_id: str, digest: str) -> Optional[str]:
+        """新動作回 None；同雜湊回原 payload 的 JSON 文字；同 id 不同雜湊拋 INVALID_MESSAGE。"""
         hit = self._done.get((username, action_id))
         if hit is None:
             return None
         if hit[0] != digest:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "action_id reused")
-        return copy.deepcopy(hit[1])
+        return hit[1]
 
-    def record(self, username: str, action_id: str, digest: str, result: dict) -> None:
-        self._done[(username, action_id)] = (digest, copy.deepcopy(result))
+    def check(self, username: str, action_id: str, digest: str) -> Optional[dict]:
+        """同 check_text，但回原結果的 dict（每次新的一份）。"""
+        text = self.check_text(username, action_id, digest)
+        return None if text is None else json.loads(text)
+
+    def record(self, username: str, action_id: str, digest: str, result: dict) -> str:
+        """記下原結果（此刻的內容；之後改 result 不影響帳本）；回傳它的 JSON 文字（Hub 拿來送第一次的 RESULT）。"""
+        text = encode_payload(result)
+        self._done[(username, action_id)] = (digest, text)
+        return text
+
+    @staticmethod
+    def replay(req_id, text: str) -> str:
+        """重送的 RESULT 文字：原 payload 加 "duplicate": true（§4.2），與 encode(result(req_id, {**原, "duplicate": True}))
+        相同。原 payload 已有 duplicate 鍵時照 dict 的規則（位置不變、值換掉）。"""
+        if text == "{}":
+            body = '{"duplicate":true}'
+        elif '"duplicate"' in text and "duplicate" in json.loads(text):
+            body = encode_payload({**json.loads(text), "duplicate": True})
+        else:
+            body = text[:-1] + ',"duplicate":true}'
+        return result_text(req_id, body)
