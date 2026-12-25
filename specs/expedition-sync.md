@@ -194,14 +194,14 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | --- | --- | --- | --- | --- |
 | 探險 | `expedition` | 合格結算事件的 `event_id`（`{attempt_id}:predicted:1` 或 `{attempt_id}:answered:1`）。`attempt_id` 全域唯一，所以不必加帳號 | 該事件的 `occurred_at`（鎖定或送出時刻） | 寫入該事件的結算交易（§7.3） |
 | 每日一橋 | `daily` | `{session_id}:{username}:{item_id}`，`item_id` 為 `DailyGame` 的 `d1…dN`（`service.py:25`），每場內唯一 | `record_report` 的 `now`（現行報告沒有逐題時刻） | `record_report` 的單一交易（§2.3） |
-| 海上砲戰、吹牛大會 | `naval`、`bluff` | `{session_id}:{username}:{concept_id}:{point_id}` | `record_report` 的 `now` | `record_report` 的單一交易 |
+| 海上砲戰、吹牛大會 | `naval`、`bluff` | `{session_id}:{username}:{concept_id}:{point_id}` | 報告 `lesson_checks` 的作答時刻：`record_report` 的 `now − ago_s`（SPEC-IFACE `learning_report()`；沒有這個欄位的舊報告為 `now`）。同一場同一重點只有第一筆寫入的作答算（同一 `source_key`） | `record_report` 的單一交易 |
 
 - 一筆作答只寫一列：`challenge()`（SPEC-IFACE §5.4）決定 `(round_no, window)` 或不寫。
 - **探險的結算交易怎麼拿到錯題資料**（技術主管補，W2）：`LabPlan` 規劃不能讀資料庫，所以遊戲在登島時（`add_player` 之前、房間鎖外）載入本人的錯題與既有嘗試快取，結算時以 `settlement_lesson_ops` 規劃、在 `plan.writes` 內以 `apply_lesson_ops` 寫入，套用後更新快取。撞到 `Conflict` 時 Hub 先 `await game.reload_learning(user)` 重讀快取，再重新規劃一次（即上一點的「重讀一次再重做」）；仍衝突回 `STORAGE_RETRY`。
 - 擴充房的教具與文字入口結算事件**只在結算交易**寫 `lesson_attempts`；`record_report` 收到同一趟的 `evidence` 時不再為這些事件寫嘗試（避免 `Duplicate` 讓整份報告被當成重送）。離組者在報告交出後才結算（SPEC-EXP-LAB 情境 (a)(iii)）也因此不漏。一般房仍由 `record_report` 依報告寫。
 - 主鍵 `(lesson_id, round_no, window)` 撞到既有列（例如每日一橋與探險同時命中同一輪）：該語句以 `tx.require` 執行，0 列就丟 `Conflict`，**整筆交易回滾**；呼叫端在 `Hub._user_lock(user)` 內重讀一次再重做，重做時 `challenge()` 看到既有嘗試，回「不寫」，這一題只算一般練習。最多重做 1 次，仍衝突就記錯誤並回 `STORAGE_RETRY`。
 - `UNIQUE (source, source_key)` 撞到：表示同一事件重送，視同 `Duplicate`，不重發 XP。
-- 海上砲戰、吹牛大會**保留**現行的錯題挑戰行為（PM Q12，現行 `service.py:91-99`），改走 `challenge()` 新契約並寫 `lesson_attempts`。同一到期輪次已有任何來源的嘗試時，不再發 XP。每個模式都要有回歸測試（AC-SYNC-06d）。
+- 海上砲戰、吹牛大會**保留**現行的錯題挑戰行為（PM Q12，現行 `service.py:91-99`），改走 `challenge()` 新契約並寫 `lesson_attempts`。同一到期輪次已有任何來源的嘗試時，不再發 XP。每個模式都要有回歸測試（AC-SYNC-06d）。合格作答來自報告的 `lesson_checks`（本人、同重點、主題包題目、無提示；砲戰答錯或部分正確、吹牛大會押到假說法記為失敗的嘗試，同每日一橋），不是 `concepts`；所以其他計分與現行相同。吹牛大會押中真話＝知道該重點（每一輪的題目就是主題包的一個重點，真話沒有作者），只剩真話可選的那一輪不算。
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |

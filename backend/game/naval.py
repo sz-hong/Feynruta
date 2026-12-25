@@ -96,6 +96,8 @@ class Gunner:
     self_damage: int = 0
     shots: int = 0
     answers: list[dict] = field(default_factory=list)
+    # AC-SYNC-06d：每一筆已判定作答 (concept_id, point_id, success, 作答時刻)；只給 learning_report 的 lesson_checks
+    checks: list[tuple] = field(default_factory=list)
 
     @property
     def score(self) -> int:
@@ -408,6 +410,8 @@ class NavalGame(BaseGame):
                  "effect": effect, "amount": amount, "correction": key.get("correction"),
                  "source": key.get("source", ""), "calibration": calibration_points(level, verdict == "ok")}
         g.answers.append(entry)
+        if key.get("concept_id") and key.get("point_id") and key.get("origin") != "ai":
+            g.checks.append((key["concept_id"], key["point_id"], verdict == "ok", now))
         out = [Outbound(to_user(user), server_message("SEA_RESULT", {
             "qid": q.qid, "action": q.action, "verdict": verdict, "effect": effect, "amount": amount, "level": level,
             "detail": detail, "correction": key.get("correction"), "source": key.get("source", ""),
@@ -553,6 +557,7 @@ class NavalGame(BaseGame):
     def learning_report(self) -> dict[str, dict]:
         xp = self.final_xp()
         out = {}
+        end = self.clock()
         for u in self.humans:
             g = self.gunners[u]
             by_concept: dict[str, list] = {}
@@ -567,6 +572,8 @@ class NavalGame(BaseGame):
             right = sum(1 for a in g.answers if a["verdict"] == "ok")
             out[u] = {"mode": self.mode, "stars": 0, "xp": xp[u], "concepts": concepts,
                       "calibration": [a["calibration"] for a in g.answers], "flags": [],
+                      "lesson_checks": [{"concept_id": c, "point_id": p, "success": ok, "ago_s": max(0.0, end - t)}
+                                        for c, p, ok, t in g.checks],
                       "counts": {"naval_damage": g.damage, "naval_answers": len(g.answers), "naval_wins": won},
                       "naval": {"team": g.team, "winner": self.winner, "reason": self.reason, "won": bool(won),
                                 "score": g.score, "damage": g.damage, "healed": g.healed,
