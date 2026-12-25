@@ -1242,6 +1242,16 @@ class Room:
                 await asyncio.sleep(0.25)
         else:
             st.err("g08: boss battle did not finish")
+            snap = []
+            for c in cs:                                   # 現場：本端與 Server 各自認為的回合（失敗時才多一次 seam）
+                try:
+                    srv = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+                except Exception as exc:                   # noqa: BLE001
+                    srv = {"seam_error": repr(exc)}
+                snap.append({"user": c.name, "alive": c.alive, "bdone": sorted(getattr(c, "bdone", ())),
+                             "client": (c.boss_state() if hasattr(c, "boss_state") else None), "server": srv})
+            st.sample("g08: boss battle did not finish", room=getattr(cs[0], "room_code", None), clients=snap,
+                      plans={f"{n}:{r}": a for (n, r), a in plans.items()}, timed=sorted(f"{n}:{r}" for n, r in timed))
         return out
 
     async def _reconnect(self, c: LabClient, after: float) -> None:

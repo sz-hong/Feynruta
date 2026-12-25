@@ -344,3 +344,17 @@ def test_blind_state_reads_the_new_round_from_the_last_answerers_result():
                              "mode_offer": {"round": 2, "options": ["free", "compose"]}}})
     s = lc.boss_state()
     assert (s["round"], s["mode"], s["answered"]) == (2, "offered", False), s
+
+
+def test_unfinished_battle_records_a_sample_with_client_and_server_state(monkeypatch):
+    """A battle that runs past BOSS_MAX_S is a non-injected error (§11.3 row 5); the sample must say who was still in
+    the battle and what the server thought (seam boss_state, even in blind mode), so the error can be classified."""
+    st, room, cs, calls = _boss_room(monkeypatch, {"a": "free", "b": "free"})
+    monkeypatch.setattr(loadtest, "BOSS_MAX_S", 0)
+    asyncio.run(room._boss())
+    assert st.errors == {"g08: boss battle did not finish": 1}
+    smp = [x for x in st.samples if x["where"] == "g08: boss battle did not finish"]
+    assert len(smp) == 1
+    assert [c["user"] for c in smp[0]["clients"]] == ["a", "b"]
+    assert all("alive" in c and "server" in c and "client" in c for c in smp[0]["clients"])
+    assert "/_loadtest/boss_state" in calls and smp[0]["clients"][0]["server"] is not None
