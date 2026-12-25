@@ -436,6 +436,7 @@ def _install_txlog(app, hub, check) -> None:
 
     orig_write = db._write
     async def _write(task, threaded: bool = False):
+        """產品的 _write 照舊（W5.16 起爭用時在迴圈上排隊、不換執行緒）；這裡只包住 task 量排隊與執行。"""
         if probe["task"] is None:
             probe["task"] = _aio.get_running_loop().create_task(lag_probe())
         rec = getattr(cur, "rec", None)
@@ -444,46 +445,31 @@ def _install_txlog(app, hub, check) -> None:
         t0 = T(); th0 = _thr()
         rec["holder_at_start"] = ({"label": holder.get("label"), "held_ms": round((t0 - holder["since"]) * 1000, 2),
                                    "path": holder.get("path")} if holder else None)
-        ck = db._ckpt_task
-        if ck is not None and not ck.done() and db._wal_size() > 4 * db.wal_max_bytes:
-            db.wal_write_waits += 1
-            await db._await_checkpoint(ck)
-        t1 = T()
-        m = {}
-        if not threaded and db._lock.acquire(blocking=False):
-            m["path"] = "inline"
-            holder.update({"label": rec.get("label"), "since": T(), "path": "inline"})
-            try:
-                e0 = T(); out = task(); m["exec"] = T() - e0
-            finally:
-                holder.clear()
-                db._lock.release()
-            t_done = T()
+        wq = getattr(db, "_wq", None)
+        if threaded:
+            path = "thread"
+        elif (wq is not None and len(wq)) or db._lock.locked():
+            path = "queued"                              # 產品碼：排進 _wq，由 _drain 在迴圈上做
         else:
-            m["path"] = "thread"
-            call = T()
-            def locked():
-                s0 = T(); m["exec_wait"] = s0 - call
-                with db._lock:
-                    s1 = T(); m["lock_wait"] = s1 - s0
-                    holder.update({"label": rec.get("label"), "since": s1, "path": "thread"})
-                    try:
-                        r = task()
-                    finally:
-                        holder.clear()
-                    m["exec"] = T() - s1
-                    m["thread_end"] = T()
-                    return r
-            out = await _aio.to_thread(locked)
-            t_done = T()
-            m["resume"] = t_done - m.pop("thread_end", t_done)
-        db._after_write()
+            path = "inline"
+        rec["queue_len_at_start"] = len(wq) if wq is not None else None
+        m: dict = {}
+
+        def timed():
+            s1 = T(); m["start"] = s1
+            holder.update({"label": rec.get("label"), "since": s1, "path": path})
+            try:
+                return task()
+            finally:
+                m["end"] = T()
+                holder.clear()
+        out = await orig_write(timed, threaded=threaded)
         t2 = T()
+        st, en = m.get("start", t2), m.get("end", t2)
         totals["n"] += 1
-        rec.update({"t": t0, "total_ms": (t2 - t0) * 1000, "ckpt_wait_ms": (t1 - t0) * 1000,
-                    "path": m["path"], "exec_ms": m.get("exec", 0) * 1000,
-                    "exec_wait_ms": m.get("exec_wait", 0) * 1000, "lock_wait_ms": m.get("lock_wait", 0) * 1000,
-                    "resume_ms": m.get("resume", 0) * 1000, "after_ms": (t2 - t_done) * 1000,
+        rec.update({"t": t0, "total_ms": (t2 - t0) * 1000, "path": path,
+                    "queue_wait_ms": (st - t0) * 1000,   # 等 checkpoint 硬上限＋排隊／等鎖（inline 時約 0）
+                    "exec_ms": (en - st) * 1000, "resume_ms": (t2 - en) * 1000,
                     "throttled_during": (_thr() - th0) if th0 >= 0 else None, "end": t2})
         log.append(rec)
         del log[:-20000]

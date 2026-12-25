@@ -57,11 +57,32 @@ def test_txlog_records_each_write_with_its_waits_and_clears(tmp_path, monkeypatc
         r = tc.get("/_loadtest/txlog?min_ms=0", headers=h).json()
         assert r["n_total"] >= 1 and r["over"]
         rec = r["over"][-1]
-        for k in ("label", "total_ms", "ckpt_wait_ms", "path", "exec_ms", "exec_wait_ms", "lock_wait_ms",
-                  "resume_ms", "wal_hold_overlap_ms", "gc_overlap", "throttled_during", "holder_at_start"):
+        for k in ("label", "total_ms", "queue_wait_ms", "path", "exec_ms", "resume_ms", "queue_len_at_start",
+                  "wal_hold_overlap_ms", "gc_overlap", "throttled_during", "holder_at_start"):
             assert k in rec
-        assert rec["path"] in ("inline", "thread")
+        assert rec["path"] in ("inline", "queued", "thread")
         assert "gc_timeline" in r and "now" in r and "loop_stalls" in r and "wall" in r
         assert any(x.get("stmts") for x in r["over"])                # unit-of-work commits carry statement counts
         assert tc.get("/_loadtest/txlog?min_ms=0", headers=h).json()["over"] == []   # cleared
         ws.__exit__(None, None, None)
+
+
+def test_txlog_keeps_the_product_write_path_a_contended_write_queues_on_the_loop(tmp_path, monkeypatch):
+    """W5.16 (db.py _write/_queued/_drain): a write that finds the lock held is queued and run on the event loop
+    thread, not moved to a thread. The txlog wrapper must delegate to that path, not re-implement the old one."""
+    import asyncio
+    import threading
+    app = _app(tmp_path, monkeypatch, FEYNRUTA_LOADTEST_TXLOG="1")
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    with TestClient(app) as tc:
+        async def go():
+            db = app.state.hub.db
+            loop_thread = threading.get_ident()
+            db._lock.acquire()
+            asyncio.get_running_loop().call_later(0.05, db._lock.release)
+            ran_on = await db._run(lambda c: threading.get_ident())
+            return ran_on == loop_thread
+        assert tc.portal.call(go) is True
+        r = tc.get("/_loadtest/txlog?min_ms=0", headers=h).json()
+        q = [x for x in r["over"] if x["path"] == "queued"]
+        assert q and q[-1]["queue_wait_ms"] >= 40                    # waited for the held lock, in the queue
