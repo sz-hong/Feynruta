@@ -88,7 +88,8 @@ def test_flush_skips_boats_that_left_and_lonely_harbor():
     assert sorted(users) == ["alice", "bob"] and [b["user"] for b in msg["payload"]["boats"]] == ["alice"]
 
 
-def test_move_is_throttled():
+def test_fast_moves_keep_the_newest_position():
+    """W5k：間隔內的移動不再丟棄（最後一個位置就是停下來的位置）；廣播照舊由 flush 定時合併成一則。"""
     clock = Clock()
     h = Harbor(clock)
     h.enter("alice")
@@ -96,9 +97,11 @@ def test_move_is_throttled():
     clock.t += 1
     assert h.move("alice", 1, 1, 0)
     clock.t += MIN_INTERVAL / 2
-    assert h.move("alice", 2, 2, 0) is False
-    clock.t += MIN_INTERVAL
-    assert h.move("alice", 3, 3, 0)
+    assert h.move("alice", 2, 2, 0)
+    assert (h.boats["alice"].x, h.boats["alice"].z) == (2, 2)
+    users, msg = h.flush()
+    assert [(b["x"], b["z"]) for b in msg["payload"]["boats"]] == [(2, 2)]
+    assert h.flush() is None
 
 
 def test_heading_is_normalised():
