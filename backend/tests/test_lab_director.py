@@ -140,16 +140,22 @@ def test_ac_eai_08_lab_completion_is_an_encounter_done_trigger():
     """實驗做到 done（證據過）→ encounter_done；完成的遭遇不再當選項；建議在 apply 之後才送（不進交易）。"""
     from backend.tests.test_lab_kit import EV_OK
     b, hist = _box(view=_fallback)
+    b.p("amy").eai["probes_seen"] = [v.variant_id for v in b.g.pack.variants if v.probe]  # probe met (g03-w5n hold)
     b.interact("amy", "solo_lab")
     b.lab("amy", "predict", choice_id="inside", level=2)
     b.noon("amy")
     b.clear_sent()
     b.lab("amy", "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)
+    assert not [r for tx in b.txs[-1:] for r in tx.evidence if r["verb"] == "suggested"]
+    t = b.p("amy").talk                        # AC-JNY-03 (g03-w5n): held while the apprentice follow-up is open
+    if t is not None:
+        assert b.got("amy", "EXP_DIRECTOR") == []
+        from backend.tests.test_lab_w5_followup import _talk
+        _talk(b, "amy", t["encounter_id"], stage=t["stage"], skip=True)
     d = b.got("amy", "EXP_DIRECTOR")
     assert len(d) == 1 and d[0]["payload"]["option_id"] is None
     ev = [e for e in b.p("amy").events_mem if e["verb"] == "suggested"]
     assert [e["trigger"] for e in ev] == ["encounter_done"]
-    assert not [r for tx in b.txs[-1:] for r in tx.evidence if r["verb"] == "suggested"]
 
 
 def test_ac_eai_08_peer_end_triggers_both_players_separately():

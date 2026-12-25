@@ -1163,6 +1163,17 @@ class LabMixin:
         c.first_action_done = True
         self._event(w, c, "first_action", action_kind=kind)
 
+    def first_action_buffered(self, p, kind: Optional[str]) -> None:
+        """遭遇作答、遺跡操作、文字反問（不在 plan 內的舊路徑）的 first_action：本趟第一次被接受的有效操作或正式提交
+        （SPEC-EVENT §3；action_kind＝遭遇種類）。和該作答的其他事件走同一條緩衝路徑（_buffer_event：併入下一筆交易）。
+        一般房（exp_ai 0）不寫。"""
+        from ...learning.events import ACTION_KINDS
+        if kind not in ACTION_KINDS or getattr(p, "first_action_done", True) or not self.exp_ai \
+                or self.session_id is None:
+            return
+        p.first_action_done = True
+        self._buffer_event(p, "first_action", action_kind=kind)
+
     # ------------------------------------------------------------------ 控制（L09–L14、§3.3）
 
     def _check_rev(self, lab: LabGroup, pl) -> None:

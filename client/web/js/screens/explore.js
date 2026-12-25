@@ -60,7 +60,7 @@
   let labCtl = null, labSnap = { lab: null, priv: null }, sceneLabs = [], rallyChip = null;   // 日影盤（SPEC-UI §7.1）
   let labProbeIntent = false;
   // W4 P1-A（protocol §3 EAI P1-A）：導演建議卡與本趟的選題原因、學徒、閒置指路；全部只來自本人的私人訊息
-  let directorCard = null, directorLog = [], guide = null, guideLineHidden = null, guidePending = null, idle = null, idleHint = null;
+  let directorCard = null, directorHeld = null, directorLog = [], guide = null, guideLineHidden = null, guidePending = null, idle = null, idleHint = null;
   // W5（G10）：再登島的目標（同趟凍結；只指方向，不自動移動）與「這次接受過的卡」（沒有目標時＝自由探索）
   let visitSeq = 0, aiRecapDone = false, clearAiRecap = null;   // W5-16：這一次登島、AI 回顧換過了沒、通關畫面還沒開時先收著
   let landGoal = null, landingDone0 = 0, clearShown = false, isleCheck = null;
@@ -120,6 +120,7 @@
   function buildWorld(w) {
     teardownWorld();
     if (enc) { enc = null; if (hud.panel) { hud.panel.remove(); hud.panel = null; } focusMode(false); }   // 重連：舊的卡片不留（R3，之後照 EXP_STATE.talk 重畫）
+    directorHeld = null;               // 重連：被擋下的建議卡不再補出（AC-JNY-03）
     visitStart = null; visitRepaired = []; lastVillager = null;
     cutscene = true;                   // 登島過場（landing）前先擋住第一次提示，等過場結束再說
     world = w;
@@ -892,6 +893,7 @@
     if (r && r.knocked_out) { knockout(r.knocked_out); return; }
     if (r && r.gate_opened && r.battle && r.battle.won) { gateCutscene(isle.encounters.get(r.encounter_id).data.zone); return; }
     if (!cutscene) followMe();
+    if (directorHeld) { const d = directorHeld; directorHeld = null; showDirector(d); }   // 卡片關了才補出一次
     if (r) later(400, () => {
       if (enc) return;
       if (!APP.hints.seen("drag")) APP.hints.show("drag", "拖曳畫面，轉動視角");
@@ -1710,6 +1712,10 @@
     if (!p || typeof p.text !== "string") return;
     directorLog.push(typeof p.reason_key === "string" ? p.reason_key : "");
     if (directorLog.length > 20) directorLog.shift();
+    if (enc) { directorHeld = p; return; }   // SPEC-JOURNEY §1、AC-JNY-03：修正、追問、探針開著時不疊卡；只留最新一張
+    showDirector(p);
+  }
+  function showDirector(p) {
     if (directorCard) directorCard.remove();
     directorCard = ui.mount(APP.expAssist.directorCard(p, dismissDirector));
   }
@@ -2566,7 +2572,7 @@
       if (idle) { idle.destroy(); idle = null; }
       landGoal = null; clearShown = false; aiRecapDone = false; clearAiRecap = null;
       if (isleCheck) { isleCheck.destroy(); isleCheck = null; }
-      dismissDirector(); directorLog = []; guide = null; guidePending = null; guideLineHidden = null; idleHint = null;
+      dismissDirector(); directorHeld = null; directorLog = []; guide = null; guidePending = null; guideLineHidden = null; idleHint = null;
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
       peer = null; peerDraft = {}; peerShown = null;
       rallies = new Map();

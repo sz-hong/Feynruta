@@ -107,9 +107,45 @@ class DirectorMixin:
             return base() + self.direct_for(self.players.get(user), trigger, concept_id)
         return dataclasses.replace(plan, outbound=out)
 
+    # ------------------------------------------------------------------ 不疊卡（SPEC-JOURNEY §1、AC-JNY-03）
+
+    def _card_open(self, p) -> bool:
+        """本人有修正（村民的再講一次）、學徒或村民追問、或未關的無提示探針開著（Server 看得到的狀態）。"""
+        if p.talk is not None:
+            return True
+        key = self._pkey()
+        return any((r := self._rec_ro(p, key, item).get("probe")) and not r.get("outcome")
+                   for item in set(self.world.activities.values()))
+
+    def _director_release(self, user: str) -> list[Outbound]:
+        """卡片關了：被擋下的建議依本人當下紀錄重算，仍成立才送，至多一次（和本趟上一筆相同也不送）。"""
+        held = self.__dict__.get("_director_held") or {}
+        p = self.players.get(user)
+        if user not in held or p is None or user in self.disconnected or self._card_open(p):
+            return []
+        trigger, concept_id = held.pop(user)
+        return self.direct_for(p, trigger, concept_id)
+
+    def handle(self, user: str, msg_type: str, payload):
+        res = super().handle(user, msg_type, payload)
+        if user not in (self.__dict__.get("_director_held") or {}):
+            return res
+        if isinstance(res, tuple):
+            reply, out = res
+            return reply, list(out) + self._director_release(user)
+        if getattr(res, "is_noop", True):
+            return res
+        import dataclasses
+        orig = res.outbound
+        return dataclasses.replace(res, outbound=lambda: orig() + self._director_release(user))
+
     def direct_for(self, p, trigger: str, concept_id: Optional[str] = None) -> list[Outbound]:
-        """在觸發點更新本人建議：和本趟上一筆不同才送 EXP_DIRECTOR（只送本人）並寫 suggested。"""
+        """在觸發點更新本人建議：和本趟上一筆不同才送 EXP_DIRECTOR（只送本人）並寫 suggested。
+        本人有修正、追問或探針開著時先擋下（只留最新一個觸發點），卡片關了再由 `_director_release` 重算。"""
         if not self._director_on() or p is None or p.user in self.disconnected or p.user not in self.players:
+            return []
+        if self._card_open(p):
+            self.__dict__.setdefault("_director_held", {})[p.user] = (trigger, concept_id)
             return []
         cid = concept_id or self._zone_concept(min(self.world.zone_of_z(p.z), len(self.world.zones) - 1))
         if cid is None:
