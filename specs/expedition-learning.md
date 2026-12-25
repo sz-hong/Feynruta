@@ -161,12 +161,12 @@ PM 的問題：「不用打字，玩家會不會願意再試一題？」先分�
 | 接觸後首次提交率 | 歸為「提交」的接觸數 | 接觸數 | `encounter_entered`、`predicted`（鎖定時刻）、`answered` |
 | 首次有效操作時間 | 中位數與 p90：接觸到第一個有效動作的停留秒數。有效動作＝鎖定預測、`manipulated`、`observed`、文字送出 | 至少有一個有效動作的接觸。沒有動作的不補 0 | `encounter_entered`／`left`、`predicted.occurred_at`、`manipulated`、`observed`、`answered.occurred_at` |
 | 首次回饋時間 | 中位數與 p90：接觸到第一個結果回饋的停留秒數。回饋＝`revealed {locked}` 或文字判定送達（`answered.settled_at`） | 有回饋的接觸 | 同上，加 `revealed` |
-| 離組續做至離開的總歷時 | 中位數與 p90：已鎖定後離組者，從本人進入續做實例（P24）到離開該實例的停留秒數（含主動閱讀）。離線寬限期滿另列中斷，不能當成已恢復；另列「從本人提前揭曉到收尾」的秒數 | 有離組續做的成員 | `encounter_entered`（`resume`）、`revealed`、`encounter_left` |
+| 離組續做至離開的總歷時 | 中位數與 p90：已鎖定後離組者，從本人進入續做實例（P24）到離開該實例的停留秒數（含主動閱讀）。每人、每趟、每個續做實例一個樣本：「總歷時」＝各段停留的加總（依「時間」：離線不算），中途斷線重連（`resume`）不另成樣本，前一段沒有離開就再進入（新的登入取代半開的連線）時重疊的部分只算一次。離線寬限期滿另列中斷，不能當成已恢復：最後一段沒有離開、或最後的離開是斷線且本趟寬限期滿結束，該實例記中斷一次、不出樣本；之前斷線但重連後正常離開的不算中斷。另列「從本人提前揭曉到收尾」的秒數：每個實例最多一個，＝第一筆揭曉之後的停留秒數 | 有離組續做的成員 | `encounter_entered`（`resume`）、`revealed`、`encounter_left` |
 | 離開回應延遲 | 中位數與 p90：Server 收到「離開，繼續探索」到本人下一個合法互動被允許（解除 `p.current`、位置與體力就緒）的毫秒數。排除走路與主動閱讀 | 按了離開的離組續做者 | 伺服器端計時（`encounter_left {left_reason: leave}` 的 `occurred_at` 與解除時刻）；另計至趟次結束仍未按離開者，④ 僅發布貢獻，不等於離開或恢復互動 |
 | 等待隊友秒數 | 中位數與 p90：本人鎖定到全組都已表態（`revealed.ready_at` 或組關閉），只算停留時間 | 多人組（2–4 人）中已鎖定的成員 | `predicted.occurred_at`、`revealed.ready_at`、`encounter_left` |
 | 未提交離開率 | 歸為「未提交離開」的接觸數 | 接觸數 | 依 §7.1 三分法，含選觀摩但在揭曉前離開者 |
 | 逾時轉觀摩人數 | `skip_reason = predict_timeout` 的人次；另列 `chose_observe` | 多人組（2–4 人）的接觸數（也列比例） | `skipped` |
-| 已可過關後自願再接一題 | 收到 `gate_reached` 之後，同一趟內又進入非關主、非老學者的遭遇並提交的人次 | 收到 `gate_reached` 的人次（每人每趟每區 1 次） | `gate_reached`、`encounter_entered`、提交事件 |
+| 已可過關後自願再接一題 | 收到 `gate_reached` 之後，同一趟內又進入非關主、非老學者的遭遇並提交的人次。「又進入」是 `resume = false` 的進入；斷線重連（`resume = true`）回到本趟在 `gate_reached` 之前就進入過的遭遇不算 | 收到 `gate_reached` 的人次（每人每趟每區 1 次） | `gate_reached`、`encounter_entered`、提交事件 |
 | 完成時間 | 中位數：接觸到 `stage_after = done` 的停留秒數 | 有完成的接觸 | 結算事件的 `stage_after` |
 
 PM 要求特別列出逾時轉觀摩人數，避免用強制跳過製造「變快」的假象：凡是報「完成時間」或「首次回饋時間」，同一張表必須並列觀摩人數與未提交離開率。
