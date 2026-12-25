@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sqlite3
+import sys
+import time
 import weakref
 from collections import OrderedDict
 from typing import Iterable, Mapping, Optional
@@ -62,15 +64,67 @@ def _readable_keys(e: Mapping) -> list[tuple]:
     return keys
 
 
+# ---------------------------------------------------------------- 常駐列的精簡（W5r 記憶體）
+
+_FLAG_NAMES = ("seen_before", "independent", "is_first", "is_transfer", "transfer_assisted", "ai_item")
+_FLAG_TUPLES: dict = {}    # 旗標組合 → 唯一的 tuple（六個布林：至多 64 種）
+_FLAG_DICTS: dict = {}     # 旗標組合 → 合併時複製的 dict 樣板（不外流）
+
+
+def _flag_tuple(f: Mapping) -> tuple:
+    t = tuple(f[k] for k in _FLAG_NAMES)
+    got = _FLAG_TUPLES.get(t)
+    if got is None:
+        if len(_FLAG_TUPLES) >= 4096:     # 旗標不是布林（不會發生）：不共用，照樣正確
+            return t
+        got = _FLAG_TUPLES[t] = t
+        _FLAG_DICTS[t] = dict(zip(_FLAG_NAMES, t))
+    return got
+
+
+def _merge(e: Mapping, t: tuple) -> dict:
+    """合併形式（全量路徑的 ``{**e, "flags": f}``）：每次都是新的 dict 與新的 flags dict。"""
+    fd = _FLAG_DICTS.get(t)
+    return {**e, "flags": fd.copy() if fd is not None else dict(zip(_FLAG_NAMES, t))}
+
+
+# 值會在列之間重複的欄位（趟次、主題包、題目、動詞與判定等）；event_id、時間是唯一的，不 intern。
+_INTERN_VALUES = frozenset({
+    "username", "visit_id", "pack_id", "pack_revision", "concept_id", "point_id", "item_id", "context_id",
+    "verb", "verdict", "judge", "origin", "modality", "qtype", "path", "stage_after", "stage_before",
+    "entry_source", "root_id", "attempt_id", "encounter_id", "lab_id", "npc_id", "model_version", "kind",
+    "reason", "mode", "source", "variant_kind", "lesson_id"})
+
+
+def _compact(e: Mapping) -> dict:
+    """常駐列：鍵與重複的字串值 intern（不同交易的列共用同一個字串物件），清單內的短字串也 intern。
+    值與型別都不變（list 仍是 list），所以 ``rows`` 的讀取端與全量路徑看到的內容相同。"""
+    out: dict = {}
+    for k, v in e.items():
+        if type(k) is str:
+            k = sys.intern(k)
+        if type(v) is str:
+            if k in _INTERN_VALUES and len(v) <= 128:
+                v = sys.intern(v)
+        elif type(v) is list:
+            v = [sys.intern(x) if type(x) is str and len(x) <= 128 else x for x in v]
+        out[k] = v
+    return out
+
+
 class _Prefix:
     """本趟已提交事件的摺疊前綴（W5 效能：一趟的成本不再是長度的平方）。
 
     只含**已提交**的列（``_win`` 裡的本趟列，或本趟還沒有列時的上一趟），工作副本裡的事件
     （LabPlan 還沒提交、之後可能丟棄）每次都在一層臨時覆蓋上重摺，永遠不進這裡。
     ``ov`` 是私有的 _Fold，只在延伸時改它；每次讀取都在 ``_Fold(ov)`` 的覆蓋層上摺工作副本，
-    所以讀取端拿不到、也改不到這裡的狀態。"""
+    所以讀取端拿不到、也改不到這裡的狀態。
 
-    __slots__ = ("visit_id", "pack_id", "gen", "tail", "tail_len", "n", "ov", "derived", "events", "seen", "last",
+    W5r 記憶體：每筆事件只有 ``_win`` 裡的那一個 dict。``rows``／``events`` 是參照它們的清單（兩種順序），
+    旗標是旁邊共用的不可變 tuple（``flags``）；需要合併形式的讀取（analysis）才當場以 ``merged()`` 建立，
+    每次都是新的 dict，導演視角不建。"""
+
+    __slots__ = ("visit_id", "pack_id", "gen", "tail", "tail_len", "n", "ov", "rows", "flags", "events", "last",
                  "__weakref__")
 
     def __init__(self, visit_id, pack_id, gen, tail, tail_len, ov) -> None:
@@ -78,10 +132,23 @@ class _Prefix:
         self.tail, self.tail_len = tail, tail_len     # 本趟還沒有已提交的列時：依附的上一趟與它的列數
         self.n = 0                                    # 已摺進的本趟已提交列數（_win[visit_id] 的前 n 筆）
         self.ov = ov
-        self.derived: list = []                       # 依 order_key
-        self.events: list = []                        # readable 的順序（_db_order）
-        self.seen: set = set()                        # readable 的去重鍵
+        self.rows: list = []                          # _win 的列本身，依 order_key
+        self.flags: list = []                         # 與 rows 對齊的旗標 tuple（_flag_tuple，共用）
+        self.events: list = []                        # 同一批列，readable 的順序（_db_order）
         self.last = ov.flags.watermark                # 已摺進的最大 order_key
+
+    def merged(self) -> list:
+        """依 order_key 的合併形式（等於全量路徑的 derived 前段）。"""
+        return [_merge(e, t) for e, t in zip(self.rows, self.flags)]
+
+    @property
+    def derived(self) -> list:
+        return self.merged()
+
+    @property
+    def seen(self) -> set:
+        """readable 的去重鍵（＝這些列在 UserHistory._keys 裡對應本趟的鍵，加上 username）。"""
+        return {k for e in self.rows for k in _readable_keys(e)}
 
 
 # ---------------------------------------------------------------- 旗標狀態（events.derive_flags 的增量版）
@@ -312,6 +379,7 @@ class _Fold:
 
 # ---------------------------------------------------------------- 每位玩家
 
+PREFIX_IDLE_S = 120.0      # 本趟前綴閒置這麼久沒被讀取就丟掉（可重建；W5r）
 RESIDENT_VISITS = 3        # 常駐原始列的最近趟數（含最新一趟）；更早的趟折進彙總（§6「增量彙總」R-1）
 
 
@@ -335,7 +403,12 @@ class UserHistory:
         self._db = None
         self.stats = {"loaded_rows": 0, "folded": 0, "rebuilds": 0, "full_recomputes": 0, "db_reads": 0}
         self.reload_needed = False
+        self._used = owner._clock()           # 最後一次讀取用到前綴的時間（閒置清掃用）
         self._clear()
+
+    def release(self) -> None:
+        """丟掉本趟前綴（可重建）；離島、房間結束、閒置時。下一次讀取從 _sealed 重建，結果相同。"""
+        self._prefix = None
 
     def _clear(self) -> None:
         self._base = _Fold()
@@ -363,6 +436,7 @@ class UserHistory:
     def _load(self, events: list[dict]) -> None:
         self._clear()
         kept, _ = readable(sorted(events, key=_db_order))
+        kept = [_compact(e) for e in kept]
         blocks: list[tuple[str, list]] = []
         for e in sorted(kept, key=order_key):
             if blocks and blocks[-1][0] == e["visit_id"]:
@@ -402,12 +476,15 @@ class UserHistory:
     def _add(self, e: dict) -> None:
         if not _supported(e) or self._raw_only or self._needs_db or self.reload_needed:
             return                            # 不支援的列 readable 本來就略過；其他情況下次重建時會讀到
+        e = _compact(e)
         v = e["visit_id"]
         if v != self._tail:
             self._gen += 1                    # 只有「最新一趟多一列」不改結構（_Prefix 自己依列數延伸）
+            self._prefix = None               # 已失效：馬上放掉（不等下一次讀取），不留住將要封存的列
         if any(k in self._keys for k in _keys(e)):
             self._needs_db = True             # 重複鍵：readable 依資料庫順序取第一筆，交給重建
             self._gen += 1
+            self._prefix = None
             return
         k = order_key(e)
         if v in self._win:
@@ -481,7 +558,7 @@ class UserHistory:
             self._reload_sync()
             self.reload_needed = False
         try:
-            ov, _, _ = self._fold_all(pack, visit_events, visit_id)
+            ov, _, _, _ = self._fold_all(pack, visit_events, visit_id, want_derived=False)
             part = ov.part_or_none((pack.pack_id, concept_id)) or _Partition()
             return part.director_view(pack.pack_id, concept_id, pts, set(due_points))
         except _Violation:
@@ -493,9 +570,9 @@ class UserHistory:
                                        point_order=pts, due_points=due_points, items=pack_items(pack))
 
     def _incremental(self, pack, visit_events, visit_id, due, max_bytes) -> dict:
-        ov, derived, E = self._fold_all(pack, visit_events, visit_id)
+        ov, derived, flags, E = self._fold_all(pack, visit_events, visit_id)
         pid_pack = pack.pack_id
-        member = _memberships(derived)
+        member = _memberships(derived, flags)
         scoped = [e for e in E if e.get("pack_id") == pid_pack]
         kw = {"pack_id": pid_pack, "visit_id": visit_id}
 
@@ -506,11 +583,16 @@ class UserHistory:
         return assemble_analysis(
             scoped, point_order(pack), due,
             metrics_for=lambda cid=None, pid=None: metrics_from_derived(derived, member, concept_id=cid,
-                                                                         point_id=pid, **kw),
+                                                                         point_id=pid, flags=flags, **kw),
             next_for=next_for, max_bytes=max_bytes)
 
-    def _fold_all(self, pack, visit_events, visit_id) -> tuple:
-        """全部已提交的事件＋本趟事件摺成一個 _Fold；回傳 (fold, 本趟事件的 derived, 本趟事件)。"""
+    def _fold_all(self, pack, visit_events, visit_id, want_derived: bool = True) -> tuple:
+        """全部已提交的事件＋本趟事件摺成一個 _Fold；回傳 (fold, derived, flags, 本趟事件)。
+
+        全量路徑：derived 是合併形式（每筆帶 "flags"），flags 為 None。前綴路徑：derived 是事件本身
+        （常駐列與工作副本的複本，依 order_key），flags 是對齊的唯讀旗標 mapping——metrics 的
+        ``_memberships``／``metrics_from_derived`` 兩種形式都收、結果相同，所以不必每次建合併 dict。
+        want_derived=False（導演視角）：derived、flags 為 None。"""
         if self._raw_only or not visit_id:
             raise _Violation("raw")
         pid_pack = pack.pack_id
@@ -520,7 +602,7 @@ class UserHistory:
         if self._base.flags._get("visits", visit_id):
             raise _Violation("visit already folded")
         if self._prefix_enabled and (visit_id not in self._win or visit_id == self._tail):
-            got = self._fold_current(pid_pack, items, visit_events, visit_id)
+            got = self._fold_current(pid_pack, items, visit_events, visit_id, want_derived)
             if got is not None:
                 return got
         return self._fold_all_full(pid_pack, items, visit_events, visit_id)
@@ -556,7 +638,7 @@ class UserHistory:
         self.stats["folded"] += len(derived)
         for e in sorted((x for v in after for x in self._win[v]), key=order_key):
             ov.fold(e, items_of)                           # 之後的趟只影響「下一步」與導演的逐概念狀態
-        return ov, derived, E
+        return ov, derived, None, E
 
     def _prefix_for(self, pid_pack, items_of, visit_id) -> _Prefix:
         """本趟的 _Prefix：仍有效就延伸到目前的已提交列，否則從 _sealed 重建。延伸只在新列接在已摺前綴之後
@@ -585,35 +667,52 @@ class UserHistory:
             pc = _Prefix(visit_id, pid_pack, self._gen, None if current else tail,
                          len(self._win.get(tail, ())) if not current else 0, ov)
         for e in new:                                      # _Violation 往上拋；pc 已不在 self._prefix
-            pc.derived.append({**e, "flags": pc.ov.fold(e, items_of)})
+            f = pc.ov.fold(e, items_of)
+            pc.rows.append(e)                              # _win 的列本身（不複製）
+            pc.flags.append(_flag_tuple(f))
             pc.last = pc.ov.flags.watermark
         self.stats["folded"] += len(new)
         if new:
-            rows = [dict(e) for e in sorted(new, key=_db_order)]
+            rows = sorted(new, key=_db_order)
             if pc.events and _db_order(rows[0]) < _db_order(pc.events[-1]):
                 pc.events = sorted(pc.events + rows, key=_db_order)
             else:
                 pc.events.extend(rows)
-            for e in new:
-                pc.seen.update(_readable_keys(e))
         pc.n = len(committed)
         self._prefix = pc
+        self._used = self._owner._clock()
         return pc
 
-    def _fold_current(self, pid_pack, items, visit_events, visit_id) -> Optional[tuple]:
+    def _fold_current(self, pid_pack, items, visit_events, visit_id, want_derived: bool = True) -> Optional[tuple]:
         """最新一趟（或還沒有已提交列的新一趟）：已提交的前綴用 _Prefix，工作副本只在臨時覆蓋層上摺。
         工作副本有早於前綴末端的事件（遲到、亂序）時回 None，交給全量路徑。結果與 _fold_all_full 相同。"""
         items_of = (lambda p: items if p == pid_pack else self._items_of(p))
         pc = self._prefix_for(pid_pack, items_of, visit_id)
-        seen = set(pc.seen)
+        user, keys_of = self.user, self._keys
+        seen: set = set()                                  # 工作副本之間的去重鍵
         extra = []                                         # readable(已提交 + 工作副本) 中工作副本留下的部分
+        # readable(已提交 + 工作副本) 的去重：已提交的本趟列的 readable 鍵 ＝ 本人、且 _keys 對應到本趟
+        # （pc 有效時 pc.n == 本趟已提交列數）；工作副本之間用 seen。最常見的「已提交」先判斷。
         for e in visit_events:
-            if e.get("schema_version") != SCHEMA_VERSION or e.get("verb") not in VERBS:
+            if e.get("schema_version") != SCHEMA_VERSION:
                 continue
-            keys = _readable_keys(e)
-            if any(k in seen for k in keys):
+            verb = e.get("verb")
+            if verb not in VERBS:
                 continue
-            seen.update(keys)
+            uname, eid = e.get("username"), e.get("event_id")
+            mine = uname == user
+            if mine and keys_of.get(("pk", eid)) == visit_id:
+                continue
+            pk = ("pk", uname, eid)
+            if verb in SETTLE_UNIQUE:
+                aid = e.get("attempt_id")
+                uk = ("u", uname, aid, verb)
+                if pk in seen or uk in seen or (mine and keys_of.get(("u", aid, verb)) == visit_id):
+                    continue
+                seen.add(uk)
+            elif pk in seen:
+                continue
+            seen.add(pk)
             extra.append(dict(e))
         for e in extra:
             if e.get("username") != self.user or e.get("visit_id") != visit_id:
@@ -624,9 +723,12 @@ class UserHistory:
         if tail_sorted and pc.last is not None and order_key(tail_sorted[0]) <= pc.last:
             return None
         ov = _Fold(pc.ov)                                  # 臨時覆蓋層：不改 pc.ov
-        derived = pc.derived + [{**e, "flags": ov.fold(e, items_of)} for e in tail_sorted]
+        tail_f = [ov.fold(e, items_of) for e in tail_sorted]
         self.stats["folded"] += len(tail_sorted)
-        return ov, derived, pc.events + extra
+        if not want_derived:
+            return ov, None, None, pc.events + extra
+        flags = [_FLAG_DICTS.get(t) or dict(zip(_FLAG_NAMES, t)) for t in pc.flags] + tail_f
+        return ov, pc.rows + tail_sorted, flags, pc.events + extra
 
 
 # ---------------------------------------------------------------- Hub 端：快取與交易錄製
@@ -664,8 +766,12 @@ class LearningHistory:
     記憶體：最近使用的 max_users 位常駐；被遊戲或報告持有的 UserHistory 透過弱參照仍會收到新提交的列。"""
 
     def __init__(self, packs: Optional[Mapping] = None, *, max_users: int = 256,
-                 resident_visits: int = RESIDENT_VISITS) -> None:
+                 resident_visits: int = RESIDENT_VISITS, clock=time.monotonic,
+                 prefix_idle_s: float = PREFIX_IDLE_S) -> None:
         self.resident_visits = max(1, resident_visits)
+        self._clock = clock
+        self.prefix_idle_s = prefix_idle_s
+        self._next_sweep = clock()
         self._packs = packs if packs is not None else {}
         self._items: dict = {}
         self._lru: OrderedDict = OrderedDict()
@@ -719,7 +825,30 @@ class LearningHistory:
         self._lru.move_to_end(user)
         while len(self._lru) > self.max_users:
             self._lru.popitem(last=False)
+        self._maybe_sweep()
         return h
+
+    def release(self, user: str, *, evict: bool = False) -> None:
+        """離島或房間結束：丟掉這位玩家的本趟前綴（可重建）。evict=True 另外放掉 LRU 的強參照——遊戲還持有
+        UserHistory 時它照常收到提交；都放掉之後下次登島重新讀取。不認識的玩家：無事。"""
+        h = self._live.get(user)
+        if h is not None:
+            h.release()
+        if evict:
+            self._lru.pop(user, None)
+
+    def sweep(self) -> None:
+        """丟掉閒置超過 prefix_idle_s 的前綴（handle／committed 每秒至多自動做一次）。"""
+        now = self._clock()
+        for h in list(self._live.values()):
+            if h._prefix is not None and now - h._used > self.prefix_idle_s:
+                h._prefix = None
+
+    def _maybe_sweep(self) -> None:
+        now = self._clock()
+        if now >= self._next_sweep:
+            self._next_sweep = now + min(1.0, self.prefix_idle_s / 4)
+            self.sweep()
 
     def recorder(self, tx) -> EvidenceRecorder:
         return EvidenceRecorder(tx)
@@ -744,6 +873,7 @@ class LearningHistory:
             h = self._live.get(user)
             if h is not None:
                 h._add(e)
+        self._maybe_sweep()
 
     def invalidate(self, user: Optional[str] = None) -> None:
         """證據被刪除（purge）或來源不明的寫入之後呼叫：下次 handle() 重新讀取，並就地換新

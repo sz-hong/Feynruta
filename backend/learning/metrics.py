@@ -54,9 +54,11 @@ def _in_scope(e: Mapping, pack_id, concept_id, point_id, since, until, visit_id=
     return True
 
 
-def _first_candidate(e: Mapping) -> bool:
-    """首答類分母的候選：is_first 的 predicted／answered，排除 AI 段落、重講與反問。"""
-    return (e["verb"] in FIRST_VERBS and e["flags"]["is_first"] and not e["flags"]["ai_item"]
+def _first_candidate(e: Mapping, fl: Optional[Mapping] = None) -> bool:
+    """首答類分母的候選：is_first 的 predicted／answered，排除 AI 段落、重講與反問。fl：旗標（省略＝e["flags"]）。"""
+    if fl is None:
+        fl = e["flags"]
+    return (e["verb"] in FIRST_VERBS and fl["is_first"] and not fl["ai_item"]
             and e.get("qtype") not in NON_FIRST_QTYPES)
 
 
@@ -67,18 +69,23 @@ def _repair_opportunity(e: Mapping, by_root: dict[str, list[dict]]) -> bool:
     return any(x.get("stage_after") == "variant" for x in by_root.get(e["attempt_id"], ()))
 
 
-def _memberships(derived: list[dict]) -> dict[str, set]:
+def _memberships(derived: list[dict], flags: Optional[list] = None) -> dict[str, set]:
+    """flags（可省略）：與 derived 對齊的旗標 mapping；給了就不讀 e["flags"]（learning.aggregate 的前綴路徑：
+    derived 是常駐列本身，旗標放在旁邊，不建合併 dict）。兩種形式結果相同；這裡只讀不寫。"""
     by_root: dict[str, list[dict]] = {}
     for e in derived:
         if e["verb"] in SETTLE_VERBS:
             by_root.setdefault(e["root_id"], []).append(e)
     out: dict[str, set] = {}
-    for e in derived:
-        if e["verb"] not in SETTLE_VERBS or e["flags"]["ai_item"]:
+    for i, e in enumerate(derived):
+        if e["verb"] not in SETTLE_VERBS:
+            continue
+        fl = e["flags"] if flags is None else flags[i]
+        if fl["ai_item"]:
             continue
         ms: set = set()
-        if _first_candidate(e):
-            if e["flags"]["independent"]:
+        if _first_candidate(e, fl):
+            if fl["independent"]:
                 ms.add("first")
                 if e.get("confidence") == 3:
                     ms.add("sure_wrong")
@@ -86,7 +93,7 @@ def _memberships(derived: list[dict]) -> dict[str, set]:
                 ms.add("supported")
             if e["verdict"] in ("wrong", "partial") and _repair_opportunity(e, by_root):
                 ms.add("repair")
-        if e["verb"] in TRANSFER_VERBS and e["flags"]["is_transfer"]:
+        if e["verb"] in TRANSFER_VERBS and fl["is_transfer"]:
             ms.add("transfer")
         out[e["event_id"]] = ms
     return out
@@ -129,9 +136,11 @@ def personal_metrics(events: Iterable[Mapping], items: Mapping | None = None, *,
 
 def metrics_from_derived(derived: list[dict], member: Mapping[str, set], *, pack_id: str | None = None,
                          concept_id: str | None = None, point_id: str | None = None,
-                         since=None, until=None, visit_id: str | None = None) -> dict:
+                         since=None, until=None, visit_id: str | None = None,
+                         flags: Optional[list] = None) -> dict:
     """personal_metrics 的後半：derived 已帶 flags（依全序）、member 為 _memberships(derived)。
-    learning.aggregate 以「本趟事件 + 增量旗標狀態」呼叫，結果與 personal_metrics(全部歷史) 相同。"""
+    learning.aggregate 以「本趟事件 + 增量旗標狀態」呼叫，結果與 personal_metrics(全部歷史) 相同。
+    flags（可省略）：與 derived 對齊的旗標，見 _memberships。"""
     scope = [e for e in derived if e["event_id"] in member
              and _in_scope(e, pack_id, concept_id, point_id, since, until, visit_id)]
     by_root: dict[str, list[dict]] = {}
@@ -164,7 +173,8 @@ def metrics_from_derived(derived: list[dict], member: Mapping[str, set], *, pack
 
     tr = [e for e in scope if has(e, "transfer")]
     tr_out = ratio(sum(e["verdict"] == "ok" for e in tr), len(tr))
-    tr_out["assisted"] = sum(1 for e in derived if e["flags"]["transfer_assisted"]
+    pairs = zip(derived, flags) if flags is not None else ((e, e["flags"]) for e in derived)
+    tr_out["assisted"] = sum(1 for e, fl in pairs if fl["transfer_assisted"]
                              and _in_scope(e, pack_id, concept_id, point_id, since, until, visit_id))
 
     sw = [e for e in scope if has(e, "sure_wrong")]
