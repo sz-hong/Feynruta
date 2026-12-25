@@ -264,3 +264,60 @@ def test_a_final_position_that_arrives_after_half_a_second_counts_as_late_not_mi
     asyncio.run(room.check_final_positions([0, 0, 0, 0]))
     assert st.pos == {"final position seen": 5, "final position late (0.5–5 s)": 1}
     assert len(st.pos_late) == 1 and st.pos_late[0] >= 0
+
+
+# ------------------------------------------------------------------ W5q re-declaration after a reconnect
+
+class _FakeWs:
+    def __init__(self, msgs):
+        self.msgs = [json.dumps(m) for m in msgs]
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.msgs:
+            raise StopAsyncIteration
+        return self.msgs.pop(0)
+
+
+def _redeclare_run(c, msgs):
+    sent = []
+
+    async def req(t, payload, kind=None, timeout=30):
+        sent.append((t, payload))
+        return {"type": "RESULT", "payload": {"room": {"code": payload.get("code")}}}
+    c.req = req
+
+    async def go():
+        c.ws = _FakeWs(msgs)
+        c.expect_close = True
+        await c._read(c.ws)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    return sent
+
+
+def test_reconnect_back_on_the_island_re_declares_once_on_the_first_exp_world():
+    """SPEC-PROTO (W5q): after a reconnect back to the island, on the first EXP_WORLD of the new login, send one
+    JOIN_ROOM {code, team A, exp_ai_v1, pos_batch_v1: true} without fresh; at most once per login."""
+    room, st, (a, *_) = _room(_args())
+    a.redeclare = "armed"
+    a.room_code = "R1"
+    sent = _redeclare_run(a, [{"type": "EXP_WORLD", "payload": {"seed": 1}}, {"type": "EXP_WORLD", "payload": {"seed": 1}}])
+    assert sent == [("JOIN_ROOM", {"code": "R1", "team": "A", "exp_ai_v1": True, "pos_batch_v1": True})]
+    assert "fresh" not in sent[0][1] and a.redeclare == "sent"
+    assert st.pos == {"re-declare after reconnect: RESULT": 1}
+
+
+def test_no_re_declaration_on_a_first_login_or_after_the_client_sent_create_or_join():
+    """W5q rules: not on the first login (no island code yet); not when the client itself sent CREATE/JOIN."""
+    room, st, (a, *_) = _room(_args())
+    assert a.redeclare is None and a.room_code is None               # a first login: nothing armed
+    assert _redeclare_run(a, [{"type": "EXP_WORLD", "payload": {}}]) == []
+    a.features = ["pos_batch_v1"]
+    a.redeclare, a.room_code = "armed", "R1"
+    room.declare(a, {"code": "R2"})                                   # the client joins by itself
+    assert a.redeclare is None and a.pos_batch_auto is True
+    assert _redeclare_run(a, [{"type": "EXP_WORLD", "payload": {}}]) == []

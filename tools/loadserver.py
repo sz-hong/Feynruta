@@ -368,8 +368,10 @@ def _install_txlog(app, hub, check) -> None:
     holds: list = []                     # WAL 停寫 (start, end)
     gcs: list = []                       # GC (start, end, gen)
     totals = {"n": 0}
+    holder: dict = {}                    # 目前拿著寫入鎖的（標籤、從何時、哪條路）：每筆交易記下它到達時的持有者
     cur = threading.local()
     gc_t0: dict = {}
+    last = {"t": 0.0}                    # 上一次取回的時刻：gc_timeline 只回之後的
 
     def _thr() -> int:
         for f in ("/sys/fs/cgroup/cpu/cpu.stat", "/sys/fs/cgroup/cpu.stat"):
@@ -390,8 +392,17 @@ def _install_txlog(app, hub, check) -> None:
             del gcs[:-5000]
     gc.callbacks.append(on_gc)
 
+    orig_stop = db._stop_writes
+    def stop_writes():
+        ok = orig_stop()
+        if ok:
+            holder.update({"label": "checkpoint stop-writes", "since": T(), "path": "ckpt"})
+        return ok
+    db._stop_writes = stop_writes
+
     orig_record = db._record_pause
     def record_pause(stopped_at):
+        holder.clear()
         holds.append((stopped_at, T()))
         del holds[:-5000]
         return orig_record(stopped_at)
@@ -417,6 +428,8 @@ def _install_txlog(app, hub, check) -> None:
         if rec is None:
             rec = {"label": getattr(task, "__qualname__", "task"), "stmts": None, "bytes": None}
         t0 = T(); th0 = _thr()
+        rec["holder_at_start"] = ({"label": holder.get("label"), "held_ms": round((t0 - holder["since"]) * 1000, 2),
+                                   "path": holder.get("path")} if holder else None)
         ck = db._ckpt_task
         if ck is not None and not ck.done() and db._wal_size() > 4 * db.wal_max_bytes:
             db.wal_write_waits += 1
@@ -425,9 +438,11 @@ def _install_txlog(app, hub, check) -> None:
         m = {}
         if not threaded and db._lock.acquire(blocking=False):
             m["path"] = "inline"
+            holder.update({"label": rec.get("label"), "since": T(), "path": "inline"})
             try:
                 e0 = T(); out = task(); m["exec"] = T() - e0
             finally:
+                holder.clear()
                 db._lock.release()
             t_done = T()
         else:
@@ -437,7 +452,11 @@ def _install_txlog(app, hub, check) -> None:
                 s0 = T(); m["exec_wait"] = s0 - call
                 with db._lock:
                     s1 = T(); m["lock_wait"] = s1 - s0
-                    r = task()
+                    holder.update({"label": rec.get("label"), "since": s1, "path": "thread"})
+                    try:
+                        r = task()
+                    finally:
+                        holder.clear()
                     m["exec"] = T() - s1
                     m["thread_end"] = T()
                     return r
@@ -492,6 +511,9 @@ def _install_txlog(app, hub, check) -> None:
         res = {"n_total": n, "n_logged": len(log), "over": out,
                "p95": dist[int(0.95 * (len(dist) - 1))] if dist else None,
                "gc_pauses_over_10ms": [(round((e - s) * 1000, 2), g) for s, e, g in gcs if e - s > 0.010][-50:],
+               "gc_timeline": [(round(s, 3), round((e - s) * 1000, 2), g) for s, e, g in gcs if e - s > 0.005 and s > last["t"]],
+               "now": T(),
                "wal_holds_ms": [round((e - s) * 1000, 2) for s, e in holds][-50:]}
         log.clear()
+        last["t"] = T()
         return res

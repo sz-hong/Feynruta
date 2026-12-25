@@ -58,9 +58,10 @@ def test_txlog_records_each_write_with_its_waits_and_clears(tmp_path, monkeypatc
         assert r["n_total"] >= 1 and r["over"]
         rec = r["over"][-1]
         for k in ("label", "total_ms", "ckpt_wait_ms", "path", "exec_ms", "exec_wait_ms", "lock_wait_ms",
-                  "resume_ms", "wal_hold_overlap_ms", "gc_overlap", "throttled_during"):
+                  "resume_ms", "wal_hold_overlap_ms", "gc_overlap", "throttled_during", "holder_at_start"):
             assert k in rec
         assert rec["path"] in ("inline", "thread")
+        assert "gc_timeline" in r and "now" in r
         assert any(x.get("stmts") for x in r["over"])                # unit-of-work commits carry statement counts
         assert tc.get("/_loadtest/txlog?min_ms=0", headers=h).json()["over"] == []   # cleared
         ws.__exit__(None, None, None)

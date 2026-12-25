@@ -388,6 +388,9 @@ class LabClient:
         self.seen_pos: dict[str, tuple[float, float]] = {}   # 收到的其他人最後位置（EXP_PLAYERS／EXP_PLAYERS_BATCH）
         self.last_sent: tuple[float, float] | None = None
         self.last_chat = 0.0
+        self.room_code: str | None = None             # 目前所在探險島的代號（CREATE_ROOM／JOIN_ROOM 成功後）
+        self.pos_batch_auto = False                   # 這個 Client 宣告 pos_batch_v1（--pos-batch auto）
+        self.redeclare: str | None = None             # None／armed／sent（W5q 重連後重新宣告）
         self.seen_at: dict[str, float] = {}
         self.frozen_watch: dict[str, tuple[str, object]] = {}   # 離組者 → (原組 lab_id, 離組當下看到的位置)
         self.boss_reset()
@@ -466,6 +469,10 @@ class LabClient:
         feats = (r.get("payload") or {}).get("features")
         self.features = [f for f in feats if isinstance(f, str)] if isinstance(feats, list) else []
         self.note("auth ok")
+        # W5q（protocol「啟用與版本協商」，同 client/app.py）：重連回島、這次 AUTH 有 pos_batch_v1 →
+        # 登入後第一則 EXP_WORLD 時對原島送一次 JOIN_ROOM（不帶 fresh）重新宣告；第一次登入不送
+        self.redeclare = ("armed" if self.pos_batch_auto and "pos_batch_v1" in self.features and self.room_code
+                          else None)
 
     @property
     def alive(self) -> bool:
@@ -516,6 +523,9 @@ class LabClient:
                     self.world = p
                     self.world_ev.set()
                     self.note("EXP_WORLD", p.get("seed"))
+                    if self.redeclare == "armed" and ws is self.ws:
+                        self.redeclare = "sent"
+                        asyncio.create_task(self._redeclare(self.room_code))
                 elif t == "EXP_PLAYERS" and isinstance(p, dict):
                     if p.get("user") == self.name:
                         self.note("moved by server", p.get("x"), p.get("z"))
@@ -547,6 +557,17 @@ class LabClient:
                 if not fut.done():
                     fut.set_exception(SocketClosed(self, self.closed_code))
             self.waiting.clear()
+
+    async def _redeclare(self, code: str | None) -> None:
+        """W5q：重連後對原島的 JOIN_ROOM。Server 只對本人重送快照；這裡照常套用（快照就是目前狀態，工具
+        沒有拖到一半的拉桿等畫面狀態要保護），失敗則留在逐則位置（同 Client：不提示）。"""
+        try:
+            r = await self.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "pos_batch_v1": True})
+        except (ConnectionError, asyncio.TimeoutError, websockets.ConnectionClosed, SocketClosed):
+            self.st.pos_count("re-declare after reconnect: connection closed")
+            return
+        self.st.pos_count("re-declare after reconnect: RESULT" if r["type"] == "RESULT"
+                          else f"re-declare after reconnect: {r['payload'].get('code')}")
 
     async def req(self, t: str, payload: dict, kind: str | None = None, timeout: float = 30) -> dict:
         self.rid += 1
@@ -679,8 +700,10 @@ class Room:
 
     def declare(self, c: LabClient, payload: dict) -> dict:
         """client/app.py _declare：AUTH features 有 pos_batch_v1 才宣告（--pos-batch off：照舊 Client）。"""
+        c.redeclare = None                                        # Client 自己送了 CREATE／JOIN：不再重新宣告（W5q）
         if getattr(self.args, "pos_batch", "auto") == "auto" and "pos_batch_v1" in c.features:
             payload["pos_batch_v1"] = True
+            c.pos_batch_auto = True
         return payload
 
     async def check_final_positions(self, marks: list[int]) -> None:
@@ -812,6 +835,8 @@ class Room:
             await asyncio.gather(*(asyncio.wait_for(c.world_ev.wait(), 20) for c in self.clients))
             await self.seam("POST", "/_loadtest/open_gates", {"user": a.name})
             self.code = code
+            for c in self.clients:
+                c.room_code = code
         enc = next(e for e in a.world["encounters"] if e["encounter_id"] == LAB_ENC)
         stop = asyncio.Event()
         mv = asyncio.create_task(self.movers(enc, stop))
@@ -829,6 +854,8 @@ class Room:
 
     async def leave_all(self, outcomes: collections.Counter) -> None:
         self.code = None
+        for c in self.clients:
+            c.room_code = None
         left = 0
         for c in self.clients:
             if c.alive:
@@ -1234,6 +1261,7 @@ class Room:
                     self.st.err(f"round {type(exc).__name__}: {exc}"[:100])
                 self.code, self.kept_outcomes = None, collections.Counter()    # 這一島的結果不算收工
                 for c in self.clients:
+                    c.room_code = None
                     try:
                         if c.alive:
                             await c.req("LEAVE_ROOM", {}, timeout=10)
