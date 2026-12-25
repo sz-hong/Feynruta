@@ -1,7 +1,8 @@
 """G01 W5.9：WAL 有上限（deployment.md「資料庫的耐久性」）。
 
 只做 PASSIVE checkpoint 時，持續寫入下 WAL 永遠不會整個 checkpoint 完、也就永遠不會從頭重寫（soak：974 MB）。
-WAL 超過 db_wal_max_mb 時，背景 checkpoint 先照常 PASSIVE，再短暫拿寫入鎖與讀取鎖做 TRUNCATE，下一筆寫入從頭開始。"""
+W5.10 起：背景 checkpoint 在鎖外反覆 PASSIVE，WAL 用到上限的一部分時短暫拿寫入鎖與讀取鎖寫回最後幾頁，
+下一筆寫入從頭重用 WAL（restarts）；真正的 TRUNCATE 只在啟動、關閉與超過硬上限時（truncations）。"""
 from __future__ import annotations
 
 import asyncio
@@ -46,12 +47,12 @@ async def make(tmp_path, monkeypatch):
         await db.init()
         await db._run(lambda c: c.execute("CREATE TABLE t(k INTEGER PRIMARY KEY, v BLOB)"))
         await db._run(lambda c: c.execute("CREATE TABLE log(i INTEGER)"))
-        real = db._cconn_passive
+        real = db._passive
 
         def slow(conn):                                   # 慢的 checkpoint：PASSIVE 期間寫入照常進來
             time.sleep(slow_s)
             return real(conn)
-        db._cconn_passive = slow
+        db._passive = slow
         made.append(db)
         return db, path
     yield build
@@ -77,7 +78,7 @@ async def test_wal_stays_bounded_under_continuous_writes_and_reads(make):
         t.join()
     # 上限：門檻 + 一個 checkpoint 週期內的寫入（CHECKPOINT_EVERY 筆 × 每筆幾頁）+ 慢 checkpoint 期間的寫入
     assert biggest < dbmod.WAL_HARD_FACTOR * limit + 128 * 1024, (biggest, db.wal_truncations, db.wal_truncate_skips, list(db.wal_pause_ms)[-5:])
-    assert db.wal_truncations > 0
+    assert db.wal_restarts + db.wal_truncations > 0
     assert reads and reads == sorted(reads)               # 讀到的是遞增的已提交狀態
     n = await db._run(lambda c: c.execute("SELECT COUNT(*), COUNT(DISTINCT i) FROM log").fetchone())
     assert tuple(n) == (3000, 3000)                       # 一筆都沒丟
@@ -86,7 +87,7 @@ async def test_wal_stays_bounded_under_continuous_writes_and_reads(make):
 async def test_committed_rows_survive_a_crash_after_truncation(make, tmp_path):
     db, path = await make(256 * 1024, slow_s=0)
     await _churn(db, path, 1500, sample=50)
-    assert db.wal_truncations > 0
+    assert db.wal_restarts + db.wal_truncations > 0
     c = sqlite3.connect(path)                             # 不 close：另一個程序直接開檔讀（程序當掉的角度）
     try:
         assert c.execute("SELECT COUNT(*) FROM log").fetchone()[0] == 1500
@@ -98,7 +99,7 @@ async def test_committed_rows_survive_a_crash_after_truncation(make, tmp_path):
 async def test_below_the_limit_only_passive_runs(make):
     db, path = await make(64 * 1024 * 1024, slow_s=0)
     await _churn(db, path, 300, sample=50)
-    assert db.wal_truncations == 0
+    assert db.wal_truncations == 0 and db.wal_restarts == 0
 
 
 async def test_a_long_reader_delays_but_cannot_block_the_truncation_forever(make):
@@ -117,22 +118,22 @@ async def test_a_long_reader_delays_but_cannot_block_the_truncation_forever(make
     other.execute("COMMIT")
     other.close()
     now[0] += dbmod.WAL_RETRY_S
-    done = db.wal_truncations
+    done = db.wal_restarts + db.wal_truncations
     await _churn(db, path, 600, sample=50)
-    assert db.wal_truncations > done
+    assert db.wal_restarts + db.wal_truncations > done
 
 
-async def test_reads_are_not_blocked_while_the_wal_is_truncated(make):
+async def test_reads_are_not_blocked_while_the_wal_is_finished(make):
     db, path = await make(256 * 1024, slow_s=0)
     gate, go = threading.Event(), threading.Event()
-    real = db._truncate_wal
+    real = db._finish_wal
 
-    def slow_truncate(conn):                              # 截斷時拿著寫入鎖：這段期間讀取照樣進行
+    def slow_finish(conn):                                # 拿著寫入鎖寫回最後幾頁：這段期間讀取照樣進行
         with db._lock:
             gate.set()
             go.wait(5)
         real(conn)
-    db._truncate_wal = slow_truncate
+    db._finish_wal = slow_finish
     job = asyncio.create_task(_churn(db, path, 600, sample=50))
     while not gate.is_set():
         await asyncio.sleep(0.01)

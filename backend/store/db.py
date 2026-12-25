@@ -27,9 +27,14 @@ from typing import Any, Callable, Optional
 
 log = logging.getLogger("feynruta.db")
 
-CHECKPOINT_EVERY = 200       # 每這麼多筆寫入在背景執行緒做一次 WAL checkpoint
-WAL_MAX_BYTES = 64 * 1024 * 1024    # WAL 超過就在 checkpoint 後短暫停寫做 TRUNCATE（設定 db_wal_max_mb，W5.9）
-WAL_HARD_FACTOR = 4          # WAL 到上限的這麼多倍、checkpoint 還在跑：新的寫入先等它（硬上限）
+CHECKPOINT_EVERY = 50        # 每這麼多筆寫入在背景執行緒做一次 PASSIVE checkpoint（小步：每次寫回的頁少，W5.10）
+WAL_MAX_BYTES = 64 * 1024 * 1024    # WAL 上限（設定 db_wal_max_mb）；用到 WAL_RESTART_FRACTION 就讓 WAL 從頭重用
+WAL_HARD_FACTOR = 4          # WAL 檔到上限的這麼多倍：checkpoint 還在跑時新的寫入先等它；並改做真正的 TRUNCATE
+WAL_RESTART_FRACTION = 0.25  # WAL 裡的頁數到上限的這個比例：鎖外寫回到剩幾頁，再短暫停寫寫回最後幾頁，下一筆寫入從頭重用
+WAL_PASSES = 6               # 鎖外最多連做幾次 PASSIVE，直到剩下的頁不超過 WAL_TAIL_FRAMES
+WAL_TAIL_FRAMES = 32
+WAL_FINISH_MAX_FRAMES = 4 * WAL_TAIL_FRAMES   # 鎖外追不到剩這麼多頁以內：這一輪不停寫，下一輪再追（鎖內最多寫回這麼多頁＋鎖等待期間的寫入）
+WAL_FRAME_BYTES = 4096 + 24  # 一個 WAL 頁框（頁 4 KB＋頁框標頭）
 PURGE_CHUNK = 2000           # 清除每筆交易最多刪幾列（W5.9）
 WAL_PROBE_EVERY = 8          # 兩次 checkpoint 之間，每這麼多筆寫入看一次 WAL 有沒有超過上限
 WAL_LOCK_WAIT_S = 1.0        # TRUNCATE 等寫入鎖最多幾秒；等不到這一輪就放棄
@@ -663,14 +668,17 @@ class Database:
         self._writes_since_ckpt = 0
         self.wal_max_bytes = WAL_MAX_BYTES
         self.wal_lock_wait_s = WAL_LOCK_WAIT_S
-        self.wal_truncations = 0          # 截斷成功次數（GET /debug/stats 可讀）
+        self.wal_truncations = 0          # 真正截斷（TRUNCATE）的次數：啟動、關閉、超過硬上限（GET /debug/stats）
+        self.wal_restarts = 0             # 全部寫回、讓下一筆寫入從頭重用 WAL 的次數（W5.10）
+        self.wal_log_bytes = 0            # 上一次 checkpoint 看到的 WAL 使用量（頁數 × 頁框大小）
         self.wal_truncate_skips = 0       # 等不到鎖而放棄的次數
         self.wal_write_waits = 0          # 因 WAL 到硬上限而先等 checkpoint 的寫入筆數
         self._wal_retry_at = 0.0
         self.wal_over_hard = 0            # 截斷失敗後 WAL 仍超過硬上限的次數（此時硬上限不成立，見 deployment.md）
         self._wal_over_logged_at = -1e18
         self._closing = False
-        self.wal_pause_ms: collections.deque = collections.deque(maxlen=100)   # 每次截斷時停寫的毫秒數
+        self.wal_pause_ms: collections.deque = collections.deque(maxlen=1000)  # 每次停寫（拿著寫入鎖）的毫秒數
+        self.wal_pause_at: collections.deque = collections.deque(maxlen=1000)  # 對應的時刻（self.clock()）
         self._rlock = threading.Lock()
         self._fault = fault
         self._lost = 0
@@ -705,7 +713,8 @@ class Database:
                 self._conn.execute("PRAGMA journal_mode=WAL")
                 self._conn.execute("PRAGMA synchronous=NORMAL")
                 self._conn.execute("PRAGMA wal_autocheckpoint=0")          # checkpoint 由 _after_write 在背景做
-                self._conn.execute(f"PRAGMA journal_size_limit={64 * 1024 * 1024}")
+                # WAL 從頭重用時，檔案超過上限的部分截掉（W5.10：平時不 TRUNCATE，檔案停在用過的最高點）
+                self._conn.execute(f"PRAGMA journal_size_limit={int(self.wal_max_bytes)}")
         return self._conn
 
     async def _run(self, fn, *args, threaded: bool = False):
@@ -772,11 +781,19 @@ class Database:
         self._ckpt_task = asyncio.get_running_loop().create_task(asyncio.to_thread(self._checkpoint))
 
     def _checkpoint(self) -> None:
-        """背景執行緒（fsync 不在事件迴圈上）。先 PASSIVE：不擋寫入，把大部分頁面寫回資料庫。
+        """背景執行緒（fsync 不在事件迴圈上）。
 
         只做 PASSIVE 時，持續寫入下 WAL 永遠不會在「全部寫回、沒人在讀」的時刻被下一筆寫入從頭重用，會一直長（W5.9 soak）。
-        所以 WAL 超過 wal_max_bytes 時，再拿寫入鎖做 TRUNCATE（_truncate_wal）：剩下的頁面寫回並把 WAL 截成 0。
-        停寫的時間只有這一步（wal_pause_ms）；事件迴圈上的寫入碰到鎖被拿著會改到執行緒等，不卡迴圈；讀取不受影響。COMMIT 的耐久性不變（checkpoint 只是把已提交的頁面搬回資料庫檔）。"""
+        W5.9 的做法（PASSIVE 後拿寫入鎖 TRUNCATE）在 0.5 CPU 上每次停寫 110–130 ms：其中 60–100 ms 是 CFS 節流，
+        16–19 ms 是鎖內寫回 PASSIVE 之後又進來的頁、以及 ftruncate 64 MB（釋放頁快取）；fsync 不到 1 ms（W5.10 實測）。
+        現在（W5.10）：
+        1. 小步：每 CHECKPOINT_EVERY 筆寫入就做，每次寫回的頁少。
+        2. 鎖外連做 PASSIVE（不擋寫入），直到剩下的頁不超過 WAL_TAIL_FRAMES（最多 WAL_PASSES 次）。
+        3. WAL 用到上限的 WAL_RESTART_FRACTION：短暫拿寫入鎖與主讀取連線的鎖，只寫回最後幾頁（_finish_wal）。
+           全部寫回、沒有讀取釘住，下一筆寫入就從頭重用 WAL；不截斷檔案，檔案大小停在用過的最高點（journal_size_limit
+           ＝上限，超過的部分在重用時截掉）。
+        4. 真正的 TRUNCATE 只在啟動、關閉、以及 WAL 檔超過上限的 WAL_HARD_FACTOR 倍時（_truncate_wal）。
+        COMMIT 的耐久性不變（checkpoint 只是把已提交的頁面搬回資料庫檔，寫回前後照常 fsync）。"""
         try:
             with self._ckpt_lock:
                 if self._closing:
@@ -784,16 +801,83 @@ class Database:
                 if self._cconn is None:
                     self._cconn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
                     self._cconn.execute("PRAGMA busy_timeout=5000")
-                if self._wal_size() <= 2 * self.wal_max_bytes:   # 超過兩倍：寫入比 PASSIVE 快，直接截斷（寫入在執行緒等）
-                    self._cconn_passive(self._cconn)
-                if self._wal_size() > self.wal_max_bytes and self.clock() >= self._wal_retry_at:
-                    self._truncate_wal(self._cconn)
+                conn = self._cconn
+                if self._wal_size() > WAL_HARD_FACTOR * self.wal_max_bytes:   # 寫入比 checkpoint 快或曾被釘住
+                    if self.clock() >= self._wal_retry_at:
+                        self._truncate_wal(conn)
+                    return
+                # PASSIVE 只寫回它開始時 WAL 裡有的頁，回傳的頁數也是那一刻的：寫回期間進來的頁要下一次才看得到。
+                # 所以用「這一次寫回了幾頁」估計鎖內要寫回多少（寫回期間進來的頁與寫回的量成正比）。
+                frames = done = -1
+                for _ in range(WAL_PASSES):
+                    prev_frames, prev_done = frames, done
+                    busy, frames, done = self._passive(conn)
+                    copied = done - prev_done if 0 <= prev_done and prev_frames <= frames else done
+                    tail = (frames - done) + copied
+                    if tail <= WAL_TAIL_FRAMES:
+                        break
+                if frames * WAL_FRAME_BYTES > WAL_RESTART_FRACTION * self.wal_max_bytes \
+                        and tail <= WAL_FINISH_MAX_FRAMES and self.clock() >= self._wal_retry_at:
+                    self._finish_wal(conn)
         except sqlite3.Error as exc:
             log.warning("WAL checkpoint failed: %r", exc)
 
-    @staticmethod
-    def _cconn_passive(conn: sqlite3.Connection) -> None:
-        conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+    def _passive(self, conn) -> tuple[int, int, int]:
+        """一次 PASSIVE：(busy, WAL 裡的頁數, 已寫回的頁數)。"""
+        busy, frames, done = conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        self.wal_log_bytes = max(0, frames) * WAL_FRAME_BYTES
+        return busy, frames, done
+
+    def _stop_writes(self) -> bool:
+        """呼叫端持有 _ckpt_lock。先拿主讀取連線的鎖、再拿寫入鎖（等待都有上限）；拿到回 True，呼叫端做完要 _resume_writes。
+        先拿讀取鎖：等讀取結束的這段時間寫入照常（W5.10 實測，0.5 CPU 下先拿寫入鎖再等讀取鎖，停寫的大半是在等讀取鎖，
+        最長 70 ms）。這段期間 _read 改到執行緒等、_read_sync 改用臨時連線讀。沒有程式碼拿著寫入鎖再拿讀取鎖
+        （主讀取連線第一次開時會拿寫入鎖，但那時主連線已經開過，不會走到；而且兩邊的等待都有上限）。"""
+        if not self._rlock.acquire(timeout=self.wal_lock_wait_s):
+            self._wal_skip("read lock busy")
+            return False
+        if not self._lock.acquire(timeout=self.wal_lock_wait_s):
+            self._rlock.release()
+            self._wal_skip("write lock busy")
+            return False
+        self._stopped_at = time.perf_counter()             # 停寫從拿到寫入鎖算起
+        return True
+
+    def _resume_writes(self) -> None:
+        self._lock.release()
+        self._rlock.release()
+        self._record_pause(self._stopped_at)
+
+    def _finish_wal(self, conn) -> None:
+        """呼叫端持有 _ckpt_lock。停寫（_stop_writes），寫回最後幾頁：全部寫回就算成功，下一筆寫入（沒有讀取用到 WAL：
+        之後開始的讀取直接讀資料庫檔）從頭重用 WAL。停寫期間只做這一次 PASSIVE（寫回尾巴、兩次 fsync），不 ftruncate。
+        寫回不完（別的連線的讀取交易還用著舊的頁）：這一輪放棄、WAL_RETRY_S 內不再試，寫入不會一直停。"""
+        if not self._stop_writes():
+            return
+        try:
+            busy, frames, done = self._passive(conn)
+            if busy or done < frames:
+                self._wal_skip("a reader holds the WAL")
+            else:
+                self.wal_restarts += 1
+        finally:
+            self._resume_writes()
+
+    def _record_pause(self, t0: float) -> None:
+        self.wal_pause_ms.append((time.perf_counter() - t0) * 1000)
+        self.wal_pause_at.append(self.clock())
+
+    def _truncate_quiet(self, conn) -> None:
+        """啟動與關閉（沒有別的寫入）：寫回全部並把 WAL 截成 0；別的程序還在讀就算了（不等）。"""
+        try:
+            conn.execute(f"PRAGMA busy_timeout={WAL_READER_WAIT_MS}")
+            if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
+                self.wal_truncations += 1
+        except sqlite3.Error as exc:
+            log.warning("WAL truncate failed: %r", exc)
+        finally:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("PRAGMA busy_timeout=5000")
 
     def _wal_size(self) -> int:
         try:
@@ -802,35 +886,26 @@ class Database:
             return 0
 
     def _truncate_wal(self, conn: sqlite3.Connection) -> None:
-        """呼叫端持有 _ckpt_lock。依序拿寫入鎖、讀取鎖（都有等待上限；順序同 _read_on_rconn 第一次開連線），
+        """呼叫端持有 _ckpt_lock。只在 WAL 檔超過上限的 WAL_HARD_FACTOR 倍時（W5.10）。停寫（_stop_writes）後
         本程序就沒有寫入，也沒有主讀取連線的讀取交易；TRUNCATE 寫回剩下的頁面、把 WAL 截成 0。
         只拿寫入鎖時，連續不斷的讀取會讓 TRUNCATE 一直等不到（實測 30 MB/s 時 WAL 到 546 MB）。這段期間：
         事件迴圈上的寫入與 _read 改到執行緒等（不卡迴圈）；_read_sync 改用臨時連線讀（不等）。
         其他連線（臨時讀取、別的程序）的讀取交易最多等 WAL_READER_WAIT_MS；等不到這一輪放棄、WAL_RETRY_S 內不再試，
         所以長的讀取只會延後截斷，不會讓寫入一直停住。"""
-        if not self._lock.acquire(timeout=self.wal_lock_wait_s):
-            self._wal_skip("write lock busy")
+        if not self._stop_writes():
             return
-        t0 = time.perf_counter()                           # 停寫從拿到寫入鎖算起
         try:
-            if not self._rlock.acquire(timeout=self.wal_lock_wait_s):
-                self._wal_skip("read lock busy")
-                return
+            conn.execute(f"PRAGMA busy_timeout={WAL_READER_WAIT_MS}")
             try:
-                conn.execute(f"PRAGMA busy_timeout={WAL_READER_WAIT_MS}")
-                try:
-                    busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
-                finally:
-                    conn.execute("PRAGMA busy_timeout=5000")
+                busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
             finally:
-                self._rlock.release()
+                conn.execute("PRAGMA busy_timeout=5000")
             if busy:
                 self._wal_skip("a reader holds the WAL")
             else:
                 self.wal_truncations += 1
         finally:
-            self._lock.release()
-            self.wal_pause_ms.append((time.perf_counter() - t0) * 1000)
+            self._resume_writes()
 
     def _wal_skip(self, why: str) -> None:
         self.wal_truncate_skips += 1
@@ -984,6 +1059,8 @@ class Database:
         with self._lock:
             fresh = not os.path.exists(self.path) or os.path.getsize(self.path) == 0 if self.path != ":memory:" else True
             c = self._connect()
+            if self.path != ":memory:" and self._wal_size() > 0:
+                self._truncate_quiet(c)                            # 上次當掉留下的 WAL：還沒有寫入，截成 0（W5.10）
             if fresh:
                 c.execute("PRAGMA auto_vacuum = INCREMENTAL")      # 新建資料庫才設（§2.5）
             c.executescript(_SCHEMA)                               # 版本 0 的表
