@@ -997,3 +997,68 @@ Neither reference had a tx or lock window over threshold.
 
 **Remaining risk.** Even with truncation off, 50 rooms with W4 traffic runs at about 0.9 of periods throttled. The
 other-p95 row may still fail over 10 minutes after the fix; this needs the formal re-run on the fixed hash.
+
+### W5.14 CPU profile on 357573c (truncation off, fast host)
+
+**Setup.**
+- Docker `--cpus 0.5 --memory 512m`, fresh DB, faults all, all flags, `FEYNRUTA_DB_WAL_MAX_MB=100000`, 30 + 150 s.
+- py-spy ran at 50 Hz for 100 s from t = 50 s. Idle stacks are removed: pool workers waiting for work and the loop in
+  epoll.
+- Shares are of the remaining "busy" samples. Throttled time also shows up as busy, so absolute costs come from the
+  CPU differences between runs, not from sample counts.
+
+| Run | Load | CPU (of 1 core) | Throttled | `EXP_LAB` p95 | Other p95 |
+| --- | --- | --- | --- | --- | --- |
+| P1 | W4, 50 rooms, movers at 10/s | 47.0 % | 0.89 | 207 ms | 201 ms |
+| P2 | W4, 50 rooms, movers at 0.5/s | 32.3 % | 0.41 | 56 ms | 59 ms |
+| P3 | W4 + G08 `--g08-blind`, 25 rooms | 34.0 % | 0.43 | 53 ms | 53 ms |
+| P4 | W4 + G08 with `boss_state` polling, 25 rooms | 34.6 % | 0.39 | 36 ms | 48 ms |
+
+**By message (P1).**
+
+| Message | Share |
+| --- | --- |
+| `EXP_LAB` (plan, commit, reply, fan-out) | 28.3 % |
+| `EXP_MOVE` handle + broadcast | 14.7 % |
+| WS receive, frame parsing, keepalive | 12.8 % |
+| Other game messages | 8.8 % |
+| `JOIN_ROOM` / `CREATE_ROOM` (tool round churn) | 6.8 % |
+| DB background (checkpoint, event writer, reports drain) | 6.3 % |
+| `LEAVE_ROOM` | 5.0 % |
+| Room timers | 4.5 % |
+| `LIST_ROOMS` | 3.7 % |
+| HTTP (login, seams, stats) | 2.5 % |
+| Other | 6.7 % |
+
+**By concern (P1, inclusive, overlapping).**
+- Broadcast fan-out (`Hub.dispatch` / `_deliver`): 18.6 %. Socket send (`Connection.send_text` and below): 17.5 %. Of
+  that, uvicorn `WebSocketsSansIOProtocol.send` alone is 12.9 % self time.
+- Lab planning copies (`_clone_player` deepcopy): 8.1 %.
+- JSON encode: 7.8 %. Each push is already encoded once for all recipients.
+- `LearningHistory`: 7.4 %.
+- SQLite write path: 6.9 %. Checkpoint: 2.5 %.
+- pydantic validation: 5.0 %.
+- Logging: 0.1 %.
+
+**Movers by themselves.** 50 rooms × 2 movers = 100 movers (not 200), about 1 000 moves/s, each broadcast to 3
+others. Dropping their rate from 10/s to 0.5/s (P1 → P2) has these effects:
+- CPU falls from 47.0 % to 32.3 % of a core: 14.7 points, about 29 % of the 0.5 quota. That is about 0.15 ms of CPU
+  per move, including receive and the 3 sends.
+- Throttling falls from 0.89 to 0.41 of periods. `EXP_LAB` p95 falls from 207 to 56 ms.
+- lab-engine changes this path on g04-w5k, so this is the before number.
+
+**G08 (P3, blind).** G08 boss code and its sends take about 7 % of busy samples. With polling (P4), the tool's
+`boss_state` HTTP requests (28/s) take about 5 % (HTTP path 5.5 % against 0.5 % blind). The rest is W4 and lab work.
+
+**The three cheapest real savings.**
+1. **Coalesce the position fan-out.** Send one per-room positions frame per tick instead of one frame per move per
+   recipient. Moves cost about 29 % of the quota, and most of that is per-recipient socket sends. lab-engine, g04-w5k.
+2. **Copy only what a lab plan touches.** `_clone_player` deepcopies 17 player fields on every `EXP_LAB` action,
+   including the growing `log`, `mistakes` and `events_mem`. That is 8–10 %, and it grows with visit length.
+   lab-engine, lab.py.
+3. **Cache the `LIST_ROOMS` payload** until the lobby changes: 3.7–6.4 %. backend-core.
+
+The `LearningHistory` fold (7 %) and per-event pydantic validation (5 %) come next.
+
+**Room churn is tool behaviour.** The tool's `JOIN_ROOM` / `LEAVE_ROOM` between rounds costs about 12 %. §11.2 does
+not name that churn.
