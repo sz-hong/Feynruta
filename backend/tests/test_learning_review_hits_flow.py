@@ -16,7 +16,9 @@ def test_bluff_only_pays_the_round_once_with_source_bluff(tmp_path, monkeypatch,
 
     def lesson_first(self, *a, **kw):                    # the lesson's point is round 1 (the rest stay random)
         real(self, *a, **kw)
-        self.questions.sort(key=lambda q: (q[0], q[1].point_id) != LESSON)
+        n = len(self.questions)
+        point = self.pack.concept(LESSON[0]).point(LESSON[1])
+        self.questions = [(LESSON[0], point)] + [q for q in self.questions if q[1].point_id != LESSON[1]][:n - 1]
     monkeypatch.setattr(fib_mod.FibGame, "__init__", lesson_first)
     fa.packs(tmp_path, monkeypatch, villagers=False)
     _old_database(str(tmp_path / f"bluff-{side}.db"))
