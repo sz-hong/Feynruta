@@ -70,7 +70,8 @@ class _Prefix:
     ``ov`` 是私有的 _Fold，只在延伸時改它；每次讀取都在 ``_Fold(ov)`` 的覆蓋層上摺工作副本，
     所以讀取端拿不到、也改不到這裡的狀態。"""
 
-    __slots__ = ("visit_id", "pack_id", "gen", "tail", "tail_len", "n", "ov", "derived", "events", "seen", "last")
+    __slots__ = ("visit_id", "pack_id", "gen", "tail", "tail_len", "n", "ov", "derived", "events", "seen", "last",
+                 "__weakref__")
 
     def __init__(self, visit_id, pack_id, gen, tail, tail_len, ov) -> None:
         self.visit_id, self.pack_id, self.gen = visit_id, pack_id, gen
