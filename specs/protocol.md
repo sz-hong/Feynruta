@@ -336,6 +336,7 @@ sequenceDiagram
 - （W5m，位置合併）`exp_ai_enabled` 開啟時 `features` 另帶 `"pos_batch_v1"`（開關關閉時照舊沒有 `features`，AC-SYNC-21 不變）。Client 看到後，探險的 `CREATE_ROOM`、`JOIN_ROOM` 帶 `pos_batch_v1: true`；不論房間是不是擴充房都可以宣告。能力跟著**目前這條連線最後一次**的宣告：每次 `CREATE_ROOM`／`JOIN_ROOM`（含已在房內重送的 `JOIN_ROOM`）依這次的欄位重設；新登入（重連、被第二次登入踢掉）在重新宣告前一律視為沒有宣告。
   - 宣告過的人：其他人的移動改由 `EXP_PLAYERS_BATCH` 合併送達，不再收逐則的移動 `EXP_PLAYERS`。登島（`joined: true`）、被浪打回入口、閘門關閉時補送等非移動的 `EXP_PLAYERS` 照舊逐則送給所有人。
   - 沒宣告的人（舊 Client、開關關閉、舊 Server）：完全照舊收逐則的 `EXP_PLAYERS`。房間裡沒有人宣告時，Server 的移動處理與 W5k 完全相同（不排合併計時器）。
+  - 看得見的代價：網頁依 `age_ms` 把合併的位置畫在 250 ms 之前並依時間內插（第一筆、或停下超過 300 ms 再走時，先以畫面上的位置補一個起點，不往回跳也不一步跨完）。其他人的化身因此比逐則的指數平滑多晚約 0.09 秒，走路速度更均勻；自己的化身不受影響。
 
 
 ### 新增 Client → Server 訊息

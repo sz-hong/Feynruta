@@ -426,7 +426,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         online = {u for u in self.players if u not in self.disconnected}
         if isinstance(outbound, _PosBatch):                     # 內容已依收件人過濾（_batch_out）
             return set(outbound.users) & online & self.pos_batch
-        if outbound.message.get("type") == "EXP_PLAYERS_BATCH":   # 失去收件人名單的合併位置：不送（可能含凍結位置）
+        msg = getattr(outbound, "message", None)
+        if isinstance(msg, dict) and msg.get("type") == "EXP_PLAYERS_BATCH":   # 失去收件人名單的合併位置：不送（可能含凍結位置）
             log.error("privacy: dropped EXP_PLAYERS_BATCH without its recipient list")
             return set()
         if a.kind == "all":

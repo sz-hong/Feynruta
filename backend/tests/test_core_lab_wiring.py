@@ -191,10 +191,10 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
 
     join = h.hub._expedition_join
 
-    async def join_while_other_task_holds_lock(room, user, fresh=False):
+    async def join_while_other_task_holds_lock(room, user, fresh=False, pos_batch=False):
         """乙登島時讓另一個 task 先拿著房鎖（決定性地重現「機器忙、截止時間 task 正在跑」）。"""
         if user != "bob":
-            return await join(room, user, fresh)
+            return await join(room, user, fresh, pos_batch)
 
         me = asyncio.current_task()
         lock = h.hub._room_lock(room)
@@ -212,7 +212,7 @@ async def test_r4_learning_ctx_is_loaded_before_add_player_outside_the_room_lock
         t = asyncio.create_task(holder())
         await other_holds.wait()
         try:
-            await join(room, user, fresh)
+            await join(room, user, fresh, pos_batch)
         finally:
             lock.before_acquire = None
             await t

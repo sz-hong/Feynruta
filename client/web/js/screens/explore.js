@@ -102,7 +102,7 @@
   const angleLerp = (a, b, k) => { const d = Math.atan2(Math.sin(b - a), Math.cos(b - a)); return a + d * k; };
   // W5m：EXP_PLAYERS_BATCH 的位置帶 age_ms（Server 收到那次移動到送出的時間），依時間內插、畫在 POS_DELAY 之前，
   // 合併頻率和移動頻率錯開時速度也均勻。逐則的 EXP_PLAYERS 照舊用指數平滑（舊 Server 與非移動的位置）。
-  const POS_DELAY = 250, POS_KEEP = 2000;
+  const POS_DELAY = 250, POS_KEEP = 2000, POS_GAP = 300, POS_SEED = 100;
   const later = (ms, fn) => { const id = setTimeout(fn, ms); pendingOps.push(id); return id; };
   const zoneName = i => (!world ? "" : i >= world.zones.length ? "🗼 山頂" : `第 ${i + 1} 區・${world.zones[i].name}`);
   const doneSet = () => new Set([...((st && st.done) || []), ...((st && st.bosses) || [])]);
@@ -192,6 +192,11 @@
       if (!o) { upsertOther(q, false); continue; }
       const t = now - Math.max(0, Math.min(1000, +q.age_ms || 0));
       const h = o.hist || (o.hist = []);
+      // 第一筆、或停了一陣子再走：先以畫面上的位置補一個起點（新樣本前 POS_SEED），否則會先往回跳或一步跨完
+      if (!h.length || t - h[h.length - 1].t > POS_GAP) {
+        const st = h.length ? Math.max(t - POS_SEED, h[h.length - 1].t + 1) : t - POS_SEED;
+        h.push({ t: st, x: o.x, z: o.z, h: o.h });
+      }
       if (h.length && t <= h[h.length - 1].t) h[h.length - 1] = { t, x: q.x, z: q.z, h: q.heading };
       else h.push({ t, x: q.x, z: q.z, h: q.heading });
       while (h.length > 2 && h[1].t < now - POS_KEEP) h.shift();
@@ -199,10 +204,11 @@
     }
   }
 
-  /** 依時間內插的位置（rt 落在樣本之間）；還沒有可內插的樣本回 null（照指數平滑追最新位置）。 */
+  /** 依時間內插的位置（rt 落在樣本之間；早於第一筆時停在第一筆）；沒有樣本回 null（照指數平滑追最新位置）。 */
   function sampleAt(o, rt) {
     const h = o.hist;
-    if (!h || !h.length || rt < h[0].t) return null;
+    if (!h || !h.length) return null;
+    if (rt < h[0].t) return h[0];
     let i = h.length - 1;
     while (i > 0 && h[i].t > rt) i--;
     if (i === h.length - 1) return h[i];
