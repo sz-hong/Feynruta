@@ -5,6 +5,8 @@ director table order of AC-EAI-08 still decides). A reconnect does not bring a h
 The page side (a correction card the server cannot see) is client/tests/web/journey_cases.js."""
 from __future__ import annotations
 
+import copy
+
 from backend.learning.director import DirectorView
 from backend.tests.test_lab_director import _box, _fallback
 from backend.tests.test_lab_kit import EV_OK
@@ -95,3 +97,17 @@ def test_reconnect_does_not_bring_back_a_held_or_shown_card():
     b.clear_sent()
     b.deliver(b.g.on_reconnect("amy"))
     assert b.got("amy", "EXP_DIRECTOR") == []                       # shown once; not resent
+
+
+def test_a_probe_left_open_by_a_lost_visit_does_not_hold_cards_after_landing_again():
+    """Only the save survives (restart, or a grace expiry): the probe in it has no outcome, but nothing is on screen."""
+    b, _ = _box(users=("amy", "ben"), view=_fallback)
+    _done_with_probe(b)
+    save = copy.deepcopy(b.p("amy").save())
+    assert [r["probe"]["outcome"] for recs in save["eai_v1"]["pending"].values() for r in recs.values()
+            if r.get("probe")] == [None]
+    b.g.remove_player("amy")
+    b.deliver(b.g.add_player("amy", save))
+    b.clear_sent()
+    b.deliver(b.g.direct_for(b.p("amy"), "zone_entered"))
+    assert len(b.got("amy", "EXP_DIRECTOR")) == 1

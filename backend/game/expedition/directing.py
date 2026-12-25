@@ -113,6 +113,8 @@ class DirectorMixin:
         """本人有修正（村民的再講一次）、學徒或村民追問、或未關的無提示探針開著（Server 看得到的狀態）。"""
         if p.talk is not None:
             return True
+        if not (p.current and p.current.get("lab")):       # 探針只在實驗裡看得到；離開後又回來，存檔裡未關的不算
+            return False
         key = self._pkey()
         return any((r := self._rec_ro(p, key, item).get("probe")) and not r.get("outcome")
                    for item in set(self.world.activities.values()))
