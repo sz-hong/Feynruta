@@ -105,8 +105,9 @@ def test_final_position_check_counts_seen_and_missing(monkeypatch):
     for o in (a, c):
         o.seen_pos["d"] = (3.0, 4.0)
     b.seen_pos["d"] = (2.5, 4.0)                                     # b holds an older position of d
+    room.final_wait_s = 0
     asyncio.run(room.check_final_positions([0, 0, 0, 0]))
-    assert st.pos == {"final position seen": 5, "final position MISSING": 1}
+    assert st.pos == {"final position seen": 5, "final position MISSING after 5 s": 1}
     assert st.samples[0]["observer"] == "b" and st.samples[0]["mover"] == "d"
 
 
@@ -235,3 +236,31 @@ def test_chat_timer_survives_rounds_on_a_kept_island(monkeypatch):
     asyncio.run(two_rounds())
     chats = [n for n, t in sent if t == "EXP_CHAT"]
     assert sorted(chats) == ["c", "d"]                            # one chat each, not one per round
+
+
+def test_a_final_position_that_arrives_after_half_a_second_counts_as_late_not_missing(monkeypatch):
+    """The 0.5 s check is ours, not the spec's (EXP_PLAYERS_BATCH every 0.1 s, SPEC-EXP §EXP_MOVE); a position that
+    arrives later is reported as late with its delay, so a slow server is not mistaken for a lost position."""
+    real_sleep = asyncio.sleep
+    calls = {"n": 0}
+    room, st, (a, b, c, d) = _room(_args())
+    for x in (a, b, c, d):
+        x.task = asyncio.Future(loop=asyncio.new_event_loop())
+    c.last_sent, d.last_sent = (1.0, 2.0), (3.0, 4.0)
+    for o in (a, b, d):
+        o.seen_pos["c"] = (1.0, 2.0)
+    for o in (a, c):
+        o.seen_pos["d"] = (3.0, 4.0)
+    b.seen_pos["d"] = (2.5, 4.0)
+
+    async def fake_sleep(t, *k):
+        calls["n"] += 1
+        if calls["n"] == 3:                                          # the batch reaches b on the second poll
+            b.seen_pos["d"] = (3.0, 4.0)
+            b.seen_at["d"] = loadtest.time.perf_counter()
+        await real_sleep(0)
+    monkeypatch.setattr(loadtest.asyncio, "sleep", fake_sleep)
+    room.final_wait_s = 5.0
+    asyncio.run(room.check_final_positions([0, 0, 0, 0]))
+    assert st.pos == {"final position seen": 5, "final position late (0.5–5 s)": 1}
+    assert len(st.pos_late) == 1 and st.pos_late[0] >= 0

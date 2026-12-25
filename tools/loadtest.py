@@ -328,6 +328,7 @@ class LabStats:
     g08_closed: dict[str, dict[str, int]] = field(default_factory=dict)     # 已收工場次：每人 answered／unanswered
     samples: list[dict] = field(default_factory=list)
     pos: dict[str, int] = field(default_factory=dict)                      # W5m：位置訊框與最後位置檢查（覆蓋率）
+    pos_late: list = field(default_factory=list)                           # 晚到的最後位置：停下後幾毫秒才收到
 
     def pos_count(self, name: str, n: int = 1) -> None:
         self.pos[name] = self.pos.get(name, 0) + n
@@ -387,6 +388,7 @@ class LabClient:
         self.seen_pos: dict[str, tuple[float, float]] = {}   # 收到的其他人最後位置（EXP_PLAYERS／EXP_PLAYERS_BATCH）
         self.last_sent: tuple[float, float] | None = None
         self.last_chat = 0.0
+        self.seen_at: dict[str, float] = {}
         self.frozen_watch: dict[str, tuple[str, object]] = {}   # 離組者 → (原組 lab_id, 離組當下看到的位置)
         self.boss_reset()
 
@@ -520,6 +522,7 @@ class LabClient:
                     elif isinstance(p.get("user"), str):
                         self._frozen_check(p["user"], (p.get("x"), p.get("z")), "EXP_PLAYERS")
                         self.seen_pos[p["user"]] = (p.get("x"), p.get("z"))
+                        self.seen_at[p["user"]] = time.perf_counter()
                         if not p.get("joined"):
                             self.st.pos_count("EXP_PLAYERS frames (per move)")
                 elif t == "EXP_PLAYERS_BATCH" and isinstance(p, dict):
@@ -528,6 +531,7 @@ class LabClient:
                         if isinstance(q, dict) and isinstance(q.get("user"), str) and q["user"] != self.name:
                             self._frozen_check(q["user"], (q.get("x"), q.get("z")), "EXP_PLAYERS_BATCH")
                             self.seen_pos[q["user"]] = (q.get("x"), q.get("z"))
+                            self.seen_at[q["user"]] = time.perf_counter()
                             self.st.pos_count("EXP_PLAYERS_BATCH entries")
                 if t == "ERROR" and isinstance(p, dict) and p.get("code") == "TOO_FAR":
                     self.note("TOO_FAR")
@@ -652,6 +656,12 @@ def still_member(c, lab: dict | None) -> bool:
 ISLAND_HALF_WIDTH = 22.0   # backend/game/expedition/world.py HALF_WIDTH（工具不匯入 Server 模組）
 
 
+def _pos_match(got, want) -> bool:
+    """Server 位置取到小數兩位；容許 0.011。"""
+    return got is not None and all(isinstance(v, (int, float)) for v in got) \
+        and abs(got[0] - want[0]) <= 0.011 and abs(got[1] - want[1]) <= 0.011
+
+
 def _sun(lab: dict) -> dict:
     return ((lab or {}).get("controls") or {}).get("sun") or {}
 
@@ -663,6 +673,7 @@ class Room:
         self.idx, self.clients, self.st, self.args, self.seam = idx, clients, st, args, seam
         self.next_disconnect = time.perf_counter() + random.uniform(30, args.disconnect_every)
         self.rounds = 0
+        self.final_wait_s = 5.0                                  # 最後位置：停下後最多等幾秒（測試設 0）
         self.code: str | None = None                  # --no-room-churn：沿用的房號
         self.kept_outcomes: collections.Counter = collections.Counter()   # --no-room-churn：收工前的關主結果
 
@@ -673,9 +684,12 @@ class Room:
         return payload
 
     async def check_final_positions(self, marks: list[int]) -> None:
-        """W5m：移動停下後，每位其他玩家都要收到每位走動者最後送出的位置（逐則或合併）。注入斷線的人不算。"""
+        """W5m：移動停下後，每位其他玩家都要收到每位走動者最後送出的位置（逐則或合併）。注入斷線的人不算。
+        0.5 秒內收到算 seen；之後再等到 5 秒：收到算 late（記延遲），還沒收到算 MISSING，並問 Server 它記的位置。"""
+        t_stop = time.perf_counter()
         await asyncio.sleep(0.5)                                  # 合併每 0.1 秒一則；待送的位置由計時器送出
         movers = self.clients[2:]
+        pending = []
         for m in movers:
             if m.last_sent is None or not m.alive or m.injected_closes != marks[self.clients.index(m)]:
                 continue
@@ -685,14 +699,34 @@ class Room:
             for o in self.clients:
                 if o is m or not o.alive or o.injected_closes != marks[self.clients.index(o)]:
                     continue
-                got = o.seen_pos.get(m.name)
-                if got is not None and all(isinstance(v, (int, float)) for v in got) \
-                        and abs(got[0] - want[0]) <= 0.011 and abs(got[1] - want[1]) <= 0.011:
+                if _pos_match(o.seen_pos.get(m.name), want):
                     self.st.pos_count("final position seen")
                 else:
-                    self.st.pos_count("final position MISSING")
-                    self.st.sample("final position", observer=o.name, mover=m.name, want=want, got=got,
-                                   batch=("pos_batch_v1" in o.features), mover_events=list(getattr(m, "ev_hist", []))[-5:])
+                    pending.append((m, o, want, o.seen_pos.get(m.name)))
+        end = t_stop + self.final_wait_s
+        while pending and time.perf_counter() < end:
+            await asyncio.sleep(0.1)
+            still = []
+            for m, o, want, got0 in pending:
+                if _pos_match(o.seen_pos.get(m.name), want):
+                    self.st.pos_count("final position late (0.5–5 s)")
+                    self.st.pos_late.append(round((o.seen_at.get(m.name, time.perf_counter()) - t_stop) * 1000))
+                else:
+                    still.append((m, o, want, got0))
+            pending = still
+        for m, o, want, got0 in pending:
+            server = None
+            if self.seam is not None:
+                try:
+                    server = await self.seam("POST", "/_loadtest/pos", {"user": m.name})
+                except Exception as exc:                         # 只是現場資料
+                    server = {"error": repr(exc)}
+            alive = o.alive and m.alive and o.injected_closes == marks[self.clients.index(o)] \
+                and m.injected_closes == marks[self.clients.index(m)]
+            self.st.pos_count("final position MISSING after 5 s" if alive else "final position: closed while waiting")
+            self.st.sample("final position", observer=o.name, mover=m.name, want=want, got_at_0_5s=got0,
+                           got_at_5s=o.seen_pos.get(m.name), server=server, batch=("pos_batch_v1" in o.features),
+                           mover_events=list(getattr(m, "ev_hist", []))[-5:])
 
     def fresh_for_round(self) -> bool:
         """--w4-traffic：隔輪沿用存檔。探針（每人一次，存在 eai.probes_seen）優先於學徒追問（X-1），
@@ -1293,6 +1327,7 @@ async def run_lab(args) -> dict:
            "g08_traffic": st.g08, "g08_sent": dict(sorted(st.g08_sent.items())),
            "pos_batch": getattr(args, "pos_batch", "auto"), "room_churn": not getattr(args, "no_room_churn", False),
            "positions": dict(sorted(st.pos.items())),
+           "positions_late_ms": sorted(st.pos_late),
            "client_loop_lag_p95_by_minute": by_minute(st.loop_lag, st.t0 + st.warmup),
            "errors": st.errors, "error_samples": st.samples, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
            "server_samples": st.server, "inflight_sessions_at_end": final.get("inflight_sessions", [])}
