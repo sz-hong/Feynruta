@@ -327,6 +327,12 @@ class LabStats:
     g08_sent: dict[str, int] = field(default_factory=dict)
     g08_closed: dict[str, dict[str, int]] = field(default_factory=dict)     # 已收工場次：每人 answered／unanswered
     samples: list[dict] = field(default_factory=list)
+    pos: dict[str, int] = field(default_factory=dict)                      # W5m：位置訊框與最後位置檢查（覆蓋率）
+    pos_late: list = field(default_factory=list)                           # 晚到的最後位置：停下後幾毫秒才收到
+    pos_late_at: list = field(default_factory=list)                        # (停下的牆上時刻, 房, 延遲 ms)
+
+    def pos_count(self, name: str, n: int = 1) -> None:
+        self.pos[name] = self.pos.get(name, 0) + n
 
     def w4_count(self, name: str) -> None:
         self.w4_sent[name] = self.w4_sent.get(name, 0) + 1
@@ -379,6 +385,15 @@ class LabClient:
         self.expect_close = False                     # 注入的斷線／被踢：不算非注入斷線
         self.closed_code: int | None = None
         self.injected_codes: list[int] = []          # 每次注入關閉預期的 close code；open() 不清（R-5）
+        self.features: list[str] = []                 # AUTH 的 features（SPEC-PROTO 啟用與版本協商）
+        self.seen_pos: dict[str, tuple[float, float]] = {}   # 收到的其他人最後位置（EXP_PLAYERS／EXP_PLAYERS_BATCH）
+        self.last_sent: tuple[float, float] | None = None
+        self.last_chat = 0.0
+        self.room_code: str | None = None             # 目前所在探險島的代號（CREATE_ROOM／JOIN_ROOM 成功後）
+        self.pos_batch_auto = False                   # 這個 Client 宣告 pos_batch_v1（--pos-batch auto）
+        self.redeclare: str | None = None             # None／armed／sent（W5q 重連後重新宣告）
+        self.seen_at: dict[str, float] = {}
+        self.frozen_watch: dict[str, tuple[str, object]] = {}   # 離組者 → (原組 lab_id, 離組當下看到的位置)
         self.boss_reset()
 
     # ------------------------------------------------------------ --g08-blind：只靠收到的訊框推回合狀態
@@ -452,7 +467,13 @@ class LabClient:
         r = await self.req("AUTH", {"token": self.token})
         if r["type"] != "RESULT":
             raise RuntimeError(f"AUTH {r}")
+        feats = (r.get("payload") or {}).get("features")
+        self.features = [f for f in feats if isinstance(f, str)] if isinstance(feats, list) else []
         self.note("auth ok")
+        # W5q（protocol「啟用與版本協商」，同 client/app.py）：重連回島、這次 AUTH 有 pos_batch_v1 →
+        # 登入後第一則 EXP_WORLD 時對原島送一次 JOIN_ROOM（不帶 fresh）重新宣告；第一次登入不送
+        self.redeclare = ("armed" if self.pos_batch_auto and "pos_batch_v1" in self.features and self.room_code
+                          else None)
 
     @property
     def alive(self) -> bool:
@@ -464,6 +485,23 @@ class LabClient:
             h = self.__dict__.setdefault("lab_hist", collections.deque(maxlen=40))      # 錯誤現場用（error_samples）
             h.append((round(time.perf_counter() - self.st.t0, 2), lab["lab_id"][-6:], lab.get("phase"),
                       [(m.get("user"), m.get("status"), m.get("online")) for m in lab.get("members", [])]))
+
+    def _frozen_check(self, user: str, pos, frame: str) -> None:
+        """SPEC-EXP-LAB §2.5 發布閘門：原組還在 predict 時，離組者的位置對原組成員凍結在離組當下。
+        收到與凍結值不同的位置就記一筆（附樣本）；原組離開 predict 後不再看。"""
+        w = self.frozen_watch.get(user)
+        if w is None:
+            return
+        lab = self.labs.get(w[0]) or {}
+        if lab.get("phase") != "predict":
+            self.frozen_watch.pop(user, None)
+            return
+        if w[1] is not None and pos == tuple(w[1]):
+            self.st.pos_count("frozen position resent unchanged")
+            return
+        self.st.pos_count("frozen position LEAKED")
+        self.st.sample("frozen position leak", observer=self.name, departed=user, frame=frame, got=pos, frozen=w[1],
+                       lab_phase=lab.get("phase"), members=[(m.get("user"), m.get("status")) for m in lab.get("members", [])])
 
     async def _read(self, ws) -> None:
         try:
@@ -486,8 +524,26 @@ class LabClient:
                     self.world = p
                     self.world_ev.set()
                     self.note("EXP_WORLD", p.get("seed"))
-                elif t == "EXP_PLAYERS" and isinstance(p, dict) and p.get("user") == self.name:
-                    self.note("moved by server", p.get("x"), p.get("z"))
+                    if self.redeclare == "armed" and ws is self.ws:
+                        self.redeclare = "sent"
+                        asyncio.create_task(self._redeclare(self.room_code))
+                elif t == "EXP_PLAYERS" and isinstance(p, dict):
+                    if p.get("user") == self.name:
+                        self.note("moved by server", p.get("x"), p.get("z"))
+                    elif isinstance(p.get("user"), str):
+                        self._frozen_check(p["user"], (p.get("x"), p.get("z")), "EXP_PLAYERS")
+                        self.seen_pos[p["user"]] = (p.get("x"), p.get("z"))
+                        self.seen_at[p["user"]] = time.perf_counter()
+                        if not p.get("joined"):
+                            self.st.pos_count("EXP_PLAYERS frames (per move)")
+                elif t == "EXP_PLAYERS_BATCH" and isinstance(p, dict):
+                    self.st.pos_count("EXP_PLAYERS_BATCH frames")
+                    for q in p.get("players") or []:
+                        if isinstance(q, dict) and isinstance(q.get("user"), str) and q["user"] != self.name:
+                            self._frozen_check(q["user"], (q.get("x"), q.get("z")), "EXP_PLAYERS_BATCH")
+                            self.seen_pos[q["user"]] = (q.get("x"), q.get("z"))
+                            self.seen_at[q["user"]] = time.perf_counter()
+                            self.st.pos_count("EXP_PLAYERS_BATCH entries")
                 if t == "ERROR" and isinstance(p, dict) and p.get("code") == "TOO_FAR":
                     self.note("TOO_FAR")
                 if t in ("RESULT", "EXP_LAB", "EXP_STATE") and isinstance(p, dict) and knocked_out(p):
@@ -502,6 +558,17 @@ class LabClient:
                 if not fut.done():
                     fut.set_exception(SocketClosed(self, self.closed_code))
             self.waiting.clear()
+
+    async def _redeclare(self, code: str | None) -> None:
+        """W5q：重連後對原島的 JOIN_ROOM。Server 只對本人重送快照；這裡照常套用（快照就是目前狀態，工具
+        沒有拖到一半的拉桿等畫面狀態要保護），失敗則留在逐則位置（同 Client：不提示）。"""
+        try:
+            r = await self.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "pos_batch_v1": True})
+        except (ConnectionError, asyncio.TimeoutError, websockets.ConnectionClosed, SocketClosed):
+            self.st.pos_count("re-declare after reconnect: connection closed")
+            return
+        self.st.pos_count("re-declare after reconnect: RESULT" if r["type"] == "RESULT"
+                          else f"re-declare after reconnect: {r['payload'].get('code')}")
 
     async def req(self, t: str, payload: dict, kind: str | None = None, timeout: float = 30) -> dict:
         self.rid += 1
@@ -538,6 +605,9 @@ class LabClient:
 
     async def move_to(self, x: float, z: float) -> None:
         self.note("move", x, z)
+        self.last_sent = (x, z)
+        if self.st.counted(time.perf_counter()):                 # 量測區間內送出的移動（CPU／動作的分母）
+            self.st.pos_count("EXP_MOVE sent (measured)")
         await self.ws.send(json.dumps({"type": "EXP_MOVE", "payload": {"x": x, "z": z, "heading": 0}}))
 
     async def drop(self, code: int = 1000) -> None:
@@ -605,6 +675,15 @@ def still_member(c, lab: dict | None) -> bool:
     return any(m.get("user") == c.name for m in (lab or {}).get("members", []))
 
 
+ISLAND_HALF_WIDTH = 22.0   # backend/game/expedition/world.py HALF_WIDTH（工具不匯入 Server 模組）
+
+
+def _pos_match(got, want) -> bool:
+    """Server 位置取到小數兩位；容許 0.011。"""
+    return got is not None and all(isinstance(v, (int, float)) for v in got) \
+        and abs(got[0] - want[0]) <= 0.011 and abs(got[1] - want[1]) <= 0.011
+
+
 def _sun(lab: dict) -> dict:
     return ((lab or {}).get("controls") or {}).get("sun") or {}
 
@@ -616,6 +695,65 @@ class Room:
         self.idx, self.clients, self.st, self.args, self.seam = idx, clients, st, args, seam
         self.next_disconnect = time.perf_counter() + random.uniform(30, args.disconnect_every)
         self.rounds = 0
+        self.island_rounds = 0                                   # 這座島上做了幾輪（--rounds-per-island）
+        self.final_wait_s = 5.0                                  # 最後位置：停下後最多等幾秒（測試設 0）
+        self.code: str | None = None                  # --no-room-churn：沿用的房號
+        self.kept_outcomes: collections.Counter = collections.Counter()   # --no-room-churn：收工前的關主結果
+
+    def declare(self, c: LabClient, payload: dict) -> dict:
+        """client/app.py _declare：AUTH features 有 pos_batch_v1 才宣告（--pos-batch off：照舊 Client）。"""
+        c.redeclare = None                                        # Client 自己送了 CREATE／JOIN：不再重新宣告（W5q）
+        if getattr(self.args, "pos_batch", "auto") == "auto" and "pos_batch_v1" in c.features:
+            payload["pos_batch_v1"] = True
+            c.pos_batch_auto = True
+        return payload
+
+    async def check_final_positions(self, marks: list[int]) -> None:
+        """W5m：移動停下後，每位其他玩家都要收到每位走動者最後送出的位置（逐則或合併）。注入斷線的人不算。
+        0.5 秒內收到算 seen；之後再等到 5 秒：收到算 late（記延遲），還沒收到算 MISSING，並問 Server 它記的位置。"""
+        t_stop = time.perf_counter()
+        await asyncio.sleep(0.5)                                  # 合併每 0.1 秒一則；待送的位置由計時器送出
+        movers = self.clients[2:]
+        pending = []
+        for m in movers:
+            if m.last_sent is None or not m.alive or m.injected_closes != marks[self.clients.index(m)]:
+                continue
+            # SPEC-EXP §EXP_MOVE：位置限制在島的範圍內（東西 ±ISLAND_HALF_WIDTH）；走動者的圓會碰到邊
+            x = max(-ISLAND_HALF_WIDTH, min(ISLAND_HALF_WIDTH, m.last_sent[0]))
+            want = (round(x, 2), round(m.last_sent[1], 2))
+            for o in self.clients:
+                if o is m or not o.alive or o.injected_closes != marks[self.clients.index(o)]:
+                    continue
+                if _pos_match(o.seen_pos.get(m.name), want):
+                    self.st.pos_count("final position seen")
+                else:
+                    pending.append((m, o, want, o.seen_pos.get(m.name)))
+        end = t_stop + self.final_wait_s
+        while pending and time.perf_counter() < end:
+            await asyncio.sleep(0.1)
+            still = []
+            for m, o, want, got0 in pending:
+                if _pos_match(o.seen_pos.get(m.name), want):
+                    self.st.pos_count("final position late (0.5–5 s)")
+                    self.st.pos_late.append(round((o.seen_at.get(m.name, time.perf_counter()) - t_stop) * 1000))
+                    self.st.pos_late_at.append((round(time.time() - (time.perf_counter() - t_stop), 3), self.idx,
+                                                self.st.pos_late[-1]))   # 走動者停下的牆上時刻、房、延遲（對 Server 的 GC 時間線）
+                else:
+                    still.append((m, o, want, got0))
+            pending = still
+        for m, o, want, got0 in pending:
+            server = None
+            if self.seam is not None:
+                try:
+                    server = await self.seam("POST", "/_loadtest/pos", {"user": m.name})
+                except Exception as exc:                         # 只是現場資料
+                    server = {"error": repr(exc)}
+            alive = o.alive and m.alive and o.injected_closes == marks[self.clients.index(o)] \
+                and m.injected_closes == marks[self.clients.index(m)]
+            self.st.pos_count("final position MISSING after 5 s" if alive else "final position: closed while waiting")
+            self.st.sample("final position", observer=o.name, mover=m.name, want=want, got_at_0_5s=got0,
+                           got_at_5s=o.seen_pos.get(m.name), server=server, batch=("pos_batch_v1" in o.features),
+                           mover_events=list(getattr(m, "ev_hist", []))[-5:])
 
     def fresh_for_round(self) -> bool:
         """--w4-traffic：隔輪沿用存檔。探針（每人一次，存在 eai.probes_seen）優先於學徒追問（X-1），
@@ -633,7 +771,7 @@ class Room:
 
     async def movers(self, enc: dict, stop: asyncio.Event) -> None:
         async def one(c: LabClient, k: int) -> None:
-            i, last_probe, last_chat = 0, 0.0, 0.0
+            i, last_probe = 0, 0.0
             while not stop.is_set() and c.alive:
                 i += 1
                 await c.move_to(enc["x"] + 8 + 3 * math.cos(i / 10 + k), enc["z"] + 8 + 3 * math.sin(i / 10 + k))
@@ -641,8 +779,8 @@ class Room:
                 if now - last_probe > 2:                          # §11.3 一般訊息：LIST_ROOMS、EXP_CHAT
                     last_probe = now
                     asyncio.create_task(self._probe(c, "LIST_ROOMS", {}))
-                if now - last_chat > 6:
-                    last_chat = now
+                if now - c.last_chat > 6:                         # 跨輪保留：同一座島上一輪的聊天也算（CHAT_INTERVAL）
+                    c.last_chat = now
                     asyncio.create_task(self._probe(c, "EXP_CHAT", {"text": f"hi {i}"}))
                     if self.st.w4:                                # W4：學徒模式切換（EXP_GUIDE，protocol 414）
                         self.st.w4_count("EXP_GUIDE mode")
@@ -672,21 +810,43 @@ class Room:
         a, b = self.clients[0], self.clients[1]
         fresh = self.fresh_for_round()
         self.rounds += 1
-        for c in self.clients:
-            c.world, c.world_ev, c.labs = None, asyncio.Event(), {}
-        r = await a.req("CREATE_ROOM", {"mode": "expedition", "pack_id": self.args.pack, "team_size": 4,
-                                        "exp_ai_v1": True, "fresh": fresh}, "other")
-        if r["type"] != "RESULT" or r["payload"].get("exp_ai") != 1:
-            self.st.err(f"CREATE_ROOM {r['payload'].get('code')}")
-            await asyncio.sleep(1)
-            return
-        code = r["payload"]["code"]
-        for c in self.clients[1:]:
-            j = await c.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "fresh": fresh}, "other")
-            if j["type"] != "RESULT":
-                self.st.err(f"JOIN_ROOM {j['payload'].get('code')}")
-        await asyncio.gather(*(asyncio.wait_for(c.world_ev.wait(), 20) for c in self.clients))
-        await self.seam("POST", "/_loadtest/open_gates", {"user": a.name})
+        marks = [c.injected_closes for c in self.clients]
+        rpi = getattr(self.args, "rounds_per_island", 0)
+        if self.code is not None and rpi and self.island_rounds >= rpi:   # 附加變體：這座島做滿了，收工換新島
+            self.st.pos_count("islands finished after --rounds-per-island")
+            outcomes, self.kept_outcomes = self.kept_outcomes, collections.Counter()
+            await self.leave_all(outcomes)
+        keep = bool(getattr(self.args, "no_room_churn", False)) and self.code is not None
+        self.island_rounds = self.island_rounds + 1 if keep else 1
+        if keep:                                                  # 同一座島再做一輪（§11.2 的循環不含換島）
+            self.st.pos_count("rounds on the kept island")
+            for c in self.clients:
+                c.labs = {}
+            r = await self.seam("POST", "/_loadtest/reset_round", {"user": a.name, "encounter_id": LAB_ENC,
+                                                                   "boss": G08_BOSS if self.st.g08 else None})
+            if isinstance(r, dict) and r.get("skipped"):
+                self.st.pos_count("reset_round skipped (still in an encounter)")
+                self.st.sample("reset_round skipped", reply=r)
+        else:
+            for c in self.clients:
+                c.world, c.world_ev, c.labs = None, asyncio.Event(), {}
+            r = await a.req("CREATE_ROOM", self.declare(a, {"mode": "expedition", "pack_id": self.args.pack,
+                                                            "team_size": 4, "exp_ai_v1": True, "fresh": fresh}), "other")
+            if r["type"] != "RESULT" or r["payload"].get("exp_ai") != 1:
+                self.st.err(f"CREATE_ROOM {r['payload'].get('code')}")
+                await asyncio.sleep(1)
+                return
+            code = r["payload"]["code"]
+            for c in self.clients[1:]:
+                j = await c.req("JOIN_ROOM", self.declare(c, {"code": code, "team": "A", "exp_ai_v1": True,
+                                                              "fresh": fresh}), "other")
+                if j["type"] != "RESULT":
+                    self.st.err(f"JOIN_ROOM {j['payload'].get('code')}")
+            await asyncio.gather(*(asyncio.wait_for(c.world_ev.wait(), 20) for c in self.clients))
+            await self.seam("POST", "/_loadtest/open_gates", {"user": a.name})
+            self.code = code
+            for c in self.clients:
+                c.room_code = code
         enc = next(e for e in a.world["encounters"] if e["encounter_id"] == LAB_ENC)
         stop = asyncio.Event()
         mv = asyncio.create_task(self.movers(enc, stop))
@@ -695,7 +855,17 @@ class Room:
         finally:
             stop.set()
             await mv
+        await self.check_final_positions(marks)
         outcomes = await self._boss() if self.st.g08 else collections.Counter()
+        if getattr(self.args, "no_room_churn", False):
+            self.kept_outcomes.update(outcomes)                   # 收工（最後離房）時才算進已收工場次
+            return
+        await self.leave_all(outcomes)
+
+    async def leave_all(self, outcomes: collections.Counter) -> None:
+        self.code = None
+        for c in self.clients:
+            c.room_code = None
         left = 0
         for c in self.clients:
             if c.alive:
@@ -743,7 +913,9 @@ class Room:
                     m = await c.lab(lab_id, "continue_solo", dup=False)
                     st.w4_count("continue_solo")
                     if m["type"] == "RESULT" and (m["payload"].get("lab") or {}).get("lab_id"):
-                        gone[c.name] = asyncio.create_task(self._solo_copy(c, m["payload"]["lab"]))
+                        partner = b if c is a else a
+                        partner.frozen_watch[c.name] = (lab_id, partner.seen_pos.get(c.name))   # SPEC-EXP-LAB §2.5
+                        gone[c.name] = asyncio.create_task(self._solo_copy(c, m["payload"]["lab"], enc))
                     else:
                         st.err(f"EXP_LAB continue_solo:{m['payload'].get('code')}")
         gone: dict[str, asyncio.Task] = {}
@@ -825,7 +997,7 @@ class Room:
         if m["type"] == "ERROR":
             self.st.err(f"EXP_TALK followup:{m['payload'].get('code')}")
 
-    async def _solo_copy(self, c: LabClient, solo: dict) -> None:
+    async def _solo_copy(self, c: LabClient, solo: dict, enc: dict | None = None) -> None:
         """W4 continue_solo 之後：在私人副本裡自己轉到正午、交證據（與追問），離開副本。"""
         sid = solo["lab_id"]
         rev = _sun(solo).get("rev", 0)
@@ -843,6 +1015,13 @@ class Room:
         m = await c.lab(sid, "leave", dup=False)
         if m["type"] == "ERROR":
             self.st.err(f"EXP_LAB solo leave:{m['payload'].get('code')}")
+        elif enc is not None:                                     # 離開副本後走一步：原組還在預測時，這個位置不能送到原組（§2.5）
+            await asyncio.sleep(0.1)
+            await c.move_to(enc["x"] - 6, enc["z"] + 2)
+            watching = [o for o in self.clients if c.name in o.frozen_watch
+                        and (o.labs.get(o.frozen_watch[c.name][0]) or {}).get("phase") == "predict"]
+            self.st.pos_count("departed moved while the group predicts" if watching
+                              else "departed moved after the group's predict closed")
 
     async def _operate_alone(self, c: LabClient, lab_id: str) -> None:
         """另一人 continue_solo 之後原組只剩一人：控制在自己手上，直接轉到正午（不注入斷線）。"""
@@ -1090,12 +1269,19 @@ class Room:
                     self.st.err(f"round aborted by injected close: {type(exc).__name__}", injected=True)
                 else:
                     self.st.err(f"round {type(exc).__name__}: {exc}"[:100])
+                self.code, self.kept_outcomes = None, collections.Counter()    # 這一島的結果不算收工
                 for c in self.clients:
+                    c.room_code = None
                     try:
                         if c.alive:
                             await c.req("LEAVE_ROOM", {}, timeout=10)
                     except Exception:                             # noqa: BLE001
                         pass
+        if self.code is not None and all(c.alive for c in self.clients):     # --no-room-churn：最後才離房收工
+            try:
+                await self.leave_all(self.kept_outcomes)
+            except Exception as exc:                              # noqa: BLE001
+                self.st.err(f"final LEAVE_ROOM {type(exc).__name__}")
 
 
 async def run_lab(args) -> dict:
@@ -1177,6 +1363,10 @@ async def run_lab(args) -> dict:
            "client_loop_lag": pcts([d for _, d in st.loop_lag]),
            "w4_traffic": st.w4, "w4_sent": dict(sorted(st.w4_sent.items())),
            "g08_traffic": st.g08, "g08_sent": dict(sorted(st.g08_sent.items())),
+           "pos_batch": getattr(args, "pos_batch", "auto"), "room_churn": not getattr(args, "no_room_churn", False), "rounds_per_island": getattr(args, "rounds_per_island", 0),
+           "positions": dict(sorted(st.pos.items())),
+           "positions_late_ms": sorted(st.pos_late),
+           "positions_late_at": st.pos_late_at,
            "client_loop_lag_p95_by_minute": by_minute(st.loop_lag, st.t0 + st.warmup),
            "errors": st.errors, "error_samples": st.samples, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
            "server_samples": st.server, "inflight_sessions_at_end": final.get("inflight_sessions", [])}
@@ -1256,6 +1446,18 @@ def _check_g08(con, expect: dict) -> dict:
                                           "WHERE verb = 'unanswered' GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1)"),
             "g08_client_outcomes": {k: sum(d.get(k, 0) for d in expect.values()) for k in ("answered", "unanswered")},
             "g08_missing": missing}
+
+
+def validate_args(args) -> None:
+    """選項組合檢查。_check_g08 的 unanswered 以 (場次, 關主, 回合) 區分：同一場次反覆打同一位關主會誤判重複與遺漏，
+    所以 --no-room-churn 不能和 --g08-traffic 一起用。"""
+    if getattr(args, "rounds_per_island", 0) and not getattr(args, "no_room_churn", False):
+        raise SystemExit("--rounds-per-island needs --no-room-churn")
+    if getattr(args, "rounds_per_island", 0) < 0:
+        raise SystemExit("--rounds-per-island must be >= 0")
+    if getattr(args, "no_room_churn", False) and getattr(args, "g08_traffic", False):
+        raise SystemExit("--no-room-churn cannot be combined with --g08-traffic "
+                         "(the G08 DB check needs one battle per session)")
 
 
 def kicks_enabled(args) -> bool:
@@ -1386,6 +1588,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--g08-traffic", action="store_true",
                     help="lab：每輪實驗後全房打第三區關主，講的回合各自選 compose／free／skip／不選（逾時）／選前重連，"
                          "並重送（應得 ALREADY_SUBMITTED）。Server 要開 boss_explain_modes（可再開 boss_phases）")
+    ap.add_argument("--pos-batch", choices=["auto", "off"], default="auto",
+                    help="lab：auto＝AUTH features 有 pos_batch_v1 時在 CREATE_ROOM／JOIN_ROOM 宣告（同 client/app.py）；"
+                         "off＝照舊 Client，收逐則 EXP_PLAYERS")
+    ap.add_argument("--no-room-churn", action="store_true",
+                    help="lab：同一房、同一座島反覆做實驗（§11.2 的循環），不在輪與輪之間 LEAVE_ROOM／CREATE_ROOM／JOIN_ROOM；"
+                         "預設照舊換島，結果才能和之前的跑次比")
+    ap.add_argument("--rounds-per-island", type=int, default=0,
+                    help="lab，配 --no-room-churn：同一座島做幾輪就收工換新島（0＝不換）。附加變體："
+                         "實際一趟最多約 6–8 組輪（每人每活動首答＋2 變式），不是 §11.2 的正式條件")
     ap.add_argument("--g08-blind", action="store_true",
                     help="lab：配合 --g08-traffic；回合狀態只從收到的 EXP_BATTLE／RESULT 推，不問 seam（量測工具本身的負擔）。"
                          "不知道正解，照題面形狀隨意作答；不重送作答")
@@ -1397,6 +1608,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 async def main() -> None:
     args = build_parser().parse_args()
+    validate_args(args)
     if args.scenario == "lab":
         await main_lab(args)
         return

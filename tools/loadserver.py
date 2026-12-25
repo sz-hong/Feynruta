@@ -29,6 +29,7 @@ ENV_FLAG = "FEYNRUTA_LOADTEST_SEAM"
 ENV_TOKEN = "FEYNRUTA_LOADTEST_TOKEN"
 ENV_AI = "FEYNRUTA_FAKE_AI"
 ENV_TRACE = "FEYNRUTA_LOADTEST_TRACEMALLOC"         # 1：開 /_loadtest/memtop（只用於找記憶體成長）
+ENV_TXLOG = "FEYNRUTA_LOADTEST_TXLOG"               # 1：每筆寫入交易的分解（qa W5 診斷；包住 hub.db 的實例方法）
 ENV_SQLITE = "FEYNRUTA_LOADTEST_SQLITE"           # default｜wal（只用於剖析）
 AI_MODES = ("off", "fast", "timeout", "saturate")
 GATES = {"z0-boss", "z1-boss"}
@@ -151,6 +152,36 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
             room.game.opened |= GATES
         return {"opened": sorted(room.game.opened)}
 
+    @app.post("/_loadtest/reset_round")
+    async def reset_round(body: dict, authorization: Optional[str] = Header(default=None)):
+        """--no-room-churn（qa W5）：同一座島上再做一輪，不離房重建。§11.2 的循環只寫實驗本身；換島的
+        CREATE_ROOM／JOIN_ROOM／LEAVE_ROOM 是工具加的。這裡把房內每人本島的個人紀錄清回 idle（換島時
+        新的 pending 鍵也是空的），body.boss 給了就把那位關主改回沒打倒（--g08-traffic 每輪要打一場）。"""
+        check(authorization)
+        room = _island(str(body.get("user", "")))
+        enc_id, boss = str(body.get("encounter_id", "")), body.get("boss")
+        async with hub._room_lock(room):
+            g = room.game
+            cleared, skipped = 0, []
+            for p in g.players.values():
+                if p.current is not None:                        # 還在遭遇裡：不動它的紀錄，回報給工具
+                    skipped.append({"user": p.user, "current": {k: p.current.get(k) for k in ("encounter_id", "kind", "lab_id")}
+                                    if isinstance(p.current, dict) else str(p.current)})
+                    continue
+                # 換島時新的 pending 鍵整組是空的；這裡清掉本島整組（組員跟著組的題目，不一定是自己的 activity_for）
+                pend = p.eai.get("pending") or {}
+                cleared += len(pend.get(g._pkey()) or {})
+                if pend.get(g._pkey()):                          # 換成新的 dict：寫入時複製的實驗計畫可能共用舊的
+                    p.eai = {**p.eai, "pending": {**pend, g._pkey(): {}}}
+                # 同 Player.move_to_island 換島時清的三項（不改 island：存檔與燈火照舊）；一樣換成新的物件
+                p.done, p.attempts, p.talk_bonus = set(), {}, set()
+            if boss:
+                g.opened.discard(str(boss))
+                b = g.battles.get(str(boss))
+                if b is not None and b.get("over"):
+                    g.battles.pop(str(boss), None)
+        return {"cleared": cleared, "skipped": skipped}
+
     def _island(user: str):
         room = hub.lobby.room_of(user)
         if room is None or room.game is None or not hasattr(room.game, "opened") or not hub.exp_ai_of(room):
@@ -208,6 +239,85 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
             return {"top": [{"size_kb": round(d.size_diff / 1024, 1), "count": d.count_diff,
                              "where": [str(f) for f in d.traceback.format()[-8:]]} for d in diff[:n]]}
 
+    @app.get("/_loadtest/owners")
+    async def owners(authorization: Optional[str] = Header(default=None)):
+        """記憶體依擁有者（qa W5 診斷）：深度 sizeof，共用 memo，依下列順序先算先得（共用的物件只算一次）。
+        只在診斷跑次呼叫：會阻塞事件迴圈數百毫秒。"""
+        check(authorization)
+        import gc, sys as _sys, types
+        seen: set = set()
+        skip = (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType, types.MethodType)
+        stop_ids = {id(getattr(hub, "packs", None)), id(hub)}
+
+        def deep(o, limit=2_000_000) -> int:
+            total, stack, n = 0, [o], 0
+            while stack and n < limit:
+                x = stack.pop()
+                i = id(x)
+                if i in seen or i in stop_ids or isinstance(x, skip):
+                    continue
+                seen.add(i); n += 1
+                try:
+                    total += _sys.getsizeof(x)
+                except TypeError:
+                    continue
+                if isinstance(x, dict):
+                    stack.extend(x.keys()); stack.extend(x.values())
+                elif isinstance(x, (list, tuple, set, frozenset)) or type(x).__name__ in ("deque", "OrderedDict"):
+                    stack.extend(x)
+                elif isinstance(x, (str, bytes, int, float, bool)) or x is None:
+                    pass
+                else:
+                    d = getattr(x, "__dict__", None)
+                    if d is not None:
+                        stack.append(d)
+                    for sl in getattr(type(x), "__slots__", ()) or ():
+                        if hasattr(x, sl):
+                            stack.append(getattr(x, sl))
+            return total
+
+        out: dict = {}
+        rooms = [r for r in hub.lobby.rooms.values()] if hasattr(hub.lobby, "rooms") else []
+        games = [r.game for r in rooms if getattr(r, "game", None) is not None]
+        for name, objs in (("load seam (tracemalloc marks)", [marks] if env.get(ENV_TRACE) == "1" else []),
+                           ("action_ledger", [getattr(g, "action_ledger", None) for g in games]),
+                           ("player eai blobs", [p.eai for g in games for p in getattr(g, "players", {}).values()])):
+            out[name] = sum(deep(o) for o in objs if o is not None)
+        lh = hub.learning_history
+        uh = list({id(h): h for h in list(lh._lru.values()) + list(lh._live.values())}.values())
+        for f in ("_win", "_prefix", "_sealed", "_base", "_keys", "_latest"):
+            out[f"LearningHistory.{f}"] = sum(deep(getattr(h, f, None)) for h in uh)
+        out["LearningHistory users (lru, live)"] = [len(lh._lru), len(lh._live)]
+        out["LearningHistory other"] = deep(lh)
+        pc, ps = lh._mirror.execute("PRAGMA page_count").fetchone()[0], lh._mirror.execute("PRAGMA page_size").fetchone()[0]
+        out["LearningHistory mirror sqlite pages bytes"] = pc * ps
+        pl_attr: dict = {}
+        for g in games:                                       # 玩家物件，依欄位（eai 已在上面算過）
+            for p in getattr(g, "players", {}).values():
+                for k, v in vars(p).items():
+                    pl_attr[k] = pl_attr.get(k, 0) + deep(v)
+        out["player attrs top"] = dict(sorted(pl_attr.items(), key=lambda kv: -kv[1])[:10])
+        per_attr: dict = {}
+        for g in games:                                       # 其餘的遊戲狀態，依屬性
+            for k, v in vars(g).items():
+                per_attr[k] = per_attr.get(k, 0) + deep(v)
+        out["game attrs top"] = dict(sorted(per_attr.items(), key=lambda kv: -kv[1])[:15])
+        hub_attr = {k: deep(v) for k, v in vars(hub).items() if k not in ("packs", "learning_history", "lobby")}
+        out["hub attrs top"] = dict(sorted(hub_attr.items(), key=lambda kv: -kv[1])[:10])
+        out["counted objects"] = len(seen)
+        out["ledger entries"] = sum(len(g.action_ledger) for g in games if hasattr(g, "action_ledger"))
+        out["rooms"] = len(games)
+        if env.get(ENV_TRACE) == "1":
+            import tracemalloc
+            out["tracemalloc traced bytes"] = tracemalloc.get_traced_memory()[0]
+        out["gc counts"] = gc.get_count()
+        with open("/proc/self/status") as f:
+            out["proc"] = {l.split(":")[0]: l.split(":")[1].strip() for l in f if l.startswith(("VmRSS", "RssAnon", "RssFile"))}
+        return out
+
+    if env.get(ENV_TXLOG) == "1":
+        _install_txlog(app, hub, check)
+
     @app.post("/_loadtest/pos")
     async def pos(body: dict, authorization: Optional[str] = Header(default=None)):
         """TOO_FAR 現場（qa）：Server 端的位置、最後移動時刻、進行中的遭遇、前線、島的種子與關主座標。"""
@@ -245,3 +355,181 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
 
 def app() -> FastAPI:                                  # uvicorn --factory tools.loadserver:app
     return build_app()
+
+
+def _install_txlog(app, hub, check) -> None:
+    """qa W5 診斷：包住 hub.db 的 _write／_commit_async／_run／_record_pause（實例屬性，不改產品碼），
+    每筆交易記下標籤、語句數、參數位元組、等 checkpoint、等執行緒、等寫入鎖、執行、回到事件迴圈的延遲、
+    期間的 CFS 節流次數與 GC 暫停。GET /_loadtest/txlog?min_ms=… 取回並清空。"""
+    import asyncio as _aio, gc, threading, time as _t
+    db = hub.db
+    T = _t.perf_counter
+    log: list = []
+    holds: list = []                     # WAL 停寫 (start, end)
+    gcs: list = []                       # GC (start, end, gen)
+    totals = {"n": 0}
+    holder: dict = {}                    # 目前拿著寫入鎖的（標籤、從何時、哪條路）：每筆交易記下它到達時的持有者
+    cur = threading.local()
+    gc_t0: dict = {}
+    last = {"t": 0.0}                    # 上一次取回的時刻：gc_timeline 只回之後的
+
+    def _thr() -> int:
+        for f in ("/sys/fs/cgroup/cpu/cpu.stat", "/sys/fs/cgroup/cpu.stat"):
+            try:
+                with open(f) as fh:
+                    for line in fh:
+                        if line.startswith("nr_throttled"):
+                            return int(line.split()[1])
+            except OSError:
+                continue
+        return -1
+
+    def on_gc(phase, info):
+        if phase == "start":
+            gc_t0["t"] = T()
+        elif "t" in gc_t0:
+            gcs.append((gc_t0.pop("t"), T(), info.get("generation")))
+            del gcs[:-5000]
+    gc.callbacks.append(on_gc)
+
+    stalls: list = []                    # 事件迴圈停頓：(開始 perf, 牆上, 長度 ms)，睡 20 ms 晚醒超過 100 ms 才記
+    async def lag_probe():
+        while True:
+            t = T()
+            await _aio.sleep(0.02)
+            late = T() - t - 0.02
+            if late > 0.1:
+                stalls.append((round(t, 3), round(_t.time() - (T() - t), 3), round(late * 1000, 1)))
+                del stalls[:-2000]
+
+    probe = {"task": None}               # 第一筆寫入時在 Server 的事件迴圈上啟動（lifespan 由產品碼管）
+
+    orig_stop = db._stop_writes
+    def stop_writes():
+        ok = orig_stop()
+        if ok:
+            holder.update({"label": "checkpoint stop-writes", "since": T(), "path": "ckpt"})
+        return ok
+    db._stop_writes = stop_writes
+
+    orig_record = db._record_pause
+    def record_pause(stopped_at):
+        holder.clear()
+        holds.append((stopped_at, T()))
+        del holds[:-5000]
+        return orig_record(stopped_at)
+    db._record_pause = record_pause
+
+    def _label_ops(ops) -> tuple[str, int, int]:
+        tabs = []
+        nbytes = 0
+        for kind, sql, params in ops:
+            w = sql.split()
+            verb = w[0].upper() if w else "?"
+            tab = next((w[i + 1] for i, x in enumerate(w[:-1]) if x.upper() in ("INTO", "UPDATE", "FROM")), "?")
+            tabs.append(f"{verb} {tab}")
+            for v in params or ():
+                if isinstance(v, (str, bytes)):
+                    nbytes += len(v)
+        top = sorted(set(tabs))
+        return ",".join(top)[:200], len(ops), nbytes
+
+    orig_write = db._write
+    async def _write(task, threaded: bool = False):
+        if probe["task"] is None:
+            probe["task"] = _aio.get_running_loop().create_task(lag_probe())
+        rec = getattr(cur, "rec", None)
+        if rec is None:
+            rec = {"label": getattr(task, "__qualname__", "task"), "stmts": None, "bytes": None}
+        t0 = T(); th0 = _thr()
+        rec["holder_at_start"] = ({"label": holder.get("label"), "held_ms": round((t0 - holder["since"]) * 1000, 2),
+                                   "path": holder.get("path")} if holder else None)
+        ck = db._ckpt_task
+        if ck is not None and not ck.done() and db._wal_size() > 4 * db.wal_max_bytes:
+            db.wal_write_waits += 1
+            await db._await_checkpoint(ck)
+        t1 = T()
+        m = {}
+        if not threaded and db._lock.acquire(blocking=False):
+            m["path"] = "inline"
+            holder.update({"label": rec.get("label"), "since": T(), "path": "inline"})
+            try:
+                e0 = T(); out = task(); m["exec"] = T() - e0
+            finally:
+                holder.clear()
+                db._lock.release()
+            t_done = T()
+        else:
+            m["path"] = "thread"
+            call = T()
+            def locked():
+                s0 = T(); m["exec_wait"] = s0 - call
+                with db._lock:
+                    s1 = T(); m["lock_wait"] = s1 - s0
+                    holder.update({"label": rec.get("label"), "since": s1, "path": "thread"})
+                    try:
+                        r = task()
+                    finally:
+                        holder.clear()
+                    m["exec"] = T() - s1
+                    m["thread_end"] = T()
+                    return r
+            out = await _aio.to_thread(locked)
+            t_done = T()
+            m["resume"] = t_done - m.pop("thread_end", t_done)
+        db._after_write()
+        t2 = T()
+        totals["n"] += 1
+        rec.update({"t": t0, "total_ms": (t2 - t0) * 1000, "ckpt_wait_ms": (t1 - t0) * 1000,
+                    "path": m["path"], "exec_ms": m.get("exec", 0) * 1000,
+                    "exec_wait_ms": m.get("exec_wait", 0) * 1000, "lock_wait_ms": m.get("lock_wait", 0) * 1000,
+                    "resume_ms": m.get("resume", 0) * 1000, "after_ms": (t2 - t_done) * 1000,
+                    "throttled_during": (_thr() - th0) if th0 >= 0 else None, "end": t2})
+        log.append(rec)
+        del log[:-20000]
+        return out
+    db._write = _write
+
+    orig_commit_async = db._commit_async
+    async def _commit_async(ops):
+        lab, n, b = _label_ops(ops)
+        cur.rec = {"label": lab, "stmts": n, "bytes": b, "kind": "commit"}
+        try:
+            return await orig_commit_async(ops)
+        finally:
+            cur.rec = None
+    db._commit_async = _commit_async
+
+    orig_run = db._run
+    async def _run(fn, *args, threaded: bool = False):
+        cur.rec = {"label": "run:" + getattr(fn, "__qualname__", "?").replace(".<locals>.fn", ""), "stmts": None, "bytes": None, "kind": "run"}
+        try:
+            return await orig_run(fn, *args, threaded=threaded)
+        finally:
+            cur.rec = None
+    db._run = _run
+
+    @app.get("/_loadtest/txlog")
+    async def txlog(min_ms: float = 20.0, authorization: Optional[str] = Header(default=None)):
+        check(authorization)
+        out = []
+        for r in log:
+            if r["total_ms"] >= min_ms:
+                a, z = r["t"], r["end"]
+                r = dict(r)
+                r["wal_hold_overlap_ms"] = round(sum(max(0.0, min(z, e) - max(a, s)) for s, e in holds) * 1000, 3)
+                r["gc_overlap"] = [(g, round((min(z, e) - max(a, s)) * 1000, 3)) for s, e, g in gcs if s < z and e > a]
+                out.append(r)
+        n = totals["n"]
+        dist = sorted(x["total_ms"] for x in log)
+        res = {"n_total": n, "n_logged": len(log), "over": out,
+               "p95": dist[int(0.95 * (len(dist) - 1))] if dist else None,
+               "gc_pauses_over_10ms": [(round((e - s) * 1000, 2), g) for s, e, g in gcs if e - s > 0.010][-50:],
+               "gc_timeline": [(round(s, 3), round((e - s) * 1000, 2), g) for s, e, g in gcs if e - s > 0.005 and s > last["t"]],
+               "now": T(),
+               "wall": _t.time(),
+               "loop_stalls": [x for x in stalls if x[0] > last["t"]],
+               "wal_holds_ms": [round((e - s) * 1000, 2) for s, e in holds][-50:]}
+        log.clear()
+        last["t"] = T()
+        return res
