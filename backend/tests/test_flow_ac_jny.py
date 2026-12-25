@@ -190,8 +190,8 @@ def test_ac_jny_03_observe_then_helped_submit_correct_probe_and_leave(tmp_path, 
     """AC-JNY-03: on one trip amy first observes ben's group lab, then opens the lab alone, asks for help (a hint
     scroll) before locking, picks the confounded poles, corrects them, is offered the probe and leaves it.
     Asserted: one contact counted as submitted; helped once; the observing behaviour is still recorded; no second
-    card opens next to the probe (no follow-up, no apprentice question); no independent success; leaving costs
-    nothing."""
+    card opens next to the probe (no follow-up, no apprentice question, no director card: it is held and offered
+    at most once after the probe closes); no independent success; leaving costs nothing."""
     srv = _server(tmp_path, "jny03", side, port_cards=True)
     try:
         o = Oracle(srv)
@@ -226,19 +226,21 @@ def test_ac_jny_03_observe_then_helped_submit_correct_probe_and_leave(tmp_path, 
         assert o.player(AMY).talk is None                                                    # no follow-up card
         assert not [f for f in amy.frames[m:] if f.get("type") == "EXP_TALK"]
         assert "followup" not in r["result"] and "correction" not in r["result"], r["result"]
-        # SPEC-JOURNEY §1 lists correction, apprentice follow-up and probe as the cards that must not stack; with
-        # strategy_registry on, the director's dismissible next-step card (EXP_DIRECTOR) may arrive here too: it
-        # carries no question and no answer, only the behaviour-only reason text.
-        from backend.learning.director import REASON_TEMPLATES
-        for d in [f["payload"] for f in amy.frames[m:] if f.get("type") == "EXP_DIRECTOR"]:
-            assert side == "on" and d["text"] == REASON_TEMPLATES[d["reason_key"]], d
+        # SPEC-JOURNEY §1 / this row's "無第二個彈窗": the director's next-step card (EXP_DIRECTOR) does not arrive
+        # next to the open probe; the server holds it and offers it at most once after the probe is closed.
+        assert not [f for f in amy.frames[m:] if f.get("type") == "EXP_DIRECTOR"], "no director card on the probe"
         assert not [f for f in amy.frames[m:] if f.get("type") == "EXP_GUIDE"
                     and (f["payload"].get("line") or {}).get("intent_id") not in (None, "demo")], \
             "no apprentice question next to the probe"
         before = (p.lights, p.hp, len(p.mistakes))
+        m_leave = amy.mark()
         amy.lab_ok("leave", sid)                                                             # leaves the probe
         amy.barrier()
         assert (p.lights, p.hp, len(p.mistakes)) == before                                   # no cost
+        from backend.learning.director import REASON_TEMPLATES
+        after = [f["payload"] for f in amy.frames[m_leave:] if f.get("type") == "EXP_DIRECTOR"]
+        assert len(after) <= (1 if side == "on" else 0), after                               # held card: at most once
+        assert all(d["text"] == REASON_TEMPLATES[d["reason_key"]] for d in after), after
         recap = amy.ok("EXP_LOG", {}).get("recap") or {"facts": []}
         amy.ok("LEAVE_ROOM", {})
         amy.barrier()
@@ -585,7 +587,7 @@ def test_ac_jny_01_first_minute_and_the_first_goal_on_the_real_server(tmp_path, 
     Asserted: the denominator is amy, ben and cal (3) with dee pending; cal's flag at 65 s is outside the minute;
     only who touched the lab enters the lab submission denominator; the first visit's goal (EXP_STATE.private,
     EXP_DIRECTOR, EXP_GUIDE in that minute) names nothing of zone 3 (its title, boss, gate or encounters).
-    The numerator (amy's flower counts) is pinned apart below. The page half (the elder's first goal) is
+    The numerator (amy's flower counts) is asserted apart below. The page half (the elder's first goal) is
     client/tests/test_journey_web.py."""
     r, ev = _jny01(tmp_path, side)
     assert r["acted"]["den"] == 3 and r["pending"] == 1, r                    # dee: still to be seen
@@ -595,15 +597,12 @@ def test_ac_jny_01_first_minute_and_the_first_goal_on_the_real_server(tmp_path, 
     assert [c["user"] for c in contacts(ev) if c["encounter_id"] == LAB_ENC] == ["cal03"]   # lab denominator
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="defect: a flower answer writes no first_action (only lab actions call _first_action), "
-                          "so the first minute reads 0/3 instead of 1/3 (SPEC-EVENT first_action, AC-JNY-01)")
-def test_ac_jny_01_defect_flower_answer_is_not_a_first_action(tmp_path):
+@pytest.mark.parametrize("side", SIDE_IDS)
+def test_ac_jny_01_flower_answer_is_a_first_action(tmp_path, side):
     """AC-JNY-01 numerator. learning-events.md: first_action is the first accepted action or formal submission
-    'including flowers and ruins'; action_kind lists villager, monster, cliff, flower, chest, boss. On the real
-    server only lab.py `_first_action` (lab_control / lab_submit) writes it; the exploration answer path in game.py
-    never does. Expected 1/3 (amy's flower at 20 s); actual 0/3."""
-    r, ev = _jny01(tmp_path, "off")
+    'including flowers and ruins'; action_kind lists villager, monster, cliff, flower, chest, boss. Formerly a
+    strict xfail (only lab actions wrote it, so the minute read 0/3); fixed on g03-w5n."""
+    r, ev = _jny01(tmp_path, side)
     amy_t = [e for e in ev if e["verb"] == "first_action" and e["username"] == AMY]
     assert [e["action_kind"] for e in amy_t] == ["flower"], amy_t
     assert (r["acted"]["num"], r["acted"]["den"]) == (1, 3), r

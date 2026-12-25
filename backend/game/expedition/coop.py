@@ -538,6 +538,7 @@ class CoopMixin:
                 slots[old] = target
             slots[pl.slot] = pl.card_id
         j["agreed"] = {}                                # 任何移動都要重新同意
+        self.first_action_buffered(self.players[user], "cliff")   # SPEC-EVENT：遺跡的有效操作
         return {"jigsaw": self._jigsaw_view(j, user)}, self._jigsaw_push(j, skip=user)
 
     def _on_exp_jigsaw_agree(self, user, pl) -> tuple[dict, list[Outbound]]:
@@ -545,6 +546,7 @@ class CoopMixin:
         if any(s is None for s in j["slots"]):
             raise ProtocolError(ErrorCode.WRONG_STEP, "fill every slot first")
         j["agreed"][user] = pl.level
+        self.first_action_buffered(self.players[user], "cliff")
         if len(j["agreed"]) < len(j["members"]):
             return {"jigsaw": self._jigsaw_view(j, user)}, self._jigsaw_push(j, skip=user)
         return self._jigsaw_finish(j, user)

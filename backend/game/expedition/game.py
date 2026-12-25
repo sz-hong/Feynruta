@@ -255,6 +255,22 @@ def ask_slot(*, probe: bool, fog: bool, apprentice: bool) -> Optional[str]:
     return None
 
 
+AI_VERDICTS = ("ok", "partial", "wrong", "irrelevant")
+
+
+def _ai_verdict(result, key: str) -> Optional[str]:
+    """verify_repair 結果中這一題的判定：只認 items 裡同鍵、判定在範圍內的一筆（irrelevant 視同 wrong）；
+    其餘都算越界，回 None（呼叫端改用備案，AC-EAI-05）。"""
+    items = result.get("items") if isinstance(result, dict) else None
+    if not isinstance(items, list):
+        return None
+    entry = next((it for it in items if isinstance(it, dict) and it.get("key") == key), None)
+    v = entry.get("verdict") if entry is not None else None
+    if v not in AI_VERDICTS:
+        return None
+    return v if v in ("ok", "partial") else "wrong"
+
+
 class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
@@ -684,7 +700,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         if cur.get("boss_mode"):                        # G08：answered 的 occurred_at 與輸入方式
             cur["answered_at"] = self._iso()
             cur["input_mode"] = getattr(pl, "input_mode", "text")
+        kind = self.world.encounters[cur["encounter_id"]].kind
         if composed is not None:                        # G08 A.3：組句（不需要 AI；記操作推理）
+            self.first_action_buffered(p, kind)          # SPEC-EVENT：本趟第一次被接受的正式提交
             reveal = cur.pop("compose_reveal", None)      # 結算可能已換到下一回合（per-round 欄位會清掉）：先取出
             result, out = self._apply(p, cur, *composed)
             if reveal is not None:                       # W5h：揭曉（一個關鍵差異、顯示的合法順序）只在作答後給本人
@@ -696,6 +714,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             if not isinstance(answer, str):
                 raise ProtocolError(ErrorCode.INVALID_MESSAGE, "answer must be text")
             cur["text"] = answer.strip()
+            self.first_action_buffered(p, kind)
             key = cur["key"]
             if self.judge == "ai":
                 cur["awaiting"] = "ai"
@@ -712,6 +731,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             verdict, detail = grade(qtype, cur["key"], plain)
         except (ValueError, KeyError, TypeError) as exc:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, str(exc)) from exc
+        self.first_action_buffered(p, kind)
         cur["answer_text"] = readable_answer(cur.get("question") or (cur.get("public") or {}).get("question") or {}, plain)
         result, out = self._apply(p, cur, verdict, detail)
         return {"result": result}, out
@@ -1067,9 +1087,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         p = self.players.get(meta["user"])
         if p is None or p.current is None or p.current["encounter_id"] != meta["encounter_id"]:
             return []
-        entry = next(it for it in result["items"] if it.get("key") == meta["encounter_id"])
-        verdict = entry.get("verdict")
-        verdict = verdict if verdict in ("ok", "partial") else "wrong"
+        verdict = _ai_verdict(result, meta["encounter_id"])
+        if verdict is None:
+            return None                                 # AC-EAI-05：越界輸出（別的鍵、不在範圍的判定）→ 備案
         res, out = self._apply(p, p.current, verdict, {"judge": "ai"})
         return out + [Outbound(to_user(p.user), server_message("EXP_RESULT", res))]
 
@@ -1196,11 +1216,13 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             choice_verdict = check_followup_answer(fu, pl.text, choice_id)
             if choice_verdict is not None:              # 點選式：grade_choice，不走 AI
                 t["text"] = next(ch["text"] for ch in fu.choices if ch["choice_id"] == choice_id)
+                self.first_action_buffered(p, self.world.encounters[t["encounter_id"]].kind)
                 res, out = self._talk_apply(p, choice_verdict, {"judge": "choice"})
                 return {"talk_result": res}, out
         elif choice_id is not None:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "choice_id only answers a choice follow-up")
         t["text"] = pl.text.strip()
+        self.first_action_buffered(p, self.world.encounters[t["encounter_id"]].kind)
         key = t["key"]
         if self.judge == "ai" and t.get("asker") != "monster":   # G08：怪物追問的文字一律自動比對（不叫 AI）
             t["awaiting"] = "ai"
@@ -1227,9 +1249,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         if result is None:                              # AI 連不上：改用自動比對
             res, out = self._talk_auto(p)
         else:
-            entry = next((it for it in result.get("items", []) if it.get("key") == f"talk:{t['encounter_id']}"), {})
-            verdict = entry.get("verdict")
-            res, out = self._talk_apply(p, verdict if verdict in ("ok", "partial") else "wrong", {"judge": "ai"})
+            verdict = _ai_verdict(result, f"talk:{t['encounter_id']}")
+            if verdict is None:
+                return None                             # AC-EAI-05：越界輸出 → 備案（自動比對）
+            res, out = self._talk_apply(p, verdict, {"judge": "ai"})
         return out + [Outbound(to_user(p.user), server_message("EXP_TALK", res))]
 
     def _talk_apply(self, p: Player, verdict: str, detail: dict) -> tuple[dict, list[Outbound]]:
