@@ -1012,6 +1012,8 @@ class Hub:
                             job.user, job.session_id, job.tries, exc)
                     continue
                 self._reports.remove(job)
+                if job.visit_id is not None:           # W5r：這一趟結束了，放掉它的摺疊前綴（可重建）
+                    self.learning_history.release(job.user)
                 if update is not None:
                     await self.send_to(job.user, server_message("LEARNING_UPDATE", update))
             if self._reports:
@@ -1629,6 +1631,7 @@ class Hub:
             async with self._room_lock(room):
                 await self.dispatch(room, game.on_leave(user), exclude=user)
         self.lobby.leave_room(user)
+        self.learning_history.release(user)          # W5r：同 _drain_reports
         self._check_room_gone(room)
 
     # ------------------------------------------------------------ messages
