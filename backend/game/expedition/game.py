@@ -541,8 +541,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         return min(self.move_due.values()) if self.move_due else None
 
     def _pos_to_others(self, p: Player) -> list[Outbound]:
-        msg = self._broadcast_pos(p).message
-        return [Outbound(to_user(u), msg) for u in self.online() if u != p.user]
+        """待送的位置給本人以外的人。逐人送出（to_user）不經 recipients 的 ALL 過濾，所以收件人在這裡先照 ALL
+        廣播過濾：§2.5 閘門開著時，離組凍結者的位置不送原組成員（lab_filter）。"""
+        ob = self._broadcast_pos(p)
+        return [Outbound(to_user(u), ob.message) for u in sorted(self.recipients(ob)) if u != p.user]
 
     def flush_moves(self, now: float, user: Optional[str] = None) -> list[Outbound]:
         """送出待送的最新位置：到期的全部（計時器），或只送 user 的（本人下一個動作之前）。離開的人不送。"""

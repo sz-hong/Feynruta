@@ -208,6 +208,26 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
             return {"top": [{"size_kb": round(d.size_diff / 1024, 1), "count": d.count_diff,
                              "where": [str(f) for f in d.traceback.format()[-8:]]} for d in diff[:n]]}
 
+    @app.post("/_loadtest/pos")
+    async def pos(body: dict, authorization: Optional[str] = Header(default=None)):
+        """TOO_FAR 現場（qa）：Server 端的位置、最後移動時刻、進行中的遭遇、前線、島的種子與關主座標。"""
+        check(authorization)
+        user = str(body.get("user", ""))
+        room = hub.lobby.room_of(user)
+        if room is None or room.game is None or not hasattr(room.game, "players"):
+            return {"on_island": False}
+        async with hub._room_lock(room):
+            g = room.game
+            p = g.players.get(user)
+            if p is None:
+                return {"on_island": False, "room": room.code}
+            enc = g.world.encounters.get(str(body.get("encounter_id", "")))
+            return {"on_island": True, "room": room.code, "x": p.x, "z": p.z, "now": g.clock(),
+                    "last_move": p.last_move, "current": (p.current or {}).get("encounter_id"),
+                    "in_peer": bool(g.in_peer(user)), "frontier": g.frontier(p),
+                    "seed": getattr(g.world, "seed", None), "online": sorted(g.online()),
+                    "enc": None if enc is None else {"x": enc.x, "z": enc.z, "zone": enc.zone}}
+
     @app.get("/_loadtest/state")
     async def state(authorization: Optional[str] = Header(default=None)):
         """RSS、還開著的實驗組、收工時仍在進行的場次（--check-db 用來區分「進行中」與「遺漏」）。"""
