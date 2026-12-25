@@ -91,13 +91,63 @@ _PLAYER_DEEP = ("items", "done", "bosses", "attempts", "zone_lights", "mistakes"
                 "peer_done", "talks", "talk_bonus", "ruin_zones", "eai", "extra", "event_buf", "events_mem")
 
 
+_PLAYER_APPEND_ONLY = ("events_mem",)       # 只 append、元素建立後不再修改（validate_event 的新 dict）：清單淺複製
+
+
+class _CowPlayer:
+    """工作副本的寫入時複製（w5m B）：`_PLAYER_DEEP` 的欄位第一次被讀或寫時才從即時物件複製一份
+    （append-only 的 events_mem 只複製清單本身），從沒碰過的欄位不複製、也拿不到即時物件的參照，
+    所以 plan 失敗時即時狀態不會被動到。`save()` 只讀，直接讀即時物件的值，不複製。"""
+
+    def __getattr__(self, name):
+        src = self.__dict__.get("_cow_src")
+        if src is None or name not in src:
+            raise AttributeError(name)
+        v = src.pop(name)
+        v = list(v) if name in _PLAYER_APPEND_ONLY else copy.deepcopy(v)
+        self.__dict__[name] = v
+        return v
+
+    def save(self) -> dict:
+        view = object.__new__(self._cow_base)
+        d = {k: v for k, v in self.__dict__.items() if k != "_cow_src"}
+        view.__dict__.update(d)
+        view.__dict__.update(self.__dict__.get("_cow_src") or {})
+        return self._cow_base.save(view)
+
+
+_COW_CLASSES: dict[type, type] = {}
+
+
+def _cow_class(base: type) -> type:
+    cls = _COW_CLASSES.get(base)
+    if cls is None:
+        cls = _COW_CLASSES[base] = type(f"_Cow{base.__name__}", (_CowPlayer, base), {"_cow_base": base})
+    return cls
+
+
 def _clone_player(p):
-    """工作副本：可變欄位深複製；`current`、`talk` 只換參照（plan 不就地修改它們）。"""
+    """工作副本：可變欄位寫入時複製（見 _CowPlayer）；`current`、`talk` 只換參照（plan 不就地修改它們）。"""
     c = copy.copy(p)
-    for f in _PLAYER_DEEP:
-        if hasattr(p, f):
-            setattr(c, f, copy.deepcopy(getattr(p, f)))
+    d = c.__dict__
+    src = {f: d.pop(f) for f in _PLAYER_DEEP if f in d}
+    d["_cow_src"] = src
+    c.__class__ = _cow_class(type(p))
     return c
+
+
+def _commit_player(live, c) -> None:
+    """apply：把工作副本寫回即時物件。碰過的欄位換成副本的值；沒碰過的欄位本來就是即時物件的值（同一物件時不動，
+    即時物件換過時照舊版語意給一份深複製）。之後副本變回一般 Player、與即時物件共用欄位（和舊版 update 後相同）。"""
+    d = c.__dict__
+    src = d.pop("_cow_src", None) or {}
+    ld = live.__dict__
+    ld.update(d)
+    for f, v in src.items():
+        if ld.get(f) is not v:
+            ld[f] = copy.deepcopy(v)
+        d[f] = ld[f]
+    c.__class__ = c._cow_base if isinstance(c, _CowPlayer) else type(c)
 
 
 @dataclass
@@ -600,7 +650,7 @@ class LabMixin:
             for u, c in w.players.items():
                 live = self.players.get(u) or self._gone.get(u)
                 if live is not None:
-                    live.__dict__.update(c.__dict__)
+                    _commit_player(live, c)
             for lid, lab in w.labs.items():
                 if lid in w.drop:
                     continue

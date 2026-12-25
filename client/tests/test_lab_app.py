@@ -125,6 +125,31 @@ def test_sync5_features_reset_on_new_auth(win):
     assert "exp_ai_v1" not in win.ws.sent[-1][1]
 
 
+def test_w5m_declares_pos_batch_v1_only_when_server_offers_it(win):
+    """W5m：AUTH 帶 pos_batch_v1 → 探險的 CREATE_ROOM／JOIN_ROOM 宣告；舊 Server、開關關、重新登入到舊版都不送。"""
+    auth(win, ["exp_ai_v1", "pos_batch_v1"])
+    win.start_expedition({"pack_id": "jh", "team_size": 1})
+    assert win.ws.sent[-1][1]["pos_batch_v1"] is True
+    win.start_expedition({"code": "AB12"})
+    assert win.ws.sent[-1][:2] == ("JOIN_ROOM", {"code": "AB12", "team": "A", "fresh": False, "exp_ai_v1": True,
+                                                 "pos_batch_v1": True})
+    win.rooms = [{"code": "CD34", "mode": "expedition", "exp_ai": 0}]
+    win._join_room("CD34", "B")
+    assert win.ws.sent[-1][1].get("pos_batch_v1") is True
+    auth(win, ["exp_ai_v1"])                      # 重新登入到沒有這個能力的 Server
+    win.start_expedition({"code": "AB12"})
+    assert "pos_batch_v1" not in win.ws.sent[-1][1]
+    auth(win)                                     # 開關關／舊 Server
+    win.start_expedition({"pack_id": "jh", "team_size": 1})
+    assert "pos_batch_v1" not in win.ws.sent[-1][1]
+
+
+def test_w5m_naval_fib_never_send_pos_batch(win):
+    auth(win, ["exp_ai_v1", "pos_batch_v1"])
+    win.create_room({"mode": "fib", "pack_id": "jh", "concept_ids": ["c1"]})
+    assert all("pos_batch_v1" not in p for _, p, _ in win.ws.sent)
+
+
 def test_sync5_naval_fib_never_send_flag(win):
     auth(win, ["exp_ai_v1"])
     win.create_room({"mode": "fib", "pack_id": "jh", "concept_ids": ["c1"]})

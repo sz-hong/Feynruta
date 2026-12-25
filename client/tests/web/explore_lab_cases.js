@@ -69,7 +69,129 @@ const nextText = page => page.evaluate(() => { const n = document.querySelector(
 const NUDGE = /連續|每日|過期|失去|分數|積分|排名|獎勵|掌握度|\+\d/;
 
 
+// ---------------------------------------------------------------- W5m 位置合併（expedition EXP_PLAYERS_BATCH）
+/** 頁面裡用假時鐘重播一段走路：bob 走同一條路，一次逐則（EXP_PLAYERS，舊路徑），一次合併（EXP_PLAYERS_BATCH，
+ *  Server 的計時：第一則待送後 100 ms 送出，第二位移動者讓時間錯開），網路延遲 20–35 ms。每格記下畫面上的位置，
+ *  回傳穩定走路期間每格速度的變異係數（越小越平順）與停下後的位置誤差。 */
+async function walkReplay(page, mode, seed) {
+  return page.evaluate(([mode, seed]) => new Promise(done => {
+    let r = seed; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
+    const SPEED = 6.5, WALK = 4000, ex = APP.screens.explore, t0 = performance.now(), who = "bob_" + mode;
+    const start = { x: ex.debug().me.x - 10, z: ex.debug().me.z + 6 };
+    ex.onExp({ type: "EXP_PLAYERS", payload: { user: who, x: start.x, z: start.z, heading: 0, joined: true } });
+    const moves = [];                                      // Server 收到的移動（時間、位置）：Client 每 100 ms 以上送一次
+    for (let t = 0; t <= WALK; t += 100 + rnd() * 17) moves.push({ t: t + 20 + rnd() * 15, x: start.x + SPEED * t / 1000, z: start.z });
+    const send = (at, msg) => setTimeout(() => ex.onExp(msg), Math.max(0, at + 20 + rnd() * 15 - (performance.now() - t0)));
+    if (mode === "legacy") moves.forEach(m => send(m.t, { type: "EXP_PLAYERS", payload: { user: who, x: m.x, z: m.z, heading: 0 } }));
+    else {
+      const other = []; for (let t = 37; t <= WALK + 200; t += 103.7) other.push(t);   // 另一位移動者，頻率錯開
+      const ev = [...moves.map(m => ({ t: m.t, m })), ...other.map(t => ({ t }))].sort((a, b) => a.t - b.t);
+      let due = null, pend = null;
+      for (const e of ev) {
+        while (due !== null && due <= e.t) {
+          if (pend) send(due, { type: "EXP_PLAYERS_BATCH", payload: { players: [{ user: who, x: pend.x, z: pend.z, heading: 0,
+            age_ms: Math.round(due - pend.t) }, { user: "alice", x: 0, z: 0, heading: 0, age_ms: 0 }] } });
+          pend = null; due = null;
+        }
+        if (e.m) pend = e.m;
+        if (due === null) due = e.t + 100;
+      }
+      if (pend) send(due, { type: "EXP_PLAYERS_BATCH", payload: { players: [{ user: who, x: pend.x, z: pend.z, heading: 0, age_ms: Math.round(due - pend.t) }] } });
+    }
+    const xs = [];
+    const tick = () => {
+      const now = performance.now() - t0, o = ex.debug().othersAt[who];
+      if (o) xs.push({ t: now, x: o.x, z: o.z });
+      if (now < WALK + 1500) requestAnimationFrame(tick);
+      else {
+        const sp = [];
+        for (let i = 1; i < xs.length; i++) if (xs[i].t > 800 && xs[i].t < WALK - 100) sp.push((xs[i].x - xs[i - 1].x) / ((xs[i].t - xs[i - 1].t) / 1000));
+        const m = sp.reduce((a, b) => a + b, 0) / sp.length, sd = Math.sqrt(sp.reduce((a, b) => a + (b - m) ** 2, 0) / sp.length);
+        const last = moves[moves.length - 1], end = xs[xs.length - 1];
+        done({ cv: sd / m, mean: m, endErr: Math.hypot(end.x - last.x, end.z - last.z), frames: sp.length });
+      }
+    };
+    requestAnimationFrame(tick);
+  }), [mode, seed]);
+}
+
+/** 起步、停下、再起步：bob 站 600 ms、走 1500 ms、停 1500 ms、再走 1500 ms（另一位一直在走，合併照常送）。
+ *  逐格檢查別人的化身：不往回走、一格不超過穩定步幅的兩倍、最後停在最後一次移動的位置。 */
+async function walkPhases(page, mode, seed) {
+  return page.evaluate(([mode, seed]) => new Promise(done => {
+    let r = seed; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
+    const SPEED = 6.5, SEGS = [[600, 2100], [3600, 5100]], END = 5100, ex = APP.screens.explore, t0 = performance.now();
+    const who = "pat_" + mode + seed;
+    const start = { x: ex.debug().me.x - 10, z: ex.debug().me.z + 6 };
+    ex.onExp({ type: "EXP_PLAYERS", payload: { user: who, x: start.x, z: start.z, heading: 0, joined: true } });
+    const walked = t => SEGS.reduce((a, [s, e]) => a + Math.max(0, Math.min(t, e) - s), 0);
+    const moves = [];
+    for (const [s, e] of SEGS) {                           // 停下那一刻 Client 也送一次（位置有變就送）
+      let t = s + 100;
+      for (; t <= e; t += 100 + rnd() * 17) moves.push({ t: t + 20 + rnd() * 15, x: start.x + SPEED * walked(t) / 1000, z: start.z });
+      moves.push({ t: Math.max(e, moves[moves.length - 1].t - 20 + 100) + 20 + rnd() * 15, x: start.x + SPEED * walked(e) / 1000, z: start.z });
+    }
+    const send = (at, msg) => setTimeout(() => ex.onExp(msg), Math.max(0, at + 20 + rnd() * 15 - (performance.now() - t0)));
+    if (mode === "legacy") moves.forEach(m => send(m.t, { type: "EXP_PLAYERS", payload: { user: who, x: m.x, z: m.z, heading: 0 } }));
+    else {
+      const other = []; for (let t = 37; t <= END + 400; t += 103.7) other.push(t);
+      const ev = [...moves.map(m => ({ t: m.t, m })), ...other.map(t => ({ t }))].sort((a, b) => a.t - b.t);
+      let due = null, pend = null;
+      const flush = () => {
+        const players = [{ user: "alice", x: 0, z: 0, heading: 0, age_ms: 0 }];
+        if (pend) players.unshift({ user: who, x: pend.x, z: pend.z, heading: 0, age_ms: Math.round(due - pend.t) });
+        send(due, { type: "EXP_PLAYERS_BATCH", payload: { players } });
+        pend = null; due = null;
+      };
+      for (const e of ev) {
+        while (due !== null && due <= e.t) flush();
+        if (e.m) pend = e.m;
+        if (due === null) due = e.t + 100;
+      }
+      if (due !== null) flush();
+    }
+    const xs = [];
+    const tick = () => {
+      const now = performance.now() - t0, o = ex.debug().othersAt[who];
+      if (o) xs.push({ t: now, x: o.x, z: o.z });
+      if (now < END + 1500) requestAnimationFrame(tick);
+      else {
+        let back = 0, over = 0, worst = 0;
+        for (let i = 1; i < xs.length; i++) {
+          const dx = xs[i].x - xs[i - 1].x, step = SPEED * (xs[i].t - xs[i - 1].t) / 1000;
+          if (dx < -1e-4) back++;
+          if (dx > 2 * step + 1e-4) over++;
+          worst = Math.max(worst, dx / Math.max(1e-9, step));
+        }
+        const last = moves[moves.length - 1], end = xs[xs.length - 1];
+        done({ back, over, worstStepRatio: worst, endErr: Math.hypot(end.x - last.x, end.z - last.z), frames: xs.length });
+      }
+    };
+    requestAnimationFrame(tick);
+  }), [mode, seed]);
+}
+
 const CASES = {
+  async w5m_batched_positions_start_stop_and_restart_without_jumps(page) {
+    await island(page);
+    const run = async (mode, seed) => { const p = walkPhases(page, mode, seed); await page.clock.runFor(8000); return p; };
+    const legacy = [await run("legacy", 7), await run("legacy", 11)];
+    const batch = [await run("batch", 7), await run("batch", 11)];
+    const good = x => x.back === 0 && x.over === 0 && x.endErr < 0.05 && x.frames > 300;
+    return [legacy.every(good) && batch.every(good), { legacy, batch }];
+  },
+  async w5m_batched_positions_move_as_smoothly_as_per_move_frames(page) {
+    await island(page);
+    const meBefore = await me(page);
+    const run = async (mode, seed) => { const p = walkReplay(page, mode, seed); await page.clock.runFor(6000); return p; };
+    const legacy = [await run("legacy", 7), await run("legacy", 11)];
+    const batch = [await run("batch", 7), await run("batch", 11)];
+    const meAfter = await me(page);
+    const worst = a => Math.max(...a.map(x => x.cv));
+    const ok = worst(batch) <= worst(legacy) && batch.every(b => b.endErr < 0.05 && Math.abs(b.mean - 6.5) < 0.5 && b.frames > 100)
+      && Math.hypot(meAfter.x - meBefore.x, meAfter.z - meBefore.z) < 1e-6;       // 自己那一筆略過
+    return [ok, { legacy, batch, meBefore, meAfter }];
+  },
   async chooser_three_paths_and_esc(page) {
     await island(page);
     await spy(page);

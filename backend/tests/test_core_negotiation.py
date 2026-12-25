@@ -46,7 +46,7 @@ async def create(h, user, mode="expedition", flag=True, **extra):
 async def test_auth_advertises_feature_only_when_enabled(make):
     h = await make(enabled=True)
     await h.connect("alice")
-    assert (await h.send("alice", "AUTH", {"token": "x"}))["payload"]["features"] == ["exp_ai_v1"]
+    assert (await h.send("alice", "AUTH", {"token": "x"}))["payload"]["features"] == ["exp_ai_v1", "pos_batch_v1"]   # W5m：位置合併一起協商
     h2 = await make(enabled=False)
     await h2.connect("bob")
     assert "features" not in (await h2.send("bob", "AUTH", {"token": "x"}))["payload"]
@@ -60,7 +60,7 @@ def test_ws_auth_reply_carries_features(tmp_path, packs_dir):
         token = c.post("/auth/login", json={"username": "alice", "password": "password1"}).json()["token"]
         with c.websocket_connect("/ws") as ws:
             ws.send_json({"type": "AUTH", "req_id": 1, "payload": {"token": token}})
-            assert ws.receive_json()["payload"]["features"] == ["exp_ai_v1"]
+            assert ws.receive_json()["payload"]["features"] == ["exp_ai_v1", "pos_batch_v1"]
 
 
 # ---------------------------------------------------------------- 房間版本

@@ -4,6 +4,7 @@
  *   EXP_WORLD   島的配置、自己與其他玩家的位置 → 建島、登島過場
  *   EXP_STATE   體力、燈火、等級、道具、進度 → HUD、關卡
  *   EXP_PLAYERS／EXP_PLAYER_LEFT  其他玩家的位置
+ *   EXP_PLAYERS_BATCH  其他玩家移動的合併位置（W5m；Client 宣告 pos_batch_v1 才會收到）
  *   EXP_ENCOUNTER_UPDATE  誰正在用某個遭遇、遭遇完成
  *   EXP_RESULT  AI 判定的結果（或改為自評）
  *   EXP_CLEAR   通關 → 點亮燈塔過場 → 探險紀錄
@@ -99,6 +100,9 @@
   const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
   const modalOpen = () => document.getElementById("modal").classList.contains("open");
   const angleLerp = (a, b, k) => { const d = Math.atan2(Math.sin(b - a), Math.cos(b - a)); return a + d * k; };
+  // W5m：EXP_PLAYERS_BATCH 的位置帶 age_ms（Server 收到那次移動到送出的時間），依時間內插、畫在 POS_DELAY 之前，
+  // 合併頻率和移動頻率錯開時速度也均勻。逐則的 EXP_PLAYERS 照舊用指數平滑（舊 Server 與非移動的位置）。
+  const POS_DELAY = 250, POS_KEEP = 2000, POS_GAP = 300, POS_SEED = 100;
   const later = (ms, fn) => { const id = setTimeout(fn, ms); pendingOps.push(id); return id; };
   const zoneName = i => (!world ? "" : i >= world.zones.length ? "🗼 山頂" : `第 ${i + 1} 區・${world.zones[i].name}`);
   const doneSet = () => new Set([...((st && st.done) || []), ...((st && st.bosses) || [])]);
@@ -177,6 +181,40 @@
       return;
     }
     Object.assign(o, { tx: p.x, tz: p.z, th: p.heading });
+    o.hist = null;                                      // 逐則位置（例如被浪打回入口）：回到指數平滑
+  }
+
+  /** W5m：合併的位置：每筆記成 (時間, 位置) 樣本，畫面在 POS_DELAY 之前內插。自己的那筆略過。 */
+  function onPlayersBatch(p) {
+    const now = performance.now();
+    for (const q of (Array.isArray(p.players) ? p.players : [])) {
+      if (!q || q.user === myName() || !isle) continue;
+      const o = others.get(q.user);
+      if (!o) { upsertOther(q, false); continue; }
+      const t = now - Math.max(0, Math.min(1000, +q.age_ms || 0));
+      const h = o.hist || (o.hist = []);
+      // 第一筆、或停了一陣子再走：先以畫面上的位置補一個起點（新樣本前 POS_SEED），否則會先往回跳或一步跨完
+      if (!h.length || t - h[h.length - 1].t > POS_GAP) {
+        const st = h.length ? Math.max(t - POS_SEED, h[h.length - 1].t + 1) : t - POS_SEED;
+        h.push({ t: st, x: o.x, z: o.z, h: o.h });
+      }
+      if (h.length && t <= h[h.length - 1].t) h[h.length - 1] = { t, x: q.x, z: q.z, h: q.heading };
+      else h.push({ t, x: q.x, z: q.z, h: q.heading });
+      while (h.length > 2 && h[1].t < now - POS_KEEP) h.shift();
+      Object.assign(o, { tx: q.x, tz: q.z, th: q.heading });
+    }
+  }
+
+  /** 依時間內插的位置（rt 落在樣本之間；早於第一筆時停在第一筆）；沒有樣本回 null（照指數平滑追最新位置）。 */
+  function sampleAt(o, rt) {
+    const h = o.hist;
+    if (!h || !h.length) return null;
+    if (rt < h[0].t) return h[0];
+    let i = h.length - 1;
+    while (i > 0 && h[i].t > rt) i--;
+    if (i === h.length - 1) return h[i];
+    const a = h[i], b = h[i + 1], f = (rt - a.t) / Math.max(1, b.t - a.t);
+    return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, h: angleLerp(a.h, b.h, f) };
   }
 
   // ================================================================== 進度
@@ -328,9 +366,13 @@
     me.obj.position.set(me.x, isle.height(me.x, me.z) + Math.abs(Math.sin(me.walk)) * 0.12, me.z);
     me.obj.rotation.y = me.h;
     const k = 1 - Math.exp(-dt * 8);
+    const rt = now - POS_DELAY;
     others.forEach(o => {
-      const moving = Math.hypot(o.tx - o.x, o.tz - o.z) > 0.05;
-      o.x += (o.tx - o.x) * k; o.z += (o.tz - o.z) * k; o.h = angleLerp(o.h, o.th, k);
+      const s = sampleAt(o, rt);
+      const px = o.x, pz = o.z;
+      if (s) { o.x = s.x; o.z = s.z; o.h = s.h; }
+      else { o.x += (o.tx - o.x) * k; o.z += (o.tz - o.z) * k; o.h = angleLerp(o.h, o.th, k); }
+      const moving = s ? Math.hypot(o.x - px, o.z - pz) > 0.002 : Math.hypot(o.tx - o.x, o.tz - o.z) > 0.05;
       o.walk = moving ? o.walk + dt * 10 : 0;
       o.obj.position.set(o.x, isle.height(o.x, o.z) + Math.abs(Math.sin(o.walk)) * 0.12, o.z);
       o.obj.rotation.y = o.h;
@@ -2399,6 +2441,9 @@
         }
         upsertOther(p, !!p.joined);
         break;
+      case "EXP_PLAYERS_BATCH":                         // W5m：其他人的移動，每房每 0.1 秒一則
+        onPlayersBatch(p);
+        break;
       case "EXP_PLAYER_LEFT": {
         const o = others.get(p.user);
         if (o) { APP.world.scene.remove(o.obj); others.delete(p.user); ui.toast(`🧭 ${p.user} 離開了島`); addChat({ sys: `${p.user} 離開了島` }); paintTeam(); paintStage(); paintGuide(); }
@@ -2595,7 +2640,7 @@
       return {
         me: me && { x: me.x, z: me.z, h: me.h, speed: Math.hypot(vel.x, vel.z) }, near: near && near.id, enc: enc && { id: enc.id, phase: enc.phase, type: enc.q && enc.q.type,
           compose: !!(enc.q && enc.q.mode === "compose"), modeOffer: enc.modeOffer || null, myMode: enc.myMode || null, unanswered: enc.unanswered || null, answer: enc.answer, q: enc.q || null },
-        others: [...others.keys()], state: st, cutscene, lab: labSnap, labOpen: !!labCtl, sceneLabs, rallies: [...rallies.values()],
+        others: [...others.keys()], othersAt: Object.fromEntries([...others].map(([u, o]) => [u, { x: o.x, z: o.z, h: o.h, walk: o.walk }])), state: st, cutscene, lab: labSnap, labOpen: !!labCtl, sceneLabs, rallies: [...rallies.values()],
         effects: [...effects], effectLights: effectObjs.length, probeIntent: labProbeIntent,
         coop: enc && { rally: enc.rally || null, jigsaw: enc.jig || null, battle: enc.battle || null, result: enc.result || null }, peer: peer && { status: peer.status, peer_id: peer.peer_id, asked: peer.asked,
           answered: peer.answered, graded: peer.graded, question: !!peer.question, to_grade: !!peer.to_grade, result: peer.result },

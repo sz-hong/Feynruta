@@ -9,7 +9,7 @@ import re
 from enum import Enum
 from typing import Any, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator, model_serializer, model_validator
 
 MAX_FRAME_BYTES = 64 * 1024
 
@@ -101,6 +101,7 @@ class CreateRoomPayload(_Strict):
     fresh: bool = False          # expedition：清除這個主題包的存檔，開新的一局
     ai_fill: bool = True         # fib：開始時空位由 AI 船長補上（1 人就能開始）；false 時要 2 人以上
     exp_ai_v1: bool = False      # Client 能力宣告（SPEC-EXP-SYNC §5）；只在 AUTH 回覆有 features 時才送
+    pos_batch_v1: StrictBool = False   # W5m：收 EXP_PLAYERS_BATCH（AUTH features 有 pos_batch_v1 時才送）
 
 
 class JoinRoomPayload(_Strict):
@@ -108,6 +109,7 @@ class JoinRoomPayload(_Strict):
     team: Literal["A", "B"]
     fresh: bool = False          # 登上探險島時開新的一局
     exp_ai_v1: bool = False      # Client 能力宣告（SPEC-EXP-SYNC §5）
+    pos_batch_v1: StrictBool = False   # W5m：收 EXP_PLAYERS_BATCH（SPEC-PROTO 啟用與版本協商）
 
 
 class RecallPayload(_Strict):
@@ -502,7 +504,7 @@ UNANSWERED_REASONS = ("skipped", "timeout", "disconnected")
 # 只在本人的 EXP_BATTLE 副本（頂層）；公開 battle 與推播類型任何層級都不得出現
 BOSS_OWNER_KEYS = frozenset({"mode_offer", "my_mode", "next_question", "unanswered"})
 _BOSS_OWNER_FREE_TYPES = frozenset({"EXP_RALLY", "EXP_ENCOUNTER_UPDATE", "EXP_WORLD", "EXP_PLAYERS", "EXP_SHARED",
-                                    "EXP_SCENE", "EXP_LAB"})
+                                    "EXP_SCENE", "EXP_LAB", "EXP_PLAYERS_BATCH"})
 
 
 class ExpBossModePayload(_Exact):
@@ -1017,6 +1019,30 @@ def _check_talk_state(talk) -> None:
                 raise ValueError(f"EXP_STATE.talk must not carry {k} before the followup is answered")
 
 
+POS_BATCH_FEATURE = "pos_batch_v1"
+POS_BATCH_MAX = 16
+
+
+class PlayerPos(_Exact):
+    """EXP_PLAYERS_BATCH 的一筆：某人的最新位置（同 EXP_PLAYERS，沒有 joined）。"""
+    user: str = Field(min_length=1, max_length=64)
+    x: float
+    z: float
+    heading: float
+    age_ms: int = Field(ge=0, le=1000)          # Server 收到這次移動到送出這則的毫秒數（Client 依時間內插）
+
+
+class ExpPlayersBatchMsg(_Exact):
+    """S→C EXP_PLAYERS_BATCH（W5m）：每人最多一筆。"""
+    players: list[PlayerPos] = Field(min_length=1, max_length=POS_BATCH_MAX)
+
+    @model_validator(mode="after")
+    def _one_each(self):
+        if len({p.user for p in self.players}) != len(self.players):
+            raise ValueError("EXP_PLAYERS_BATCH: one entry per player")
+        return self
+
+
 PRIVATE_ONLY_TYPES = frozenset({"EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD", "EXP_RECAP"})
 
 
@@ -1046,6 +1072,8 @@ def _check_server_payload(msg_type: str, payload: dict) -> None:
     elif msg_type == "EXP_CLEAR":
         if payload.get("recap") is not None:
             Recap.model_validate(payload["recap"])
+    if msg_type == "EXP_PLAYERS_BATCH":
+        ExpPlayersBatchMsg.model_validate(payload)
     if msg_type == "EXP_DIRECTOR":
         ExpDirectorMsg.model_validate(payload)
     elif msg_type == "EXP_GUIDE":
@@ -1132,7 +1160,7 @@ SERVER_TYPES = {
     "RESULT", "ERROR", "LOBBY_STATUS", "GAME_START", "STEP", "AI_STATUS", "LEARNING_UPDATE", "SCORE_REPORT",
     "DAILY_ITEMS", "RECALL_RESULT",
     "FIB_ROUND", "FIB_OPTIONS", "FIB_RESULT", "BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT",
-    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
+    "EXP_WORLD", "EXP_STATE", "EXP_PLAYERS", "EXP_PLAYERS_BATCH", "EXP_PLAYER_LEFT", "EXP_ENCOUNTER_UPDATE", "EXP_RESULT", "EXP_CLEAR", "EXP_PEER", "EXP_CHAT", "EXP_SHARED", "EXP_TALK",
     "EXP_RALLY", "EXP_BATTLE", "EXP_JIGSAW", "EXP_LAB", "EXP_SCENE",
     "EXP_DIRECTOR", "EXP_GUIDE", "EXP_PORT_CARD", "EXP_RECAP",
     "SEA_START", "SEA_SHIP", "SEA_CREW", "SEA_EVENT", "SEA_RESULT", "SEA_END",
