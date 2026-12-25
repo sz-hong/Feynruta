@@ -54,6 +54,36 @@ def _supported(e: Mapping) -> bool:
     return e.get("schema_version") == SCHEMA_VERSION and e.get("verb") in VERBS
 
 
+def _readable_keys(e: Mapping) -> list[tuple]:
+    """events.readable() 的去重鍵（含 username）。"""
+    keys = [("pk", e.get("username"), e.get("event_id"))]
+    if e.get("verb") in SETTLE_UNIQUE:
+        keys.append(("u", e.get("username"), e.get("attempt_id"), e["verb"]))
+    return keys
+
+
+class _Prefix:
+    """本趟已提交事件的摺疊前綴（W5 效能：一趟的成本不再是長度的平方）。
+
+    只含**已提交**的列（``_win`` 裡的本趟列，或本趟還沒有列時的上一趟），工作副本裡的事件
+    （LabPlan 還沒提交、之後可能丟棄）每次都在一層臨時覆蓋上重摺，永遠不進這裡。
+    ``ov`` 是私有的 _Fold，只在延伸時改它；每次讀取都在 ``_Fold(ov)`` 的覆蓋層上摺工作副本，
+    所以讀取端拿不到、也改不到這裡的狀態。"""
+
+    __slots__ = ("visit_id", "pack_id", "gen", "tail", "tail_len", "n", "ov", "derived", "events", "seen", "last",
+                 "__weakref__")
+
+    def __init__(self, visit_id, pack_id, gen, tail, tail_len, ov) -> None:
+        self.visit_id, self.pack_id, self.gen = visit_id, pack_id, gen
+        self.tail, self.tail_len = tail, tail_len     # 本趟還沒有已提交的列時：依附的上一趟與它的列數
+        self.n = 0                                    # 已摺進的本趟已提交列數（_win[visit_id] 的前 n 筆）
+        self.ov = ov
+        self.derived: list = []                       # 依 order_key
+        self.events: list = []                        # readable 的順序（_db_order）
+        self.seen: set = set()                        # readable 的去重鍵
+        self.last = ov.flags.watermark                # 已摺進的最大 order_key
+
+
 # ---------------------------------------------------------------- 旗標狀態（events.derive_flags 的增量版）
 
 class _Bloom:
@@ -315,6 +345,8 @@ class UserHistory:
         self._latest = None
         self._needs_db = False                # 要回資料庫重建
         self._raw_only = False                # 原始資料本身交錯：一律全量計算（每次讀資料庫）
+        self._gen = getattr(self, "_gen", 0) + 1   # 結構改變（_base、_sealed、視窗）的世代；_Prefix 依此失效
+        self._prefix: Optional[_Prefix] = None
 
     @property
     def rows(self) -> list[dict]:
@@ -371,8 +403,11 @@ class UserHistory:
         if not _supported(e) or self._raw_only or self._needs_db or self.reload_needed:
             return                            # 不支援的列 readable 本來就略過；其他情況下次重建時會讀到
         v = e["visit_id"]
+        if v != self._tail:
+            self._gen += 1                    # 只有「最新一趟多一列」不改結構（_Prefix 自己依列數延伸）
         if any(k in self._keys for k in _keys(e)):
             self._needs_db = True             # 重複鍵：readable 依資料庫順序取第一筆，交給重建
+            self._gen += 1
             return
         k = order_key(e)
         if v in self._win:
@@ -484,6 +519,15 @@ class UserHistory:
             raise _Violation("pack items differ from the cache's pack")
         if self._base.flags._get("visits", visit_id):
             raise _Violation("visit already folded")
+        if self._prefix_enabled and (visit_id not in self._win or visit_id == self._tail):
+            got = self._fold_current(pid_pack, items, visit_events, visit_id)
+            if got is not None:
+                return got
+        return self._fold_all_full(pid_pack, items, visit_events, visit_id)
+
+    _prefix_enabled = True                    # 測試用：False＝每次都走下面的全量路徑（比對用）
+
+    def _fold_all_full(self, pid_pack, items, visit_events, visit_id) -> tuple:
         committed = sorted(self._win.get(visit_id, ()), key=_db_order)
         E, _ = readable(committed + visit_events)
         for e in E:
@@ -513,6 +557,76 @@ class UserHistory:
         for e in sorted((x for v in after for x in self._win[v]), key=order_key):
             ov.fold(e, items_of)                           # 之後的趟只影響「下一步」與導演的逐概念狀態
         return ov, derived, E
+
+    def _prefix_for(self, pid_pack, items_of, visit_id) -> _Prefix:
+        """本趟的 _Prefix：仍有效就延伸到目前的已提交列，否則從 _sealed 重建。延伸只在新列接在已摺前綴之後
+        （order_key 遞增）時進行；否則整份重建（＝全量路徑的摺疊）。摺疊途中拋 _Violation 時丟掉它。"""
+        tail = self._tail
+        current = visit_id == tail
+        committed = self._win[visit_id] if current else ()
+        pc = self._prefix
+        if pc is not None and (pc.visit_id != visit_id or pc.pack_id != pid_pack or pc.gen != self._gen
+                               or (current and (pc.tail is not None or pc.n > len(committed)))
+                               or (not current and (pc.tail != tail
+                                                    or pc.tail_len != len(self._win.get(tail, ()))))):
+            pc = None
+        new = sorted(committed[pc.n:] if pc is not None else committed, key=order_key)
+        if pc is not None and new and pc.last is not None and order_key(new[0]) <= pc.last:
+            pc = None                                      # 已提交的列不是接在前綴之後：重建
+            new = sorted(committed, key=order_key)
+        self._prefix = None
+        if pc is None:
+            ov = _Fold(self._sealed_fold())
+            if not current and tail is not None:           # 本趟還沒有已提交的列：上一趟接在 _sealed 之後
+                for e in sorted(self._win[tail], key=order_key):
+                    ov.fold(e, items_of)
+                self.stats["folded"] += len(self._win[tail])
+            self.stats["prefix_builds"] = self.stats.get("prefix_builds", 0) + 1
+            pc = _Prefix(visit_id, pid_pack, self._gen, None if current else tail,
+                         len(self._win.get(tail, ())) if not current else 0, ov)
+        for e in new:                                      # _Violation 往上拋；pc 已不在 self._prefix
+            pc.derived.append({**e, "flags": pc.ov.fold(e, items_of)})
+            pc.last = pc.ov.flags.watermark
+        self.stats["folded"] += len(new)
+        if new:
+            rows = [dict(e) for e in sorted(new, key=_db_order)]
+            if pc.events and _db_order(rows[0]) < _db_order(pc.events[-1]):
+                pc.events = sorted(pc.events + rows, key=_db_order)
+            else:
+                pc.events.extend(rows)
+            for e in new:
+                pc.seen.update(_readable_keys(e))
+        pc.n = len(committed)
+        self._prefix = pc
+        return pc
+
+    def _fold_current(self, pid_pack, items, visit_events, visit_id) -> Optional[tuple]:
+        """最新一趟（或還沒有已提交列的新一趟）：已提交的前綴用 _Prefix，工作副本只在臨時覆蓋層上摺。
+        工作副本有早於前綴末端的事件（遲到、亂序）時回 None，交給全量路徑。結果與 _fold_all_full 相同。"""
+        items_of = (lambda p: items if p == pid_pack else self._items_of(p))
+        pc = self._prefix_for(pid_pack, items_of, visit_id)
+        seen = set(pc.seen)
+        extra = []                                         # readable(已提交 + 工作副本) 中工作副本留下的部分
+        for e in visit_events:
+            if e.get("schema_version") != SCHEMA_VERSION or e.get("verb") not in VERBS:
+                continue
+            keys = _readable_keys(e)
+            if any(k in seen for k in keys):
+                continue
+            seen.update(keys)
+            extra.append(dict(e))
+        for e in extra:
+            if e.get("username") != self.user or e.get("visit_id") != visit_id:
+                raise _Violation("foreign event")
+            if any(self._keys.get(k, visit_id) != visit_id for k in _keys(e)):
+                raise _Violation("key shared with another visit")
+        tail_sorted = sorted(extra, key=order_key)
+        if tail_sorted and pc.last is not None and order_key(tail_sorted[0]) <= pc.last:
+            return None
+        ov = _Fold(pc.ov)                                  # 臨時覆蓋層：不改 pc.ov
+        derived = pc.derived + [{**e, "flags": ov.fold(e, items_of)} for e in tail_sorted]
+        self.stats["folded"] += len(tail_sorted)
+        return ov, derived, pc.events + extra
 
 
 # ---------------------------------------------------------------- Hub 端：快取與交易錄製
