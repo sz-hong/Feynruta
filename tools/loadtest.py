@@ -329,6 +329,7 @@ class LabStats:
     samples: list[dict] = field(default_factory=list)
     pos: dict[str, int] = field(default_factory=dict)                      # W5m：位置訊框與最後位置檢查（覆蓋率）
     pos_late: list = field(default_factory=list)                           # 晚到的最後位置：停下後幾毫秒才收到
+    pos_late_at: list = field(default_factory=list)                        # (停下的牆上時刻, 房, 延遲 ms)
 
     def pos_count(self, name: str, n: int = 1) -> None:
         self.pos[name] = self.pos.get(name, 0) + n
@@ -734,6 +735,8 @@ class Room:
                 if _pos_match(o.seen_pos.get(m.name), want):
                     self.st.pos_count("final position late (0.5–5 s)")
                     self.st.pos_late.append(round((o.seen_at.get(m.name, time.perf_counter()) - t_stop) * 1000))
+                    self.st.pos_late_at.append((round(time.time() - (time.perf_counter() - t_stop), 3), self.idx,
+                                                self.st.pos_late[-1]))   # 走動者停下的牆上時刻、房、延遲（對 Server 的 GC 時間線）
                 else:
                     still.append((m, o, want, got0))
             pending = still
@@ -1356,6 +1359,7 @@ async def run_lab(args) -> dict:
            "pos_batch": getattr(args, "pos_batch", "auto"), "room_churn": not getattr(args, "no_room_churn", False),
            "positions": dict(sorted(st.pos.items())),
            "positions_late_ms": sorted(st.pos_late),
+           "positions_late_at": st.pos_late_at,
            "client_loop_lag_p95_by_minute": by_minute(st.loop_lag, st.t0 + st.warmup),
            "errors": st.errors, "error_samples": st.samples, "injected": st.injected, "client_cpu_s": round(st.client_cpu_s, 1),
            "server_samples": st.server, "inflight_sessions_at_end": final.get("inflight_sessions", [])}

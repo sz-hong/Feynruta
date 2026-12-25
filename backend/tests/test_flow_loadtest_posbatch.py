@@ -264,6 +264,7 @@ def test_a_final_position_that_arrives_after_half_a_second_counts_as_late_not_mi
     asyncio.run(room.check_final_positions([0, 0, 0, 0]))
     assert st.pos == {"final position seen": 5, "final position late (0.5–5 s)": 1}
     assert len(st.pos_late) == 1 and st.pos_late[0] >= 0
+    assert len(st.pos_late_at) == 1 and st.pos_late_at[0][1] == 0     # wall time of the stop, room index, delay
 
 
 # ------------------------------------------------------------------ W5q re-declaration after a reconnect

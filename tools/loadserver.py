@@ -392,6 +392,18 @@ def _install_txlog(app, hub, check) -> None:
             del gcs[:-5000]
     gc.callbacks.append(on_gc)
 
+    stalls: list = []                    # 事件迴圈停頓：(開始 perf, 牆上, 長度 ms)，睡 20 ms 晚醒超過 100 ms 才記
+    async def lag_probe():
+        while True:
+            t = T()
+            await _aio.sleep(0.02)
+            late = T() - t - 0.02
+            if late > 0.1:
+                stalls.append((round(t, 3), round(_t.time() - (T() - t), 3), round(late * 1000, 1)))
+                del stalls[:-2000]
+
+    probe = {"task": None}               # 第一筆寫入時在 Server 的事件迴圈上啟動（lifespan 由產品碼管）
+
     orig_stop = db._stop_writes
     def stop_writes():
         ok = orig_stop()
@@ -424,6 +436,8 @@ def _install_txlog(app, hub, check) -> None:
 
     orig_write = db._write
     async def _write(task, threaded: bool = False):
+        if probe["task"] is None:
+            probe["task"] = _aio.get_running_loop().create_task(lag_probe())
         rec = getattr(cur, "rec", None)
         if rec is None:
             rec = {"label": getattr(task, "__qualname__", "task"), "stmts": None, "bytes": None}
@@ -513,6 +527,8 @@ def _install_txlog(app, hub, check) -> None:
                "gc_pauses_over_10ms": [(round((e - s) * 1000, 2), g) for s, e, g in gcs if e - s > 0.010][-50:],
                "gc_timeline": [(round(s, 3), round((e - s) * 1000, 2), g) for s, e, g in gcs if e - s > 0.005 and s > last["t"]],
                "now": T(),
+               "wall": _t.time(),
+               "loop_stalls": [x for x in stalls if x[0] > last["t"]],
                "wal_holds_ms": [round((e - s) * 1000, 2) for s, e in holds][-50:]}
         log.clear()
         last["t"] = T()
