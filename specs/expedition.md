@@ -287,7 +287,7 @@
 
 | 類型 | 用途 | payload | 回覆 |
 | --- | --- | --- | --- |
-| `EXP_MOVE` | 自己的位置與方向 | `x`、`z`、`heading` | **不回覆**（同港口的 `BOAT_MOVE`）；Server 一律保留最新位置（W5k）：每則立即套用，限制在島的範圍內、擋在還沒打開的關卡前，進區的導演觸發照常只觸發一次；遭遇與互問進行中不能移動。0.05 秒只限廣播：每人每 0.05 秒最多廣播一次，間隔內的移動不廣播、標記待送，間隔一到（伺服器計時器）或本人下一個成功的動作之前送出最新位置給其他人；離開島就不再送。待送的位置和立即廣播的收件人相同：SPEC-EXP-LAB §2.5 閘門開著時，離組凍結者的位置一樣不送原組成員（W5m）。互動判定（`EXP_INTERACT` 的距離）用最新位置 |
+| `EXP_MOVE` | 自己的位置與方向 | `x`、`z`、`heading` | **不回覆**（同港口的 `BOAT_MOVE`）；Server 一律保留最新位置（W5k）：每則立即套用，限制在島的範圍內、擋在還沒打開的關卡前，進區的導演觸發照常只觸發一次；遭遇與互問進行中不能移動。0.05 秒只限廣播：每人每 0.05 秒最多廣播一次，間隔內的移動不廣播、標記待送，間隔一到（伺服器計時器）或本人下一個成功的動作之前送出最新位置給其他人；離開島就不再送。待送的位置和立即廣播的收件人相同：SPEC-EXP-LAB §2.5 閘門開著時，離組凍結者的位置一樣不送原組成員（W5m）。宣告 `pos_batch_v1` 的人不收逐則的移動，改收 `EXP_PLAYERS_BATCH`（下表）。互動判定（`EXP_INTERACT` 的距離）用最新位置 |
 | `EXP_INTERACT` | 開始遭遇 | `encounter_id` | `{encounter}`：遭遇資訊、`line`（對白）、`question`（不含答案）；關主另有 `battle`（血量、回合、`members`）。合作關主戰、拼圖遺跡（§6.1、§4.1）還沒到齊時回 `{rally}`（同 `EXP_RALLY`），到齊後以 `EXP_BATTLE`／`EXP_JIGSAW` 推送；合作關主戰已經開打時回 `BUSY`。錯誤：`TOO_FAR`（距離 > 3.5）、`LOCKED`（區域或關主未解鎖）、`BUSY`（別人正在用，或自己在別的遭遇中）、`ALREADY_SUBMITTED`（已完成） |
 | `EXP_ANSWER` | 作答 | `encounter_id`、`level`（1–3）、`answer`（talk＝文字 1–160 字；fog＝`{sentence_id, choice}`；chain＝卡片 id 的順序；quiz／scenario＝選項索引）、`use_charm`（選填） | 封閉式題型：`{result}`。talk：有 AI 時 `{pending: "ai"}`，結果之後以 `EXP_RESULT` 推送；沒有 AI 時直接 `{result}`（自動比對）。talk 的 `result.detail` 是 `{judge: "ai"}` 或 `{judge: "auto", feedback: 一句原因}` |
 | `EXP_LEAVE_ENCOUNTER` | 離開遭遇（未作答；關主戰視同撤退）；也用來退出集合、合作關主戰、拼圖遺跡 | — | — |
@@ -311,6 +311,7 @@
 | `EXP_CHAT` | 島上所有在線的玩家（含送出的人） | 一則聊天：`user`、`text` |
 | `EXP_STATE` | 本人 | `hp`、`hp_max`、`lights`、`level`、`items`、`zone`、`frontier`（這座島已打開的區域數，全隊共用）、`exploration`（`done`／`total`）、`done`、`bosses`（這座島已打倒的關主）、`boss_ready`、`mistakes_open`、`cleared`、`talk`（村民的下一步，§4.2；沒有時 `null`；判定中多 `awaiting: true`）、`understood`（唯讀，v12.1：每一區 `{zone, concept_id, total, points, villagers}`；`total` 是這一區村民想聽的重點數（v12.2：每區最多 3 位村民，沒人問的重點不算，講完所有村民就是滿分）；`points` 是正式講給村民聽而且講對的重點 id，`villagers` 是每位村民想聽的重點名稱，畫面的「講懂了」計量與下一步用，client-ui §1.5.1） |
 | `EXP_PLAYERS` | 島上其他人 | 某人的位置（`user`、`x`、`z`、`heading`；剛登島時多 `joined: true`） |
+| `EXP_PLAYERS_BATCH` | 宣告 `pos_batch_v1` 的人（SPEC-PROTO「啟用與版本協商」，W5m） | `players`：1–16 筆 `{user, x, z, heading, age_ms}`，每人最多一筆、是最新位置；`age_ms`（0–1000 整數）是 Server 收到這次移動到送出這一則的毫秒數，Client 用它把位置放回移動當時的時間、在約 0.25 秒前的時間點內插（合併頻率和移動頻率錯開時速度仍均勻）。取代給這些人的逐則移動 `EXP_PLAYERS`：每房每 0.1 秒最多一則，只在這段時間有人移動時送（沒人移動就不排計時器）；本人下一個成功的動作之前，先送一則只有本人的。可能含收件人自己，Client 略過自己。收件人過濾和 `EXP_PLAYERS` 相同（SPEC-EXP-LAB §2.5 閘門開著時，原組成員收到的那一則不含離組凍結者）；內容相同的收件人共用一則（只序列化一次），內容不同的各自一則，不會把某人看不到的位置放進共用的那一則 |
 | `EXP_PLAYER_LEFT` | 島上其他人 | 某人離開或離線（`user`） |
 | `EXP_ENCOUNTER_UPDATE` | 島上所有人／本人 | 遭遇被占用或釋放（`busy_by`，所有人）；本人完成了某個遭遇（`completed: true`） |
 | `EXP_TALK` | 本人 | 村民再講一次或反問的 AI 判定結果（同 `talk_result`，§4.2）；AI 失敗時是自動比對的結果 |

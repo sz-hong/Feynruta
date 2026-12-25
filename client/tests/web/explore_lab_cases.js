@@ -69,7 +69,65 @@ const nextText = page => page.evaluate(() => { const n = document.querySelector(
 const NUDGE = /連續|每日|過期|失去|分數|積分|排名|獎勵|掌握度|\+\d/;
 
 
+// ---------------------------------------------------------------- W5m 位置合併（expedition EXP_PLAYERS_BATCH）
+/** 頁面裡用假時鐘重播一段走路：bob 走同一條路，一次逐則（EXP_PLAYERS，舊路徑），一次合併（EXP_PLAYERS_BATCH，
+ *  Server 的計時：第一則待送後 100 ms 送出，第二位移動者讓時間錯開），網路延遲 20–35 ms。每格記下畫面上的位置，
+ *  回傳穩定走路期間每格速度的變異係數（越小越平順）與停下後的位置誤差。 */
+async function walkReplay(page, mode, seed) {
+  return page.evaluate(([mode, seed]) => new Promise(done => {
+    let r = seed; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
+    const SPEED = 6.5, WALK = 4000, ex = APP.screens.explore, t0 = performance.now(), who = "bob_" + mode;
+    const start = { x: ex.debug().me.x - 10, z: ex.debug().me.z + 6 };
+    ex.onExp({ type: "EXP_PLAYERS", payload: { user: who, x: start.x, z: start.z, heading: 0, joined: true } });
+    const moves = [];                                      // Server 收到的移動（時間、位置）：Client 每 100 ms 以上送一次
+    for (let t = 0; t <= WALK; t += 100 + rnd() * 17) moves.push({ t: t + 20 + rnd() * 15, x: start.x + SPEED * t / 1000, z: start.z });
+    const send = (at, msg) => setTimeout(() => ex.onExp(msg), Math.max(0, at + 20 + rnd() * 15 - (performance.now() - t0)));
+    if (mode === "legacy") moves.forEach(m => send(m.t, { type: "EXP_PLAYERS", payload: { user: who, x: m.x, z: m.z, heading: 0 } }));
+    else {
+      const other = []; for (let t = 37; t <= WALK + 200; t += 103.7) other.push(t);   // 另一位移動者，頻率錯開
+      const ev = [...moves.map(m => ({ t: m.t, m })), ...other.map(t => ({ t }))].sort((a, b) => a.t - b.t);
+      let due = null, pend = null;
+      for (const e of ev) {
+        while (due !== null && due <= e.t) {
+          if (pend) send(due, { type: "EXP_PLAYERS_BATCH", payload: { players: [{ user: who, x: pend.x, z: pend.z, heading: 0,
+            age_ms: Math.round(due - pend.t) }, { user: "alice", x: 0, z: 0, heading: 0, age_ms: 0 }] } });
+          pend = null; due = null;
+        }
+        if (e.m) pend = e.m;
+        if (due === null) due = e.t + 100;
+      }
+      if (pend) send(due, { type: "EXP_PLAYERS_BATCH", payload: { players: [{ user: who, x: pend.x, z: pend.z, heading: 0, age_ms: Math.round(due - pend.t) }] } });
+    }
+    const xs = [];
+    const tick = () => {
+      const now = performance.now() - t0, o = ex.debug().othersAt[who];
+      if (o) xs.push({ t: now, x: o.x, z: o.z });
+      if (now < WALK + 1500) requestAnimationFrame(tick);
+      else {
+        const sp = [];
+        for (let i = 1; i < xs.length; i++) if (xs[i].t > 800 && xs[i].t < WALK - 100) sp.push((xs[i].x - xs[i - 1].x) / ((xs[i].t - xs[i - 1].t) / 1000));
+        const m = sp.reduce((a, b) => a + b, 0) / sp.length, sd = Math.sqrt(sp.reduce((a, b) => a + (b - m) ** 2, 0) / sp.length);
+        const last = moves[moves.length - 1], end = xs[xs.length - 1];
+        done({ cv: sd / m, mean: m, endErr: Math.hypot(end.x - last.x, end.z - last.z), frames: sp.length });
+      }
+    };
+    requestAnimationFrame(tick);
+  }), [mode, seed]);
+}
+
 const CASES = {
+  async w5m_batched_positions_move_as_smoothly_as_per_move_frames(page) {
+    await island(page);
+    const meBefore = await me(page);
+    const run = async (mode, seed) => { const p = walkReplay(page, mode, seed); await page.clock.runFor(6000); return p; };
+    const legacy = [await run("legacy", 7), await run("legacy", 11)];
+    const batch = [await run("batch", 7), await run("batch", 11)];
+    const meAfter = await me(page);
+    const worst = a => Math.max(...a.map(x => x.cv));
+    const ok = worst(batch) <= worst(legacy) && batch.every(b => b.endErr < 0.05 && Math.abs(b.mean - 6.5) < 0.5 && b.frames > 100)
+      && Math.hypot(meAfter.x - meBefore.x, meAfter.z - meBefore.z) < 1e-6;       // 自己那一筆略過
+    return [ok, { legacy, batch, meBefore, meAfter }];
+  },
   async chooser_three_paths_and_esc(page) {
     await island(page);
     await spy(page);

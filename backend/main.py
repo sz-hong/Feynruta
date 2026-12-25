@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, field_validator
 from shared.protocol import (
     HARBOR_TYPES,
     LOBBY_TYPES,
+    POS_BATCH_FEATURE,
     MAX_FRAME_BYTES,
     ErrorCode,
     ExpGuideResult,
@@ -632,8 +633,14 @@ class Hub:
         """AUTH 的 RESULT：開關開啟時帶 features（SPEC-EXP-SYNC §5）。"""
         out: dict = {"user": {"username": user}}
         if self.settings.exp_ai_enabled:
-            out["features"] = [EXP_AI_FEATURE]
+            out["features"] = [EXP_AI_FEATURE, POS_BATCH_FEATURE]     # W5m：位置合併只在開關開啟時協商
         return out
+
+    def _set_pos_batch(self, room: Optional[Room], user: str, declared: bool) -> None:
+        """W5m：EXP_PLAYERS_BATCH 跟著這條連線最後一次的宣告（CREATE_ROOM／JOIN_ROOM）；開關關閉時一律沒有。"""
+        fn = getattr(room.game, "set_pos_batch", None) if room is not None and room.game is not None else None
+        if fn is not None:
+            fn(user, bool(declared and self.settings.exp_ai_enabled))
 
     async def _prepare(self, user: str, pack_id: str) -> None:
         """每日一橋：建立狀態機前從資料庫取出今天的題目（interfaces §6.7）。"""
@@ -854,7 +861,7 @@ class Hub:
         log.critical("room %s: %s final lab plans lost after %s retries", room.code, len(plans),
                      self.settings.storage_retry_max)
 
-    async def _expedition_join(self, room: Room, user: str, fresh: bool = False) -> None:
+    async def _expedition_join(self, room: Room, user: str, fresh: bool = False, pos_batch: bool = False) -> None:
         save = await self.db.get_expedition_save(user, room.pack_id)
         if fresh:                                      # 開新的一局：清掉這個主題包的遊戲進度（學習紀錄保留）
             save = port_mod.fresh_carry(save)          # W5h：本人的已見歷程留著（單一語句換掉整份存檔）
@@ -865,6 +872,7 @@ class Hub:
         if self.exp_ai_of(room):                       # 房鎖外讀好，add_player 之前放進去（SYNC §2.6）
             room.game.learning_ctx[user] = self._with_group(room.game, await self._load_learning_ctx(user, room.pack_id))
         async with self._room_lock(room):
+            self._set_pos_batch(room, user, pos_batch)
             await self.dispatch(room, room.game.add_player(user, save))
 
     async def _assign_trial(self, room: Room, user: str) -> None:
@@ -1481,6 +1489,7 @@ class Hub:
         room = self.lobby.room_of(conn.user)
         if room and room.game:
             async with self._room_lock(room):
+                self._set_pos_batch(room, conn.user, False)           # W5m：新連線在重新宣告前沒有能力
                 await self.dispatch(room, room.game.on_reconnect(conn.user))
 
     async def on_disconnected(self, conn: Connection) -> None:
@@ -2050,7 +2059,7 @@ class Hub:
             if self.harbor.move(user, p.x, p.z, p.heading):
                 self._harbor_flusher_start()
 
-    async def _rejoin(self, conn: Connection, room: Room, req_id) -> None:
+    async def _rejoin(self, conn: Connection, room: Room, req_id, pos_batch: bool = False) -> None:
         """已經在這一房又送 JOIN_ROOM（例如重連後重送）：不回 ALREADY_IN_ROOM、不清存檔、不改名單；
         回同樣的 RESULT，再推目前的快照（同重連：探險 EXP_WORLD → EXP_LAB → EXP_STATE；其他模式 SESSION_SYNC
         或大廳的 LOBBY_STATUS）。"""
@@ -2059,6 +2068,7 @@ class Hub:
                                                  "capacity": room.capacity, "mode": room.mode}}))
         if room.game is not None:
             async with self._room_lock(room):
+                self._set_pos_batch(room, user, pos_batch)             # W5m：這次的宣告為準
                 await self.dispatch(room, room.game.on_reconnect(user))
         else:
             await conn.send(self.lobby._status(room).message)
@@ -2091,14 +2101,14 @@ class Hub:
             await conn.send(result(msg.req_id, {"code": room.code, "exp_ai": self.exp_ai_of(room)}))
             await self.dispatch(room, out)
             if room.mode == "expedition":
-                await self._expedition_join(room, user, p.fresh)
+                await self._expedition_join(room, user, p.fresh, p.pos_batch_v1)
         elif msg.type == "JOIN_ROOM":
             # §5：版本檢查早於入房、離開港口與 fresh 清檔
             target = self.lobby.rooms.get(msg.payload.code.strip().upper()) or self.lobby.rooms.get(msg.payload.code)
             if self.exp_ai_of(target) and not msg.payload.exp_ai_v1:
                 raise ProtocolError(ErrorCode.CLIENT_OUTDATED, f"this island requires {EXP_AI_FEATURE}")
             if target is not None and self.lobby.room_of(user) is target:
-                await self._rejoin(conn, target, msg.req_id)           # protocol §2：同一房再加入一次 → 目前的快照
+                await self._rejoin(conn, target, msg.req_id, msg.payload.pos_batch_v1)   # protocol §2：同一房再加入一次 → 目前的快照
                 return
             room, out = self.lobby.join_room(user, msg.payload)
             await self._harbor_out(self.harbor.leave(user))
@@ -2106,7 +2116,7 @@ class Hub:
                                                         "capacity": room.capacity, "mode": room.mode}}))
             await self.dispatch(room, out)
             if room.mode == "expedition":
-                await self._expedition_join(room, user, msg.payload.fresh)
+                await self._expedition_join(room, user, msg.payload.fresh, msg.payload.pos_batch_v1)
         elif msg.type == "LEAVE_ROOM":
             left = self.lobby.room_of(user)
             await self.leave(user)

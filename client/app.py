@@ -37,6 +37,7 @@ EXP_ACTIONS = {"EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", 
                TEACH_CHECK,                            # W5-4：登島目標是學徒檢查時的一步（房內）
                "EXP_BOSS_MODE"}                        # W5 G08：關主「講」回合的作答方式
 EXP_AI_FEATURE = "exp_ai_v1"                         # SPEC-EXP-SYNC §5
+POS_BATCH_FEATURE = "pos_batch_v1"                   # SPEC-PROTO 啟用與版本協商（W5m）
 LAB_STORAGE_TRIES = 3                                # SPEC-UI §7.1：STORAGE_RETRY 3 次仍失敗才顯示
 UNAVAILABLE_TEXT = "這個功能還沒開放。"                         # W5：shared 尚未收錄的暫定訊息
 RATE_SLOW_TEXT = "動作有點太快了，等一下再試一次。"            # RATE_LIMITED 的溫和提示（與 lab.js SLOW_TEXT 相同）
@@ -297,6 +298,8 @@ class MainWindow(QMainWindow):
         """SPEC-EXP-SYNC §5：只有 AUTH 回覆帶 exp_ai_v1 時，探險的 CREATE_ROOM／JOIN_ROOM 才宣告能力。"""
         if EXP_AI_FEATURE in self.features:
             payload["exp_ai_v1"] = True
+        if POS_BATCH_FEATURE in self.features:           # W5m：其他人的移動改收 EXP_PLAYERS_BATCH（explore.js 兩種都處理）
+            payload["pos_batch_v1"] = True
         return payload
 
     def _exp_reply(self, msg: dict) -> None:

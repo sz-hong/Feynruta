@@ -46,6 +46,7 @@ SHARED_GOALS = (20, 50, 100)         # 全島共同燈火的里程碑（§7.1）
 HINT_CAP = 2
 REACH = 3.5                 # 互動距離（規格 2.5，留一點延遲的餘裕）
 MOVE_INTERVAL = 0.05
+POS_TICK = 0.1                     # W5m：EXP_PLAYERS_BATCH 每房每 0.1 秒最多一則
 BOSS_MIN_DONE = 3
 BOSS_MIN_LIGHTS = 6
 FLOWER_HEAL = 2
@@ -247,6 +248,17 @@ class Player:
             self.talk_bonus = set()                     # 新的一趟（另一座島）：反問加成重新計算
 
 
+@dataclass(frozen=True)
+class _LegacyMove(Outbound):
+    """移動的逐則 EXP_PLAYERS：不送宣告 pos_batch_v1 的人（他們收 EXP_PLAYERS_BATCH）。"""
+
+
+@dataclass(frozen=True)
+class _PosBatch(Outbound):
+    """一則 EXP_PLAYERS_BATCH 與收到同一份內容的人（只序列化一次）。"""
+    users: frozenset = frozenset()
+
+
 def ask_slot(*, probe: bool, fog: bool, apprentice: bool) -> Optional[str]:
     """X-1：一次回饋最多一個追問。順序：探針 → 迷霧追問 → 學徒／村民。回選中的來源或 None。"""
     for name, ok in (("probe", probe), ("fog", fog), ("apprentice", apprentice)):
@@ -281,6 +293,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
                     self._request_fog(zn.concept_id)
         self.chat: list[dict] = []                # 島上的聊天（最近 CHAT_KEEP 則，登島時一起送）
         self.move_due: dict[str, float] = {}      # 位置已更新、廣播被節流：user → 最晚送出時間（§EXP_MOVE）
+        self.pos_batch: set[str] = set()          # W5m：目前連線宣告 pos_batch_v1 的人（Hub 依最後一次宣告設定）
+        self.pos_dirty: dict[str, float] = {}     # W5m：這一輪動過、還沒合併送出的人 → 最新那次移動的時間
+        self.batch_due: Optional[float] = None    # W5m：下一則 EXP_PLAYERS_BATCH；沒人動過就是 None
         self.shared_total = 0                     # 全島共同燈火：這座島上所有人拿到的燈火（§7.1，不存檔）
         self.shared_reached = 0
         self._last_chat: dict[str, float] = {}
@@ -340,6 +355,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         peer_out = self._peer_cancel_for(user)          # 先通知對方（之後這個人就不在島上了）
         p = self.players.pop(user)
         self.move_due.pop(user, None)                   # 離開後不再送待送的位置
+        self.pos_dirty.pop(user, None)
+        self.pos_batch.discard(user)
+        if not self.pos_dirty:
+            self.batch_due = None
         if self.exp_ai:
             self._lab_before_remove(p)
             self._port_on_remove(p)                      # G10：回港卡存進本人存檔，Hub 投遞（W5-1）
@@ -405,9 +424,18 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     def recipients(self, outbound: Outbound) -> set[str]:
         a = outbound.audience
         online = {u for u in self.players if u not in self.disconnected}
+        if isinstance(outbound, _PosBatch):                     # 內容已依收件人過濾（_batch_out）
+            return set(outbound.users) & online & self.pos_batch
+        if outbound.message.get("type") == "EXP_PLAYERS_BATCH":   # 失去收件人名單的合併位置：不送（可能含凍結位置）
+            log.error("privacy: dropped EXP_PLAYERS_BATCH without its recipient list")
+            return set()
         if a.kind == "all":
-            return self.lab_filter(outbound, online) if self.exp_ai else online
-        return {a.key} & online
+            out = self.lab_filter(outbound, online) if self.exp_ai else online
+        else:
+            out = {a.key} & online
+        if isinstance(outbound, _LegacyMove) and self.pos_batch:
+            out -= self.pos_batch
+        return out
 
     # ------------------------------------------------------------------ 進度
 
@@ -494,6 +522,11 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             payload["joined"] = True
         return Outbound(ALL, server_message("EXP_PLAYERS", payload))
 
+    def _move_pos(self, p: Player) -> Outbound:
+        """移動的逐則位置（只給沒宣告 pos_batch_v1 的人）。"""
+        ob = self._broadcast_pos(p)
+        return _LegacyMove(ob.audience, ob.message)
+
     def snapshot_for(self, user: str) -> dict:
         snap = super().snapshot_for(user)
         snap["expedition"] = self._state(self.players[user]) if user in self.players else None
@@ -524,13 +557,20 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         z = max(north_limit, min(b["z1"], pl.z))
         zone_before = self.world.zone_of_z(p.z)
         p.x, p.z, p.heading = x, z, math.remainder(pl.heading, 2 * math.pi)
-        if now - p.last_move >= MOVE_INTERVAL:
+        out: list[Outbound] = []
+        if self.pos_batch:                                     # W5m：宣告過的人收合併的位置
+            self.pos_dirty.pop(user, None)
+            self.pos_dirty[user] = now
+            if self.batch_due is None:
+                self.batch_due = now + POS_TICK
+        if self.pos_batch and not any(u != user and u not in self.pos_batch for u in self.online()):
+            self.move_due.pop(user, None)                      # 沒有人要逐則的位置：不送、不排計時器
+        elif now - p.last_move >= MOVE_INTERVAL:
             p.last_move = now                                  # 上一次廣播的時間
             self.move_due.pop(user, None)
-            out = [self._broadcast_pos(p)]
+            out = [self._move_pos(p)]
         else:
             self.move_due.setdefault(user, p.last_move + MOVE_INTERVAL)
-            out = []
         if self.world.zone_of_z(p.z) != zone_before:          # 導演觸發點：進區（SPEC-EXP-AI §3.4）
             out += self.direct_for(p, "zone_entered")
         return {}, out
@@ -538,12 +578,59 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     MOVE_TIMER = True                                       # Hub：一般房也為待送的位置排計時器
 
     def move_deadline(self) -> Optional[float]:
-        return min(self.move_due.values()) if self.move_due else None
+        ds = list(self.move_due.values())
+        if self.batch_due is not None:
+            ds.append(self.batch_due)
+        return min(ds) if ds else None
+
+    def set_pos_batch(self, user: str, on: bool) -> None:
+        """Hub：這個人目前連線最後一次的 pos_batch_v1 宣告（W5m；新登入在重新宣告前一律 False）。"""
+        if on:
+            self.pos_batch.add(user)
+        else:
+            self.pos_batch.discard(user)
+
+    def flush_batch(self, now: float, user: Optional[str] = None) -> list[Outbound]:
+        """W5m：送出合併的位置：到期時送這一輪動過的全部人（計時器），或只送 user 的（本人下一個動作之前）。"""
+        if user is not None:
+            movers = [user] if user in self.pos_dirty else []
+        elif self.batch_due is not None and self.batch_due <= now:
+            movers = list(self.pos_dirty)
+        else:
+            return []
+        moved = {u: self.pos_dirty.pop(u) for u in movers}
+        if not self.pos_dirty:
+            self.batch_due = None
+        return self._batch_out([self.players[u] for u in movers if u in self.players], moved, now)
+
+    def _batch_out(self, movers: list[Player], moved: dict, now: float) -> list[Outbound]:
+        """每位收件人只拿得到逐則 EXP_PLAYERS 也會送給他的位置（lab_filter：§2.5 閘門）；內容相同的人共用一則。
+        只剩自己那一筆的人不送。"""
+        if not movers:
+            return []
+        viewers = [v for v in self.online() if v in self.pos_batch]
+        if not viewers:
+            return []
+        seen = {q.user: self.recipients(self._broadcast_pos(q)) for q in movers}
+        groups: dict[tuple, list[str]] = {}
+        for v in viewers:
+            vis = tuple(q.user for q in movers if v in seen[q.user] or q.user == v)
+            if vis and vis != (v,):
+                groups.setdefault(vis, []).append(v)
+        by_user = {q.user: q for q in movers}
+        out: list[Outbound] = []
+        for vis, users in groups.items():
+            players = [{"user": u, "x": round(by_user[u].x, 2), "z": round(by_user[u].z, 2),
+                        "heading": round(by_user[u].heading, 3),
+                        "age_ms": max(0, min(1000, int(round((now - moved[u]) * 1000))))} for u in vis]
+            out.append(_PosBatch(ALL, server_message("EXP_PLAYERS_BATCH", {"players": players}),
+                                 users=frozenset(users)))
+        return out
 
     def _pos_to_others(self, p: Player) -> list[Outbound]:
         """待送的位置給本人以外的人。逐人送出（to_user）不經 recipients 的 ALL 過濾，所以收件人在這裡先照 ALL
-        廣播過濾：§2.5 閘門開著時，離組凍結者的位置不送原組成員（lab_filter）。"""
-        ob = self._broadcast_pos(p)
+        廣播過濾：§2.5 閘門開著時，離組凍結者的位置不送原組成員（lab_filter）；宣告 pos_batch_v1 的人也不送。"""
+        ob = self._move_pos(p)
         return [Outbound(to_user(u), ob.message) for u in sorted(self.recipients(ob)) if u != p.user]
 
     def flush_moves(self, now: float, user: Optional[str] = None) -> list[Outbound]:
@@ -560,17 +647,21 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             out += self._pos_to_others(p)
         return out
 
+    def _flush_user(self, user: str) -> list[Outbound]:
+        now = self.clock()
+        return self.flush_moves(now, user) + self.flush_batch(now, user)
+
     def handle(self, user: str, msg_type: str, payload):
-        if msg_type == "EXP_MOVE" or user not in self.move_due:
+        if msg_type == "EXP_MOVE" or (user not in self.move_due and user not in self.pos_dirty):
             return super().handle(user, msg_type, payload)
         res = super().handle(user, msg_type, payload)          # 失敗（ProtocolError）時待送的位置留給計時器
         if isinstance(res, tuple):
             reply, out = res
-            return reply, self.flush_moves(self.clock(), user) + list(out)
+            return reply, self._flush_user(user) + list(out)
         if getattr(res, "is_noop", True):
             return res
         orig = res.outbound                                    # LabPlan：交易成功、apply 之後才送（失敗就留給計時器）
-        return dataclasses.replace(res, outbound=lambda: self.flush_moves(self.clock(), user) + orig())
+        return dataclasses.replace(res, outbound=lambda: self._flush_user(user) + orig())
 
     def _boss_ready(self, p: Player, zone: int) -> bool:
         """全隊一起算（§3）：島上在線的人在這一區完成的遭遇（聯集）≥ 3，或在這一區拿到的燈火合計 ≥ 6。"""
@@ -967,7 +1058,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         return min(ds) if ds else None
 
     def on_timer(self, now: float) -> list:
-        moves = self.flush_moves(now)
+        moves = self.flush_moves(now) + self.flush_batch(now)
         if not self.exp_ai:
             return moves
         return moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.lab_on_timer(now)
