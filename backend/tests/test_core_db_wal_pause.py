@@ -128,7 +128,7 @@ async def test_the_wal_file_is_reused_not_regrown(db):
     if d._ckpt_task is not None:
         await d._ckpt_task
     assert d.wal_restarts > 0 and d.wal_restarts > 5 * d.wal_truncations   # 幾乎都是重用；寫得太快時偶爾超過 4 倍才截斷
-    assert d._wal_size() <= 2 * d.wal_max_bytes
+    assert d._wal_size() < dbmod.WAL_HARD_FACTOR * d.wal_max_bytes   # 重用：檔案停在用過的最高點，沒有一直長
 
 
 async def test_shutdown_truncates_the_wal(tmp_path):
