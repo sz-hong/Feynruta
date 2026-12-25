@@ -287,7 +287,7 @@
 
 | 類型 | 用途 | payload | 回覆 |
 | --- | --- | --- | --- |
-| `EXP_MOVE` | 自己的位置與方向 | `x`、`z`、`heading` | **不回覆**（同港口的 `BOAT_MOVE`）；Server 一律保留最新位置（W5k）：每則立即套用，限制在島的範圍內、擋在還沒打開的關卡前，進區的導演觸發照常只觸發一次；遭遇與互問進行中不能移動。0.05 秒只限廣播：每人每 0.05 秒最多廣播一次，間隔內的移動不廣播、標記待送，間隔一到（伺服器計時器）或本人下一個成功的動作之前送出最新位置給其他人；離開島就不再送。互動判定（`EXP_INTERACT` 的距離）用最新位置 |
+| `EXP_MOVE` | 自己的位置與方向 | `x`、`z`、`heading` | **不回覆**（同港口的 `BOAT_MOVE`）；Server 一律保留最新位置（W5k）：每則立即套用，限制在島的範圍內、擋在還沒打開的關卡前，進區的導演觸發照常只觸發一次；遭遇與互問進行中不能移動。0.05 秒只限廣播：每人每 0.05 秒最多廣播一次，間隔內的移動不廣播、標記待送，間隔一到（伺服器計時器）或本人下一個成功的動作之前送出最新位置給其他人；離開島就不再送。待送的位置和立即廣播的收件人相同：SPEC-EXP-LAB §2.5 閘門開著時，離組凍結者的位置一樣不送原組成員（W5m）。互動判定（`EXP_INTERACT` 的距離）用最新位置 |
 | `EXP_INTERACT` | 開始遭遇 | `encounter_id` | `{encounter}`：遭遇資訊、`line`（對白）、`question`（不含答案）；關主另有 `battle`（血量、回合、`members`）。合作關主戰、拼圖遺跡（§6.1、§4.1）還沒到齊時回 `{rally}`（同 `EXP_RALLY`），到齊後以 `EXP_BATTLE`／`EXP_JIGSAW` 推送；合作關主戰已經開打時回 `BUSY`。錯誤：`TOO_FAR`（距離 > 3.5）、`LOCKED`（區域或關主未解鎖）、`BUSY`（別人正在用，或自己在別的遭遇中）、`ALREADY_SUBMITTED`（已完成） |
 | `EXP_ANSWER` | 作答 | `encounter_id`、`level`（1–3）、`answer`（talk＝文字 1–160 字；fog＝`{sentence_id, choice}`；chain＝卡片 id 的順序；quiz／scenario＝選項索引）、`use_charm`（選填） | 封閉式題型：`{result}`。talk：有 AI 時 `{pending: "ai"}`，結果之後以 `EXP_RESULT` 推送；沒有 AI 時直接 `{result}`（自動比對）。talk 的 `result.detail` 是 `{judge: "ai"}` 或 `{judge: "auto", feedback: 一句原因}` |
 | `EXP_LEAVE_ENCOUNTER` | 離開遭遇（未作答；關主戰視同撤退）；也用來退出集合、合作關主戰、拼圖遺跡 | — | — |
