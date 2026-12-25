@@ -126,9 +126,11 @@ def test_final_position_check_skips_clients_with_an_injected_close(monkeypatch):
 
 # ------------------------------------------------------------------ reset_round seam
 
-def test_reset_round_returns_the_villager_record_to_idle_and_reopens_the_boss(tmp_path):
+def test_reset_round_returns_the_villager_record_to_idle_and_reopens_the_boss(tmp_path, monkeypatch):
     env = {"FEYNRUTA_DB_PATH": str(tmp_path / "seam.db"), "FEYNRUTA_PACKS_DIR": str(ROOT / "content" / "packs"),
            "FEYNRUTA_LOADTEST_SEAM": "1", "FEYNRUTA_LOADTEST_TOKEN": TOKEN, "FEYNRUTA_EXP_AI_ENABLED": "1"}
+    for k, v in env.items():                                         # build_app reads Settings from os.environ
+        monkeypatch.setenv(k, v)
     app = loadserver.build_app(env)
     h = {"Authorization": f"Bearer {TOKEN}"}
     with TestClient(app) as tc:
