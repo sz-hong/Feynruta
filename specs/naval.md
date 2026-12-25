@@ -43,7 +43,7 @@
 | 海域半徑 `ARENA` | 45 | 船的位置會被限制在圓內；邊界是一圈浮標 |
 | 開場位置 `START_GAP` | 20 | A 在 (0, 20) 船頭朝 +x；B 在 (0, −20) 船頭朝 −x。兩船相距 40，超出射程 |
 | 兩船最近距離 `SHIP_GAP` | 8 | 太近時船留在原地（只能轉向） |
-| 移動速度上限 `SPEED_MAX` | 10／秒 | 太快時只往那個方向走允許的距離（另給 1.5 的寬限）；移動訊息間隔至少 0.05 秒 |
+| 移動速度上限 `SPEED_MAX` | 10／秒 | 太快時只往那個方向走允許的距離（另給 1.5 的寬限）。速度從上一次廣播的船位與時間量起：0.05 秒內連送幾則都在同一個範圍內，寬限不會累加（W5k） |
 | 射程 `RANGE` | 30 | |
 | 側舷射界 `ARC` | 40° | 敵船方向與船身垂直方向相差 40° 以內（左右兩舷都可以） |
 | 船的血量 | 10 × 對方人數 | 1 對 1 是 10、3 對 3 是 30；2 對 3 時 2 人的船是 30、3 人的船是 20 |
@@ -103,7 +103,7 @@
 | `CREATE_ROOM` | `{mode: "naval", pack_id, concept_ids?（0–3 個）, team_size: 1–3}` | `RESULT` | 進等候室；容量 = 2 × `team_size` |
 | `JOIN_ROOM` | `{code, team: "A"｜"B"}` | `RESULT` | 選船 |
 | `START_GAME` | `{}` | `RESULT` | 建立者，兩艘船都要有人 |
-| `SEA_STEER` | `{x, z, heading}` | **不回覆** | 只接受船長；Server 送 `SEA_SHIP` 給其他人（不回傳給送出的人） |
+| `SEA_STEER` | `{x, z, heading}` | **不回覆** | 只接受船長；船位一律保留最新、射界判定用最新船位（W5k）。Server 送 `SEA_SHIP` 給其他人（不回傳給送出的人），每船每 0.05 秒最多一則：間隔內的轉舵標記待送，間隔一到（伺服器計時器）或船長下一個成功的動作之前送出最新船位 |
 | `SEA_HELM` | `{take: bool}` | `RESULT {captain}` | 接手／放開舵；錯誤：`BUSY` |
 | `SEA_DRAW` | `{action: "fire"｜"repair"}` | `RESULT {qid, action, question, seconds}` | 錯誤：`BUSY` |
 | `SEA_ANSWER` | `{qid, level: 1–3, answer}` | `RESULT {}` | `answer`：快問／應用是選項編號（int）；迷霧是 `{sentence_id, choice}`；因果鏈是卡片 id 的順序（最多 8 張）。不接受文字。錯誤：`WRONG_STEP` |

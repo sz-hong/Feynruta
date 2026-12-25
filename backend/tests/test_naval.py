@@ -126,9 +126,22 @@ def test_only_captain_steers_and_speed_is_clamped(game, clock):
     _, out = game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": 50, "z": 20, "heading": 0.2}))
     assert types(out) == ["SEA_SHIP"]
     assert a.x == pytest.approx(N.SPEED_MAX * 0.5 + 1.5) and a.heading == pytest.approx(0.2)
-    # 太快送：0.05 秒內的第二次移動被忽略
-    _, out = game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": a.x + 0.1, "z": 20, "heading": 0.2}))
-    assert out == []
+    # W5k：0.05 秒內的移動照樣套用（最新船位），只是不廣播；間隔到才送一則
+    first = a.x
+    clock.t += 0.01
+    _, out = game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": first + 0.1, "z": 20, "heading": 0.3}))
+    assert "SEA_SHIP" not in types(out) and a.x == pytest.approx(first + 0.1) and a.heading == pytest.approx(0.3)
+    for _ in range(4):                                     # 間隔內連送：速度上限從上一次廣播的位置量起，不累加
+        clock.t += 0.005
+        game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": first + 50, "z": 20, "heading": 0.3}))
+    assert a.x - first <= N.SPEED_MAX * 0.03 + 1.5 + 1e-9
+    due = game.next_deadline()
+    assert due is not None
+    clock.t = due
+    out = game.on_timer(due)
+    assert types(out) and set(types(out)) == {"SEA_SHIP"}
+    assert all(o.audience.key != "amy" for o in out)   # 不回送給掌舵的人
+    assert game.next_deadline() is None
 
 
 def test_ships_stay_in_arena_and_do_not_collide(game, clock):
