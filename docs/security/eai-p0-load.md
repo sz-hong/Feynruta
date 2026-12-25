@@ -1062,3 +1062,68 @@ The `LearningHistory` fold (7 %) and per-event pydantic validation (5 %) come ne
 
 **Room churn is tool behaviour.** The tool's `JOIN_ROOM` / `LEAVE_ROOM` between rounds costs about 12 %. §11.2 does
 not name that churn.
+
+### W5.15 Formal §11.1 run on 0f365e9: FAIL, and its diagnosis (53a4277)
+
+Setup: 50 rooms × 4 players, W4 traffic, all flags (the G env), AI off, all faults, a fresh database, 60 s warm-up plus
+600 s measured. The 6d6fdb5 references ran before and after, and the CPU bench at both ends (0.5-CPU median 112.7
+before and 104.1 ms after; unlimited 40.2 and 76.9 ms). No outside load was seen during any run.
+
+**The formal condition is F5N, without room churn** (§11.2 describes the cycle without changing islands). F5M keeps
+the tool's default churn and is reported next to it.
+
+| §11.3 row | F5N (no churn, formal) | F5M (churn) | R1 / R2 (6d6fdb5) |
+| --- | --- | --- | --- |
+| other p95 < 300 ms | 192.0 PASS | 151.2 PASS | 106.3 / 81.9 |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 188.2 / 294.2 PASS | 174.6 / 300.5 PASS | 104.9 / 82.6 (p95) |
+| tx p95 < 50 ms (max of 10 s windows) | 49.61 PASS | **216.40 FAIL** (8 of 60 windows) | 2.83 / 0.49 |
+| lock wait p95 < 100 ms | 0.004 PASS | **180.187 FAIL** (1 window) | 0.001 / 0.001 |
+| errors, duplicate, missing | 0 / 0 / 0 PASS | 0 / 0 / 0 PASS | 0 |
+| RSS < 400 MB | **411 FAIL** | 142 PASS | 138 / 138 |
+| WAL | 44 restarts, 0 truncations, pauses max 66.6 ms (5 windows > 50 ms) | 91 restarts, max 82.9 ms (12 windows) | n/a |
+| CPU, throttled, core-ms per request / per request-or-move | 47.5 %, 0.77, 3.38 / 0.422 | 47.9 %, 0.87, 3.02 / 0.428 | 46.7 %, 0.77, 2.82 / 0.396 |
+
+Other checks:
+- §2.5 frozen position: 232 + 237 departed players moved while their original group predicted; 0 leaks.
+- Final positions: 10450 of 10470 and 10117 of 10160 seen within 0.5 s. The cause is below; none was lost.
+
+F5N stays FAIL as measured until a formal run passes.
+
+**Diagnosis.** These were diagnostic runs: a6af702 (OW1, DG1, DG2) and 53a4277 (DG4–DG6), using the
+`/_loadtest/owners` and `FEYNRUTA_LOADTEST_TXLOG` seams.
+
+1. **RSS on a kept island: about 206 KB per round.**
+   - Action ledger, about 109 KB per round: a full `deepcopy` of every EXP_LAB RESULT, about 7 KB per entry
+     (backend/game/plan.py, called from main.py).
+   - LearningHistory, about 79 KB per round: the visit's events are held three times (backend/learning/aggregate.py).
+   - Player per-visit lists, about 18 KB per round.
+
+   The ledger and player state are freed when the room ends. LearningHistory stays resident, bounded by the LRU of
+   256 users. The per-round cost is constant.
+
+   All shipped and dev packs have exactly one lab activity per island, and a room keeps one island. Per player and
+   activity there are at most 3 attempts (the variant cap is per record), so at most about 6–8 group rounds per room.
+   The roughly 35 rounds per island of F5N are reachable only through `reset_round`; F5M (a new island every round)
+   stays at 142 MB.
+
+   Pack authors: about 1.2 MB per lab activity per room of 4, about 60 MB per activity for 50 rooms on today's code.
+
+2. **Rising EXP_LAB p95.** It rose on 0f365e9 and is flat on a6af702 and 53a4277: DG4 per minute 63–100 ms, and the
+   profile shares are the same early and late. The incremental LearningHistory fold removed it.
+
+3. **tx spikes: a write convoy that starts at a WAL restart.**
+   - All 43 long chains (3–235 slow writes, up to 2 s) start with a write that arrived while `_finish_wal`'s
+     stop-writes held the lock. After that every write takes the thread path until arrivals pause.
+   - Time in slow writes with churn: lock wait 34 %, loop resume 31 %, executor wait 22 %, execution 9 %.
+   - 91 % of slow writes span a CFS throttle period.
+   - Churn doubles the WAL restarts and so the convoys. File: backend/store/db.py `_write`.
+   - Separately, gen-2 GC pauses of 0.27–0.99 s run on the loop thread.
+
+4. **Late final positions.** About 35,000 checks with a wait of up to 5 s found 0 missing.
+   - Late arrivals (0.5–1.25 s) come in per-room clusters.
+   - In DG6, 15 of 16 clusters coincide with bursts of loop stalls (250–860 ms in total) at throttled 0.90; DG4's
+     single cluster matches a gen-2 GC.
+   - The room's batch timer simply runs late (backend/main.py).
+
+The load client now re-declares `pos_batch_v1` after a reconnect, as client/app.py does in 53a4277 (W5q): per-move
+frames fell from about 550 k to about 500.
