@@ -260,6 +260,17 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
     chapters: list[str] = []
     recent = {ch: list(v) for ch, v in st["recent"].items()}
     source = _SOURCE_OF_MODE.get(report["mode"])
+    # AC-SYNC-06d（PM Q12）：砲戰、吹牛大會的 lesson_checks＝本人每一筆已判定作答，依作答時刻走 challenge()；
+    # 有這個欄位的報告，錯題再挑戰只看它，concepts 只管掌握度、錯題本等其他計分（與現行相同）。
+    checks = report.get("lesson_checks") if source in ("naval", "bluff") else None
+    if isinstance(checks, list):
+        timed = sorted(((now - timedelta(seconds=float(c.get("ago_s") or 0)), i, c)
+                        for i, c in enumerate(checks) if isinstance(c, dict)), key=lambda x: (x[0], x[1]))
+        for t, _, c in timed:
+            cid, pid = c.get("concept_id"), c.get("point_id")
+            entry = open_lesson(cid, pid) if cid and pid else None
+            if entry is not None:
+                try_challenge(entry, bool(c.get("success")), t, source, f"{session_id}:{user}:{cid}:{pid}")
     for c in report["concepts"]:
         cid, ch = c["concept_id"], c["chapter_id"]
         # SPEC-AI §1.1 第 2 條（AC-AI-02）：origin = ai 的重點不進掌握度、階段的分子分母，也不挑戰錯題
@@ -286,6 +297,8 @@ def _plan_report(pack, user: str, report: dict, session_id: int, now: datetime, 
         elif cid in outcome:                              # §4.5：只依獨立首答；沒有就不改間隔
             update_mastery(cid, outcome[cid])
         for pid, ok in ok_by_point.items():
+            if isinstance(checks, list):
+                break                                     # 已由 lesson_checks 判定（用作答時刻）
             if source == "expedition" and (cid, pid) in covered:
                 continue                                  # 已由事件判定（用作答時刻）
             entry = open_lesson(cid, pid)

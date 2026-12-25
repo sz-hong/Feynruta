@@ -100,7 +100,7 @@
 | `SEA_STEER`／`SEA_HELM`／`SEA_DRAW`／`SEA_ANSWER`／`SEA_CANCEL` | 海上砲戰：船長開船（不回覆）、接手／放開舵、拿題（開砲或修船）、作答、放棄 | 見 [naval.md §7](naval.md#7-協定) | `SEA_DRAW`：題目 |
 | `HARBOR_ENTER` | 進入港口（大廳），出現自己的船；在場次中時回 `WRONG_STEP` | — | `{me:{user, x, z, heading}, boats:[{user, x, z, heading}]}`（含自己） |
 | `HARBOR_LEAVE` | 離開港口（船消失） | — | —（可不帶 `req_id`） |
-| `BOAT_MOVE` | 自己船的位置與船頭方向（弧度） | `x`、`z`、`heading` | **不回覆**、不帶 `req_id`；Server 把座標限制在海面範圍（x −50～50、z −50～24），每人每 0.05 秒最多處理一次 |
+| `BOAT_MOVE` | 自己船的位置與船頭方向（弧度） | `x`、`z`、`heading` | **不回覆**、不帶 `req_id`；Server 把座標限制在海面範圍（x −50～50、z −50～24），一律保留最新船位（W5k：不再丟棄 0.05 秒內的移動）；廣播照舊由每 0.1 秒一則的 `BOAT_BATCH` 合併 |
 
 ### 5.1 港口裡的船
 

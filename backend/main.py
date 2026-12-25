@@ -1202,7 +1202,8 @@ class Hub:
 
     def _room_deadline(self, room: Room) -> Optional[float]:
         rt = self._timer(room)
-        ds = [d for u, d in self.grace_deadline.items() if self._grace_room.get(u) is room]
+        ds = [d for u, d in self.grace_deadline.items() if self._grace_room.get(u) is room] \
+            if self.exp_ai_of(room) else []                # 一般房的寬限各有自己的 task（_grace_timer）
         game = room.game
         if game is not None and not game.finished:
             g = game.next_deadline()
@@ -1212,8 +1213,8 @@ class Hub:
 
     def _schedule_room_timer(self, room: Room) -> None:
         """擴充房：每次 dispatch 後與寬限變動時重新設定截止時間 task（處理中則等處理完再排）。"""
-        if not self.exp_ai_of(room):
-            return
+        if not self.exp_ai_of(room) and not getattr(room.game, "MOVE_TIMER", False):
+            return                                         # 一般探險房：只為節流後待送的位置排（W5k）
         rt = self._timer(room)
         if rt.busy:
             return
@@ -1257,7 +1258,8 @@ class Hub:
 
     async def _fire_room_at(self, room: Room, now: float) -> bool:
         fired = False
-        for user in sorted(u for u, d in self.grace_deadline.items() if d <= now and self._grace_room.get(u) is room):
+        for user in sorted(u for u, d in self.grace_deadline.items() if d <= now and self._grace_room.get(u) is room
+                           and self.exp_ai_of(room)):
             await self._expire_grace(room, user)
             fired = True
         game, rt = room.game, self._timer(room)
