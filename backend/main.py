@@ -529,6 +529,7 @@ class Hub:
         self.packs = _servable_packs(load_packs(settings.packs_dir), settings)
         self.learning_history = LearningHistory(self.packs)   # DEFECT-6：每位玩家的證據增量彙總（ADR-0001 §10）
         self.lobby = Lobby(self.packs, machine_factory=self._make_machine)
+        self._rooms_cache: tuple = (None, "[]")                 # W5.15：LIST_ROOMS（_rooms_text）
         self.travel_links: dict = _active_travels(self.packs, settings)
         control_ids = pack_control_ids(self.packs, default_registry())      # protocol「EAI P1-A」：登錄控制 ID
         if control_ids:
@@ -2086,13 +2087,32 @@ class Hub:
         else:
             await conn.send(self.lobby._status(room).message)
 
-    async def _lobby(self, conn: Connection, msg) -> None:
-        user = conn.user
-        if msg.type == "LIST_ROOMS":
+    def _rooms_key(self) -> tuple:
+        """LIST_ROOMS 清單上看得到的每個欄位（Lobby.list_rooms 加 exp_ai）。50 房約 8 µs，重建＋編碼約 70 µs。"""
+        packs = self.lobby.packs
+        return tuple((r.code, r.mode, r.pack_id, packs[r.pack_id].title, len(r.teams["A"]) + len(r.teams["B"]),
+                      r.capacity, r.status, r.game.step if r.game else None, self.exp_ai_of(r))
+                     for r in self.lobby.rooms.values())
+
+    def _rooms_text(self) -> str:
+        """W5.15：LIST_ROOMS 的房間清單（JSON 文字）只在清單上看得到的欄位變了才重建、重編（QA W5.14：50 房時佔 3.7–6.4 %
+        CPU）。每次比一次鍵，所以不論大廳是哪條路徑改的（建房、加入、離開、開始、步驟、設定、結束、斷線離房）都不會送出舊清單。
+        清單沒有依使用者不同的部分。"""
+        key = self._rooms_key()
+        if key != self._rooms_cache[0]:
             rooms = self.lobby.list_rooms()
             for r in rooms:                                      # §5：新版 Server 一律帶 exp_ai
                 r["exp_ai"] = self.exp_ai_of(self.lobby.rooms.get(r["code"]))
-            await conn.send(result(msg.req_id, {"rooms": rooms}))
+            self._rooms_cache = (key, json.dumps(rooms, ensure_ascii=False, separators=(",", ":"), default=str))
+        return self._rooms_cache[1]
+
+    async def _lobby(self, conn: Connection, msg) -> None:
+        user = conn.user
+        if msg.type == "LIST_ROOMS":
+            # 與 conn.send(result(...)) 同樣的文字（encode 的格式）；清單部分快取（_rooms_text），req_id 每則各自的
+            conn.replied = msg.req_id
+            await conn.send_text(f'{{"type":"RESULT","req_id":{json.dumps(msg.req_id)},'
+                                 f'"payload":{{"rooms":{self._rooms_text()}}}}}')
         elif msg.type == "CREATE_ROOM":
             p = msg.payload
             if p.mode == "daily":
