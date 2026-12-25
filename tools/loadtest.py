@@ -386,6 +386,8 @@ class LabClient:
         self.features: list[str] = []                 # AUTH 的 features（SPEC-PROTO 啟用與版本協商）
         self.seen_pos: dict[str, tuple[float, float]] = {}   # 收到的其他人最後位置（EXP_PLAYERS／EXP_PLAYERS_BATCH）
         self.last_sent: tuple[float, float] | None = None
+        self.last_chat = 0.0
+        self.frozen_watch: dict[str, tuple[str, object]] = {}   # 離組者 → (原組 lab_id, 離組當下看到的位置)
         self.boss_reset()
 
     # ------------------------------------------------------------ --g08-blind：只靠收到的訊框推回合狀態
@@ -474,6 +476,23 @@ class LabClient:
             h.append((round(time.perf_counter() - self.st.t0, 2), lab["lab_id"][-6:], lab.get("phase"),
                       [(m.get("user"), m.get("status"), m.get("online")) for m in lab.get("members", [])]))
 
+    def _frozen_check(self, user: str, pos, frame: str) -> None:
+        """SPEC-EXP-LAB §2.5 發布閘門：原組還在 predict 時，離組者的位置對原組成員凍結在離組當下。
+        收到與凍結值不同的位置就記一筆（附樣本）；原組離開 predict 後不再看。"""
+        w = self.frozen_watch.get(user)
+        if w is None:
+            return
+        lab = self.labs.get(w[0]) or {}
+        if lab.get("phase") != "predict":
+            self.frozen_watch.pop(user, None)
+            return
+        if w[1] is not None and pos == tuple(w[1]):
+            self.st.pos_count("frozen position resent unchanged")
+            return
+        self.st.pos_count("frozen position LEAKED")
+        self.st.sample("frozen position leak", observer=self.name, departed=user, frame=frame, got=pos, frozen=w[1],
+                       lab_phase=lab.get("phase"), members=[(m.get("user"), m.get("status")) for m in lab.get("members", [])])
+
     async def _read(self, ws) -> None:
         try:
             async for raw in ws:
@@ -499,6 +518,7 @@ class LabClient:
                     if p.get("user") == self.name:
                         self.note("moved by server", p.get("x"), p.get("z"))
                     elif isinstance(p.get("user"), str):
+                        self._frozen_check(p["user"], (p.get("x"), p.get("z")), "EXP_PLAYERS")
                         self.seen_pos[p["user"]] = (p.get("x"), p.get("z"))
                         if not p.get("joined"):
                             self.st.pos_count("EXP_PLAYERS frames (per move)")
@@ -506,6 +526,7 @@ class LabClient:
                     self.st.pos_count("EXP_PLAYERS_BATCH frames")
                     for q in p.get("players") or []:
                         if isinstance(q, dict) and isinstance(q.get("user"), str) and q["user"] != self.name:
+                            self._frozen_check(q["user"], (q.get("x"), q.get("z")), "EXP_PLAYERS_BATCH")
                             self.seen_pos[q["user"]] = (q.get("x"), q.get("z"))
                             self.st.pos_count("EXP_PLAYERS_BATCH entries")
                 if t == "ERROR" and isinstance(p, dict) and p.get("code") == "TOO_FAR":
@@ -559,6 +580,8 @@ class LabClient:
     async def move_to(self, x: float, z: float) -> None:
         self.note("move", x, z)
         self.last_sent = (x, z)
+        if self.st.counted(time.perf_counter()):                 # 量測區間內送出的移動（CPU／動作的分母）
+            self.st.pos_count("EXP_MOVE sent (measured)")
         await self.ws.send(json.dumps({"type": "EXP_MOVE", "payload": {"x": x, "z": z, "heading": 0}}))
 
     async def drop(self, code: int = 1000) -> None:
@@ -626,6 +649,9 @@ def still_member(c, lab: dict | None) -> bool:
     return any(m.get("user") == c.name for m in (lab or {}).get("members", []))
 
 
+ISLAND_HALF_WIDTH = 22.0   # backend/game/expedition/world.py HALF_WIDTH（工具不匯入 Server 模組）
+
+
 def _sun(lab: dict) -> dict:
     return ((lab or {}).get("controls") or {}).get("sun") or {}
 
@@ -653,7 +679,9 @@ class Room:
         for m in movers:
             if m.last_sent is None or not m.alive or m.injected_closes != marks[self.clients.index(m)]:
                 continue
-            want = (round(m.last_sent[0], 2), round(m.last_sent[1], 2))
+            # SPEC-EXP §EXP_MOVE：位置限制在島的範圍內（東西 ±ISLAND_HALF_WIDTH）；走動者的圓會碰到邊
+            x = max(-ISLAND_HALF_WIDTH, min(ISLAND_HALF_WIDTH, m.last_sent[0]))
+            want = (round(x, 2), round(m.last_sent[1], 2))
             for o in self.clients:
                 if o is m or not o.alive or o.injected_closes != marks[self.clients.index(o)]:
                     continue
@@ -682,7 +710,7 @@ class Room:
 
     async def movers(self, enc: dict, stop: asyncio.Event) -> None:
         async def one(c: LabClient, k: int) -> None:
-            i, last_probe, last_chat = 0, 0.0, 0.0
+            i, last_probe = 0, 0.0
             while not stop.is_set() and c.alive:
                 i += 1
                 await c.move_to(enc["x"] + 8 + 3 * math.cos(i / 10 + k), enc["z"] + 8 + 3 * math.sin(i / 10 + k))
@@ -690,8 +718,8 @@ class Room:
                 if now - last_probe > 2:                          # §11.3 一般訊息：LIST_ROOMS、EXP_CHAT
                     last_probe = now
                     asyncio.create_task(self._probe(c, "LIST_ROOMS", {}))
-                if now - last_chat > 6:
-                    last_chat = now
+                if now - c.last_chat > 6:                         # 跨輪保留：同一座島上一輪的聊天也算（CHAT_INTERVAL）
+                    c.last_chat = now
                     asyncio.create_task(self._probe(c, "EXP_CHAT", {"text": f"hi {i}"}))
                     if self.st.w4:                                # W4：學徒模式切換（EXP_GUIDE，protocol 414）
                         self.st.w4_count("EXP_GUIDE mode")
@@ -727,8 +755,11 @@ class Room:
             self.st.pos_count("rounds on the kept island")
             for c in self.clients:
                 c.labs = {}
-            await self.seam("POST", "/_loadtest/reset_round", {"user": a.name, "encounter_id": LAB_ENC,
-                                                               "boss": G08_BOSS if self.st.g08 else None})
+            r = await self.seam("POST", "/_loadtest/reset_round", {"user": a.name, "encounter_id": LAB_ENC,
+                                                                   "boss": G08_BOSS if self.st.g08 else None})
+            if isinstance(r, dict) and r.get("skipped"):
+                self.st.pos_count("reset_round skipped (still in an encounter)")
+                self.st.sample("reset_round skipped", reply=r)
         else:
             for c in self.clients:
                 c.world, c.world_ev, c.labs = None, asyncio.Event(), {}
@@ -811,7 +842,9 @@ class Room:
                     m = await c.lab(lab_id, "continue_solo", dup=False)
                     st.w4_count("continue_solo")
                     if m["type"] == "RESULT" and (m["payload"].get("lab") or {}).get("lab_id"):
-                        gone[c.name] = asyncio.create_task(self._solo_copy(c, m["payload"]["lab"]))
+                        partner = b if c is a else a
+                        partner.frozen_watch[c.name] = (lab_id, partner.seen_pos.get(c.name))   # SPEC-EXP-LAB §2.5
+                        gone[c.name] = asyncio.create_task(self._solo_copy(c, m["payload"]["lab"], enc))
                     else:
                         st.err(f"EXP_LAB continue_solo:{m['payload'].get('code')}")
         gone: dict[str, asyncio.Task] = {}
@@ -893,7 +926,7 @@ class Room:
         if m["type"] == "ERROR":
             self.st.err(f"EXP_TALK followup:{m['payload'].get('code')}")
 
-    async def _solo_copy(self, c: LabClient, solo: dict) -> None:
+    async def _solo_copy(self, c: LabClient, solo: dict, enc: dict | None = None) -> None:
         """W4 continue_solo 之後：在私人副本裡自己轉到正午、交證據（與追問），離開副本。"""
         sid = solo["lab_id"]
         rev = _sun(solo).get("rev", 0)
@@ -911,6 +944,13 @@ class Room:
         m = await c.lab(sid, "leave", dup=False)
         if m["type"] == "ERROR":
             self.st.err(f"EXP_LAB solo leave:{m['payload'].get('code')}")
+        elif enc is not None:                                     # 離開副本後走一步：原組還在預測時，這個位置不能送到原組（§2.5）
+            await asyncio.sleep(0.1)
+            await c.move_to(enc["x"] - 6, enc["z"] + 2)
+            watching = [o for o in self.clients if c.name in o.frozen_watch
+                        and (o.labs.get(o.frozen_watch[c.name][0]) or {}).get("phase") == "predict"]
+            self.st.pos_count("departed moved while the group predicts" if watching
+                              else "departed moved after the group's predict closed")
 
     async def _operate_alone(self, c: LabClient, lab_id: str) -> None:
         """另一人 continue_solo 之後原組只剩一人：控制在自己手上，直接轉到正午（不注入斷線）。"""

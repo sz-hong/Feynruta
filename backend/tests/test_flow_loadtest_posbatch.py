@@ -7,7 +7,7 @@
   recipient itself; the client skips itself.
 - SPEC-EXP-SYNC §11.2 describes the lab cycle only. The CREATE_ROOM / JOIN_ROOM / LEAVE_ROOM churn between rounds
   is the tool's. `--no-room-churn` keeps the room and island, and the `/_loadtest/reset_round` seam returns the
-  villager record to idle, as a new island's pending key would be.
+  villager record to idle, as a new island's pending key would be, and clears done/attempts as move_to_island does.
 """
 from __future__ import annotations
 
@@ -156,12 +156,82 @@ def test_reset_round_returns_the_villager_record_to_idle_and_reopens_the_boss(tm
             p = g.players["amy01"]
             item = g.activity_for(p, loadtest.LAB_ENC)
             assert item is not None
-            p.eai.setdefault("pending", {}).setdefault(g._pkey(), {})[item] = {"stage": "done"}
+            recs = p.eai.setdefault("pending", {}).setdefault(g._pkey(), {})
+            recs[item] = {"stage": "done"}
+            recs["group-item"] = {"stage": "evidence"}              # a member follows the group's item, not its own
+            held = recs                                              # a copy-on-write plan may hold the old dict
+            p.done.add(loadtest.LAB_ENC)                             # lab_action join: done → ALREADY_SUBMITTED
             g.opened.add(loadtest.G08_BOSS)
             r = tc.post("/_loadtest/reset_round", headers=h,
                         json={"user": "amy01", "encounter_id": loadtest.LAB_ENC, "boss": loadtest.G08_BOSS})
-            assert r.status_code == 200 and r.json() == {"cleared": 1}
+            assert r.status_code == 200 and r.json() == {"cleared": 2, "skipped": []}
             assert g._rec_ro(p, g._pkey(), item)["stage"] == "idle"
+            assert g._rec_ro(p, g._pkey(), "group-item")["stage"] == "idle"
+            assert held == {item: {"stage": "done"}, "group-item": {"stage": "evidence"}}   # replaced, not mutated
+            assert loadtest.LAB_ENC not in p.done and p.attempts == {}   # as Player.move_to_island
             assert loadtest.G08_BOSS not in g.opened
             r = tc.post("/_loadtest/reset_round", headers=h, json={"user": "amy01", "encounter_id": loadtest.LAB_ENC})
-            assert r.json() == {"cleared": 0}                       # nothing left to clear; boss untouched
+            assert r.json() == {"cleared": 0, "skipped": []}        # nothing left to clear; boss untouched
+
+
+# ------------------------------------------------------------------ §2.5 frozen position (SPEC-EXP-LAB release gate)
+
+def test_frozen_position_is_checked_only_while_the_group_still_predicts():
+    """SPEC-EXP-LAB §2.5: while the original group is in `predict`, its members see the departed player's position
+    frozen at departure. A different position is a leak; after `predict` closes the watch ends."""
+    _, st, (a, b, *_) = _room(_args())
+    a.labs["L"] = {"lab_id": "L", "phase": "predict", "members": [{"user": "a", "status": "predicting"}]}
+    a.frozen_watch["b"] = ("L", (1.0, 2.0))
+    a._frozen_check("b", (1.0, 2.0), "EXP_PLAYERS")                 # same value again: fine
+    a._frozen_check("b", (4.0, 2.0), "EXP_PLAYERS_BATCH")           # a new position reached the group: leak
+    assert st.pos == {"frozen position resent unchanged": 1, "frozen position LEAKED": 1}
+    assert st.samples[0]["departed"] == "b" and st.samples[0]["frame"] == "EXP_PLAYERS_BATCH"
+    a.labs["L"]["phase"] = "operate"                                # predict closed: the current position is due
+    a._frozen_check("b", (9.0, 9.0), "EXP_PLAYERS")
+    assert "b" not in a.frozen_watch and st.pos["frozen position LEAKED"] == 1
+
+
+def test_final_position_check_expects_the_island_bound_clamp(monkeypatch):
+    """SPEC-EXP §EXP_MOVE: the server keeps the latest position clamped to the island; a mover whose circle crosses
+    x = 22 is seen at 22.0, which is its correct final position, not a missing one."""
+    from backend.game.expedition.world import HALF_WIDTH
+    assert loadtest.ISLAND_HALF_WIDTH == HALF_WIDTH
+    async def no_sleep(*a, **k):
+        return None
+    monkeypatch.setattr(loadtest.asyncio, "sleep", no_sleep)
+    room, st, (a, b, c, d) = _room(_args())
+    for x in (a, b, c, d):
+        x.task = asyncio.Future(loop=asyncio.new_event_loop())
+    c.last_sent, d.last_sent = (23.2, -19.54), (5.0, 1.0)
+    for o in (a, b, d):
+        o.seen_pos["c"] = (22.0, -19.54)
+    for o in (a, b, c):
+        o.seen_pos["d"] = (5.0, 1.0)
+    asyncio.run(room.check_final_positions([0, 0, 0, 0]))
+    assert st.pos.get("final position seen") == 6 and "final position MISSING" not in st.pos
+
+
+def test_chat_timer_survives_rounds_on_a_kept_island(monkeypatch):
+    """SPEC-EXP §7 chat: at most one message per CHAT_INTERVAL per player on the island. Without room churn the next
+    round runs on the same island, so the tool must not chat again right after the previous round's chat."""
+    sent = []
+    room, st, (a, b, c, d) = _room(_args())
+    async def probe(cl, t, payload, expect=()):
+        sent.append((cl.name, t))
+    async def move_to(self, x, z):
+        return None
+    monkeypatch.setattr(room, "_probe", probe)
+    monkeypatch.setattr(loadtest.LabClient, "move_to", move_to)
+    for x in (a, b, c, d):
+        x.task = asyncio.Future(loop=asyncio.new_event_loop())
+
+    async def two_rounds():
+        for _r in range(2):
+            stop = asyncio.Event()
+            t = asyncio.create_task(room.movers({"x": 0.0, "z": 0.0}, stop))
+            await asyncio.sleep(0.05)
+            stop.set()
+            await t
+    asyncio.run(two_rounds())
+    chats = [n for n, t in sent if t == "EXP_CHAT"]
+    assert sorted(chats) == ["c", "d"]                            # one chat each, not one per round

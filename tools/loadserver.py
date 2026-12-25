@@ -154,27 +154,32 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
     @app.post("/_loadtest/reset_round")
     async def reset_round(body: dict, authorization: Optional[str] = Header(default=None)):
         """--no-room-churn（qa W5）：同一座島上再做一輪，不離房重建。§11.2 的循環只寫實驗本身；換島的
-        CREATE_ROOM／JOIN_ROOM／LEAVE_ROOM 是工具加的。這裡把房內每人這位村民的個人紀錄清回 idle（換島時
-        新的 pending 鍵也是 idle），body.boss 給了就把那位關主改回沒打倒（--g08-traffic 每輪要打一場）。"""
+        CREATE_ROOM／JOIN_ROOM／LEAVE_ROOM 是工具加的。這裡把房內每人本島的個人紀錄清回 idle（換島時
+        新的 pending 鍵也是空的），body.boss 給了就把那位關主改回沒打倒（--g08-traffic 每輪要打一場）。"""
         check(authorization)
         room = _island(str(body.get("user", "")))
         enc_id, boss = str(body.get("encounter_id", "")), body.get("boss")
         async with hub._room_lock(room):
             g = room.game
-            cleared = 0
+            cleared, skipped = 0, []
             for p in g.players.values():
-                if p.current is not None:
+                if p.current is not None:                        # 還在遭遇裡：不動它的紀錄，回報給工具
+                    skipped.append({"user": p.user, "current": {k: p.current.get(k) for k in ("encounter_id", "kind", "lab_id")}
+                                    if isinstance(p.current, dict) else str(p.current)})
                     continue
-                item = g.activity_for(p, enc_id)
-                recs = (p.eai.get("pending") or {}).get(g._pkey()) or {}
-                if item is not None and recs.pop(item, None) is not None:
-                    cleared += 1
+                # 換島時新的 pending 鍵整組是空的；這裡清掉本島整組（組員跟著組的題目，不一定是自己的 activity_for）
+                pend = p.eai.get("pending") or {}
+                cleared += len(pend.get(g._pkey()) or {})
+                if pend.get(g._pkey()):                          # 換成新的 dict：寫入時複製的實驗計畫可能共用舊的
+                    p.eai = {**p.eai, "pending": {**pend, g._pkey(): {}}}
+                # 同 Player.move_to_island 換島時清的三項（不改 island：存檔與燈火照舊）；一樣換成新的物件
+                p.done, p.attempts, p.talk_bonus = set(), {}, set()
             if boss:
                 g.opened.discard(str(boss))
                 b = g.battles.get(str(boss))
                 if b is not None and b.get("over"):
                     g.battles.pop(str(boss), None)
-        return {"cleared": cleared}
+        return {"cleared": cleared, "skipped": skipped}
 
     def _island(user: str):
         room = hub.lobby.room_of(user)
