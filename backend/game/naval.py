@@ -66,8 +66,9 @@ class Ship:
     hp: int
     max_hp: int
     captain: Optional[str] = None
-    last_move: float = -1.0                 # 上一次廣播的時間（速度上限從這裡起算）
-    anchor: Optional[tuple[float, float]] = None     # 上一次廣播時的位置
+    last_move: float = -1.0                 # 上一次廣播的時間
+    anchor: Optional[tuple[float, float]] = None     # 速度上限的起點：位置
+    anchor_at: float = -1.0                 # 速度上限的起點：時間（每 MOVE_INTERVAL 最多更新一次）
     fired: list[tuple[str, float]] = field(default_factory=list)    # 齊射用：(user, 開火時間)
 
     def public(self) -> dict:
@@ -242,7 +243,8 @@ class NavalGame(BaseGame):
         now = self.clock()
         self.started_at = now
         for s in self.ships.values():
-            s.last_move, s.anchor = now, (s.x, s.z)
+            s.last_move = s.anchor_at = now
+            s.anchor = (s.x, s.z)
         return [self._welcome(u) for u in self.humans]
 
     def tick(self) -> list[Outbound]:
@@ -323,14 +325,15 @@ class NavalGame(BaseGame):
 
     def _on_sea_steer(self, user, pl) -> tuple[dict, list[Outbound]]:
         """船位一律立即套用；MOVE_INTERVAL 只限廣播（間隔內標記待送，間隔到或本人下一個動作之前送最新船位）。
-        速度上限從上一次廣播的位置與時間（anchor、last_move）量起：間隔內連送幾則都只在同一個範圍內，不會累加寬限。"""
+        速度上限從起點（anchor、anchor_at）量起；起點每 MOVE_INTERVAL 最多更新一次，補送船位與換手掌舵都不能提早更新，
+        所以間隔內連送幾則、夾雜什麼動作，都只在同一個範圍內，不會累加寬限。"""
         g = self._gunner(user)
         ship = self.ships[g.team]
         now = self.clock()
         if ship.captain != user:
             return {}, []
-        dt = now - ship.last_move
-        ax, az = ship.anchor if ship.team in self.move_due and ship.anchor else (ship.x, ship.z)
+        dt = now - ship.anchor_at
+        ax, az = ship.anchor or (ship.x, ship.z)
         x, z = pl.x, pl.z
         d = math.hypot(x - ax, z - az)
         limit = SPEED_MAX * min(dt, 1.0) + 1.5
@@ -343,11 +346,13 @@ class NavalGame(BaseGame):
         if math.hypot(x - enemy.x, z - enemy.z) < SHIP_GAP:     # 不能撞上敵船：留在原地，只轉向
             x, z = ship.x, ship.z
         ship.x, ship.z, ship.heading = x, z, math.remainder(pl.heading, 2 * math.pi)
-        if dt < MOVE_INTERVAL:
+        if dt >= MOVE_INTERVAL:
+            ship.anchor, ship.anchor_at = (x, z), now
+        if now - ship.last_move < MOVE_INTERVAL:
             self.move_due.setdefault(ship.team, ship.last_move + MOVE_INTERVAL)
             return {}, self._fire_ready(now)              # 射界用最新船位
         self.move_due.pop(ship.team, None)
-        ship.last_move, ship.anchor = now, (x, z)
+        ship.last_move = now
         return {}, [self._ship_msg(ship)] + self._fire_ready(now)
 
     def _ship_msg(self, ship: Ship) -> Outbound:
@@ -366,7 +371,7 @@ class NavalGame(BaseGame):
             if self.finished:
                 continue
             ship = self.ships[t]
-            ship.last_move, ship.anchor = now, (ship.x, ship.z)
+            ship.last_move = now                              # 只更新廣播時間；速度起點不動
             msg = self._ship_msg(ship).message                # 同一般轉舵：不回送給掌舵的人
             out += [Outbound(to_user(u), msg) for u in self.online() if u != ship.captain]
         return out
@@ -395,13 +400,19 @@ class NavalGame(BaseGame):
             if ship.captain is not None and ship.captain in self.team_online(g.team):
                 raise ProtocolError(ErrorCode.BUSY, "someone is at the helm")
             ship.captain = user
-            ship.last_move, ship.anchor = self.clock(), (ship.x, ship.z)
-            self.move_due.pop(ship.team, None)
+            now = self.clock()
+            if now - ship.anchor_at >= MOVE_INTERVAL:      # 沒人掌舵的時間不算進速度；間隔內換手不重算
+                ship.anchor, ship.anchor_at = (ship.x, ship.z), now
         elif ship.captain == user:
             ship.captain = None
         else:
             return {}, []
-        return {"captain": ship.captain}, [self._crew_msg(g.team)]
+        out = [self._crew_msg(g.team)]
+        if ship.team in self.move_due:                     # 換手時還有待送的船位：全員都要，包括新船長
+            self.move_due.pop(ship.team)
+            ship.last_move = self.clock()
+            out.insert(0, self._ship_msg(ship))
+        return {"captain": ship.captain}, out
 
     def _on_sea_draw(self, user, pl) -> tuple[dict, list[Outbound]]:
         g = self._gunner(user)
