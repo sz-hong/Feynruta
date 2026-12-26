@@ -1311,7 +1311,7 @@ The events table for VKTW4 gives the timeline (session 10, relative to the battl
 
 **The original F6G50 instance.** Its DB is gone; it was overwritten by later runs, and it has no sample. The
 attribution rests on the same error with no other error, 2 kicks in the run, and the battle-duration distribution:
-- Over 6122 measured battles, the median is about 1 s, p99 about 11 s, and the max 16.3 s.
+- Over 6117 measured battles (RP2, FX1, F7G50a and F7G50b), the median is about 1 s, p99 about 11 s, and the max 16.3 s.
 - That is far below the 180 s limit, so a battle that was legitimately long is ruled out.
 
 **Lab-engine suspect 1 (a solo battle with a "wait" plan).**
