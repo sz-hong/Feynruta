@@ -385,11 +385,14 @@ class BossModeMixin:
     # ------------------------------------------------------------------ 斷線與重連
 
     def boss_keep_on_disconnect(self, p) -> bool:
-        """方式回合中斷線、本回合還沒定：留在戰鬥裡（倒數照走），寬限期內回來可續；回合結束時才離開。"""
+        """關主方式開著時斷線，留在戰鬥裡、寬限期內回來可續，回合結算時仍離線才離開（SPEC-EXP-SYNC §9.4）：
+        「講」的回合還沒定（倒數照走），或本回合已經定了（任何回合；已在 answered，不拖延別人，
+        SPEC-PROTO G08「已作答者照現行等待結算」）。不是「講」的回合、還沒作答 → 不留（立即退出，§6.1）。"""
         cur = p.current
         b = cur.get("battle") if cur else None
-        return bool(self._boss_modes_on() and b and not b["over"] and p.user in (b.get("modes") or {})
-                    and p.user not in b["answered"])
+        if not (self._boss_modes_on() and b and not b["over"] and p.user in b["alive"]):
+            return False
+        return p.user in b["answered"] or p.user in (b.get("modes") or {})
 
     def boss_drop_disconnected(self, b: dict) -> None:
         """回合結算後：仍離線的參戰者照現行離線規則退出戰鬥（不卡住下一回合）。"""

@@ -95,6 +95,7 @@ class BossFuzz:
         self.connected: set[str] = set()
         self.talk_rounds: set[int] = set()                         # 有選方式的回合（「講」）
         self.last: dict[str, tuple] = {}
+        self.kept: dict[str, int] = {}                             # W5u：已定了才離線、留在戰鬥裡的人 → 那一回合
 
     # ------------------------------------------------------------------ 開場
     async def setup(self) -> None:
@@ -193,6 +194,7 @@ class BossFuzz:
                 self.fail(f"I1: {u} is connected but the game counts them offline")
             if u in self.g.disconnected and u not in self.hub.grace_deadline:
                 self.fail(f"I1: {u} is offline without a grace deadline")
+        self.check_w5u()
         if not self.active:
             if BOSS in self.g.battles and self.g.battles[BOSS] is self.battle:
                 self.fail("battle over but still registered")
@@ -239,6 +241,59 @@ class BossFuzz:
                 self.run.covered.add("wait:ai")
                 continue
             self.run.covered.add("wait:answer:" + (m["state"] if m else cur.get("qtype", "?")))
+
+    def check_w5u(self) -> None:
+        """I4（W5u，SPEC-EXP-SYNC §9.4）：離線還留在戰鬥裡的人，一定是本回合已經定了、或「講」的回合還沒定；
+        已定了才離線的人留到那一回合結算（寬限期滿離島除外）；勝利時參戰者（不含自己離開的人）各記一次關主；
+        每人每回合最多一筆未作答。"""
+        b = self.battle
+        log = [(r["user"], r["round"]) for r in b.get("unanswered_log", [])]
+        if len(log) != len(set(log)):
+            self.fail(f"I4: an unanswered row recorded twice: {log}")
+        if not self.active:
+            self.kept.clear()
+            if b["over"] and BOSS in self.g.opened:
+                for u in b["members"]:
+                    p = self.g.players.get(u)
+                    if p is not None and (BOSS in p.bosses) != (u not in b["left"]):
+                        self.fail(f"I4: win: {u} boss record {BOSS in p.bosses}, left={u in b['left']}")
+                self.run.covered.add("w5u:won")
+            return
+        for u in b["alive"]:
+            if u in self.g.disconnected and u not in b["answered"] and u not in (b.get("modes") or {}):
+                self.fail(f"I4: {u} is offline and unanswered in a non-talk round but still in the battle")
+            if u in self.g.disconnected and u in b["answered"]:
+                self.run.covered.add("w5u:offline_settled_in_battle")
+        for u, rnd in list(self.kept.items()):
+            if b["round"] != rnd or u not in self.g.disconnected or u not in self.g.players:
+                del self.kept[u]
+                continue
+            if u not in b["alive"]:
+                self.fail(f"I4: {u} settled round {rnd + 1}, went offline, and left before the round settled")
+
+    def after_drop(self, u: str, before: Optional[tuple]) -> None:
+        """斷線（含被踢）之後立刻檢查 W5u 的去留。before＝斷線前（在場、已定、在「講」的回合裡、回合）。"""
+        if before is None or not self.active or u not in self.g.disconnected:
+            return
+        settled, talk, rnd = before
+        b = self.battle
+        if b["round"] != rnd:
+            return
+        stays = settled or talk
+        if stays and (u not in b["alive"] or (self.g.players[u].current or {}).get("battle") is not b):
+            self.fail(f"I4: {u} (settled={settled}, talk={talk}) left the battle on disconnect")
+        if not stays and u in b["alive"]:
+            self.fail(f"I4: {u} unanswered in a non-talk round stayed in the battle on disconnect")
+        if settled:
+            self.kept[u] = rnd
+            self.run.covered.add("w5u:kept_settled")
+        self.run.covered.add(f"w5u:drop:{'settled' if settled else 'talk' if talk else 'non_talk'}")
+
+    def before_drop(self, u: str) -> Optional[tuple]:
+        b = self.battle
+        if not self.active or u not in b["alive"]:
+            return None
+        return u in b["answered"], u in (b.get("modes") or {}), b["round"]
 
     # ------------------------------------------------------------------ 動作
     async def send(self, u: str, t: str, payload: dict) -> dict:
@@ -302,7 +357,9 @@ class BossFuzz:
             await self.send(u, "EXP_BOSS_MODE", {"encounter_id": "z1-boss", "round": rnd, "mode": "skip"})
 
     async def disconnect(self, u: str) -> None:
+        before = self.before_drop(u)
         await self.h.disconnect(u)
+        self.after_drop(u, before)
         self.connected.discard(u)
         self.note(u, "disconnect")
         self.run.covered.add("fault:disconnect" + (":in_round" if self.active and u in self.waiting() else ""))
@@ -330,7 +387,9 @@ class BossFuzz:
         self.run.covered.add(f"fault:racy_reconnect:{'close_first' if first_close else 'auth_first'}")
 
     async def kick(self, u: str) -> None:
+        before = self.before_drop(u)
         await self.hub.kick(u)                                   # REST 重新登入踢掉舊連線
+        self.after_drop(u, before)
         self.connected.discard(u)
         self.note(u, "kicked")
         self.run.covered.add("fault:kick")

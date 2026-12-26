@@ -695,7 +695,7 @@ Hub 處理一則訊息時（含狀態機、`plan.outbound()`、推送）拋出�
 - 事件（SPEC-EVENT，learning 擴充）：未作答記 `unanswered_reason`，並記選擇畫面起算後經過的毫秒數 `mode_open_ms`；`compose` 作答記
   `answer_kind: compose`、`modality: operate`。
 
-**重連**：未選者拿回 `mode_offer`（`left_s` 為剩餘秒數）；已選者拿回 `my_mode` 與該方式的 `next_question`；已作答者照現行等待結算。
+**重連**：未選者拿回 `mode_offer`（`left_s` 為剩餘秒數）；已選者拿回 `my_mode` 與該方式的 `next_question`；已作答者照現行等待結算：離線期間仍留在戰鬥裡（作答照常計入），結算前回來（含被同帳號登入踢掉後的新連線、對帳失敗的重載）在 `EXP_WORLD` 之後收到戰鬥副本 `EXP_BATTLE {encounter, battle}`；結算時仍離線就在結算時退出（SPEC-EXP-SYNC §9.4）。
 
 **存檔（backend-core 裁定，W5 G08）**：關主戰現在只在記憶體裡（不寫 `eai_v1`、不經 ADR-0001 的交易；伺服器重啟後戰鬥本來就不存在，
 島上狀態由存檔還原，關主回到可挑戰）。所以：

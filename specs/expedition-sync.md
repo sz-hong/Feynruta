@@ -542,8 +542,18 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | 多人房（開戰名單 ≥ 2）選方式中（`offered`） | 本人送 `free`／`compose`／`skip`；不選則 Server 記 `timeout`（到期時離線記 `disconnected`） | （第一次 `ready`，或送出 + `boss_mode_ready_grace_s`）+ `boss_mode_timeout_s` |
 | 單人選方式中 | 本人 | 沒有（單人不限時，SPEC-PROTO G08） |
 | 已選 `free`／`compose`，或不是「講」的回合：等作答 | 本人作答；AI 判定中則 AI 結果或備案（§10） | 沒有作答時限 |
-| 離線（上面任何一列） | 回來之後同上一列；寬限期滿離島，離島即退出戰鬥（`_battle_leave`） | `grace_sec`（多人房選方式中另有上面的倒數） |
+| 離線，「講」的回合還沒定（選方式中，或已選 `free`／`compose` 還沒作答；關主方式開關開著） | 留在戰鬥裡。回來之後同上一列；選方式中的倒數照走，到期記 `disconnected`；寬限期滿離島，離島即退出戰鬥（`_battle_leave`）；回合結算時仍離線就在結算時退出（`boss_drop_disconnected`） | `grace_sec`（選方式中另有上面的倒數） |
 | 伺服器端轉移交易失敗的退避中 | 計時器在退避到期時重試，超過 `storage_retry_max` 次凍結那個轉移 | `storage_retry_s` |
+
+不在 W 上的離線者（W5u）：
+
+- 不是「講」的回合、還沒作答就離線：立即退出這場戰鬥（expedition.md §6.1「離線，視同退出」），不進 W。關主方式開關關著時，任何回合離線都立即退出（現行）。
+- 本回合已經定了（`free`／`compose` 作答、跳過、逾時，或不是「講」的回合已作答；關主方式開關開著）才離線：已在 `answered`，不在 W、不加任何截止時間，不拖延別人。人留在戰鬥裡（`alive`）直到這一回合結算，他的作答照常計入這一回合的傷害（SPEC-PROTO G08「重連」「已作答者照現行等待結算」）：
+  - 結算前回來（重連、被同帳號登入踢掉後新連線連上、對帳失敗重載本人 `reload_player`）：仍在戰鬥裡，`EXP_WORLD` 之後收到戰鬥副本 `EXP_BATTLE {encounter, battle, …}`（同重連）。
+  - 結算時仍離線：結算時退出（`boss_drop_disconnected`，同上一段的「講」的回合）。這一回合打倒關主時他是參戰者（存檔記一筆、學習事件各一次，與在線時相同）；撤退時同在線者。
+  - 寬限期先到：離島即退出戰鬥（`_battle_leave`），他這一回合的作答不再計入；剩下的人都定了就結算。
+  - 自己按「離開」：照舊立即退出。
+  - 剩下沒定的最後一人離開或離線（其餘都已作答、離線）：照常結算；結算後沒有在場的人就撤退，戰鬥結束、不留任何等待。
 
 不會被關在外面：W 上連線中的人，「最少的合法動作」（選方式中按跳過、其他時候作答）一定被接受並讓他離開 W；截止之後才到的選擇回 `ALREADY_SUBMITTED`，此時計時器一定已經或馬上記下逾時。
 

@@ -373,7 +373,8 @@ def test_unfinished_battle_records_a_sample_with_client_and_server_state(monkeyp
 
 def test_blind_state_after_a_reconnect_follows_the_server(tmp_path, monkeypatch):
     """RP2 (W5.17): a player kicked after settling its round left the battle on the server, got no battle frame on
-    reconnect, and the blind state stayed in the battle until BOSS_MAX_S. On reconnect the server sends EXP_WORLD and,
+    reconnect, and the blind state stayed in the battle until BOSS_MAX_S. Since W5u the server keeps a settled player
+    in the battle until the round settles (SPEC-EXP-SYNC §9.4), so both come back in, each from its copy. On reconnect the server sends EXP_WORLD and,
     only for a player it kept in the battle, the EXP_BATTLE copy after it (game.py on_reconnect, boss_on_reconnect;
     specs/protocol.md "重連"). The real client drops its battle on EXP_WORLD (client/app.py _track_battle); so must
     the blind state, and take the battle back from that copy."""
@@ -396,8 +397,9 @@ def test_blind_state_after_a_reconnect_follows_the_server(tmp_path, monkeypatch)
         w.reconnect(srv, ben, gap=0.5)                                    # ben has not chosen: kept (G08 A.5)
         ia, ib = _feed(la, amy, ia), _feed(lb, ben, ib)
         in_srv = {u.name: bool((o.current(u.name) or {}).get("battle")) for u in (amy, ben)}
-        assert in_srv == {amy.name: False, ben.name: True}, in_srv
-        assert la.boss_state() == {"in_battle": False}
+        assert in_srv == {amy.name: True, ben.name: True}, in_srv     # W5u: a settled player is kept too (§9.4)
+        sa = la.boss_state()
+        assert sa["in_battle"] and sa["round"] == 1 and sa["mode"] == "skip" and sa["answered"], sa   # from the copy
         s = lb.boss_state()
         assert s["in_battle"] and s["round"] == 1 and s["mode"] == "offered" and not s["answered"], s
     finally:

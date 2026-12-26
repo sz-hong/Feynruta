@@ -1033,7 +1033,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         for k in self.RUNTIME_FIELDS:
             setattr(p, k, getattr(old, k))
         self.players[user] = p
-        extra = self.lab_on_reconnect(p) if self.exp_ai else []
+        extra = self.lab_on_reconnect(p) + self.boss_on_reconnect(p) if self.exp_ai else []   # 同重連：戰鬥副本（§9.4）
         return (self._welcome(user) + extra + [self._broadcast_pos(p, joined=True)]
                 + self._coop_recheck() + self._states_others(user))
 
