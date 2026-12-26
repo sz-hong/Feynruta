@@ -1127,3 +1127,143 @@ F5N stays FAIL as measured until a formal run passes.
 
 The load client now re-declares `pos_batch_v1` after a reconnect, as client/app.py does in 53a4277 (W5q): per-move
 frames fell from about 550 k to about 500.
+
+### W5.16 Formal §11.1 run on 3d5293a: PASS (AI off, all three variants)
+
+The earlier FAIL records (W5.13 on 357573c, W5.15 on 0f365e9) stay as measured. This section covers 3d5293a, which
+contains g01-w5r, g03-w5r and the load-tool changes of W5.15 (7f53cf5).
+
+**Image and tools**
+- Image `qa-3d5293a` was built from `git archive 3d5293a`. The branch is qa-w5s.
+- The txlog seam now calls the product `_write` (7e6707f). Before, it re-implemented the old inline/thread
+  logic, which 3d5293a replaced with a FIFO run on the loop (`Database._queued` / `_drain`). It now times only queue
+  wait and execution. A test pins that a contended write runs on the loop thread and is logged as `queued`.
+- txlog was off in every formal run. The owners seam needed no change for the JSON-text ledger.
+
+**Setup**
+- 50 rooms × 4, W4 traffic, all flags (G env), AI off, all faults, a fresh DB, 0.5 CPU / 512 MB.
+- 60 s warm-up plus 600 s measured. Each run took suite.lock on its own, one after another, 21:25–22:14 UTC.
+- CPU bench at 0.5 CPU: median 95.5 ms before and 93.5 ms after (stop above 150). Unlimited: 44.7 and 42.9 ms.
+- No outside load was seen: host load max 1.27, no pytest samples.
+- No run was cut off or repeated.
+- The host was faster than on the W5.15 day (bench 112.7 / 104.1 then). The references show this: 51 against 106 ms.
+  So compare latencies with W5.15 through the references, not directly. The tx and lock changes are structural and
+  do not depend on host speed.
+
+| §11.3 row | F6N (no churn, **formal**) | F6M (churn) | F6K (no churn, `--rounds-per-island 8`, additional) | R1 / R2 (6d6fdb5, 30+180 s) |
+| --- | --- | --- | --- | --- |
+| other p95 < 300 ms | 15.6 PASS | 48.9 PASS | 14.4 PASS | 52.0 / 53.4 |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 10.6 / 30.9 PASS | 48.7 / 72.3 PASS | 10.6 / 40.9 PASS | 51.2 / 71.0; 47.4 / 84.9 |
+| tx p95 < 50 ms (median / max of 10 s windows) | 0.47 / 0.58 PASS | 0.39 / 0.49 PASS | 0.43 / 0.50 PASS | 0.38 / 0.49; 0.35 / 0.85 |
+| room-lock wait p95 < 100 ms (max of windows) | 0.001 PASS | 0.001 PASS | 0.001 PASS | 0.001 / 0.001 |
+| non-injected errors = 0 | 0 PASS | 0 PASS | 0 PASS | 0 / 0 |
+| duplicate / missing settlements | 0 / 0 (3678 of 3678) PASS | 0 / 0 (3692) PASS | 0 / 0 (3647) PASS | 0 / 0 |
+| RSS < 400 MB | 286 PASS | 158 PASS | 195 PASS | 139 / 138 |
+| WAL pause (no threshold) | max 11.4 ms | max 64.8 ms, 2 windows > 50 ms | max 8.1 ms | |
+| gen-2 GC pause, /debug/stats `gc` (no threshold) | 2 pauses, max 142 ms | 3 pauses, max 464 ms (p50 228) | 2 pauses, max 118 ms | |
+| CPU, throttled, core-ms per request / per request-or-move | 32.3 %, 0.13, 2.25 / 0.287 | 41.8 %, 0.43, 2.48 / 0.363 | 33.4 %, 0.16, 2.28 / 0.295 | 37.4 %, 0.37, 2.20 / 0.313 (R2) |
+
+**F5N's FAIL (W5.15) is now superseded by the PASS of F6N on 3d5293a.**
+
+Other checks:
+- Final positions: 0 missing and 0 late in all three runs (11142, 11141 and 11014 checks).
+- §2.5 frozen positions: 276 / 276 / 233 departed players moved while their group predicted; no leak.
+- Re-declare after reconnect: 249 / 249 / 250 RESULTs.
+- F6K finished 210 islands after 8 rounds each.
+- Churn no longer breaks tx and lock: 0.49 / 0.001 ms, against 216.40 / 180.187 on 0f365e9 and 192.56 / 200.454 on
+  53a4277 (DG5). The write convoy of W5.15 item 3 does not occur.
+- RSS: F6N still grows linearly on the kept island, about 21 MB/min (75 → 286 MB). At that slope it would reach
+  400 MB at about 15.5 min, outside the §11.3 window. F6K levels off at about 187 MB once islands rotate; F6M levels
+  off at 158 MB.
+- Not covered by any §11.3 row: gen-2 pauses up to 464 ms under churn (one pause on the loop thread). They did not
+  push EXP_LAB p99 over the limit in these runs.
+
+#### RSS per lab activity (owners seam, OW2 and OW3)
+
+These are diagnostic runs, not measurements: 50 rooms, 10 + 360 s, `/_loadtest/owners` every 60 s.
+- OW2: kept island, 1031 rounds.
+- OW3: `--rounds-per-island 8`, 936 rounds, 103 islands finished.
+
+| Owner | OW2 at 360 s | Per kept-island round (OW2) | W5.15 (53a4277) | Freed when |
+| --- | --- | --- | --- | --- |
+| Action ledger | 64.3 MB, 15656 entries (4.1 KB each, JSON text) | about 62 KB | about 109 KB (7 KB per entry) | the room leaves the island (OW3: 17.5 → 8.8 MB at the change) and when the room ends |
+| LearningHistory (`_win` 17.4, `_prefix` 1.9, `_keys` 2.2, `_sealed` 0.5, other 0.2 MB) | 22.2 MB | about 21 KB | about 79 KB | not on leave; bounded by the LRU of 256 users (20.7 MB resident after all rooms left in OW3) |
+| Player per-visit state (`events_mem` 16.2, `log` 1.0, `visit` 0.9 MB) | 18.1 MB | about 18 KB | about 18 KB | the room ends |
+| Sum of the above | 104.6 MB | about 101 KB | about 206 KB | |
+| RssAnon growth from start | 165 MB | about 160 KB | | Not returned to the OS after the rooms leave (230 MB after 70 s): pymalloc keeps the arenas and reuses them, as F6K's plateau shows |
+
+**For pack authors.** One lab activity is about 6–8 group rounds per room (3 attempts per player; W5.15 item 1).
+- Per room of 4, one activity costs about 0.6–0.8 MB of live objects, or 1.0–1.3 MB of RSS (OW2's 160 KB per round).
+  Before, it was about 1.2 MB of live objects.
+- For 50 rooms on one island, that is 50–65 MB of RSS per activity, or 35–45 MB at F6N's own slope (about 112 KB per
+  round: 75 → 286 MB over 37.8 rounds per room).
+- Budget from a 75 MB start to 400 MB at 50 rooms: about 40 rounds per room on the conservative OW2 slope, and about
+  58 on F6N's.
+- **That is 5 lab activities per island safely, and up to about 7 at the measured slope.** Before, it was about 4.
+- Unverified: no shipped pack has more than one activity per island, so this is an extrapolation from kept-island
+  rounds, not a run of a multi-activity pack.
+
+#### FakeAI modes (step 4)
+
+AI-off passed, so FakeAI ran. The setup is as above (50 × 4, 60 + 600 s, 0.5 CPU / 512 MB, image qa-3d5293a).
+
+**No churn exercises almost no AI.**
+- F6As (saturate) and F6Af (fast) ran first on the formal no-churn condition. They made only 35 and 32 AI calls.
+- The saturated queue (8 running, 16 queued) emptied after about 110 s and stayed empty.
+- Cause: the expedition asks the AI for FOG when an island opens (backend/game/expedition/game.py `_request_fog`)
+  and for VERIFY on talk answers. A kept island opens no new island after the start.
+- Both runs pass every row; F6As's EXP_LAB p95 is 8.8 ms.
+- They do not test AI load, so the AI modes were rerun with churn (F6Ms / F6Mf / F6Mt). Those are the AI verdict.
+  This matches how AC-41 was run in round 2 (611 calls).
+- Timeout without churn was not run, for the same reason.
+- **Ambiguity for the coordinator:** §11.2 puts no churn and §11.1 puts the AI modes in the same formal setup. The two
+  do not combine meaningfully today.
+
+| §11.3 row | F6Ms saturate (churn) | F6Mf fast 50 ms (churn) | F6Mt timeout (churn) | F6As / F6Af (no churn, AI idle after 110 s) |
+| --- | --- | --- | --- | --- |
+| other p95 < 300 ms | 33.1 PASS | 32.6 PASS | 30.1 PASS | 13.4 / 13.7 PASS |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 28.7 / 63.7 PASS | 25.5 / 62.8 PASS | 25.2 / 62.7 PASS | 8.8 / 23.1; 9.1 / 23.5 PASS |
+| **FakeAI saturated: other rooms' EXP_LAB p95 < 500 ms** | **28.7 PASS** (every room shares the saturated runner, as in AC-41) | n/a | n/a | 8.8 (not saturated) |
+| tx p95 < 50 ms (max of windows) | 0.44 PASS | 0.42 PASS | 0.41 PASS | 0.54 / 0.55 PASS |
+| lock wait p95 < 100 ms | 0.001 PASS | 0.001 PASS | 0.001 PASS | 0.001 PASS |
+| non-injected errors | 0 PASS | 0 PASS | 0 PASS | 0 / 0 PASS |
+| duplicate / missing | 0 / 0 (3623) PASS | 0 / 0 (3639) PASS | 0 / 0 (3669) PASS | 0 / 0 PASS |
+| RSS < 400 MB | 159 PASS | 160 PASS | 159 PASS | 284 / 284 PASS |
+| AI calls; queue max; `reject_reason` (no threshold) | 636; 8 running / 24 queued; `queue_full` 2586, `stale` 950 | 3431; 6 running / 0 queued; `queue_full` 118 | 589; 8 / 24; `queue_full` 2619, `stale` 913 | 35 / 32; `queue_full` 118 |
+| gen-2 GC pause max; WAL pause max | 401 ms; 59.6 ms | 381 ms; 8.8 ms | 291 ms; 55.1 ms | 65 / 123 ms |
+| CPU, throttled | 41.2 %, 0.35 | 36.9 %, 0.32 | 37.6 %, 0.32 (host load max 1.58) | 29.7 / 30.8 %, 0.11 |
+
+- The `queue_full` 118 in every run comes from the start, when all 50 rooms open their island at once.
+- Timeout and saturate put the same load on the server, as W4 noted: both end at the AIRunner timeouts.
+
+#### G08 boss traffic with `--g08-blind` (step 4)
+
+These runs use churn, because `--g08-traffic` refuses `--no-room-churn`. AI is off; the rest of the setup is as above.
+Each run had its own lock.
+
+| §11.3 row | F6G50 (50 rooms) | F6G50b (50 rooms, repeat) | F6G40b (40 rooms) |
+| --- | --- | --- | --- |
+| other p95 < 300 ms | 55.1 PASS | 53.0 PASS | 11.8 PASS |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 57.6 / 69.6 PASS | 56.4 / 68.1 PASS | 12.7 / 55.2 PASS |
+| tx p95 < 50 ms (max of windows) | 0.37 PASS | 0.37 PASS | 0.36 PASS |
+| lock wait p95 < 100 ms | 0.001 PASS | 0.001 PASS | 0.001 PASS |
+| non-injected errors = 0 | **1 FAIL** (`g08: boss battle did not finish`) | 0 PASS | 0 PASS |
+| duplicate / missing (labs; G08 rows) | 0 / 0; 0 / 0 PASS | 0 / 0; 0 / 0 PASS | 0 / 0; 0 / 0 PASS |
+| RSS < 400 MB | 170 PASS | 167 PASS | 155 PASS |
+| battles; gen-2 max; WAL max | 1617; 371 ms; 66.3 ms | 1611; 280 ms; 59.2 ms | 1310; 318 ms; 55.4 ms |
+| CPU, throttled | 36.0 %, 0.49 | 42.1 %, 0.55 | 32.9 %, 0.27 |
+
+**The F6G50 error is unclassified.**
+- One battle of 1617 did not end within the tool's 180 s limit (`BOSS_MAX_S`).
+- The tool recorded no sample for this error, and the server log has no warning.
+- I cannot say whether the server or the client stalled.
+- b6c315b now records, on this error, each client's state and the server's `boss_state` seam. A test pins this.
+- The repeat F6G50b ran with that sample in place and did not hit the error. Both results are reported. F6G50 stays
+  FAIL as measured.
+
+**G08 room count.**
+- 50 rooms passes every latency row in both runs. One run of the two had one unclassified error.
+- 40 rooms passes every row.
+- The largest count with all §11.3 rows passing in every run is therefore 40. 50 passes all rows in one of two runs.
+
+Step 5 (finding the largest room count, and a 1 CPU / 1 GB run) was not needed for W4: AI-off passes at 50 rooms.
