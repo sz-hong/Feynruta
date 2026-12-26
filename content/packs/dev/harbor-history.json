@@ -1,0 +1,410 @@
+{
+  "format_version": 2,
+  "pack_id": "harbor-history",
+  "title": "港史練習（虛構資料）",
+  "status": "pending",
+  "dev_only": true,
+  "fictional": true,
+  "practice_notice": {
+    "kind": "fictional_practice",
+    "label": "虛構練習",
+    "text": "本島史料為虛構的港史練習資料，不作史實引用。"
+  },
+  "chapters": [
+    {
+      "chapter_id": "hh1",
+      "title": "港口的紀錄",
+      "order": 1
+    }
+  ],
+  "concepts": [
+    {
+      "concept_id": "harbor-chronology",
+      "chapter_id": "hh1",
+      "title": "從日期判定先後",
+      "primer": "史料上的日期可以排出事情的先後；沒有日期的資料不能用來定先後，先後也不等於因果。（虛構港史練習資料，不作史實引用）",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "有日期可排先後",
+          "content": "有日期的紀錄可以排出事情發生的先後。",
+          "source": "虛構港史練習資料，不作史實引用",
+          "hint": "先找出每份資料上寫的日期。"
+        },
+        {
+          "point_id": "p2",
+          "name": "無日期不定先後",
+          "content": "沒有日期的資料不能用來決定事情的先後。",
+          "source": "虛構港史練習資料，不作史實引用",
+          "hint": "這份資料有寫是什麼時候嗎？"
+        },
+        {
+          "point_id": "p3",
+          "name": "先後不等於因果",
+          "content": "先發生的事不一定是後來那件事的原因。",
+          "source": "虛構港史練習資料，不作史實引用",
+          "hint": "先後順序和原因是同一回事嗎？"
+        }
+      ],
+      "chain": [
+        [
+          "p1",
+          "p2"
+        ]
+      ],
+      "acceptable": [
+        "日期",
+        "先後",
+        "沒有日期",
+        "因果"
+      ],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "插畫放在後面，所以畫的事發生得比較晚",
+          "correct": "先後要看資料上的日期",
+          "why": "資料擺放或裝訂的位置不是時間",
+          "source": "虛構港史練習資料，不作史實引用"
+        },
+        {
+          "id": "m2",
+          "wrong": "先發生的事就是後來那件事的原因",
+          "correct": "先後只說明順序，不能證明因果",
+          "why": "要說是原因，還需要其他證據",
+          "source": "虛構港史練習資料，不作史實引用"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "review": "pending",
+          "source": "虛構港史練習資料，不作史實引用",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "工程簿記下了港口完工的日子。"
+            },
+            {
+              "id": "s2",
+              "text": "插畫裝訂在船誌後面，所以畫裡的事比較晚發生。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "船誌記下了首班船入港的日子。"
+            }
+          ],
+          "reason_choices": [
+            "先後要看資料上的日期",
+            "裝訂在後面的就比較晚"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "review": "pending",
+          "source": "虛構港史練習資料，不作史實引用",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "港口先完工，首班船後來才入港。"
+            },
+            {
+              "id": "s2",
+              "text": "所以港口完工就是船會來的唯一原因。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s3",
+              "text": "兩份資料都有寫日期。"
+            }
+          ],
+          "reason_choices": [
+            "先後不能證明因果",
+            "先發生的一定是原因"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "哪一種資料可以用來排出事情的先後？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "知道誰先誰後，就能知道誰造成誰嗎？"
+        }
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "一張沒有寫日期的插畫，可以用來判斷事情的先後嗎？",
+          "choices": [
+            "可以",
+            "不行"
+          ],
+          "answer": 1,
+          "explain": "沒有日期的資料不能用來決定先後。",
+          "source": "虛構港史練習資料，不作史實引用"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "甲事發生在乙事之前，就表示甲造成了乙嗎？",
+          "choices": [
+            "是",
+            "不一定"
+          ],
+          "answer": 1,
+          "explain": "先後只說明順序，不能證明因果。",
+          "source": "虛構港史練習資料，不作史實引用"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "燈塔日誌寫 6 月 2 日點燈，漁會紀錄寫 6 月 9 日開港捕魚，哪件事先發生？",
+          "choices": [
+            "燈塔點燈",
+            "開港捕魚",
+            "看不出來"
+          ],
+          "answer": 0,
+          "explain": "6 月 2 日比 6 月 9 日早。",
+          "source": "虛構港史練習資料，不作史實引用"
+        }
+      ],
+      "activities": [
+        {
+          "item_id": "hh-p1-harbor",
+          "point_id": "p1",
+          "context_id": "harbor-plaque-box",
+          "npc_id": "archivist",
+          "model": "evidence_cards",
+          "model_version": 1,
+          "cooperation": "single_control",
+          "interactions": [
+            "compare",
+            "sequence"
+          ],
+          "strategy_ids": [
+            "inquiry"
+          ],
+          "prompt": "港口建成和首班船入港，哪件先發生？",
+          "parameters": {
+            "cards": [
+              {
+                "card_id": "log_a",
+                "title": "工程簿甲",
+                "text": "港口工程全部完工。",
+                "date": "1898-05-03",
+                "source": "虛構港史練習資料，不作史實引用"
+              },
+              {
+                "card_id": "log_b",
+                "title": "船誌乙",
+                "text": "首班船駛入新港口。",
+                "date": "1898-05-08",
+                "source": "虛構港史練習資料，不作史實引用"
+              },
+              {
+                "card_id": "drawing_c",
+                "title": "插畫丙",
+                "text": "一艘船停在新碼頭邊。",
+                "date": null,
+                "source": "虛構港史練習資料，不作史實引用"
+              }
+            ],
+            "predict_claims": {
+              "a_first": "log_a",
+              "b_first": "log_b",
+              "cannot_tell": null
+            }
+          },
+          "predict_choices": [
+            {
+              "choice_id": "a_first",
+              "text": "港口先建成"
+            },
+            {
+              "choice_id": "b_first",
+              "text": "首班船先入港"
+            },
+            {
+              "choice_id": "cannot_tell",
+              "text": "看不出來"
+            }
+          ],
+          "evidence": {
+            "item_id": "hh-p1-ev",
+            "prompt": "挑出能排出先後的史料，依時間由早到晚排好。",
+            "card_ids": [
+              "log_a",
+              "log_b",
+              "drawing_c"
+            ]
+          },
+          "variant_ids": [
+            "hh-p1-other-port"
+          ],
+          "rubric_id": "port_chronology_v1",
+          "hint_pre": "翻資料時，先看每一份有沒有寫日期。",
+          "spoiler_refs": {
+            "scenario_ids": [],
+            "quiz_ids": [],
+            "fog_ids": []
+          },
+          "spoiler_terms": [
+            "5 月 3 日",
+            "5 月 8 日",
+            "先建成"
+          ],
+          "lines": [
+            {
+              "template_id": "locked",
+              "event": "locked",
+              "after_reveal_only": false,
+              "text": "大家都想好了，一起翻資料吧。"
+            },
+            {
+              "template_id": "reveal_ok",
+              "event": "reveal_ok",
+              "after_reveal_only": true,
+              "text": "跟你想的一樣，日期排得出來。"
+            },
+            {
+              "template_id": "reveal_wrong",
+              "event": "reveal_wrong",
+              "after_reveal_only": true,
+              "text": "咦，看看日期，跟你想的不一樣。"
+            },
+            {
+              "template_id": "observe_reveal",
+              "event": "observe_reveal",
+              "after_reveal_only": true,
+              "text": "資料都翻過了，下次換你先猜。"
+            },
+            {
+              "template_id": "ev_ok",
+              "event": "ev_ok",
+              "after_reveal_only": true,
+              "text": "有日期的照日期排，沒日期的放一邊。"
+            },
+            {
+              "template_id": "ev_sequence",
+              "event": "ev_sequence",
+              "after_reveal_only": true,
+              "text": "再看一次日期，哪份比較早？"
+            },
+            {
+              "template_id": "ev_undated",
+              "event": "ev_undated",
+              "after_reveal_only": true,
+              "text": "這張有日期嗎？"
+            },
+            {
+              "template_id": "ev_incomplete",
+              "event": "ev_incomplete",
+              "after_reveal_only": true,
+              "text": "還有一份有日期的資料沒排進來。"
+            },
+            {
+              "template_id": "variant_ok",
+              "event": "variant_ok",
+              "after_reveal_only": true,
+              "text": "換個港口你也排得出來！"
+            },
+            {
+              "template_id": "variant_wrong",
+              "event": "variant_wrong",
+              "after_reveal_only": true,
+              "text": "沒關係，下一座島再試一次。"
+            }
+          ],
+          "effect_id": "archivist-plaque",
+          "source": "虛構港史練習資料，不作史實引用",
+          "diagnoses": [
+            {
+              "choice_id": "b_first",
+              "observation": "船誌乙的日期比工程簿甲晚。",
+              "misconception_id": "m1",
+              "apprentice_lines": [
+                "你是不是看插畫的位置來排先後？"
+              ],
+              "counterexamples": [
+                "插畫丙沒有日期，放在哪一頁都說不出先後。"
+              ],
+              "approval": "pending",
+              "source": "虛構港史練習資料，不作史實引用"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "rubrics": [
+    {
+      "rubric_id": "port_chronology_v1",
+      "version": 1,
+      "item_id": "hh-p1-harbor",
+      "predict": {
+        "answer": "a_first",
+        "partial_rule": null,
+        "correction": "工程簿的日期比船誌早，港口先建成。",
+        "source": "虛構港史練習資料，不作史實引用"
+      },
+      "evidence": {
+        "item_id": "hh-p1-ev",
+        "order": [
+          "log_a",
+          "log_b"
+        ],
+        "exclude": [
+          "drawing_c"
+        ],
+        "partial_rule": "set_only"
+      },
+      "variants": {
+        "hh-p1-other-port": {
+          "answer": [
+            "op_ship"
+          ],
+          "correction": "南港的船誌日期比工程簿早，船先入港。",
+          "source": "虛構港史練習資料，不作史實引用"
+        }
+      }
+    }
+  ],
+  "variants": [
+    {
+      "variant_id": "hh-p1-other-port",
+      "concept_id": "harbor-chronology",
+      "point_id": "p1",
+      "context_id": "south-port-box",
+      "variant_kind": [
+        "reverse",
+        "numeric"
+      ],
+      "prompt": "南港的船誌寫 1902 年 3 月 1 日首班船入港，工程簿寫同年 3 月 20 日碼頭完工。哪件事先發生？",
+      "choices": [
+        {
+          "choice_id": "op_ship",
+          "text": "首班船入港"
+        },
+        {
+          "choice_id": "op_dock",
+          "text": "碼頭完工"
+        },
+        {
+          "choice_id": "op_unknown",
+          "text": "看不出來"
+        }
+      ],
+      "source": "虛構港史練習資料，不作史實引用"
+    }
+  ]
+}

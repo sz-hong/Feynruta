@@ -66,7 +66,9 @@ class Ship:
     hp: int
     max_hp: int
     captain: Optional[str] = None
-    last_move: float = -1.0
+    last_move: float = -1.0                 # 上一次廣播的時間
+    anchor: Optional[tuple[float, float]] = None     # 速度上限的起點：位置
+    anchor_at: float = -1.0                 # 速度上限的起點：時間（每 MOVE_INTERVAL 最多更新一次）
     fired: list[tuple[str, float]] = field(default_factory=list)    # 齊射用：(user, 開火時間)
 
     def public(self) -> dict:
@@ -96,6 +98,8 @@ class Gunner:
     self_damage: int = 0
     shots: int = 0
     answers: list[dict] = field(default_factory=list)
+    # AC-SYNC-06d：每一筆已判定作答 (concept_id, point_id, success, 作答時刻)；只給 learning_report 的 lesson_checks
+    checks: list[tuple] = field(default_factory=list)
 
     @property
     def score(self) -> int:
@@ -112,6 +116,7 @@ class NavalGame(BaseGame):
         super().__init__(teams, creator, rng, grace_sec, "manual")
         self.pack = pack
         self.clock = clock or time.monotonic
+        self.move_due: dict[str, float] = {}      # 船位已更新、廣播被節流：team → 最晚送出時間
         self.duration = duration
         self.concept_ids = list(concept_ids) or [c.concept_id for c in pack.concepts]
         self.chapter_of = {c.concept_id: c.chapter_id for c in pack.concepts}
@@ -240,7 +245,8 @@ class NavalGame(BaseGame):
         now = self.clock()
         self.started_at = now
         for s in self.ships.values():
-            s.last_move = now
+            s.last_move = s.anchor_at = now
+            s.anchor = (s.x, s.z)
         return [self._welcome(u) for u in self.humans]
 
     def tick(self) -> list[Outbound]:
@@ -317,28 +323,75 @@ class NavalGame(BaseGame):
     def _gunner(self, user: str) -> Gunner:
         return self.gunners[user]
 
+    MOVE_TIMER = True                                       # Hub：為節流後待送的船位排計時器（W5k）
+
     def _on_sea_steer(self, user, pl) -> tuple[dict, list[Outbound]]:
+        """船位一律立即套用；MOVE_INTERVAL 只限廣播（間隔內標記待送，間隔到或本人下一個動作之前送最新船位）。
+        速度上限從起點（anchor、anchor_at）量起；起點每 MOVE_INTERVAL 最多更新一次，補送船位與換手掌舵都不能提早更新，
+        所以間隔內連送幾則、夾雜什麼動作，都只在同一個範圍內，不會累加寬限。"""
         g = self._gunner(user)
         ship = self.ships[g.team]
         now = self.clock()
-        if ship.captain != user or now - ship.last_move < MOVE_INTERVAL:
+        if ship.captain != user:
             return {}, []
-        dt = now - ship.last_move
+        dt = now - ship.anchor_at
+        ax, az = ship.anchor or (ship.x, ship.z)
         x, z = pl.x, pl.z
-        d = math.hypot(x - ship.x, z - ship.z)
+        d = math.hypot(x - ax, z - az)
         limit = SPEED_MAX * min(dt, 1.0) + 1.5
         if d > limit:                                     # 太快：只往那個方向走允許的距離
-            x, z = ship.x + (x - ship.x) * limit / d, ship.z + (z - ship.z) * limit / d
+            x, z = ax + (x - ax) * limit / d, az + (z - az) * limit / d
         rr = math.hypot(x, z)
         if rr > ARENA:
             x, z = x * ARENA / rr, z * ARENA / rr
         enemy = self.ships[self.opponent(g.team)]
         if math.hypot(x - enemy.x, z - enemy.z) < SHIP_GAP:     # 不能撞上敵船：留在原地，只轉向
             x, z = ship.x, ship.z
-        ship.x, ship.z, ship.heading, ship.last_move = x, z, math.remainder(pl.heading, 2 * math.pi), now
-        out = [Outbound(ALL, server_message("SEA_SHIP", {
-            "team": ship.team, "x": round(x, 2), "z": round(z, 2), "heading": round(ship.heading, 3)}))]
-        return {}, out + self._fire_ready(now)
+        ship.x, ship.z, ship.heading = x, z, math.remainder(pl.heading, 2 * math.pi)
+        if dt >= MOVE_INTERVAL:
+            ship.anchor, ship.anchor_at = (x, z), now
+        if now - ship.last_move < MOVE_INTERVAL:
+            self.move_due.setdefault(ship.team, ship.last_move + MOVE_INTERVAL)
+            return {}, self._fire_ready(now)              # 射界用最新船位
+        self.move_due.pop(ship.team, None)
+        ship.last_move = now
+        return {}, [self._ship_msg(ship)] + self._fire_ready(now)
+
+    def _ship_msg(self, ship: Ship) -> Outbound:
+        return Outbound(ALL, server_message("SEA_SHIP", {
+            "team": ship.team, "x": round(ship.x, 2), "z": round(ship.z, 2), "heading": round(ship.heading, 3)}))
+
+    def move_deadline(self) -> Optional[float]:
+        return min(self.move_due.values()) if self.move_due and not self.finished else None
+
+    def flush_moves(self, now: float, team: Optional[str] = None) -> list[Outbound]:
+        out = []
+        for t in sorted(self.move_due):
+            if (team is not None and t != team) or (team is None and self.move_due[t] > now):
+                continue
+            self.move_due.pop(t)
+            if self.finished:
+                continue
+            ship = self.ships[t]
+            ship.last_move = now                              # 只更新廣播時間；速度起點不動
+            msg = self._ship_msg(ship).message                # 同一般轉舵：不回送給掌舵的人
+            out += [Outbound(to_user(u), msg) for u in self.online() if u != ship.captain]
+        return out
+
+    def next_deadline(self) -> Optional[float]:
+        return self.move_deadline()
+
+    def on_timer(self, now: float) -> list:
+        return self.flush_moves(now)
+
+    def handle(self, user: str, msg_type: str, payload):
+        g = self.gunners.get(user)
+        team = g.team if g is not None else None
+        res = super().handle(user, msg_type, payload)
+        if msg_type == "SEA_STEER" or team not in self.move_due:
+            return res
+        reply, out = res                                  # 本人下一個動作之前先送船位（失敗就留給計時器）
+        return reply, self.flush_moves(self.clock(), team) + list(out)
 
     def _on_sea_helm(self, user, pl) -> tuple[dict, list[Outbound]]:
         g = self._gunner(user)
@@ -349,12 +402,19 @@ class NavalGame(BaseGame):
             if ship.captain is not None and ship.captain in self.team_online(g.team):
                 raise ProtocolError(ErrorCode.BUSY, "someone is at the helm")
             ship.captain = user
-            ship.last_move = self.clock()
+            now = self.clock()
+            if now - ship.anchor_at >= MOVE_INTERVAL:      # 沒人掌舵的時間不算進速度；間隔內換手不重算
+                ship.anchor, ship.anchor_at = (ship.x, ship.z), now
         elif ship.captain == user:
             ship.captain = None
         else:
             return {}, []
-        return {"captain": ship.captain}, [self._crew_msg(g.team)]
+        out = [self._crew_msg(g.team)]
+        if ship.team in self.move_due:                     # 換手時還有待送的船位：全員都要，包括新船長
+            self.move_due.pop(ship.team)
+            ship.last_move = self.clock()
+            out.insert(0, self._ship_msg(ship))
+        return {"captain": ship.captain}, out
 
     def _on_sea_draw(self, user, pl) -> tuple[dict, list[Outbound]]:
         g = self._gunner(user)
@@ -408,6 +468,8 @@ class NavalGame(BaseGame):
                  "effect": effect, "amount": amount, "correction": key.get("correction"),
                  "source": key.get("source", ""), "calibration": calibration_points(level, verdict == "ok")}
         g.answers.append(entry)
+        if key.get("concept_id") and key.get("point_id") and key.get("origin") != "ai":
+            g.checks.append((key["concept_id"], key["point_id"], verdict == "ok", now))
         out = [Outbound(to_user(user), server_message("SEA_RESULT", {
             "qid": q.qid, "action": q.action, "verdict": verdict, "effect": effect, "amount": amount, "level": level,
             "detail": detail, "correction": key.get("correction"), "source": key.get("source", ""),
@@ -553,6 +615,7 @@ class NavalGame(BaseGame):
     def learning_report(self) -> dict[str, dict]:
         xp = self.final_xp()
         out = {}
+        end = self.clock()
         for u in self.humans:
             g = self.gunners[u]
             by_concept: dict[str, list] = {}
@@ -567,6 +630,8 @@ class NavalGame(BaseGame):
             right = sum(1 for a in g.answers if a["verdict"] == "ok")
             out[u] = {"mode": self.mode, "stars": 0, "xp": xp[u], "concepts": concepts,
                       "calibration": [a["calibration"] for a in g.answers], "flags": [],
+                      "lesson_checks": [{"concept_id": c, "point_id": p, "success": ok, "ago_s": max(0.0, end - t)}
+                                        for c, p, ok, t in g.checks],
                       "counts": {"naval_damage": g.damage, "naval_answers": len(g.answers), "naval_wins": won},
                       "naval": {"team": g.team, "winner": self.winner, "reason": self.reason, "won": bool(won),
                                 "score": g.score, "damage": g.damage, "healed": g.healed,

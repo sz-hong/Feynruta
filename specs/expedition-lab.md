@@ -122,6 +122,8 @@
 - **體力歸零**　只可能在結算時發生（鎖定與操作都不扣）。若本人當下在關主戰或其他遭遇，`_knock_out` 經 `_release` 一併處理（關主戰走 `_coop_detach`）。
 - **文字與操作共用首答**　兩條入口寫同一個首答鎖。先走文字就不能再預測（P26 的反向：`predict` 回 `ALREADY_SUBMITTED`）；先預測就不能再走文字。文字入口答對直接 `done`，不要求證據；原有的再講一次與反問（`p.talk`）照舊。
 - **單人也是先操作再揭曉**　單人沒有預測窗口。鎖定後自己就是控制者，轉到正午才揭曉並結算。
+- **探針與 `retry_later`**（技術主管補，W2）：「走到 `retry_later`」指同島已無可用變式（`variant_left = 0`）而停在 `retry_later`；仍有變式時依 P21 接下一題變式，不提供探針。
+- **探針的文字版入口**（技術主管補，W2）：走文字入口的人，回饋卡的「換個情境試試」送 `EXP_INTERACT {encounter_id, path: "solo_lab"}`；Server 開單人實例，本人 `stage` 直接為原本的 `done`／`retry_later`（不建新 `attempt_id`、不進 `predicting`），`private.probe` 帶探針；以 `EXP_LAB predict {choice_id, level}` 作答（不得帶 `use_charm`），離開實例即 `probe_outcome: skipped`。與操作版共用「每人每島每重點一次」。
 - **探針**（PM Q4）　本人在這座島第一次對此重點走到 `done` 或 `retry_later` 時，在**原回饋卡**提供一次可選的「換個情境試試」（SPEC-PACK §1.10），可直接回島。文字版與操作版兩組用同一題、無提示、不計分、不占修正變式次數；略過不算錯，另報作答率。
 - **台詞**　每個回饋事件至多一句範本台詞（`template_id`，SPEC-PACK §1.2），放在既有結果卡的回饋區。可略過（點擊或 `Esc`），略過不送任何訊息。揭曉前只能用 `after_reveal_only: false` 的範本。
 
@@ -176,7 +178,7 @@ Server 內部：`lab = {lab_id, encounter_id, path, phase, members, controls, cr
 | --- | --- | --- |
 | `lab_id, encounter_id, path, phase` | — | — |
 | `members[]` | `{user, status, online}`，`status ∈ joined / predicting / locked / observing / working`（前四個同 SPEC-EXP-SYNC §7） | **不得**帶 `choice_id`、`level`、`use_charm`、判定、`stage`、燈火、`assist`。揭曉後一律 `working`，避免由「在做變式」反推答錯。 |
-| `controls.sun` | `{holder, value_id, rev, idle_ms, noon_any}` | `idle_since` 只留 Server。快照帶 `idle_ms`，Client 自行倒數「可接手」（SPEC-EXP-SYNC §8，閒置不設計時器）。`noon_any` 由截止時間計時器在跨過門檻時推送 |
+| `controls.sun` | `{holder, value_id, rev, idle_ms, idle_limit_ms, noon_any}`（`idle_limit_ms` = `lab_control_idle_s` × 1000，技術主管補，W2：讓 Client 不必寫死門檻） | `idle_since` 只留 Server。快照帶 `idle_ms`，Client 自行倒數「可接手」（SPEC-EXP-SYNC §8，閒置不設計時器）。`noon_any` 由截止時間計時器在跨過門檻時推送 |
 | `predict_left_s` | 預測窗口剩餘秒數 | 只在多人（2–4 人）`predict` |
 | `start` | `{initiator, open_in_ms}`：目前發起人，與距離任一組員可開始的毫秒數（0 = 已開放；`null` = 只有 1 人） | 只在 `forming`。Client 依快照倒數並顯示「甲可以開始；12 秒後大家都能開始」，不另推送 |
 | `shadows[]` | 目前角度下各桿 `{pole_id, length}` | `predict` 只有 `std` 的早晨影子；高桿揭曉後才出現 |

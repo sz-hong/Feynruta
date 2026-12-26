@@ -1,4 +1,5 @@
 {
+  "format_version": 2,
   "pack_id": "jh-science-seasons",
   "title": "國中自然：季節與太陽",
   "status": "reviewed",
@@ -35,7 +36,87 @@
           "name": "入射角與能量",
           "content": "陽光入射角越大（越直射），單位面積接收的能量越多，溫度越高",
           "source": "課本 第 2 章",
-          "hint": "手電筒直照和斜照，光斑大小有什麼不同？"
+          "hint": "手電筒直照和斜照，光斑大小有什麼不同？",
+          "compose": {
+            "goal": "說明陽光入射角怎樣造成季節",
+            "evidence": [
+              {
+                "evidence_id": "tilt",
+                "text": "地球自轉軸傾斜約 23.5 度",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "fixed",
+                "text": "公轉時地軸方向保持不變",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "turns",
+                "text": "南北半球輪流比較朝向太陽",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "angle",
+                "text": "陽光入射角度隨季節改變",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "energy",
+                "text": "單位面積得到的能量不同，形成季節",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "near",
+                "text": "夏天比較熱是因為地球離太陽比較近",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）",
+                "distractor_reason": "季節與日地距離關係不大，北半球夏天時地球反而離太陽較遠"
+              }
+            ],
+            "answers": [
+              [
+                "tilt",
+                "fixed",
+                "turns",
+                "angle",
+                "energy"
+              ],
+              [
+                "fixed",
+                "tilt",
+                "turns",
+                "angle",
+                "energy"
+              ]
+            ],
+            "examples": {
+              "ok": [
+                [
+                  "tilt",
+                  "fixed",
+                  "turns",
+                  "angle",
+                  "energy"
+                ]
+              ],
+              "wrong": [
+                [
+                  "turns",
+                  "tilt",
+                  "fixed",
+                  "angle",
+                  "energy"
+                ],
+                [
+                  "tilt",
+                  "fixed",
+                  "turns",
+                  "angle",
+                  "near"
+                ]
+              ]
+            },
+            "status": "pending"
+          }
         },
         {
           "point_id": "p4",
@@ -278,7 +359,83 @@
           "name": "晝夜長短變化的原因",
           "content": "地軸傾斜使一年中晝夜長短發生變化",
           "source": "課本 第 2 章",
-          "hint": "如果地軸不傾斜，晝夜會怎樣？"
+          "hint": "如果地軸不傾斜，晝夜會怎樣？",
+          "compose": {
+            "goal": "比較北緯 35 度的夏至與冬至，說明白天為什麼一長一短",
+            "evidence": [
+              {
+                "evidence_id": "lean",
+                "text": "夏至時北半球偏向太陽，冬至時北半球背向太陽",
+                "source": "課本 第 2 章（新寫句，書名、版次與頁碼待審查者核對）"
+              },
+              {
+                "evidence_id": "share",
+                "text": "北緯 35 度這一圈：夏至約六成在受光的一側，冬至約四成",
+                "source": "推算：日長公式 cos H₀ = −tanφ·tanδ（φ = 35°，δ = 23.44°），未計大氣折射；教材出處待審查者填寫"
+              },
+              {
+                "evidence_id": "spin",
+                "text": "地球自轉一圈時，受光的部分越多，待在白天的時間越長",
+                "source": "課本 第 2 章（新寫句，書名、版次與頁碼待審查者核對）"
+              },
+              {
+                "evidence_id": "hours",
+                "text": "所以北緯 35 度夏至白天約 14 小時，冬至約 10 小時",
+                "source": "推算：日長公式 cos H₀ = −tanφ·tanδ（φ = 35°，δ = 23.44°），未計大氣折射；教材出處待審查者填寫"
+              },
+              {
+                "evidence_id": "same",
+                "text": "全世界一年四季的晝夜都一樣長",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）",
+                "distractor_reason": "除了赤道附近，各地晝夜長短隨季節改變"
+              }
+            ],
+            "answers": [
+              [
+                "lean",
+                "share",
+                "spin",
+                "hours"
+              ],
+              [
+                "lean",
+                "spin",
+                "share",
+                "hours"
+              ],
+              [
+                "spin",
+                "lean",
+                "share",
+                "hours"
+              ]
+            ],
+            "examples": {
+              "ok": [
+                [
+                  "lean",
+                  "share",
+                  "spin",
+                  "hours"
+                ]
+              ],
+              "wrong": [
+                [
+                  "hours",
+                  "lean",
+                  "share",
+                  "spin"
+                ],
+                [
+                  "lean",
+                  "share",
+                  "spin",
+                  "same"
+                ]
+              ]
+            },
+            "status": "pending"
+          }
         },
         {
           "point_id": "p2",
@@ -552,7 +709,71 @@
           "name": "高度角與能量",
           "content": "高度角越大，單位面積接收的太陽能量越多",
           "source": "課本 第 2 章",
-          "hint": "光斜斜地照，會分散到多大的面積？"
+          "hint": "光斜斜地照，會分散到多大的面積？",
+          "compose": {
+            "goal": "從「太陽高度角變大」開始，說明為什麼單位面積得到的能量變多",
+            "evidence": [
+              {
+                "evidence_id": "higher",
+                "text": "太陽高度角變大",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "direct",
+                "text": "陽光越接近直射",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "smaller",
+                "text": "同樣的光照在較小的面積上",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "more",
+                "text": "單位面積得到的能量變多",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）"
+              },
+              {
+                "evidence_id": "weak",
+                "text": "太陽高度角越小，陽光越強",
+                "source": "課本 第 2 章（書名、版次待審查者填寫）",
+                "distractor_reason": "高度角小時，同樣的陽光分散到較大的面積上"
+              }
+            ],
+            "answers": [
+              [
+                "higher",
+                "direct",
+                "smaller",
+                "more"
+              ]
+            ],
+            "examples": {
+              "ok": [
+                [
+                  "higher",
+                  "direct",
+                  "smaller",
+                  "more"
+                ]
+              ],
+              "wrong": [
+                [
+                  "higher",
+                  "smaller",
+                  "direct",
+                  "more"
+                ],
+                [
+                  "weak",
+                  "direct",
+                  "smaller",
+                  "more"
+                ]
+              ]
+            },
+            "status": "pending"
+          }
         }
       ],
       "chain": [
@@ -773,7 +994,373 @@
           "explain": "台灣在北回歸線附近，太陽大多在南方天空，朝南傾斜可以增大入射角。",
           "source": "課本 第 2 章"
         }
+      ],
+      "activities": [
+        {
+          "item_id": "sa-p2-flagpole",
+          "point_id": "p2",
+          "context_id": "flagpole-box",
+          "npc_id": "builder",
+          "model": "solar_shadow",
+          "model_version": 1,
+          "cooperation": "single_control",
+          "interactions": [
+            "manipulate",
+            "simulate",
+            "compare",
+            "sequence"
+          ],
+          "strategy_ids": [
+            "inquiry"
+          ],
+          "prompt": "我想在正午把箱子放進旗桿的影子裡。地上的圈是早晨影子的長度。正午時，影子的尖端會在哪裡？",
+          "parameters": {
+            "poles": [
+              {
+                "pole_id": "std",
+                "label": "旗桿",
+                "height": 1
+              },
+              {
+                "pole_id": "tall",
+                "label": "高桿",
+                "height": 2,
+                "show_from": "revealed"
+              }
+            ],
+            "angles": [
+              {
+                "angle_id": "a15",
+                "deg": 15
+              },
+              {
+                "angle_id": "a30",
+                "deg": 30
+              },
+              {
+                "angle_id": "a45",
+                "deg": 45
+              },
+              {
+                "angle_id": "a60",
+                "deg": 60
+              },
+              {
+                "angle_id": "a75",
+                "deg": 75
+              }
+            ],
+            "subject_pole": "std",
+            "morning": "a30",
+            "noon": "a60",
+            "path": [
+              "a15",
+              "a30",
+              "a45",
+              "a60"
+            ],
+            "on_tolerance": 0.05
+          },
+          "predict_choices": [
+            {
+              "choice_id": "inside",
+              "text": "晨線內"
+            },
+            {
+              "choice_id": "on",
+              "text": "剛好在晨線上"
+            },
+            {
+              "choice_id": "outside",
+              "text": "晨線外"
+            }
+          ],
+          "evidence": {
+            "item_id": "sa-p2-ev",
+            "prompt": "挑兩次可以公平比較的觀察，再排出「原因 → 結果」。",
+            "observation_ids": [
+              "std@a30",
+              "std@a60",
+              "tall@a30",
+              "tall@a60"
+            ],
+            "cards": [
+              {
+                "card_id": "c_sun_higher",
+                "text": "太陽比較高"
+              },
+              {
+                "card_id": "c_shadow_shorter",
+                "text": "影子比較短"
+              },
+              {
+                "card_id": "c_pole_taller",
+                "text": "桿子比較高"
+              },
+              {
+                "card_id": "c_shadow_longer",
+                "text": "影子比較長"
+              }
+            ]
+          },
+          "variant_ids": [
+            "sa-p2-bamboo",
+            "sa-p2-two-poles"
+          ],
+          "rubric_id": "shadow_comparison_v1",
+          "hint_pre": "比較影子前，先確認量的是同一根桿子，並從桿底量到影子尖端。",
+          "spoiler_refs": {
+            "scenario_ids": [
+              "s1"
+            ],
+            "quiz_ids": [],
+            "fog_ids": [
+              "f2"
+            ]
+          },
+          "spoiler_terms": [
+            "短",
+            "長",
+            "內",
+            "外",
+            "正午最高"
+          ],
+          "lines": [
+            {
+              "template_id": "locked",
+              "event": "locked",
+              "after_reveal_only": false,
+              "text": "旗插好了。先看看早晨的影子停在哪裡。"
+            },
+            {
+              "template_id": "reveal_ok",
+              "event": "reveal_ok",
+              "after_reveal_only": true,
+              "text": "跟你想的一樣，影子縮進晨線裡了。"
+            },
+            {
+              "template_id": "reveal_wrong",
+              "event": "reveal_wrong",
+              "after_reveal_only": true,
+              "text": "咦，影子縮進晨線裡了。太陽變高了呢。"
+            },
+            {
+              "template_id": "observe_reveal",
+              "event": "observe_reveal",
+              "after_reveal_only": true,
+              "text": "正午的影子在這裡，下次換你先放旗。"
+            },
+            {
+              "template_id": "ev_confounded",
+              "event": "ev_confounded",
+              "after_reveal_only": true,
+              "text": "兩次量的是同一根桿子嗎？"
+            },
+            {
+              "template_id": "ev_same_angle",
+              "event": "ev_same_angle",
+              "after_reveal_only": true,
+              "text": "這兩次太陽一樣高，看得出太陽的影響嗎？"
+            },
+            {
+              "template_id": "ev_sequence",
+              "event": "ev_sequence",
+              "after_reveal_only": true,
+              "text": "先改變的是太陽，還是影子？"
+            },
+            {
+              "template_id": "ev_ok",
+              "event": "ev_ok",
+              "after_reveal_only": true,
+              "text": "同一根桿子、太陽變高，影子就變短。"
+            },
+            {
+              "template_id": "variant_ok",
+              "event": "variant_ok",
+              "after_reveal_only": true,
+              "text": "換成竹竿你也看得出來！"
+            },
+            {
+              "template_id": "variant_wrong",
+              "event": "variant_wrong",
+              "after_reveal_only": true,
+              "text": "沒關係，下一座島再試一次。"
+            }
+          ],
+          "effect_id": "builder-awning",
+          "source": "課本 第 2 章"
+        }
       ]
+    }
+  ],
+  "rubrics": [
+    {
+      "rubric_id": "shadow_comparison_v1",
+      "version": 1,
+      "item_id": "sa-p2-flagpole",
+      "predict": {
+        "answer": "inside",
+        "partial_rule": null,
+        "correction": "正午太陽比早晨高，同一根桿子的影子比較短，尖端落在晨線內。",
+        "source": "課本 第 2 章"
+      },
+      "evidence": {
+        "item_id": "sa-p2-ev",
+        "fair_pairs": [
+          [
+            "std@a30",
+            "std@a60"
+          ],
+          [
+            "tall@a30",
+            "tall@a60"
+          ]
+        ],
+        "sequence": [
+          "c_sun_higher",
+          "c_shadow_shorter"
+        ],
+        "partial_rule": "fair_pair_only",
+        "distractors": [
+          {
+            "pair": [
+              "tall@a60",
+              "std@a30"
+            ],
+            "kind": "confounded",
+            "template_id": "ev_confounded"
+          },
+          {
+            "pair": [
+              "tall@a30",
+              "std@a60"
+            ],
+            "kind": "confounded",
+            "template_id": "ev_confounded"
+          },
+          {
+            "pair": [
+              "std@a30",
+              "tall@a30"
+            ],
+            "kind": "same_angle",
+            "template_id": "ev_same_angle"
+          },
+          {
+            "pair": [
+              "std@a60",
+              "tall@a60"
+            ],
+            "kind": "same_angle",
+            "template_id": "ev_same_angle"
+          }
+        ]
+      },
+      "variants": {
+        "sa-p2-bamboo": {
+          "answer": [
+            "b_09"
+          ],
+          "correction": "同一根竹竿，影子越短表示太陽越高，越接近正午。",
+          "source": "課本 第 2 章"
+        },
+        "sa-p2-probe-mast": {
+          "answer": [
+            "m_a"
+          ],
+          "correction": "桅杆一樣高時，影子越短表示太陽越高，越接近正午。",
+          "source": "課本 第 2 章"
+        },
+        "sa-p2-two-poles": {
+          "answer": [
+            "t_height"
+          ],
+          "correction": "兩根桿子高度不同，影長不同可能只是因為桿高，不能拿來比太陽高低。",
+          "source": "課本 第 2 章"
+        }
+      }
+    }
+  ],
+  "variants": [
+    {
+      "variant_id": "sa-p2-bamboo",
+      "concept_id": "solar-altitude",
+      "point_id": "p2",
+      "variant_kind": [
+        "reverse",
+        "numeric"
+      ],
+      "prompt": "曬穀場的同一根竹竿，同一天量了三次影長：0.9 公尺、1.6 公尺、2.4 公尺。哪一次最接近正午？",
+      "choices": [
+        {
+          "choice_id": "b_09",
+          "text": "0.9 公尺那次"
+        },
+        {
+          "choice_id": "b_16",
+          "text": "1.6 公尺那次"
+        },
+        {
+          "choice_id": "b_24",
+          "text": "2.4 公尺那次"
+        }
+      ],
+      "source": "課本 第 2 章",
+      "invite": "換個地方量影子，哪一次最接近正午？",
+      "invite_status": "pending"
+    },
+    {
+      "variant_id": "sa-p2-two-poles",
+      "concept_id": "solar-altitude",
+      "point_id": "p2",
+      "variant_kind": [
+        "control",
+        "numeric"
+      ],
+      "prompt": "同一時刻，高 1 公尺的旗桿影長 0.58，高 2 公尺的燈柱影長 1.15。小安說：「燈柱的影子比較長，所以燈柱那邊的太陽比較低。」這樣說對嗎？",
+      "choices": [
+        {
+          "choice_id": "t_yes",
+          "text": "對"
+        },
+        {
+          "choice_id": "t_height",
+          "text": "不對，兩根桿子不一樣高，不能這樣比"
+        },
+        {
+          "choice_id": "t_noon",
+          "text": "不對，因為現在不是正午"
+        }
+      ],
+      "source": "課本 第 2 章",
+      "invite": "兩根桿子高度不同，能直接比較影長嗎？",
+      "invite_status": "pending"
+    },
+    {
+      "variant_id": "sa-p2-probe-mast",
+      "probe": true,
+      "concept_id": "solar-altitude",
+      "point_id": "p2",
+      "variant_kind": [
+        "reverse",
+        "numeric"
+      ],
+      "prompt": "港口兩根一樣高（1 公尺）的船桅，同一天不同時刻拍了兩張照片。甲照片的桅影長 0.8 公尺，乙照片的桅影長 1.5 公尺。哪一張比較接近正午？",
+      "choices": [
+        {
+          "choice_id": "m_a",
+          "text": "甲（0.8 公尺）"
+        },
+        {
+          "choice_id": "m_b",
+          "text": "乙（1.5 公尺）"
+        },
+        {
+          "choice_id": "m_same",
+          "text": "看不出來"
+        }
+      ],
+      "source": "課本 第 2 章"
     }
   ]
 }

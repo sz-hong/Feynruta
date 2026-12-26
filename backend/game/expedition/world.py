@@ -98,10 +98,14 @@ class Encounter:
     concept_id: Optional[str] = None
     ref: dict = field(default_factory=dict)      # 題目來源（point_id、fog_ids、quiz_ids……）
     variant: int = 0                             # 模型樣式
+    lab: bool = False                            # 擴充房：這位村民掛了活動
 
     def public(self) -> dict:
-        return {"encounter_id": self.encounter_id, "zone": self.zone, "kind": self.kind,
-                "x": round(self.x, 2), "z": round(self.z, 2), "concept_id": self.concept_id, "variant": self.variant}
+        out = {"encounter_id": self.encounter_id, "zone": self.zone, "kind": self.kind,
+               "x": round(self.x, 2), "z": round(self.z, 2), "concept_id": self.concept_id, "variant": self.variant}
+        if self.lab:     # protocol.md EXP_WORLD（技術主管補，W2）：只有布林，不送 activity_id、題目或答案
+            out["lab"] = True
+        return out
 
 
 @dataclass
@@ -134,6 +138,22 @@ class World:
     summit_north: float
     seed: int = 0
     template: MapTemplate = MAPS[0]
+    # 擴充房（build_world(..., activities=True)）才有：掛上活動的村民與這座島的洩答排除（specs/content-pack.md §1.9）
+    activities: dict[str, str] = field(default_factory=dict)                    # encounter_id → 活動 item_id
+    excluded: dict[str, dict[str, frozenset]] = field(default_factory=dict)     # concept_id → {scenario_ids, quiz_ids, fog_ids}
+    spoiler_terms: dict[str, tuple[str, ...]] = field(default_factory=dict)     # concept_id → 該島活動的 spoiler_terms
+
+    def screen_ai_fogs(self, concept_id: str, segments, judge=None) -> list:
+        """§1.9.6、SPEC-AI §1.1 第 8 條：活動所在的島上，含 spoiler_terms 的 AI 迷霧段落不出現。
+        判定程式失敗或逾時（judge 丟出例外）時回傳空串列，由呼叫端退回主題包段落。沒有活動的概念原樣回傳。"""
+        terms = self.spoiler_terms.get(concept_id)
+        if not terms:
+            return list(segments)
+        judge = judge or fog_leaks
+        try:
+            return [seg for seg in segments if not judge(seg, terms)]
+        except Exception:     # noqa: BLE001  無法可靠判定就不冒險出題
+            return []
 
     def zone_of_z(self, z: float) -> int:
         """回傳座標所在的區域；山頂回傳 len(zones)。"""
@@ -166,6 +186,12 @@ class World:
 
     def zone_encounters(self, zone: int) -> list[Encounter]:
         return [e for e in self.encounters.values() if e.zone == zone and e.kind not in ("boss",)]
+
+
+def fog_leaks(segment, terms) -> bool:
+    """迷霧段落（句子或「為什麼錯」選項）是否寫出任一 spoiler_terms。"""
+    texts = [x.text for x in segment.sentences] + list(segment.reason_choices)
+    return any(term in text for term in terms for text in texts)
 
 
 def _seed(text: str) -> int:
@@ -241,9 +267,34 @@ def _draw_kinds(rng: random.Random, caps: dict[str, int], n_slots: int) -> list[
     return kinds
 
 
-def build_world(pack: Pack, seed: Optional[int] = None) -> World:
-    """產生一座島。seed 決定地圖範本與事件；沒給就用 pack_id（固定的島，給工具與測試用）。"""
-    from .questions import auto_quiz, chain_steps   # 避免循環匯入
+def _caps(c, fogs: list, quiz_ids: list, scen_ids: list) -> dict[str, int]:
+    from .questions import chain_steps   # 避免循環匯入
+
+    caps = {"villager": min(KIND_MAX["villager"], len(c.points)),
+            "monster": min(KIND_MAX["monster"], len(fogs)),
+            "cliff": KIND_MAX["cliff"] if chain_steps(c) else 0,
+            "flower": KIND_MAX["flower"] if quiz_ids else 0,
+            "chest": min(KIND_MAX["chest"], len(scen_ids))}
+    return {k: v for k, v in caps.items() if v > 0}
+
+
+def _hosted(c, kinds: list[str]) -> list:
+    """這區抽到的村民（第 k 位問第 k 個重點）中，有活動的重點各掛第一個活動（§1.9.1）。"""
+    out = []
+    for k in range(kinds.count("villager")):
+        a = next((a for a in c.activities if a.point_id == c.points[k].point_id), None)
+        if a is not None:
+            out.append((k, a))
+    return out
+
+
+def build_world(pack: Pack, seed: Optional[int] = None, *, activities: bool = False) -> World:
+    """產生一座島。seed 決定地圖範本與事件；沒給就用 pack_id（固定的島，給工具與測試用）。
+
+    activities=True 是擴充房：抽到的村民若問的是有活動的重點，就掛上該活動（ref.activity_id），
+    並把活動的 spoiler_refs 從這整座島的寶箱、奇花、迷霧怪輪替排除；排除後某類沒有題目，該區此類上限為 0
+    （specs/content-pack.md §1.9）。沒掛上任何活動時，結果與一般房完全相同。"""
+    from .questions import auto_quiz, pack_fog_ids   # 避免循環匯入
 
     if seed is None:
         seed = _seed(pack.pack_id) & 0x7FFFFFFF
@@ -257,6 +308,9 @@ def build_world(pack: Pack, seed: Optional[int] = None) -> World:
         name, boss, gate = ZONE_THEMES[theme]
         zones.append(Zone(i, c.concept_id, c.title, name, boss, gate, south, south - ZONE_DEPTH, theme))
     encounters: dict[str, Encounter] = {}
+    hosted_items: dict[str, str] = {}
+    excluded: dict[str, dict[str, frozenset]] = {}
+    spoiler_terms: dict[str, tuple[str, ...]] = {}
 
     def add(e: Encounter) -> None:
         encounters[e.encounter_id] = e
@@ -265,19 +319,36 @@ def build_world(pack: Pack, seed: Optional[int] = None) -> World:
         if zone.index == 0:
             vx, vd = t.village
             add(Encounter("scholar", 0, "scholar", vx, zone.south - vd))
-        fogs = [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1]
+        fogs = pack_fog_ids(c)                 # §1.8：pending 段落不上正式島
         quiz_ids = [q["quiz_id"] for q in auto_quiz(c)]
         scen_ids = [s.scenario_id for s in c.scenarios]
-        caps = {"villager": min(KIND_MAX["villager"], len(c.points)),
-                "monster": min(KIND_MAX["monster"], len(fogs)),
-                "cliff": KIND_MAX["cliff"] if chain_steps(c) else 0,
-                "flower": KIND_MAX["flower"] if quiz_ids else 0,
-                "chest": min(KIND_MAX["chest"], len(scen_ids))}
-        caps = {k: v for k, v in caps.items() if v > 0}
+        caps = _caps(c, fogs, quiz_ids, scen_ids)
         slots = list(zone_slots(t.map_id, zone.index))
         rng.shuffle(slots)
+        state = rng.getstate()
+        kinds = _draw_kinds(rng, caps, len(slots))
+        hosted = _hosted(c, kinds) if activities else []
+        if hosted:
+            ex = {"scenario_ids": set(), "quiz_ids": set(), "fog_ids": set()}
+            for _, a in hosted:
+                for key in ex:
+                    ex[key].update(getattr(a.spoiler_refs, key))
+            fogs = [f for f in fogs if f not in ex["fog_ids"]]
+            quiz_ids = [q for q in quiz_ids if q not in ex["quiz_ids"]]
+            scen_ids = [s for s in scen_ids if s not in ex["scenario_ids"]]
+            caps2 = _caps(c, fogs, quiz_ids, scen_ids)
+            if caps2 != caps:                  # 題目變少：同一亂數狀態重抽，用盡的類型上限為 0
+                rng.setstate(state)
+                kinds = _draw_kinds(rng, caps2, len(slots))
+            excluded[c.concept_id] = {k: frozenset(v) for k, v in ex.items()}
+            terms: list[str] = []
+            for _, a in hosted:
+                terms += [x for x in a.spoiler_terms if x not in terms]
+            spoiler_terms[c.concept_id] = tuple(terms)
+            hosted = _hosted(c, kinds)
+        acts = dict(hosted)
         count: dict[str, int] = {}
-        for kind, (x, d) in zip(_draw_kinds(rng, caps, len(slots)), slots):
+        for kind, (x, d) in zip(kinds, slots):
             k = count.get(kind, 0)
             count[kind] = k + 1
             rot = lambda ids: ids[k % len(ids):] + ids[:k % len(ids)]   # noqa: E731  第 k 個從第 k 題開始輪
@@ -286,11 +357,16 @@ def build_world(pack: Pack, seed: Optional[int] = None) -> World:
                    "cliff": lambda: {},
                    "flower": lambda: {"quiz_ids": rot(quiz_ids)},
                    "chest": lambda: {"scenario_ids": rot(scen_ids)}}[kind]()
-            add(Encounter(f"z{zone.index}-{kind}-{k}", zone.index, kind, x, round(zone.south - d, 2), c.concept_id, ref,
-                          rng.randrange(VARIANTS[kind])))
+            eid = f"z{zone.index}-{kind}-{k}"
+            if kind == "villager" and k in acts:
+                ref["activity_id"] = acts[k].item_id
+                hosted_items[eid] = acts[k].item_id
+            add(Encounter(eid, zone.index, kind, x, round(zone.south - d, 2), c.concept_id, ref,
+                          rng.randrange(VARIANTS[kind]), lab=eid in hosted_items))
         add(Encounter(f"z{zone.index}-boss", zone.index, "boss", 0.0, zone.north + 4, c.concept_id, {"hp": BOSS_HP}))
     summit_south = zones[-1].north
     summit_north = summit_south - SUMMIT_DEPTH
     add(Encounter("summit-boss", -1, "boss", 0.0, summit_south - 9, None,
                   {"hp": FINAL_BOSS_HP, "concept_ids": [c.concept_id for c in concepts]}))
-    return World(pack.pack_id, pack.title, zones, encounters, summit_north, seed, t)
+    return World(pack.pack_id, pack.title, zones, encounters, summit_north, seed, t,
+                 hosted_items, excluded, spoiler_terms)

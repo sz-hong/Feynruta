@@ -88,7 +88,24 @@ P1 的啟用前置條件：P0 的事件與五項指標已上線並通過 AC-EAI-
 | 4 | 只有參與或觀摩，沒有任何獨立首答 | `next.try_yourself`（邀請個人嘗試） |
 | 5 | 有獨立 `ok`，但還沒有 `is_transfer` | `next.transfer` |
 
-列出依據與可進入的任務，未解鎖時改引導到可用的替代任務。不得用低樣本、慢速或跳過推論能力不足：範本只能描述行為，不能出現「不會」「太慢」等評語。
+列出依據與可進入的任務，未解鎖時改引導到可用的替代任務。依據（`basis`）只列成立條件的**最近 10 筆**事件（依事件全序，R-1）；條件是否成立仍依全部紀錄判定。不得用低樣本、慢速或跳過推論能力不足：範本只能描述行為，不能出現「不會」「太慢」等評語。
+
+### 3.6 〔P1〕關主個人化選題的分級（FR-EAI-07；W4-SEC-8）
+
+`learning.director.pick_boss_items` 是純函式。全隊本回合的 (概念, 題型) 由 lab-engine 照舊決定，這裡只在同型候選中按人挑題。只有「本人在本回合概念有未解決的信心 3 答錯」（`DirectorView.sure_wrong`）的重點才個人化，候選必須是同一 `point_id`。
+
+| 級 | 條件 | `reason_key` | 本人日誌的文字 |
+| --- | --- | --- | --- |
+| 1 | 候選有 `context_id`，且本人在此重點沒有結算過這個情境（`SureWrong.contexts`；沒有 `context_id` 不判新） | `boss.sure_wrong_new_context` | 這一回合給你換了新情境，驗證你上次很有把握的那個想法。 |
+| 2 | 第一級挑完之後仍沒有題的人：候選的 `item_id` 不在 `SureWrong.items` 裡（learning 給的是本人結算過的題；lab-engine 呼叫前再併入本人在這個主題包被出過的題，所以實際口徑是「沒被出過」，SPEC-EXP-AI §3.4） | `boss.sure_wrong_new_item` | 這一回合換一題新的，再檢查一次你上次很有把握的那個想法。（待 PM 核可；不得稱為新情境） |
+
+- **`SureWrong.items`**：本人在這個重點、全部紀錄（含本趟工作副本）中，結算動詞（`predicted`、`answered`、`revised`、`provided_evidence`）的 `item_id`；排除 AI 段落，與 `contexts` 相同口徑。沒有 `item_id` 的舊列略過。全量（`build_director_view`）與增量（`UserHistory.director_view`）相同；增量狀態在舊趟折進彙總後保留，大小以本人在這個重點碰過的題數為上限。
+- **沒被出過（W5v 裁定）**：結算紀錄看不到「出過但沒結算」的題（花、寶箱、迷霧怪、非講的關主回合都不寫結算證據）。所以呼叫端在副本上把本人的已出題（`eai_v1.items_shown`）併進 `SureWrong.items` 再呼叫；本函式不變。第一級的候選由呼叫端保證沒出過（出過的候選不帶 `context_id`）。
+- **公平**：先依在場順序（`players`）替所有人挑第一級，再依同一順序挑第二級，所以一個人的第二級不會搶走別人的第一級。每人依 `sure_wrong` 的重點順序，取第一個符合且還沒被取走的候選（`slot` 小的先）。
+- **其餘的人**依在場順序取最小、還沒被取走的「原出題」`slot`，原因為空。候選可以比人數多：`slot` 小於人數的是原出題（每人一個），`slot` ≥ 人數的只給個人化選題，不給沒有個人化的人。沒有任何人個人化時，結果等於原出題順序。
+- 每人一題、彼此不重複；不用亂數、不消耗遊戲 `rng`，結果與候選的排列無關。原出題少於人數時拒絕。單人同樣適用。
+- **事件**：本人的 `suggested {source: boss}` 由 `boss_suggested_fields(view, cand, reason)` 產生，`reason_key` 記實際使用的那一級。`suggested` 不評量。換到的題照一般規則評量：本節不改任何指標、分母或遷移判定（裁定 6）。第二級不判新情境：已審核教材的關主題沒有 `context_id`（作答事件以題號代 `context_id`），也沒有變式種類（`reverse`／`control`），依 §3.2 的既有規則不是遷移、不進遷移指標。
+- 隱私同 SPEC-EXP-AI §3.4：原因與依據只在本人的訊息與本人的事件。
 
 ## 4. 錯題與複習
 
@@ -108,7 +125,7 @@ P1 的啟用前置條件：P0 的事件與五項指標已上線並通過 AC-EAI-
 
 依 [SPEC-EVENT §5](learning-events.md)：**有版本就讀 evidence，無版本才讀 log**。以一趟為單位，只走一條路徑。
 
-- 新版報告（有 `summary_version`）帶不截斷的 `stats` 摘要：`{by_concept: {concept_id: {answered, ok, partial, wrong}}, by_qtype: {qtype: {answered, ok, partial, wrong}}, ai_practice}`。`stats` 只彙總原六種題型，排除 `retell`、`followup`、教具題型與 `origin = ai`。`learner_model` 對這類報告讀 evidence 加 `stats`，`log` 只供顯示（sz-hong/Feynruta#74 選 (a)+(b)）。
+- 新版報告（有 `summary_version`）帶不截斷的 `stats` 摘要：`{by_concept: {concept_id: {answered, ok, partial, wrong}}, by_qtype: {qtype: {answered, ok, partial, wrong}}, ai_practice}`。`stats` 只彙總原六種題型，排除 `retell`、`followup`、教具題型與 `origin = ai`；W5 G08 起，作答列帶 `answer_kind = compose` 的只進 `by_concept`、不進 `by_qtype.talk`，帶 `unanswered_reason` 的整列不計（不是答錯）。`learner_model` 對這類報告讀 evidence 加 `stats`，`log` 只供顯示（sz-hong/Feynruta#74 選 (a)+(b)）。
 - 所有探險房的新報告都帶 `stats`，不限擴充房，所以 #74 對一般探險房也修好。
 - 舊報告沒有摘要，照現行方式讀 `log`，並在畫面註明「舊報告超過 200 題的部分無法回補」。
 - 顯示上限不變：島上航海日誌面板 `EXP_LOG` 與通關畫面 `EXP_CLEAR` 顯示存檔最近 200 筆（`game.py:153`、`:546`、`:941`）；圖書塔「歷史」點開的每趟航海日誌，即 `GET /sessions/{id}/replay` 的 `visits[].log`，每趟最多 200 筆（`LOG_MAX`，`game.py:53`、`:964-968`）。
@@ -133,6 +150,7 @@ P1 的啟用前置條件：P0 的事件與五項指標已上線並通過 AC-EAI-
 - 本人的 `EXP_LOG`、`EXP_CLEAR` 與個人重播的 `visits[].expedition` 加 `analysis`。圖書塔 `GET /me/profile` 的 `learner_model.expedition_analysis` 提供跨趟、依概念的相同統計。現有 `feedback` 等欄位保留。已結算的重播保留當時結果，跨趟頁顯示最新狀態。
 - **大小預算**　`analysis` 每則 ≤ 16 KB（JSON 序列化後），整則訊息仍受 64 KB 訊框上限。超過時依序省略：重點層級的明細 → `sure_wrong` 的依信心分列 → 協助來源次數；五項指標的分子、分母與 `rate` 永遠保留，並加 `truncated: true`。完整明細從 `GET /me/profile` 讀取。
 - 儲存全部去重後的事件，畫面只取最近 200 筆日誌。不得由截斷的日誌反算整趟。跨趟完成的修正：回顧列出當趟的修正動作，整體修正率回連原題，分母歸首答所在的趟次。
+- **增量彙總**（技術主管裁定，W3，QA DEFECT-6）　本規格的跨趟統計（錯題複習佇列、D1／D7、各概念掌握度、`analysis` 的指標與下一步）**不要求每次從原始列重算**。Server 可以用每位玩家增量維護的彙總提供，條件是：(1) 結果與「用本人全部已提交的證據與錯題列全量重算」**完全相同**；(2) 原始事實仍是 `expedition_evidence`、`lesson_book`、`lesson_attempts` 的列，彙總只是它們的函數；(3) 彙總只在寫入它所依據的列的那筆交易**提交成功後**更新（或與寫入同一筆交易），交易回滾、`Conflict` 後重讀、Server 重新啟動都得到同一個答案；(4) 原始列被刪除（保留期限清理）後彙總要重建；(5) 無法增量保證相同時（例如兩趟的事件時間交錯、同一時刻的趟次起點），退回全量重算。登島與離島的成本應與「本趟（加上一趟）事件數與觸及的概念數」成正比，不隨歷史長度成長。**常駐記憶體上限**（技術主管裁定 R-1）：每位玩家常駐的量為 O(概念數＋最近幾趟)：只保留最近幾趟（預設 3 趟）的原始列，更早的列折進彙總（旗標狀態、各概念逐重點的下一步狀態，趟次識別以固定大小的摘要保存），不保留原始列；需要較舊原始列的重建（例如視窗外舊趟的遲到結算、時間交錯）一律回資料庫讀（`db.evidence` 或同一查詢的唯讀連線），重建後結果仍須等於全量重算。實作見 ADR-0001 §10。
 - **M4 之前個人分析只有本人可讀（A7）**。範圍包括 `analysis`、evidence、錯題、提示、信心、`assistance` 與選題原因。隊友只看得到協作需要的狀態（SPEC-EXP-LAB）。教師沒有任何讀取途徑，教師功能另訂授權與欄位清單，核可前不開放。
 - **與 [遊戲規則 §9](game-rules.md) 的關係**　game-rules §9 已依 A7 修訂：M4 教師授權與欄位清單核可前，個人分析只有本人可讀，學生頁顯示「目前教師看不到」；核可後才改列教師看得到的欄位。本節與之一致。
 - 試玩彙總只在 Server 端產出，不含帳號。分層不足 5 人時**不單獨報告**（只併入總數），不跨試玩版本合併（PM Q14）。
@@ -160,12 +178,12 @@ PM 的問題：「不用打字，玩家會不會願意再試一題？」先分�
 | 接觸後首次提交率 | 歸為「提交」的接觸數 | 接觸數 | `encounter_entered`、`predicted`（鎖定時刻）、`answered` |
 | 首次有效操作時間 | 中位數與 p90：接觸到第一個有效動作的停留秒數。有效動作＝鎖定預測、`manipulated`、`observed`、文字送出 | 至少有一個有效動作的接觸。沒有動作的不補 0 | `encounter_entered`／`left`、`predicted.occurred_at`、`manipulated`、`observed`、`answered.occurred_at` |
 | 首次回饋時間 | 中位數與 p90：接觸到第一個結果回饋的停留秒數。回饋＝`revealed {locked}` 或文字判定送達（`answered.settled_at`） | 有回饋的接觸 | 同上，加 `revealed` |
-| 離組續做至離開的總歷時 | 中位數與 p90：已鎖定後離組者，從本人進入續做實例（P24）到離開該實例的停留秒數（含主動閱讀）。離線寬限期滿另列中斷，不能當成已恢復；另列「從本人提前揭曉到收尾」的秒數 | 有離組續做的成員 | `encounter_entered`（`resume`）、`revealed`、`encounter_left` |
+| 離組續做至離開的總歷時 | 中位數與 p90：已鎖定後離組者，從本人進入續做實例（P24）到離開該實例的停留秒數（含主動閱讀）。每人、每趟、每個續做實例一個樣本：「總歷時」＝各段停留的加總（依「時間」：離線不算），中途斷線重連（`resume`）不另成樣本，前一段沒有離開就再進入（新的登入取代半開的連線）時重疊的部分只算一次。離線寬限期滿另列中斷，不能當成已恢復：最後一段沒有離開、或最後的離開是斷線且本趟寬限期滿結束，該實例記中斷一次、不出樣本；之前斷線但重連後正常離開的不算中斷。另列「從本人提前揭曉到收尾」的秒數：每個實例最多一個，＝第一筆揭曉之後的停留秒數 | 有離組續做的成員 | `encounter_entered`（`resume`）、`revealed`、`encounter_left` |
 | 離開回應延遲 | 中位數與 p90：Server 收到「離開，繼續探索」到本人下一個合法互動被允許（解除 `p.current`、位置與體力就緒）的毫秒數。排除走路與主動閱讀 | 按了離開的離組續做者 | 伺服器端計時（`encounter_left {left_reason: leave}` 的 `occurred_at` 與解除時刻）；另計至趟次結束仍未按離開者，④ 僅發布貢獻，不等於離開或恢復互動 |
 | 等待隊友秒數 | 中位數與 p90：本人鎖定到全組都已表態（`revealed.ready_at` 或組關閉），只算停留時間 | 多人組（2–4 人）中已鎖定的成員 | `predicted.occurred_at`、`revealed.ready_at`、`encounter_left` |
 | 未提交離開率 | 歸為「未提交離開」的接觸數 | 接觸數 | 依 §7.1 三分法，含選觀摩但在揭曉前離開者 |
 | 逾時轉觀摩人數 | `skip_reason = predict_timeout` 的人次；另列 `chose_observe` | 多人組（2–4 人）的接觸數（也列比例） | `skipped` |
-| 已可過關後自願再接一題 | 收到 `gate_reached` 之後，同一趟內又進入非關主、非老學者的遭遇並提交的人次 | 收到 `gate_reached` 的人次（每人每趟每區 1 次） | `gate_reached`、`encounter_entered`、提交事件 |
+| 已可過關後自願再接一題 | 收到 `gate_reached` 之後，同一趟內又進入非關主、非老學者的遭遇並提交的人次。「又進入」是 `resume = false` 的進入；斷線重連（`resume = true`）回到本趟在 `gate_reached` 之前就進入過的遭遇不算 | 收到 `gate_reached` 的人次（每人每趟每區 1 次） | `gate_reached`、`encounter_entered`、提交事件 |
 | 完成時間 | 中位數：接觸到 `stage_after = done` 的停留秒數 | 有完成的接觸 | 結算事件的 `stage_after` |
 
 PM 要求特別列出逾時轉觀摩人數，避免用強制跳過製造「變快」的假象：凡是報「完成時間」或「首次回饋時間」，同一張表必須並列觀摩人數與未提交離開率。
@@ -211,6 +229,38 @@ PM 要求特別列出逾時轉觀摩人數，避免用強制跳過製造「變�
 
 **樣本數**　以提交率 0.80、雙尾 α = 0.05、檢定力 0.8 試算，若邊界是 −2 個百分點，每組約需 6,300 個接觸（未計同一人多次接觸的相關，實際更多）；邊界放寬為 −5 個百分點時，每組約 1,000 個接觸。課堂試玩規模多半達不到前者。PM 第二輪決定**維持 −2 個百分點**，不因樣本難收而放寬；未達最少樣本時只做描述統計，不判定採用與否。
 
+### 7.7 〔P1〕合作功能的試玩指標（W4 PM-2）
+
+PM 在開啟 `lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`（另列 `cross_pack_recall`）之前，依下列四項判斷。每項都**依旗標分列開、關兩側**：趟次的旗標讀 `visit_started.features`（SPEC-EVENT §3）；沒有 `features` 的趟次列「未知」，不併入「關」。以實驗為單位的指標（a、b）取組員各趟的旗標；組員之間不一致時列「混合」，不進開關比較。只在 Server 端彙總，不含帳號；分層不足 5 人照 §6 不單獨報告（呼叫端以 `suppress_small` 處理）。純函式 `learning.metrics.coop_trial_metrics(events)`。
+
+| 指標 | 分子（或統計量） | 分母（或母體） | 來源事件 |
+| --- | --- | --- | --- |
+| (a) 非操作者有效參與 | 分母中，在同一 `lab_id` 至少有一筆 `observed`、`provided_evidence` 或 `revised` 的人 | 多人實驗（`group_size ≥ 2`）的組員中，在該 `lab_id` 沒有任何 `manipulated` 的人（每人每實驗一次；組員＝該 `lab_id` 有 `predicted`、`skipped` 或 `revealed` 的人）。另依 `group_size` 分列 | `manipulated`、`observed`、`provided_evidence`、`revised`、`predicted`、`skipped`、`revealed` |
+| (b) 恢復下一個操作的等待 | 中位數與 p90：同一 `lab_id` 依時間排列的 `manipulated` 中，操作者換人時，前一位最後一次操作到下一位第一次操作的秒數。另列「未恢復」：最後一位操作者之後、揭曉前沒有人再操作，且該實驗沒有揭曉的次數 | 有換手的多人實驗 | `manipulated`、`revealed` |
+| (c) 免打字提交 | 分母中 `modality = operate` 的筆數 | 本人的結算事件（`predicted`、`answered`、`provided_evidence`、`revised`），排除 `origin = ai` | 結算事件 |
+| (d) 無提示遷移 | 同 §3.2 `transfer`：`is_transfer`（已要求獨立）的結算事件中 `ok` 的筆數 | `is_transfer` 的結算事件；換情境但受助的另列 | 同 §3.2 |
+
+- (b) 只看得到「換手」；同一人停下再接續不算等待。只有一位操作者的實驗不進分母。
+- (c) 文字反問不寫結算事件（SPEC-EVENT §3），不在此項。
+- 新增的事件欄位只有 `visit_started.features`，由 lab-engine 寫入；其餘都用既有事件。
+
+### 7.8 〔P1〕關主作答方式、未作答與免打字（W5 G08、G11）
+
+依 [G08 契約](../docs/plans/w5-g08-contract.md) §A.3、§G.1、§G.3、§G.5 與 ADR-0002 §7。純函式 `boss_round_report(events, typing_free=None)`（`backend/learning/metrics.py`），給試玩報告與教材頁；不進個人分析。
+
+| 欄位 | 內容 | 來源 |
+| --- | --- | --- |
+| `explain.text`、`explain.voice` | 講解的結算筆數與 `ok`／`partial`／`wrong`：`modality = text` 的 `answered`（排除 `retell`、`followup`、`origin = ai`），依 `input_mode` 分列，缺欄讀 `text` | `answered` |
+| `compose` | 組句作答（`answer_kind = compose`）的筆數與判定；與講解分開，算操作推理 | `answered` |
+| `unanswered.skipped`、`.timeout`、`.disconnected` | 各原因的筆數，與 `mode_open_ms` 的中位數、p90（有值者），供看出還在讀就被跳過的人 | `unanswered` |
+| `monster_followups` | 迷霧怪追問（`followup_offered {asker: monster}`）依 `followup_outcome` 分列的次數；只是次數，不歸到任何重點 | `followup_offered` |
+| `material_shortage` | `boss_material_shortage` 筆數與涉及的 `encounter_id` | `boss_material_shortage` |
+| `typing_free` | 原樣帶入開局檢查 `{ok, gaps: [{zone（-1 = 山頂關主）, reason, scope ∈ {seed, pack}}], teacher_notes?: [str]}`；形狀不符就拒收；沒有提供為 `null`（未知，不當作支援）。只給教材報告與老師頁，不送玩家 | `sessions.settings_json["typing_free"]`（backend-core，開局時寫一次） |
+
+- 未作答不是答錯：不進 §3.2 任何分母、錯題、D1／D7、校準、掌握或題型雷達。
+- 組句只算操作推理：在 §3.2 依作答方式分列時落在 `operate`；報告 `stats`（§5.1）的 `by_qtype.talk` 不計組句，只計 `by_concept`。
+- 舊事件與舊報告的所有結果不變（固定樣本 `backend/tests/data/learning_w5g_golden.json`）。
+
 ## 8. TDD 數值案例
 
 時間以 `t0 = 2026-01-01T00:00:00Z` 起算。「停留」指 §7.1 的遭遇內時間。`T` 為 `lab_predict_window_s`（試玩值 30）。分層與注入見 §9。
@@ -223,12 +273,13 @@ PM 要求特別列出逾時轉觀摩人數，避免用強制跳過製造「變�
 | AC-EAI-13a | 雙人組 L1：甲獨立押 3 答錯；乙獨立押 2 答對；甲操作到正午揭曉。甲證據正確後做變式（不同 `context_id`、無提示）答對；乙證據正確後完成。L1 關閉後，雙人組 L2：丙先用提示卷再押 2 答對；丁選「這輪先看」；丙操作揭曉後完成 | **甲**：`first` 0/1 = 0.00（partial 0）；`supported` 0/0、rate `null`；`repair` 1/1 = 1.00，未嘗試 0；`transfer` 1/1 = 1.00；`sure_wrong` 1/1 = 1.00，信心 3 有 1 筆 `wrong`、校準平均 −3，信心 1、2 的 rate 為 `null`；錯題 1 筆。變式不新增首答。**乙**：`first` 1/1 = 1.00；`supported`、`repair`、`transfer`、`sure_wrong` 皆 0/0、rate `null`；錯題 0。**丙**：`first` 0/0、`null`；`supported` 1/1 = 1.00，來源 `hint` 1；`repair`、`transfer`、`sure_wrong` 皆 `null`。**丁**：五項皆 `null`；只有 `skipped {chose_observe}` 1 筆與 `revealed {observing}` 1 筆，沒有 `predicted`、錯題或燈火變化。遮陽棚只有 1 座。 |
 | AC-EAI-13b | 以 fixture 寫入同一趟、同一概念的三筆無提示首答（不同 `item_id`）：A 日影 `predicted` 信心 3 `ok`；B 日影村民的文字入口 `answered` 信心 3 `partial`，`stage_after = variant`，但沒做變式就離島（P0 預測沒有 `partial`，只有文字入口有）；C 另一位村民的 `answered`（文字）信心 2 `wrong`，`repair_offered = true`，沒有重講。另有兩筆 `followup` 與一次共同拼圖成功 | `first` 1/3 = 0.33，partial 另列 1；`supported` 0/0 `null`；`repair` 0/2 = 0.00，未嘗試 2；`transfer` 0/0 `null`；`sure_wrong` 0/2 = 0.00（B 的 partial 進分母不進分子）；依信心：3 為 2 筆（ok 1、partial 1、校準平均 0.00），2 為 1 筆（wrong 1、校準平均 −1），1 為 `null`。概念加權分 1.5/3，顯示 0.50。錯題 1 筆（C），B 不建錯題。反問與拼圖不進任何分母。 |
 | AC-EAI-13c-1 | 錯題於 `t0` 建立（`due_d1` = t0 + 1 天、`due_d7` = t0 + 7 天）。`due_d1 − 1 秒` 提示後修正；剛好 `due_d1` 無提示答對；剛好 `due_d7` 無提示答錯；最後一筆重送 | 提前修正不寫嘗試、不結案。`(輪 1, d1, 成功)` +4 XP；`(輪 1, d7, 失敗)` 0 XP。`d1` 1/1、`d7` 0/1。本輪到期改為 t0 + 14 天，`round_no` = 2，`due_d7` 仍為 t0 + 7 天。重送不新增嘗試、不重排、不重發 XP。總 XP 4。 |
-| AC-EAI-13c-2 | **D7 失敗後第 3 天作答**。錯過 D1。t0 + 8 天每日一橋答錯；t0 + 11 天在探險無提示答對；t0 + 15 天再無提示答對 | t0 + 8 天：`(輪 1, d7, 失敗)`，0 XP，本輪到期 t0 + 15 天，輪 2。t0 + 11 天：不是 D1（已超過原本的 `due_d7`），也未到第 2 輪到期，不寫嘗試、`d1_done` 仍為 false、0 XP（現行程式會給 4 XP，即 #73）。t0 + 15 天：`(輪 2, d7, 成功)`，+4 XP，結案。總 XP 4，共 2 輪。 |
+| AC-EAI-13c-2 | **D7 失敗後第 3 天作答**。錯過 D1。t0 + 8 天每日一橋答錯；t0 + 11 天在探險無提示答對；t0 + 15 天再無提示答對 | t0 + 8 天：`(輪 1, d7, 失敗)`，0 XP，本輪到期 t0 + 15 天，輪 2。t0 + 11 天：不是 D1（已超過原本的 `due_d7`），也未到第 2 輪到期，不寫嘗試、`d1_done` 維持 t0 + 8 天 D7 失敗時設的 1（data-model §2.1 退版保護；本列不再寫 `(輪 1, d1)`）、0 XP（現行程式會給 4 XP，即 #73）。t0 + 15 天：`(輪 2, d7, 成功)`，+4 XP，結案。總 XP 4，共 2 輪。 |
 | AC-EAI-13c-3 | **每日一橋與探險同一天各命中一次**。(i) t0 + 1 天 09:00 每日一橋答對，15:00 探險無提示答對。(ii) 另一筆錯題：t0 + 7 天 09:00 每日一橋答錯，15:00 探險無提示答對。(iii) 另一筆錯題：探險中在 `due_d1 − 10 秒` 作答，離島結算在 `due_d1 + 1 小時` | (i) `(輪 1, d1, 成功)` +4；探險那次不寫嘗試、0 XP。合計 4 XP，輪 1。(ii) `(輪 1, d7, 失敗)` 0 XP，本輪到期 t0 + 14 天 09:00；探險那次落在空檔，0 XP。合計 0 XP，輪 2。(iii) 依 `occurred_at` 不在 D1 窗口，不寫嘗試、0 XP，D1 窗口仍開著。 |
-| AC-EAI-13d-1 | 測試主題包有 5 個日影委託（不同 `item_id`）。250 筆無提示首答，分散在 N = 50 趟、每趟 5 筆；第 1 趟第 1 筆押 1 答錯，其餘全對。最後一筆離線後以同一 `event_id` 重傳。另混入一份無版本的舊報告 | `first` 249/250，內部值 0.996，顯示 1.00，並同時顯示「249/250」；evidence 共 250 筆，重傳不新增。舊報告只進概念地圖的舊統計，不進 `first`。舊 Client 讀得到既有欄位。 |
+| AC-EAI-13d-1 | 測試事件有 250 個不同 `item_id`（`is_first` 依 `item_id` 跨趟判定，SPEC-EVENT §4，所以每筆首答需不同 `item_id`）。250 筆無提示首答，分散在 N = 50 趟、每趟 5 筆；第 1 趟第 1 筆押 1 答錯，其餘全對。最後一筆離線後以同一 `event_id` 重傳。另混入一份無版本的舊報告 | `first` 249/250，內部值 0.996，顯示 1.00，並同時顯示「249/250」；evidence 共 250 筆，重傳不新增。舊報告只進概念地圖的舊統計，不進 `first`。舊 Client 讀得到既有欄位。 |
 | AC-EAI-13d-2 | #74 回歸。一般探險房，N = 2 趟：第 1 趟 210 題（第 1 題錯，其餘對），第 2 趟 40 題全對，都是新版報告。另一份無版本的舊報告，`log` 已截成 200 筆 | 新版兩趟：`learner_model` 該概念 `answered` 250、答對 249（現行程式只得 240／240）；加上舊報告後 `answered` 450。第 1 趟在圖書塔「歷史」的航海日誌（`visits[0].log`）顯示 200 筆，是第 11–210 題，不含答錯的第 1 題；但統計仍算到它。舊報告照 200 筆計，畫面註明無法回補。 |
 | AC-EAI-13e | 擴充房場次 S：甲乙是成員，丙已註冊但從未進入 S。乙走文字入口，回答含金絲雀字串 `CANARY-B-7f3a`，押 3，鎖定前用提示卷，提示文字含 `CANARY-HINT-2c9e`。錄下甲與丙從連線到結束收到的全部 WebSocket 訊框 | 甲、丙收到的任何訊框都不含兩個金絲雀字串，也不含乙的 `analysis`、`confidence`、`assistance`。帶 `analysis` 的訊框只送給它的主人。甲 `GET /sessions/S/replay` → 200，`visits` 只有甲的趟次、不含金絲雀；加上 `?user=乙` 結果相同。甲送 `EXP_LOG {"user": "乙"}` → `ERROR {code: INVALID_MESSAGE}`（`EmptyPayload` 禁止額外欄位，`shared/protocol.py:59-70`、`:268`）。丙 `GET /sessions/S/replay` → **404 `ROOM_NOT_FOUND`**，因為丙在 S 沒有任何趟次，先丟 `KeyError`（`service.py:302-304` → `backend/main.py:613-614`），不是 403。丙送 `EXP_LOG {}` → `ERROR {code: WRONG_STEP, message: "not in a game"}`（`main.py:370-371`）。`FakeAI.calls` 中，乙的金絲雀只出現在乙自己的 `verify_repair` 請求。P0 沒有 AI 摘要。 |
 | AC-EAI-13f | 甲在概念 K：p1 有到期錯題；p2 有獨立押 3 答錯（其錯題尚未到期）；p3 只有用提示後答對；p4 只有觀摩；p5 獨立答對但沒有換情境。依序處理：p1 完成 D1 → p2 變式答對 → p3 獨立答對 → p4 獨立答對 | 下一步依序為 `next.lesson_due`(p1) → `next.sure_wrong`(p2) → `next.supported`(p3) → `next.try_yourself`(p4) → `next.transfer`(p3，主題包排序最前)。每一步只回 1 個建議。範本文字不含「不會」「太慢」。 |
+| AC-EXT-05d（W4 PM-2） | 旗標開的趟：三人實驗 L1，甲 10、12 秒操作，乙 20 秒接手操作（等待 8 秒），丙 15 秒標記晨影、30 秒交證據；甲、乙、丙都鎖定，40 秒揭曉。旗標關的趟：雙人實驗 L2，丁 10 秒操作，戊只鎖定、沒有其他動作，40 秒揭曉。另一趟沒有 `features` | 開：(a) 1/1（丙），(b) n = 1、p90 = 8 秒，(c) 甲乙丙的 `predicted` 加丙的 `provided_evidence` 4/4 = 1.00。關：(a) 0/1（戊），(b) n = 0。沒有 `features` 的趟次只進「未知」。 |
 | AC-EAI-13g | 甲在概念 K 有一份舊報告（2 題 `talk` 答對）；新版有 `predicted` 情境 C1 獨立答對，之後 `predicted` 情境 C2 獨立答對（`is_transfer`），以及 `(輪 1, d7, 成功)` 的無提示嘗試。乙只有舊報告，等級 `mastered` | 〔P0〕雷達仍為六軸，`talk` 為 2 題、rate 1.00，其他軸不因日影盤改變；K 的答題數 4、加權答對率 1.00。〔P1〕K 顯示「已獨立應用」與「延後仍會」，並註明「含舊版紀錄，協助狀態不詳」；「操作預測」另顯示 2/2。乙沒有這兩個標示。 |
 
 ## 9. 測試分層

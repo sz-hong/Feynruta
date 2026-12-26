@@ -30,9 +30,17 @@
     const W = isle.world, encs = Object.fromEntries(W.encounters.map(e => [e.encounter_id, e]));
     let p = null, npcTimer = null, peer = null, peerSeq = 0;
     let rally = null, battle = null, jig = null, npcAt = null;     // 合作：集合、合作關主戰、拼圖遺跡；npcAt＝小華被叫去的位置
-    const solo = opts.preset === "solo";
+    const labMode = opts.preset === "lab";                // 擴充房日影盤預覽（SPEC-UI §7.1）：只有自己，第一區第一位村民掛活動
+    const solo = opts.preset === "solo" || labMode || !!opts.solo;
+    const LAB_VILLAGER = labMode ? (W.encounters.find(e => e.kind === "villager" && e.zone === 0) || {}).encounter_id : null;
+    let labRun = null, labTextOk = false, probeSeen = false;
+    let guideMode = "follow", guideTurn = 0;
+    const idleZones = new Set();
     const shared = { total: 0, reached: 0 };
     const NPC = "小華";
+    // W5 G08（網址 &g08=1）：關主「講」回合先選作答方式；&g08=short：第一回合後題目用完；&g08left=秒數（預設 30）
+    const G08 = opts.g08 || null, G08_LEFT = Number(opts.g08left) || 30, G08_SLOTS = Math.min(5, Math.max(1, Number(opts.g08slots) || 3));
+    const G08_GRACE = 5000;                                // 同 Server boss_mode_ready_grace_s：多人回合送出 5 秒後自己開始倒數
     const out = (type, payload) => emit({ kind: "exp", type, payload });
     const reply = (action, payload, ok = true) => later(120, () => emit({ kind: "reply", action, ok, payload }));
 
@@ -62,18 +70,65 @@
         return { zone: z.index, concept_id: z.concept_id, total: asked.length, points: asked.filter(x => ok.has(`${z.concept_id}|${x.point_id}`)).map(x => x.point_id), villagers };
       });
     }
-    const pushState = () => out("EXP_STATE", state());
+    const pushState = () => out("EXP_STATE", { ...state(), ...(landGoal ? { private: { landing_goal: landGoal } } : {}) });
+    // W5-3：再登島的目標（&landing=landed|swapped|teach|free；port.py _port_on_add 的三種結果）
+    let landGoal = null, teachCheck = null;
+    function makeLanding(kind) {                         // W5-17：state 由 Server 依重查結果填
+      const vill = W.encounters.filter(e => e.kind === "villager" && e.zone === 0);
+      const text = "這次你看了大家量影子，要自己試一次嗎？";
+      const goal = (id, encounter_id, state, extra) => ({ goal_id: id, kind: "try_yourself", encounter_id, zone: 0, template_id: "next.try_yourself", text, from_card: true, state, ...extra });
+      if (kind === "landed" && LAB_VILLAGER) return goal("goal_landed", LAB_VILLAGER, "landed");
+      if (kind === "swapped_lab" && LAB_VILLAGER) return goal("goal_swapped", LAB_VILLAGER, "swapped");     // 只看 state，不看遭遇有沒有活動
+      if (kind === "swapped") { const e = vill.find(v => v.encounter_id !== LAB_VILLAGER); return e ? goal("goal_swapped", e.encounter_id, "swapped") : null; }
+      if (kind === "teach") return goal("goal_teach", null, "landed", { kind: "teach_check", template_id: "port.teach_check", text: "學徒想幫村民搭棚，你要檢查牠的做法嗎？" });
+      if (kind === "free") return goal("goal_free", null, "free", { zone: null, template_id: "port.free", text: "這座島上沒有找到上次說好的任務，自由探索看看吧。" });
+      return null;
+    }
+    /** 回顧（AC-JNY-08，規則句）：每一行都是本人這一趟真的做過的事；沒有就不給。 */
+    function recap() {
+      const facts = [];
+      const ok = p.log.filter(r => r.verdict === "ok").slice(-1)[0], fix = p.log.filter(r => r.repaired).slice(-1)[0];
+      if (ok) facts.push({ fact_id: "f_ok", text: `你答對了：${String(ok.prompt || "").slice(0, 60)}` });
+      if (fix) facts.push({ fact_id: "f_fix", text: `你修正了：${String(fix.prompt || "").slice(0, 60)}` });
+      const r = facts.length ? { facts, source: "rule" } : null;
+      if (r) aiRecapLater(r);
+      return r;
+    }
+    /** W5-16（&airecap=<毫秒>，至少 400，晚於規則回顧的回覆）：規則回顧送出後，假 AI 改寫一次（EXP_RECAP，只送本人、一趟一次）。 */
+    let aiSent = false;
+    function aiRecapLater(rule) {
+      let ms = null; try { ms = new URLSearchParams(location.search).get("airecap"); } catch (e) { /* 沒有網址 */ }
+      if (ms === null || aiSent) return;
+      aiSent = true;
+      later(Math.max(400, Number(ms) || 0), () => out("EXP_RECAP", { visit_id: "v_mock_1", recap: { source: "ai",
+        facts: rule.facts.map(f => ({ ...f, text: `（改寫）${f.text}`.slice(0, 200) })) } }));
+    }
 
     // ------------------------------------------------------------------ 村民的「講 → 被問 → 修」（expedition §4.2）
     // 假伺服器沒有迷思資料：反問一律用「為什麼」的範本；判定照字數粗估（同 EXP_ANSWER）
     function talkStart(id, name, original, correction, source, retell) {
       p.talk = retell
         ? { encounter_id: id, stage: "retell", point_name: name, original, question: `再講一次「${name}」給村民聽。`, peer_hint: !solo, correction, source }
-        : { encounter_id: id, stage: "followup", point_name: name, original: null, question: `為什麼「${name}」會是這樣？`, card: "why", peer_hint: !solo, correction, source };
+        : { encounter_id: id, stage: "followup", point_name: name, original: null, question: `為什麼「${name}」會是這樣？`, card: "why", peer_hint: !solo, correction, source,
+            // I-12：EXP_STATE.talk.followup（companion Followup.public()）；擴充房預覽用選擇題、學徒發問，其餘文字題、村民發問
+            followup: labMode
+              ? { intent: "counterexample", asker: "apprentice", card: "why", prompt: `如果條件反過來，「${name}」還成立嗎？`, modality: "choice",
+                  point_name: name, bonus_eligible: true, choices: [{ choice_id: "c_yes", text: "還是成立" }, { choice_id: "c_no", text: "就不成立了" }] }
+              : { intent: "causal_link", asker: "villager", card: "why", prompt: `為什麼「${name}」會是這樣？`, modality: "text", point_name: name, bonus_eligible: true },
+            answer: "c_yes" };
+    }
+    function monsterStart(id, name, key, n) {
+      p.talk = { encounter_id: id, stage: "followup", point_name: name, original: null, question: "", peer_hint: false, monster: n,
+                 correction: n === 1 ? "霧裡那句話忽略了地軸傾斜：夏天北半球其實離太陽比較遠，季節是因為陽光入射角不同（課本第 3 章・季節）"   // 同實機：更正裡帶著出處
+                   : "同一天南北半球季節相反，所以不可能是距離造成的。", source: "課本第 3 章・季節",
+                 followup: { intent: "counterexample", asker: "monster", card: "why", modality: "choice", point_name: name, bonus_eligible: n === 1, allow_text: true,
+                             prompt: n === 1 ? "嘿嘿，夏天就是因為離太陽比較近吧？你找得到反例嗎？" : "那南半球呢？同一天也是夏天嗎？",
+                             choices: [{ choice_id: "m_a", text: "北半球夏天時，地球反而離太陽比較遠" }, { choice_id: "m_b", text: "夏天太陽比較大顆" }] },
+                 answer: "m_a" };
     }
     function talkPub() {
       if (!p || !p.talk) return null;
-      const { correction, source, awaiting, ...pub } = p.talk;
+      const { correction, source, awaiting, answer, monster, ...pub } = p.talk;      // 答案與更正只在 Server
       return awaiting ? { ...pub, awaiting: true } : pub;
     }
     function talkFinish(t, text, verdict, detail) {
@@ -91,6 +146,7 @@
                     correction: t.correction, source: t.source || "", lights: gained, repaired };
       if (leveled) res.level_up = p.level;
       if (t.stage === "retell") talkStart(t.encounter_id, t.point_name, null, t.correction, t.source, false);
+      else if (t.monster === 1 && G08 === "elite") monsterStart(t.encounter_id, t.point_name, null, 2);
       else p.talk = null;
       res.talk = talkPub();
       pushState();
@@ -151,6 +207,10 @@
         const hit = a && a.sentence_id === key.error_id, reason = !key.has_reasons || a.choice === key.correct_choice;
         return [hit && reason ? "ok" : hit ? "partial" : "wrong", { error_id: key.error_id, correct_choice: key.correct_choice }];
       }
+      if (q.mode === "compose") {
+        const best = closestOrder(key, a), right = best.map((id, i) => (a || [])[i] === id), n = right.filter(Boolean).length;
+        return [n === best.length ? "ok" : n >= 2 ? "partial" : "wrong", { mode: "compose" }];
+      }
       if (q.type === "chain") {
         const right = key.order.map((id, i) => (a || [])[i] === id), n = right.filter(Boolean).length;
         return [n === key.order.length ? "ok" : n * 2 >= key.order.length ? "partial" : "wrong", { order: key.order, correct_positions: right }];
@@ -158,6 +218,25 @@
       return [a === key.answer ? "ok" : "wrong", { answer: key.answer }];
     }
 
+    /** 組句：玩家排的最接近哪一種排法（同位置最多；平手取第一種）。 */
+    function closestOrder(key, a) {
+      const orders = key.orders || [key.order];
+      let best = orders[0], bn = -1;
+      orders.forEach(o => { const n = o.filter((id, i) => (a || [])[i] === id).length; if (n > bn) { bn = n; best = o; } });
+      return best;
+    }
+    /** G04 compose_reveal（只給答題的人、答完才給）：對到的或最接近的排法、是否有多種排法、最關鍵的一處不同。 */
+    function composeReveal(key, a) {
+      const order = closestOrder(key, a), matched = order.every((id, i) => a[i] === id);
+      const slot = order.findIndex((id, i) => a[i] !== id);
+      const difference = matched ? null : (() => {
+        const got = a[slot], distractor = !order.includes(got);
+        return { kind: distractor ? "distractor" : "misplaced", slot, evidence_id: got, expected_id: order[slot],
+                 reason: distractor ? (key.reasons[got] || null) : null };
+      })();
+      return { order: order.map(id => ({ evidence_id: id, text: key.texts[id], source: key.sources[id] })), matched,
+               one_of_several: (key.orders || []).length > 1, difference };
+    }
     /** 封閉式題型的答案寫成看得懂的文字（同 Server 的 readable_answer）。 */
     function readable(q, a) {
       if (q.type === "fog" && a) {
@@ -165,6 +244,7 @@
         return (s ? s.text : "") + (r ? `（原因：${r}）` : "");
       }
       if (q.type === "chain") return (a || []).map(id => ((q.cards || []).find(c => c.card_id === id) || {}).text || id).join(" → ");
+      if (q.mode === "compose") return (a || []).map(id => ((q.evidence || []).find(c => c.evidence_id === id) || {}).text || id).join(" ");
       return (q.choices || [])[a] ?? String(a);
     }
 
@@ -206,6 +286,7 @@
           if (cur.id === "summit-boss") clear();
           else res.gate_opened = W.zones[e.zone].gate;
         } else if (b.round >= 8 || p.hp <= 0) { res.battle.retreat = true; release(); }
+        else if (G08) g08Next(cur, res);
         else { const r = D.encounters[cur.id].rounds[b.round % 8]; cur.q = r.question; cur.key = r.key; res.next_question = r.question; }
       } else if (e.kind === "scholar") {
         if (verdict === "ok") { p.mistakes.forEach(m => { m.repaired = true; }); p.hp = Math.min(p.hp_max, p.hp + 3); res.reward = { heal: 3 }; }
@@ -221,6 +302,10 @@
           out("EXP_ENCOUNTER_UPDATE", { encounter_id: cur.id, completed: true });
         }
         release();
+        if (G08 && e.kind === "monster" && p.hp > 0) {       // G08 §C：迷霧怪的證據追問（菁英再一次：&g08=elite）
+          monsterStart(cur.id, "", cur.key, 1);                 // 同 Server：迷霧追問沒有重點名稱
+          res.talk = talkPub();
+        }
         if (e.kind === "villager" && p.hp > 0) {           // 講完之後：再講一次（◐／✖）或反問（§4.2）
           talkStart(cur.id, cur.q.point_name || "", cur.text || "", cur.key.correction, cur.key.source || "", verdict !== "ok");
           res.talk = talkPub();
@@ -235,6 +320,77 @@
       }
       pushState();
       return res;
+    }
+
+    // ------------------------------------------------------------------ W5 G08：作答方式（boss_modes.py 的簡化版）
+    const offerOf = (round, left) => ({ round, options: ["free", "compose"], can_skip: true, left_s: left });
+    function g08Questions(id, round) {
+      const d = D.encounters[id], r = d.rounds[(round - 1) % d.rounds.length], pts = D.points[Object.keys(D.points)[0]] || [];
+      const pt = pts[(round - 1) % Math.max(1, pts.length)] || { point_id: "p1", name: "重點", content: "" };
+      const free = { q: { type: "talk", point_id: pt.point_id, point_name: pt.name, prompt: `用自己的話向${d.boss_name}說明：「${pt.name}」是怎麼一回事？` },
+                     key: { correction: pt.content || r.key.correction, source: "課本第 3 章" } };
+      const ev = [["e1", "地球的自轉軸是傾斜的"], ["e2", "公轉時地軸指向的方向不變"], ["e3", "陽光直射的半球白天較長、受熱較多"],
+                  ["e4", "夏天地球離太陽比較近"], ["e5", "月亮擋住了陽光"]];
+      const compose = { q: { qtype: "talk", mode: "compose", point_id: pt.point_id, point_name: pt.name, prompt: "用證據卡排出季節變化的原因（從原因到結果）。",
+                             evidence: ev.map(([evidence_id, text]) => ({ evidence_id, text })), slots: G08_SLOTS },
+                        key: { order: ["e1", "e2", "e3", "e4", "e5"].slice(0, G08_SLOTS),
+                               // 同 Server G04：可接受的排法（3 格時有兩種）、每張卡的出處、干擾卡的審過理由
+                               orders: G08_SLOTS === 3 ? [["e1", "e2", "e3"], ["e2", "e1", "e3"]] : [["e1", "e2", "e3", "e4", "e5"].slice(0, G08_SLOTS)],
+                               sources: { e1: "課本第 3 章・地軸", e2: "課本第 3 章・公轉", e3: "課本第 3 章・季節", e4: "課本第 3 章・距離", e5: "課本第 4 章・月相" },
+                               reasons: { e4: "夏天北半球其實離太陽比較遠，所以距離不是原因。", e5: null }, texts: Object.fromEntries(ev), correction: "地軸傾斜而且方向固定，所以兩個半球輪流被陽光直射，形成季節。", source: "課本第 3 章" } };
+      return { free, compose };
+    }
+    /** 本人這一回合選了方式：回 owner 欄位。cur：p.cur（單人或合作都有）；b：合作戰鬥或 null。 */
+    function g08Pick(cur, mode, b) {
+      const round = cur.offer.round;
+      if (mode === "ready") {
+        if (!cur.offer.deadline && b) g08Start(cur, b);
+        return { mode_offer: offerOf(round, cur.offer.deadline ? Math.min(G08_LEFT, Math.max(0, Math.ceil((cur.offer.deadline - Date.now()) / 1000))) : null) };
+      }
+      if (cur.offer.chosen) return { __err: { code: "ALREADY_SUBMITTED" } };
+      cur.offer.chosen = mode;
+      if (mode === "skip") {
+        if (b) {
+          b.answered[p.user] = { user: p.user, verdict: null, level: null, damage: 0 };
+          if (b.alive.every(u => u in b.answered)) later(400, resolveBattle);    // 同 Server：跳過的人自己不另收 battle（只給隊友）
+        } else {
+          later(1200, () => {                                 // 單人：關主說一句，進下一回合
+            if (p.cur !== cur) return;
+            cur.battle.round++;
+            const res = { encounter_id: cur.id, battle: { hp: cur.battle.hp, hp_max: cur.battle.hp_max, round: cur.battle.round + 1, max_rounds: 8 } };
+            g08Next(cur, res);
+            out("EXP_BATTLE", res);
+          });
+        }
+        return { my_mode: "skip", unanswered: { round, reason: "skipped" } };
+      }
+      const qs = g08Questions(cur.id, round)[mode];
+      cur.q = qs.q; cur.key = qs.key; cur.hint = false;
+      return { my_mode: mode, next_question: qs.q };
+    }
+    /** 多人回合的倒數：第一次 ready，或送出 5 秒後自己開始（同 Server）；時間到還沒選 → 這回合未作答（不扣分）。 */
+    function g08Start(cur, b) {
+      const offer = cur.offer, round = offer.round;
+      if (offer.deadline) return;
+      offer.deadline = Date.now() + G08_LEFT * 1000;
+      later(G08_LEFT * 1000, () => {
+        if (battle !== b || cur.offer !== offer || offer.chosen) return;
+        offer.chosen = "timeout";
+        b.answered[p.user] = { user: p.user, verdict: null, level: null, damage: 0 };
+        out("EXP_BATTLE", { encounter_id: b.id, battle: battlePub(), unanswered: { round, reason: "timeout" } });
+        if (b.alive.every(u => u in b.answered)) later(400, resolveBattle);
+      });
+    }
+    function g08Arm(cur, b) {
+      const offer = cur.offer;
+      later(G08_GRACE, () => { if (battle === b && cur.offer === offer && !offer.chosen) g08Start(cur, b); });
+    }
+    /** 下一回合：題目用完就撤退（material_shortage），否則給選方式。res 會被改寫。 */
+    function g08Next(cur, res) {
+      if (G08 === "short") { res.battle.retreat = true; res.battle.reason = "material_shortage"; release(); battle = null; return; }
+      cur.offer = { round: res.battle.round }; cur.q = null;
+      res.mode_offer = offerOf(res.battle.round, null);
+      if (cur.battle && cur.battle.team && battle) g08Arm(cur, battle);
     }
 
     function release() {
@@ -268,7 +424,7 @@
       const b = battle;
       return { hp: b.hp, hp_max: b.hp_max, round: b.round + 1, max_rounds: 8,
                members: team().map(u => ({ user: u, alive: b.alive.includes(u), answered: u in b.answered })),
-               waiting: b.alive.filter(u => !(u in b.answered)), last: b.last };
+               waiting: b.alive.filter(u => !(u in b.answered)), last: b.last, ...(G08 ? { last_damage: b.last_damage || 0 } : {}) };
     }
     function startBattle(e) {
       const d = D.encounters[e.encounter_id];
@@ -276,6 +432,12 @@
       const q = d.rounds[0];
       p.cur = { id: e.encounter_id, battle, q: q.question, key: q.key };
       out("EXP_ENCOUNTER_UPDATE", { encounter_id: e.encounter_id, busy_by: p.user });
+      if (G08) {
+        p.cur.q = null; p.cur.offer = { round: 1 };
+        g08Arm(p.cur, battle);
+        out("EXP_BATTLE", { encounter_id: e.encounter_id, start: true, battle: battlePub(), mode_offer: offerOf(1, null),
+                            encounter: { ...e, line: d.line, boss_name: d.boss_name, question: null, battle: battlePub() } });
+      } else
       out("EXP_BATTLE", { encounter_id: e.encounter_id, start: true, battle: battlePub(),
                           encounter: { ...e, line: d.line, boss_name: d.boss_name, question: q.question, battle: battlePub() } });
       npcAnswerLater();
@@ -286,6 +448,7 @@
         if (battle !== b || b.round !== round || !b.alive.includes(NPC)) return;
         const ok = Math.random() < 0.75;
         b.answered[NPC] = { user: NPC, verdict: ok ? "ok" : "wrong", level: 2, damage: ok ? 1 : 0 };
+        if (G08) b.last = [];                                   // G08：exp_ai 一律不逐人公布（SYNC §9.2）
         if (b.alive.every(u => u in b.answered)) resolveBattle();
         else out("EXP_BATTLE", { encounter_id: b.id, battle: battlePub() });
       });
@@ -302,6 +465,7 @@
       if (!b) return;
       b.last = Object.values(b.answered);
       b.hp = Math.max(0, b.hp - b.last.reduce((a, x) => a + x.damage, 0));
+      if (G08) { b.last_damage = b.last.reduce((a, x) => a + x.damage, 0); b.last = []; }
       b.answered = {};
       b.round++;
       const e = encs[b.id], msg = { encounter_id: b.id };
@@ -323,6 +487,19 @@
         battle = null; stopNpc();
         if (p.cur && p.cur.battle === b) p.cur = null;
         out("EXP_ENCOUNTER_UPDATE", { encounter_id: b.id, busy_by: null });
+        return;
+      }
+      if (G08 && p.cur && p.cur.battle === b) {
+        msg.battle = battlePub();
+        g08Next(p.cur, msg);
+        if (msg.battle.retreat) {
+          stopNpc(); p.cur = null;
+          out("EXP_BATTLE", msg);
+          out("EXP_ENCOUNTER_UPDATE", { encounter_id: b.id, busy_by: null });
+          return;
+        }
+        out("EXP_BATTLE", msg);
+        npcAnswerLater();
         return;
       }
       if (p.cur && p.cur.battle === b) {
@@ -389,7 +566,7 @@
         + (cal.length && cal.reduce((a, b) => a + b, 0) / cal.length >= 1.5 ? 1 : 0);
       later(300, () => out("EXP_CLEAR", { stars: p.stars, exploration: s.exploration,
                                           lights: p.lights, level: p.level, log: p.log, mistakes: p.mistakes.filter(m => !m.repaired),
-                                          feedback: feedback() }));
+                                          feedback: feedback(), recap: recap() }));
     }
 
     // ------------------------------------------------------------------ 互問：假玩家「小華」會接受、出題、回答、評分
@@ -431,7 +608,138 @@
       });
     }
 
+    // ---------------------------------------------------------------- 日影盤（假）：SPEC-PACK §1.2 範例活動，判準只為預覽
+    const LAB_ITEM = {
+      item_id: "sa-p2-flagpole", prompt: "我想在正午把箱子放進旗桿的影子裡。地上的圈是早晨影子的長度。正午時，影子的尖端會在哪裡？",
+      parameters: { poles: [{ pole_id: "std", label: "旗桿", height: 1, show_from: "predict" }],
+        angles: [15, 30, 45, 60, 75].map(d => ({ angle_id: "a" + d, deg: d })), subject_pole: "std", morning: "a30", noon: "a60",
+        path: ["a15", "a30", "a45", "a60"], on_tolerance: 0.05 },
+      predict_choices: [{ choice_id: "inside", text: "晨線內" }, { choice_id: "on", text: "剛好在晨線上" }, { choice_id: "outside", text: "晨線外" }],
+      evidence: { item_id: "sa-p2-ev", prompt: "挑兩次可以公平比較的觀察，再排出「原因 → 結果」。", observation_ids: ["std@a30", "std@a60", "tall@a30", "tall@a60"],
+        cards: [{ card_id: "c_sun_higher", text: "太陽比較高" }, { card_id: "c_shadow_shorter", text: "影子比較短" }, { card_id: "c_pole_taller", text: "桿子比較高" }, { card_id: "c_shadow_longer", text: "影子比較長" }] },
+    };
+    const LAB_VARIANT = { item_id: "sa-p2-bamboo", prompt: "曬穀場的同一根竹竿，同一天量了三次影長：0.9 公尺、1.6 公尺、2.4 公尺。哪一次最接近正午？",
+      choices: [{ choice_id: "b_09", text: "0.9 公尺那次" }, { choice_id: "b_16", text: "1.6 公尺那次" }, { choice_id: "b_24", text: "2.4 公尺那次" }] };
+    const LAB_PROBE = { item_id: "sa-p2-probe-mast", prompt: "港口的船桅在早上的影子很長。正午時，同一根船桅的影子會？",
+      choices: [{ choice_id: "m_a", text: "變短" }, { choice_id: "m_b", text: "變長" }, { choice_id: "m_c", text: "一樣長" }] };
+    const shadowLen = (h, a) => Math.round(h / Math.tan(+a.slice(1) * Math.PI / 180) * 100) / 100;
+    function labPub() {
+      const L = labRun, revealed = L.phase === "revealed";
+      const poles = revealed ? [["std", 1], ["tall", 2]] : [["std", 1]];
+      return { lab_id: L.lab_id, encounter_id: L.encounter_id, path: L.path, phase: L.phase,
+        members: [{ user: p.user, status: revealed ? "working" : L.status, online: true }],
+        controls: { sun: { holder: L.holder, value_id: L.value, rev: L.rev, idle_ms: L.holder ? 0 : null, noon_any: false } },
+        start: L.phase === "forming" ? null : undefined,
+        shadows: L.phase === "predict" ? [{ pole_id: "std", length: shadowLen(1, "a30") }] : poles.map(([id, h]) => ({ pole_id: id, length: shadowLen(h, L.value) })),
+        observations: revealed ? ["std@a30", "std@a60", "tall@a30", "tall@a60"].map(o => ({ obs_id: o, length: shadowLen(o.startsWith("tall") ? 2 : 1, o.split("@")[1]) })) : undefined };
+    }
+    function labPriv() {
+      const L = labRun;
+      let item = L.stage === "variant" ? LAB_VARIANT : JSON.parse(JSON.stringify(LAB_ITEM));
+      if (L.phase === "revealed" && item.parameters) item.parameters.poles.push({ pole_id: "tall", label: "高桿", height: 2, show_from: "revealed" });
+      if (["idle", "done"].includes(L.stage) && L.phase === "forming") item = null;
+      const out = { lab_id: L.lab_id, attempt_id: "mock-t1", stage: L.stage, item, locked: L.locked, result: L.result, assist: L.assist, variant_left: L.variantLeft, guide: null };
+      if (L.probe && !L.probeOutcome) out.probe = LAB_PROBE;           // Server private_of 的位置
+      return out;
+    }
+    function labOut() { out("EXP_SCENE", { effects: [], labs: labRun && labRun.phase !== "closed" ? [{ lab_id: labRun.lab_id, encounter_id: labRun.encounter_id, path: labRun.path, members: [p.user], joinable: labRun.phase === "forming" }] : [] }); }
+    function labState() { out("EXP_STATE", { ...state(), private: labRun ? { ...labPriv(), ...(landGoal ? { landing_goal: landGoal } : {}) } : (landGoal ? { landing_goal: landGoal } : null) }); }
+    const labReply = () => { labState(); return { lab: labPub(), private: labPriv() }; };
+    const LAB = {
+      start() { const L = labRun; if (L.phase !== "forming") return "現在還不能做這件事。"; L.phase = "predict"; L.stage = "predicting"; L.status = "predicting"; labOut(); return labReply(); },
+      predict(pl) {
+        const L = labRun;
+        if (L.probe && !L.probeOutcome && ["done", "retry_later"].includes(L.stage)) {      // 探針：立即判定、不計分
+          if ("use_charm" in pl) return "內容格式不正確，請檢查後再送出。";
+          L.probeOutcome = "answered";
+          const ok = pl.choice_id === "m_a";
+          return { ...labReply(), result: { probe: { verdict: ok ? "ok" : "wrong", correction: "太陽越高，影子越短；正午太陽最高。", source: "課本 第 2 章" } } };
+        } if (L.stage !== "predicting") return "這一步你已經送出過了。";
+        L.locked = { choice_id: pl.choice_id, level: pl.level, use_charm: !!pl.use_charm };
+        L.stage = "locked"; L.status = "locked"; L.phase = "operate"; L.holder = p.user; L.value = "a30"; L.rev = 0;
+        return labReply();
+      },
+      move(pl) {
+        const L = labRun; if (L.phase !== "operate") return "現在還不能做這件事。";
+        if (pl.rev !== L.rev) return { __err: { code: "STALE_REVISION", control_id: "sun", rev: L.rev } };
+        L.value = pl.value_id; L.rev++;
+        if (L.value === "a60") {
+          const ok = L.locked.choice_id === "inside", lv = L.locked.level;
+          const lights = ok ? LIGHTS_OK[lv] : -LIGHTS_WRONG[lv], hp = ok ? 0 : HP_LOSS[lv];
+          p.lights = Math.max(0, p.lights + lights); p.hp = Math.max(0, p.hp - hp);
+          L.phase = "revealed"; L.holder = null; L.stage = "evidence"; L.first = ok ? "ok" : "wrong";
+          L.result = { verdict: L.first, lights, hp_loss: hp, line: { template_id: ok ? "reveal_ok" : "reveal_wrong", text: ok ? "跟你想的一樣，影子縮進晨線裡了。" : "咦，影子縮進晨線裡了。太陽變高了呢。" } };
+        }
+        return labReply();
+      },
+      yield() { labRun.holder = null; labRun.rev++; return labReply(); },
+      take(pl) { if (pl.rev !== labRun.rev) return { __err: { code: "STALE_REVISION", control_id: "sun", rev: labRun.rev } }; labRun.holder = p.user; labRun.rev++; return labReply(); },
+      evidence(pl) {
+        const L = labRun, ids = pl.choice_ids || [];
+        const fair = [["std@a30", "std@a60"], ["tall@a30", "tall@a60"]].some(f => f.every(x => ids.slice(0, 2).includes(x)));
+        const seq = ids[2] === "c_sun_higher" && ids[3] === "c_shadow_shorter";
+        if (fair && seq) {
+          L.stage = L.first === "ok" ? "done" : "variant";
+          L.result = { verdict: "ok", line: { template_id: "ev_ok", text: "同一根桿子、太陽變高，影子就變短。" } };
+          if (L.stage === "done") { p.done.add(L.encounter_id); p.items.hint++; pushState(); }
+          return labReply();
+        }
+        L.evTries = (L.evTries || 0) + 1;
+        L.result = { verdict: fair ? "partial" : "wrong", line: fair ? { template_id: "ev_sequence", text: "先改變的是太陽，還是影子？" } : { template_id: "ev_confounded", text: "兩次量的是同一根桿子嗎？" } };
+        if (L.evTries >= 2) { L.assist = [...L.assist, "evidence_shown"]; L.result.demo = { choice_ids: ["std@a30", "std@a60", "c_sun_higher", "c_shadow_shorter"], line: { template_id: "ev_ok", text: "同一根桿子、太陽變高，影子就變短。" } }; }
+        return labReply();
+      },
+      transfer(pl) {
+        const L = labRun, ok = (pl.choice_ids || [])[0] === "b_09";
+        L.stage = ok ? "done" : "retry_later"; if (!ok) L.variantLeft--;
+        L.result = ok ? { verdict: "ok", line: { template_id: "variant_ok", text: "換成竹竿你也看得出來！" } }
+          : { verdict: "wrong", correction: "同一根竹竿，影子越短表示太陽越高，越接近正午。", source: "課本 第 2 章", line: { template_id: "variant_wrong", text: "沒關係，下一座島再試一次。" } };
+        if (ok) { p.done.add(L.encounter_id); pushState(); }
+        return labReply();
+      },
+      observe() { return "現在還不能做這件事。"; },
+      join() { return "有人正在進行這個事件，或你已經在另一個事件裡。"; },
+      leave() {
+        if (labRun.probe && !labRun.probeOutcome) labRun.probeOutcome = "skipped";      // 離開即略過
+        const keep = ["evidence", "variant", "retry_later", "locked"].includes(labRun.stage) && !labRun.probe;
+        p.cur = null; labRun.phase = "closed";
+        labOut();
+        const res = { lab: labPub(), private: labPriv() };
+        if (!keep) labRun = null; else labRun.held = true;
+        return res;
+      },
+    };
+
     const handlers = {
+      EXP_LAB(pl) {
+        if (!labRun || pl.lab_id !== labRun.lab_id) return "現在還不能做這件事。";
+        const r = LAB[pl.action] ? LAB[pl.action](pl) : "現在還不能做這件事。";
+        return r;
+      },
+      EXP_RALLY_SKIP() { return {}; },
+      // W5-4（房內 EXP_PORT_CHECK）：登島目標是學徒檢查時才有；&tc=none → teach_check null（目標不變）
+      EXP_PORT_CHECK(pl) {
+        if (!landGoal || landGoal.kind !== "teach_check") return "現在還不能做這件事。";
+        if (!teachCheck) { let none = false; try { none = new URLSearchParams(location.search).get("tc") === "none"; } catch (e) { /* 沒有網址 */ }
+          teachCheck = APP.createMockTeachCheck({ none }); }
+        const v = teachCheck.step(pl);
+        return typeof v === "string" ? v : { teach_check: v };
+      },
+      // W4 P1-A（protocol §3 EXP_GUIDE、EXP_IDLE）：學徒模式與求助示範；閒置指路每區一次
+      EXP_GUIDE(pl) {
+        const LINES = { follow: "我跟著你，需要時按求助。", hidden: "我先躲起來，有需要再叫我。", muted: null,
+                        help: "看我示範一次：先挑能公平比較的兩次觀察。" };
+        if (pl.action !== "help") guideMode = pl.action;
+        const text = LINES[pl.action];
+        return { guide: { turn_id: ++guideTurn, mode: guideMode, memory: [],
+          line: text ? { intent_id: pl.action, template_id: "mock_" + pl.action, text, source: "template" } : null } };
+      },
+      EXP_IDLE() {
+        const zone = Math.max(0, W.zones.findIndex(z => p.z <= z.south && p.z >= z.north));
+        if (idleZones.has(zone)) return { landmark: null };
+        idleZones.add(zone);
+        return { landmark: { landmark_id: "lm_z" + zone, zone } };
+      },
       EXP_PEER_INVITE(pl) {
         if (pl.user !== NPC) return "內容格式不正確，請檢查後再送出。";
         if (peer) return "有人正在進行這個事件，或你已經在另一個事件裡。";
@@ -475,6 +783,23 @@
         const fr = frontier();
         if (e.zone === -1 ? fr < W.zones.length : e.zone > fr) return "這裡還沒開放：先完成這一區的事件，或打倒前一區的關主。";
         if (Math.hypot(p.x - e.x, p.z - e.z) > 3.5) return "離得太遠了，再走近一點。";
+        if (pl.path === "solo_lab" && e.encounter_id === LAB_VILLAGER && labTextOk && !probeSeen && !p.cur) {   // 探針文字版入口
+          probeSeen = true;
+          labRun = { lab_id: "S2", encounter_id: e.encounter_id, path: "solo_lab", phase: "revealed", stage: "done", status: "working",
+                     holder: null, value: "a60", rev: 0, locked: null, result: null, assist: [], variantLeft: 2, probe: true };
+          p.cur = { id: e.encounter_id, lab: true };
+          labOut();
+          return labReply();
+        }
+        if (pl.path && e.encounter_id === LAB_VILLAGER) {        // SPEC-EXP-LAB P01、L01、P23
+          if (labRun && labRun.held) { labRun.held = false; labRun.phase = labRun.stage === "locked" ? "operate" : "revealed"; labRun.path = "solo_lab"; }
+          else labRun = { lab_id: "S1", encounter_id: e.encounter_id, path: pl.path, phase: pl.path === "solo_lab" ? "predict" : "forming",
+                          stage: pl.path === "solo_lab" ? "predicting" : "idle", status: pl.path === "solo_lab" ? "predicting" : "joined",
+                          holder: null, value: "a30", rev: 0, locked: null, result: null, assist: [], variantLeft: 2 };
+          p.cur = { id: e.encounter_id, lab: true };
+          labOut();
+          return labReply();
+        }
         if (p.done.has(e.encounter_id) || p.bosses.has(e.encounter_id)) return "這一步你已經送出過了。";
         if (!solo && e.kind === "boss") {
           if (e.zone >= 0 && !state().boss_ready[e.zone]) return "這裡還沒開放：先完成這一區的事件，或打倒前一區的關主。";
@@ -490,6 +815,12 @@
           cur.q = d.rounds[0].question; cur.key = d.rounds[0].key;
           pub.boss_name = d.boss_name;
           pub.battle = { hp: d.hp, hp_max: d.hp, round: 1, max_rounds: 8 };
+          if (G08) {                                             // 單人不限時（left_s null）
+            cur.q = null; cur.offer = { round: 1 };
+            p.cur = cur;
+            out("EXP_ENCOUNTER_UPDATE", { encounter_id: e.encounter_id, busy_by: p.user });
+            return { encounter: pub, mode_offer: offerOf(1, null) };
+          }
         } else if (e.kind === "scholar") {
           if (!p.mistakes.some(m => !m.repaired)) { pub.line = "你目前沒有答錯的題目，繼續探索吧！"; return { encounter: pub }; }
           cur.q = d.attempts[0].question; cur.key = d.attempts[0].key; cur.mistake = true;
@@ -502,32 +833,56 @@
         out("EXP_ENCOUNTER_UPDATE", { encounter_id: e.encounter_id, busy_by: p.user });
         return { encounter: pub };
       },
+      EXP_BOSS_MODE(pl) {
+        const cur = p.cur;
+        if (!G08 || !cur || cur.id !== pl.encounter_id || !cur.offer || cur.offer.round !== pl.round) return { __err: { code: "WRONG_STEP" } };
+        return g08Pick(cur, pl.mode, cur.battle && cur.battle.team ? battle : null);
+      },
       EXP_ANSWER(pl) {
         const cur = p.cur;
         if (!cur || cur.id !== pl.encounter_id) return "現在還不能做這件事。";
+        if (!cur.q) return "現在還不能做這件事。";
         cur.level = pl.level; cur.charm = pl.use_charm;
         if (cur.q.type === "talk") {
           cur.text = String(pl.answer);
           // 假伺服器：用字數粗估。judge=manual 模擬沒有 AI（自動比對），否則模擬 AI 判定
           const v = cur.text.length >= 14 ? "ok" : cur.text.length >= 6 ? "partial" : "wrong";
+          if (cur.id === LAB_VILLAGER && v === "ok") labTextOk = true;
           if (judge === "manual") {
             const feedback = { ok: "講到重點了。", partial: "講到一部分，還少了關鍵的地方。", wrong: "說得太少了，村民還聽不懂。" }[v];
             return { result: apply(cur, v, { judge: "auto", feedback }) };
           }
           later(1400, () => {
             if (p.cur !== cur) return;
-            out("EXP_RESULT", apply(cur, v, { judge: "ai" }));
+            const res = apply(cur, v, { judge: "ai" });
+            if (cur.id === LAB_VILLAGER) res.probe_available = v === "ok" && !probeSeen;     // SPEC-PROTO（W2 補）
+            out("EXP_RESULT", res);
           });
           return { pending: "ai" };
         }
         cur.text = readable(cur.q, pl.answer);
         const [v, detail] = grade(cur.q, cur.key, pl.answer);
-        return { result: apply(cur, v, detail) };
+        const reveal = cur.q.mode === "compose" ? composeReveal(cur.key, pl.answer) : null;
+        const result = apply(cur, v, detail);
+        if (reveal) result.compose_reveal = reveal;
+        return { result };
       },
       EXP_TALK(pl) {
         const t = p.talk;
         if (!t || t.encounter_id !== pl.encounter_id || t.stage !== pl.stage) return "現在還不能做這件事。";
-        if (pl.skip) { p.talk = null; pushState(); return {}; }      // 判定中也可以先離開（uxredesign R3）
+        if (pl.skip) {                                               // 判定中也可以先離開（uxredesign R3）
+          p.talk = null; pushState();                                // 迷霧追問：略過、離開即結束（菁英的第 2 則只在答完後）
+          // I-12：追問略過也回更正與出處（SPEC-EXP-AI §3.1）
+          return t.stage === "followup" ? { talk_result: { encounter_id: t.encounter_id, stage: t.stage, point_name: t.point_name,
+            correction: { correction: t.correction || "", source: t.source || "" } } } : {};
+        }
+        if (pl.choice_id != null) {                                    // I-12：選擇題追問，立即判定
+          const ch = ((t.followup && t.followup.choices) || []).find(c => c.choice_id === pl.choice_id);
+          if (!ch || t.stage !== "followup") return "這個答案不在選項裡。";
+          const res = talkFinish(t, ch.text, pl.choice_id === t.answer ? "ok" : "wrong", { judge: "auto", feedback: pl.choice_id === t.answer ? "講到重點了。" : "再想想看。" });
+          res.correction = { correction: res.correction || "", source: res.source || "" };
+          return { talk_result: res };
+        }
         if (t.awaiting) return "這一步你已經送出過了。";
         const text = String(pl.text || "").trim();
         const v = text.length >= 14 ? "ok" : text.length >= 6 ? "partial" : "wrong";
@@ -581,7 +936,7 @@
         const s = state();
         return { log: p.log.slice(-200), mistakes: p.mistakes.filter(m => !m.repaired), lights: p.lights, level: p.level,
                  exploration: s.exploration, cleared: p.cleared, stars: p.cleared ? p.stars : null, visit: { answers: p.log.length, lights: p.lights },
-                 feedback: feedback() };
+                 feedback: feedback(), recap: recap() };
       },
       EXP_USE_ITEM(pl) {
         if ((p.items[pl.item] || 0) <= 0) return "內容格式不正確，請檢查後再送出。";
@@ -609,9 +964,12 @@
         if (opts.preset === "boss") { W.encounters.filter(e => e.zone === 0 && e.kind !== "boss" && e.kind !== "scholar").slice(0, 3).forEach(e => p.done.add(e.encounter_id)); }
         if (opts.preset === "summit") W.zones.forEach(z => p.bosses.add(`z${z.index}-boss`));
         if (opts.preset === "shared") shared.total = SHARED_GOALS[0] - 3;
+        let lk = null; try { lk = new URLSearchParams(location.search).get("landing"); } catch (e) { /* 沒有網址 */ }
+        landGoal = makeLanding(lk);
         const npc = { user: "小華", x: 4, z: W.zones[0].south - 6, heading: 0 };
         rally = battle = jig = npcAt = null;
-        out("EXP_WORLD", { ...W, me: { user, x: p.x, z: p.z, heading: p.h }, players: solo ? [] : [npc], rallies: [], busy: {}, first_visit: !opts.preset || solo,
+        const Wx = labMode ? { ...W, exp_ai: 1, labs: [], encounters: W.encounters.map(e => e.encounter_id === LAB_VILLAGER ? { ...e, lab: true } : e) } : W;
+        out("EXP_WORLD", { ...Wx, me: { user, x: p.x, z: p.z, heading: p.h }, players: solo ? [] : [npc], rallies: [], busy: {}, first_visit: !opts.preset || solo,
                             chat: [{ user: NPC, text: "我先往山頂那邊探探路！" }], shared: sharedPublic() });
         pushState();
         clearInterval(npcTimer);
@@ -627,7 +985,9 @@
       send(action, json) {
         const pl = typeof json === "string" ? JSON.parse(json || "{}") : json;
         const r = handlers[action](pl);
+        if (r && r.__err) { later(120, () => emit({ kind: "reply", action, ok: false, payload: r.__err, request: pl })); return ""; }
         if (typeof r === "string") { reply(action, { code: "ERROR" }, false); emit({ kind: "toast", text: r, level: "error" }); return ""; }
+        if (action === "EXP_LAB") { later(120, () => emit({ kind: "reply", action, ok: true, payload: r || {}, request: pl })); return ""; }
         reply(action, r || {});
         return "";
       },

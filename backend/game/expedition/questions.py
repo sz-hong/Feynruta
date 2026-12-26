@@ -41,6 +41,17 @@ def auto_quiz(c: Concept) -> list[dict]:
     return out
 
 
+def live_fog(f: FogSegment) -> bool:
+    """§1.8：只有已審核的段落可上正式島。`review: pending`（主題包或 AI 段落皆同）一律不出；
+    未標 review 的 AI 段落（Server 產生、經 _apply_fog 驗證）照現行輪流出。"""
+    return f.review != "pending"
+
+
+def pack_fog_ids(c: Concept) -> list[str]:
+    """迷霧怪與關主可用的主題包段落：恰 1 句錯、且未標 pending。"""
+    return [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1 and live_fog(f)]
+
+
 def chain_steps(c: Concept) -> list[str]:
     """遺跡（因果鏈）的步驟：優先用 causal_steps；否則把 chain 的配對串成最長路徑（至少 3 步）。"""
     if c.causal_steps:
@@ -135,6 +146,12 @@ def _interleave(first: list[str], second: list[str]) -> list[str]:
     return out
 
 
+def _ids(qtype: str, c: Concept, native_id: str) -> dict:
+    """關主／遭遇題的 `item_id`、`context_id`（w4-rulings §1.3、learning 6）：只在 key（Server 端）。
+    item_id = `{qtype}:{concept_id}:{題目原 ID}`，包內唯一且同一題固定；這些題沒有情境，context_id 為 None。"""
+    return {"item_id": f"{qtype}:{c.concept_id}:{native_id}"[:64], "context_id": None}
+
+
 def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: int,
                   rng: random.Random, extra: Optional[dict] = None,
                   ai_fogs: Sequence[FogSegment] = ()) -> tuple[dict, dict]:
@@ -154,23 +171,29 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
             public["prompt"] = f"重講一次：「{p.name}」。"
         key = {"open": True, "concept_id": c.concept_id, "point_id": pid,
                "answer_card": {"name": p.name, "content": p.content, "source": p.source}, "hint": p.hint,
-               "correction": p.content, "source": p.source}
+               "correction": p.content, "source": p.source, **_ids("talk", c, pid)}
         return public, key
     if qtype == "fog":
-        pool = {f.fog_id: f for f in c.fog}
-        pool.update({f.fog_id: f for f in ai_fogs})
-        base = ref.get("fog_ids") or [f.fog_id for f in c.fog if sum(s.is_error for s in f.sentences) == 1]
-        ids = _interleave(list(base), [f.fog_id for f in ai_fogs])
+        live_ai = [f for f in ai_fogs if live_fog(f)]
+        pool = {f.fog_id: f for f in c.fog if live_fog(f)}
+        pool.update({f.fog_id: f for f in live_ai})
+        base = [i for i in (ref.get("fog_ids") or pack_fog_ids(c)) if i in pool]
+        ids = _interleave(base, [f.fog_id for f in live_ai])
+        if not ids:
+            raise ValueError(f"concept {c.concept_id}: no approved fog segment")
         fog = pool[ids[attempt % len(ids)]]
         err = next(s for s in fog.sentences if s.is_error)
         m = next((m for m in c.misconceptions if m.id == err.misconception), None)
         correction = f"{m.correct}。{m.why}" if m else (fog.reason_choices[fog.correct_choice] if fog.reason_choices else "")
         public = {"type": "fog", "concept_id": c.concept_id,
                   "sentences": [{"sentence_id": s.id, "text": s.text} for s in fog.sentences],
-                  "reason_choices": list(fog.reason_choices)}
+                  "reason_choices": list(fog.reason_choices),
+                  "origin": fog.origin}                # SPEC-AI §1.1 第 1 條（P0）：Client 顯示「AI 練習段落」
         key = {"error_id": err.id, "correct_choice": fog.correct_choice, "has_reasons": bool(fog.reason_choices),
                "concept_id": c.concept_id, "point_id": _closest_point(c, correction), "correction": correction,
-               "wrong_text": err.text, "source": m.source if m else ""}
+               "wrong_text": err.text, "source": m.source if m else "",
+               "origin": fog.origin,                # SPEC-AI §1.1 第 1 條；key 只留在 Server
+               **_ids("fog", c, fog.fog_id)}
         return public, key
     if qtype == "chain":
         steps = chain_steps(c)
@@ -182,7 +205,7 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
         public = {"type": "chain", "concept_id": c.concept_id, "cards": shuffled,
                   "prompt": "把石塊照正確的因果順序排好（從原因到結果）。"}
         key = {"order": ids, "concept_id": c.concept_id, "point_id": _closest_point(c, "".join(steps)),
-               "correction": " → ".join(steps), "source": c.points[0].source}
+               "correction": " → ".join(steps), "source": c.points[0].source, **_ids("chain", c, "steps")}
         return public, key
     if qtype in ("quiz", "scenario"):
         if qtype == "quiz":
@@ -199,14 +222,32 @@ def make_question(pack: Pack, qtype: str, concept_id: str, ref: dict, attempt: i
         key = {"answer": item["answer"], "concept_id": c.concept_id,
                "point_id": _closest_point(c, item["prompt"] + item.get("explain", "")),
                "correction": item.get("explain") or item["choices"][item["answer"]], "source": item.get("source", ""),
-               "wrong_text": item["prompt"]}
+               "wrong_text": item["prompt"],
+               **_ids(qtype, c, item.get("scenario_id") or item.get("quiz_id"))}
         return public, key
     raise ValueError(f"unknown question type: {qtype}")
 
 
+def _excluded_ids(pack: Pack, cid: str, qtype: str, exclude: Optional[dict]) -> Optional[list[str]]:
+    """擴充房的洩答排除（specs/content-pack.md §1.9.2）：這座島排除後該概念該題型還能出的題號；
+    該概念沒有排除時回傳 None（照現行出題，不改亂數用量）。"""
+    ex = (exclude or {}).get(cid)
+    if not ex:
+        return None
+    c = pack.concept(cid)
+    if qtype == "fog":
+        return [f for f in pack_fog_ids(c) if f not in ex["fog_ids"]]
+    if qtype == "quiz":
+        return [q["quiz_id"] for q in auto_quiz(c) if q["quiz_id"] not in ex["quiz_ids"]]
+    if qtype == "scenario":
+        return [s.scenario_id for s in c.scenarios if s.scenario_id not in ex["scenario_ids"]]
+    return None
+
+
 def boss_round_type(pack: Pack, concept_ids: list[str], round_no: int, last_type: Optional[str],
-                    rng: random.Random) -> tuple[str, str]:
-    """關主戰這一回合的（概念、題型）：題型輪流（不連續兩題同類型），概念從 concept_ids 輪流。"""
+                    rng: random.Random, exclude: Optional[dict] = None) -> tuple[str, str]:
+    """關主戰這一回合的（概念、題型）：題型輪流（不連續兩題同類型），概念從 concept_ids 輪流。
+    exclude：World.excluded（擴充房的洩答排除）；排除後沒有題目的題型不抽。"""
     cid = concept_ids[round_no % len(concept_ids)]
     c = pack.concept(cid)
     types = [t for t in BOSS_TYPES if t != last_type]
@@ -214,16 +255,24 @@ def boss_round_type(pack: Pack, concept_ids: list[str], round_no: int, last_type
         types = [t for t in types if t != "chain"]
     if not c.scenarios:
         types = [t for t in types if t != "scenario"]
+    if not pack_fog_ids(c):                    # §1.8：沒有已審核的段落就不抽迷霧題
+        types = [t for t in types if t != "fog"]
+    types = [t for t in types if _excluded_ids(pack, cid, t, exclude) != []]
     return cid, types[(round_no + rng.randrange(len(types))) % len(types)]
 
 
 def boss_round_question(pack: Pack, cid: str, qtype: str, round_no: int, rng: random.Random,
-                        offset: int = 0, ai_fogs: Sequence[FogSegment] = ()) -> tuple[dict, dict]:
-    """關主戰的一題；合作戰同一回合每個人用同一種題型，offset 讓每個人拿到不同題目。"""
+                        offset: int = 0, ai_fogs: Sequence[FogSegment] = (),
+                        exclude: Optional[dict] = None) -> tuple[dict, dict]:
+    """關主戰的一題；合作戰同一回合每個人用同一種題型，offset 讓每個人拿到不同題目。
+    exclude：World.excluded；有排除時只從排除後的題號輪流。"""
     c = pack.concept(cid)
     ref: dict = {}
     if qtype == "talk":
         ref = {"point_id": c.points[(round_no + offset + rng.randrange(len(c.points))) % len(c.points)].point_id}
+    ids = _excluded_ids(pack, cid, qtype, exclude)
+    if ids:
+        ref = {{"fog": "fog_ids", "quiz": "quiz_ids", "scenario": "scenario_ids"}[qtype]: ids}
     return make_question(pack, qtype, cid, ref, round_no + offset + rng.randrange(7), rng, ai_fogs=ai_fogs)
 
 

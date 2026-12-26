@@ -109,7 +109,7 @@
   .nextstep.pulse { animation: nextIn .5s ease-out; }
   /* 左上角木牌（v12.2，RUN-uxredesign-005 P4）：所有區塊用同一條左緣 12px，上下間距 ≥ 8px；
      港口的「下一步」放在玩家名稱右邊同一列（--next-left 由 lobby.js 依名稱寬度算），港口選單在下一列 */
-  body.harbor-top .nextstep { top: 10px; left: var(--next-left, 12px); max-width: min(520px, calc(100vw - var(--next-left, 12px) - 480px)); }
+  body.harbor-top .nextstep { top: var(--next-top, 10px); left: var(--next-left, 12px); max-width: var(--next-max, min(520px, calc(100vw - var(--next-left, 12px) - 480px))); }
   .logbook { left: 12px !important; top: 58px !important; }
   /* 引導箭頭（v12.3，RUN-uxredesign-006）：發光的島不在畫面裡時，貼著邊緣指向它 */
   .guide-arrow { position: absolute; z-index: 5; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 2px;
@@ -141,7 +141,8 @@
   .bubbletext b { color: #8a4a0c; }
 
   /* ---------- 提示訊息 ---------- */
-  #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px;
+  #toasts { position: fixed; top: 108px;   /* 在左上「下一步」列（top 58px）之下，窄視窗不互相蓋住（W2b 目視檢查） */
+            left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px;
             align-items: center; pointer-events: none; z-index: 50; }
   .toast { background: rgba(10,20,34,.92); border: 1px solid rgba(255,255,255,.16); border-left: 4px solid var(--gold);
            padding: 9px 16px; border-radius: 10px; font-size: 15px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
@@ -179,6 +180,24 @@
   .chat { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto; font-size: 14px; margin-bottom: 6px; }
   .chat div b { color: #5a3410; }
   .bar { height: 12px; border-radius: 6px; background: rgba(0,0,0,.15); overflow: hidden; }
+  /* 語音套件的安裝畫面（G11，PM-15） */
+  .vpack-modal { width: min(560px, 94vw); }
+  .vpack { display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.55; }
+  .vpack p { margin: 0; }
+  .vpack-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; padding: 8px 10px; border-radius: 10px;
+                 background: rgba(120,80,20,.08); border: 1px solid rgba(120,80,20,.25); }
+  .vpack-row { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+  .vpack-k { color: var(--ink-soft); }
+  .vpack-ok { color: #2f7a4b; font-weight: 700; }
+  .vpack-warn, .vpack-err { color: #a3311c; font-weight: 700; }
+  .vpack-progress .bar { height: 14px; }
+  .vpack-phase { font-size: 13px; margin-top: 3px; }
+  .vpack-actions { gap: 8px; flex-wrap: wrap; }
+  .vpack-note { font-size: 13px; color: var(--ink-soft); }
+  .vpack-offline summary { cursor: pointer; font-weight: 700; }
+  .vpack-offline p, .vpack-offline ul { font-size: 13px; margin: 4px 0; word-break: break-all; }
+  .vpack-offline .vpack-path { display: block; font-size: 12px; padding: 4px 8px; background: rgba(0,0,0,.08); border-radius: 4px; word-break: break-all; }
+  @media (max-width: 640px) { .vpack-facts { grid-template-columns: minmax(0, 1fr); } }
   .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ffd77a, #3fbf6f); transition: width 1.2s; }
 
   /* ---------- 卡片引導器（js/cards.js） ---------- */
@@ -409,6 +428,90 @@
   .exp-shared { position: absolute; right: 12px; top: 168px; width: 210px; padding: 7px 10px; border-radius: 12px; background: rgba(20,24,40,.72);
                 color: var(--text); font-size: 13px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
   .exp-shared b { color: var(--gold-2); }
+  /* 日影盤（js/explore/lab.js，client-ui §7.1） */
+  .lab-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .lab-rally { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 7; }
+  .lab-members { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; font-size: 13px; }
+  .lab-member { padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,.1); }
+  .lab-dialbox { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; margin: 6px 0; }
+  .lab-ticks { align-items: center; }
+  .lab-ticks .btn { height: auto; min-height: 0; padding: 4px 10px; }
+  .lab-dial { width: min(260px, 60vw); height: auto; }
+  @media (max-height: 720px) { .lab-dial { width: min(170px, 45vw); } }   /* 矮視窗：旗位與信心按鈕不被推到摺線下（W2b 目視檢查） */
+  .lab-dial .lab-morning { fill: none; stroke: #ffd36b; stroke-dasharray: 4 3; }
+  .lab-dial .lab-shadow { stroke: #2a3550; stroke-width: 6; stroke-linecap: round; }
+  .lab-dial.animated .lab-shadow { transition: all .25s ease-out; }
+  .lab-ticks, .lab-group, .lab-nav, .lab-cards, .lab-obs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .lab-ticks [aria-current="true"] { box-shadow: 0 0 0 2px var(--gold-2); }
+  .lab-line, .lab-note, .lab-hint, .lab-correction { margin: 6px 0; line-height: 1.5; }
+  .lab-demo-pick { outline: 2px dashed var(--gold-2); }
+  .lab-count { font-size: 13px; opacity: .8; }
+  /* W4 P1-A：導演建議卡、學徒、閒置指路、關主選題原因（js/explore/assist.js）；矮視窗縮小、不蓋住題目卡 */
+  .exp-director, .exp-idlehint { position: absolute; left: 50%; top: 108px; transform: translateX(-50%); z-index: 6; max-width: min(420px, 50vw);
+                padding: 8px 12px; border-radius: 12px; background: rgba(20,24,40,.85); color: var(--text); font-size: 14px; line-height: 1.5;
+                box-shadow: 0 4px 14px rgba(0,0,0,.3); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .exp-idlehint { top: 180px; }
+  .exp-director-head { font-weight: 700; color: var(--gold-2); }
+  .exp-guide { position: absolute; left: 12px; top: 112px; z-index: 5; max-width: min(300px, 44vw); padding: 7px 10px; border-radius: 12px;
+               background: rgba(20,24,40,.78); color: var(--text); font-size: 13px; line-height: 1.5; }
+  .exp-guidectl { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .exp-pickreason { margin: 4px 0; font-size: 13px; opacity: .9; }
+  .exp-cite { display: block; opacity: .8; }
+  .exp-fchoices { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+  .exp-fchoices [aria-checked="true"] { box-shadow: 0 0 0 2px var(--gold-2); }
+  body.exp-focus .exp-director, body.exp-focus .exp-idlehint { display: none; }
+  @media (max-height: 600px) { .exp-guide { font-size: 12px; } .exp-director, .exp-idlehint { font-size: 13px; } }
+  /* W5（G10）：回港卡與檢查學徒的做法（js/explore/port.js）；港口左側、不蓋住看板與右下角海圖；矮視窗可捲動 */
+  .port-card { position: fixed; left: 12px; bottom: 12px; z-index: 7; width: min(340px, calc(100vw - 24px)); max-height: calc(100vh - 140px); overflow-y: auto;
+               padding: 10px 12px; border-radius: 12px; background: rgba(20,24,40,.9); color: var(--text); font-size: 14px; line-height: 1.5;
+               box-shadow: 0 4px 14px rgba(0,0,0,.35); display: flex; flex-direction: column; gap: 6px; }
+  .port-card .port-title { color: var(--gold-2); }
+  .port-card p { margin: 0; }
+  .port-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .port-card small { opacity: .8; }
+  .tc-card { padding: 4px 8px; border-radius: 8px; background: rgba(255,255,255,.08); }
+  .tc-choices { display: flex; flex-direction: column; gap: 4px; }
+  .tc-choice { text-align: left; padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: transparent; color: inherit; cursor: pointer; }
+  .tc-choice[aria-checked="true"] { box-shadow: 0 0 0 2px var(--gold-2); }
+  .tc-result { padding: 6px 8px; border-radius: 8px; background: rgba(120,80,20,.25); }
+  .tc-note { opacity: .8; }
+  .port-card.port-check { bottom: 56px; max-height: calc(100vh - 200px); }     /* 島上：在「島上聊天」上方 */
+  .port-card.port-check { width: min(320px, calc(100vw - 24px)); }
+  .port-card.port-check.invite { max-height: 126px; }      /* 邀請：停在對話框（.bubble bottom 190px）下方，不重疊 */
+  /* 窄視窗（按鍵提示 .keyhint 會碰到面板）：邀請只留按鈕，目標文字已在「下一步」 */
+  @media (max-width: 920px) { .port-check.invite { width: auto; }
+    .port-check.invite .port-title, .port-check.invite .port-text { display: none; } }
+  body.tc-open .bubble, body.tc-open .keyhint { display: none; }   /* 檢查中：對話框與按鍵提示先收起，檢查完再顯示 */
+  body:has(#modal.open) .bubble { display: none; }         /* 視窗（紀錄、回顧）開著：對話框先收起，關掉後恢復（W5d） */
+  body.exp-focus .port-check { display: none; }
+  /* W4 P1-A：史料卡片（evidence_cards view）；矮視窗只捲卡片清單，不把按鈕推出畫面 */
+  .lab-cardlist { display: grid; gap: 6px; margin: 6px 0; max-height: 40vh; overflow-y: auto; }
+  @media (max-height: 720px) { .lab-cardlist { max-height: 28vh; } }
+  .lab-card { padding: 6px 9px; border-radius: 9px; background: rgba(255,255,255,.07); line-height: 1.45; }
+  .lab-card.current { box-shadow: 0 0 0 2px var(--gold-2); }
+  .lab-cardtext { margin-top: 2px; }
+  .lab-cardmeta { display: block; opacity: .8; }
+  .lab-pager { display: flex; gap: 6px; }
+  .lab-notice { margin: 4px 0 6px; font-size: 13px; line-height: 1.45; }
+  .lab-fiction { background: #8a5a12; color: #fff; }
+  .lab-draftbox { display: grid; gap: 4px; margin: 6px 0; }
+  .lab-draftinput { width: 100%; box-sizing: border-box; resize: vertical; min-height: 2.6em; max-height: 6em; font: inherit; }
+  .lab-draft { margin: 4px 0; padding: 4px 8px; border-left: 3px solid var(--gold-2); font-size: 13px; }
+  /* 個人學習分析（js/explore/analysis.js，SPEC-UI §7「回港與圖書塔」） */
+  .an-panel { margin: 8px 0; padding: 8px 10px; border-radius: 10px; background: rgba(120,80,20,.10); line-height: 1.55; }
+  .an-heading { font-weight: 700; margin-bottom: 4px; }
+  .an-line { display: flex; gap: 6px; align-items: baseline; }
+  .an-line > b { white-space: nowrap; }
+  .an-more { margin-top: 6px; }
+  .an-more summary { cursor: pointer; font-weight: 700; }
+  .an-block { margin: 6px 0; }
+  .an-title { font-weight: 700; margin: 4px 0 2px; }
+  .an-row { display: grid; grid-template-columns: 9em 1fr; column-gap: 8px; font-size: 14px; }
+  .an-row .an-extra { grid-column: 2; opacity: .75; }
+  .an-val { font-variant-numeric: tabular-nums; }
+  .an-note { font-size: 13px; opacity: .8; margin: 4px 0; }
+  .an-island { margin-top: 8px; padding-top: 6px; border-top: 1px dashed rgba(90,52,16,.35); font-size: 14px; }
+  .ai-origin { margin-left: 6px; background: #3b5b8a; color: #fff; }       /* SPEC-AI §1.1 第 1 條 */
   .exp-shared .bar { height: 8px; margin: 4px 0 3px; border-radius: 99px; background: rgba(255,255,255,.15); overflow: hidden; }
   .exp-shared .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ff9a3c, #ffd36b); }
   .exp-shared small { opacity: .75; }
@@ -547,6 +650,73 @@
   .rule-core { margin: 0 0 6px; padding: 6px 10px; background: rgba(255,215,122,.35); }
   .exp-say { font-size: 13px; color: var(--ink-soft); font-style: italic; margin: -2px 0 8px; line-height: 1.5; }
   .exp-say::before { content: "「"; } .exp-say::after { content: "」"; }
+  /* W5 G08 關主作答方式：兩種方式一樣大、一樣顯眼（G.2）；組句用按鈕操作，狀態有文字 */
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .exp-modepicks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+  .exp-modepick { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 10px; min-height: 92px; font-size: 15px; }
+  .exp-modepick small { font-size: 12px; opacity: .85; font-weight: normal; }
+  .exp-modeicon { font-size: 24px; }
+  .exp-modepicks:focus { outline: none; }
+  .exp-moderow { justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .exp-modetimer { font-size: 13px; }
+  .exp-modetimer.low { font-weight: bold; }
+  .exp-compose-slots { list-style: none; padding: 0; margin: 4px 0 8px; display: flex; flex-direction: column; gap: 4px; }
+  .exp-cslot { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px dashed rgba(0,0,0,.3); border-radius: 6px; min-height: 34px; }
+  .exp-cslot.full { border-style: solid; }
+  .exp-cslot .n { font-weight: bold; min-width: 1.2em; }
+  .exp-cslot .ctext { flex: 1; }
+  .exp-cslot-tools { display: flex; gap: 2px; }
+  .exp-compose-pool { display: flex; flex-wrap: wrap; gap: 6px; }
+  .exp-ccard.used { opacity: .55; text-decoration: line-through; }
+  /* 審查第 5 項：組句的格子和證據卡要一起看得到（4 格、5 張卡，960×600 與 600×600 都不必捲）：行距收緊 */
+  .exp-compose > label { margin: 2px 0 0; font-size: 13px; }
+  .exp-compose-slots { margin: 2px 0 4px; gap: 3px; }
+  .exp-cslot { min-height: 28px; padding: 1px 6px; font-size: 14px; }
+  .exp-cslot-tools .btn.small { padding: 1px 8px; min-height: 24px; font-size: 13px; }
+  .exp-compose-pool { gap: 4px; }
+  .exp-compose-pool .exp-ccard { padding: 3px 9px; font-size: 13px; min-height: 26px; }
+  .exp-compose-pool .exp-ccard small { font-size: 11px; }
+  .exp-morecue { align-self: center; margin: -2px 0 0; padding: 2px 14px 4px; text-align: center; font-size: 13px; font-weight: 700; flex: none;
+                 color: #5a3410; background: #efdcb2; border: 2px solid #b48e55; border-top: 0; border-radius: 0 0 10px 10px; pointer-events: none;
+                 box-shadow: 0 6px 12px rgba(0,0,0,.35); position: relative; z-index: 0; }
+  .cardx > .exp-morecue { position: sticky; bottom: -10px; align-self: stretch; margin: 4px -16px -10px; border: 0; border-radius: 0; box-shadow: none; }
+  .exp-morecue[hidden] { display: none; }
+  /* 審查第 4 項：窄的側邊卡（迷霧）裡信心三格平分寬度、字可以換行，「非常確定」不會被切掉 */
+  .exp-betrow .exp-bets { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+  .exp-betrow .exp-bet { flex: 1 1 0; min-width: 0; padding: 5px 8px; }
+  .exp-betrow .exp-bet > span { min-width: 0; overflow-wrap: anywhere; }
+  .exp-nextround { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .exp-nextround .exp-modetimer { font-size: 13px; }
+  .exp-roundpassed { margin-top: 6px; }
+  .cardnav { flex-wrap: wrap; }
+  .cardnav > .exp-roundpassed { flex: 1 0 100%; margin: 0; }
+  body.exp-bossfight .exp-label, body.exp-bossfight .exp-banner { visibility: hidden !important; }
+  /* 窄畫面的關主戰：右上的 Lv／燈火框會蓋到關主血條 → 先收起來（體力、燈火在卡片底列照樣看得到） */
+  @media (max-width: 820px) { body.exp-bossfight .exp-lv { visibility: hidden; } }
+  /* 長的關主結果卡：下一步（含倒數）黏在卡片底部，不必捲就看得到 */
+  .cardx.exp-stickynav > .cardnav { position: sticky; bottom: -10px; margin: 6px -16px -10px; padding: 8px 16px 10px; z-index: 3;
+                                    background: linear-gradient(180deg, rgba(239,220,178,.92), #efdcb2 30%); border-top: 1px dashed #c9a96a; }
+  .exp-compose-answer, .exp-creveal { margin: 2px 0 4px; }
+  .exp-compose-answer > li.item, .exp-creveal > li.item { padding: 3px 9px; margin: 2px 0; font-size: 14px; }
+  .exp-creveal .exp-source { display: inline-block; margin: 0 0 0 8px; }
+  .exp-source { margin-top: 4px; font-size: 13px; }
+  .exp-source > summary { cursor: pointer; color: #5a3410; font-weight: 700; width: max-content; }
+  .exp-source > summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  .btn:focus-visible { outline: 3px solid var(--gold-2, #f3c45a); outline-offset: 2px; }
+  /* G11 語音列（ADR-0002）：只有 Python 說有轉寫器／zh-TW 語音時才出現 */
+  .voicebar { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .voicebar[hidden], .voicebar [hidden] { display: none !important; }
+  /* 語音預覽：鍵入框與卡片上的信心收起，信心改放在「送出這段話」上方（同一個 betRow，送出的就是看得到的那一個） */
+  .cardbody:has(> .voicebar.previewing) > textarea, .cardbody:has(> .voicebar.previewing) > .meter,
+  .cardx:has(.voicebar.previewing) > .exp-betbox, .cardx:has(.voicebar.previewing) [data-answer-send] { display: none !important; }
+  .voice-above .exp-betbox { margin: 2px 0; }
+  .voice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .voicebar [data-voice="hold"] { touch-action: none; user-select: none; }
+  .voicebar [data-voice="hold"].on { box-shadow: 0 0 0 3px var(--gold-2, #f3c45a); }
+  .voicebar .btn:focus-visible, .voice-preview:focus-visible { outline: 3px solid var(--gold-2, #f3c45a); outline-offset: 2px; }
+  .voice-hint, .voice-status { font-size: 12px; color: var(--ink-soft); }
+  .voice-preview { width: 100%; box-sizing: border-box; }
+  .voice-err { font-size: 12px; color: #c0392b; }
   .exp-judge { margin-top: 6px; font-size: 13px; color: #7a5a2a; }
   .exp-feedback { margin: 8px 0 4px; padding: 8px 12px; border-radius: 10px; background: rgba(120,80,20,.12); font-size: 14px; }
   .exp-feedback ul { margin: 4px 0 0; padding-left: 20px; } .exp-feedback li { margin: 2px 0; }
@@ -664,9 +834,17 @@
 <script src="js/world.js"></script>
 <script src="js/explore/island.js"></script>
 <script src="js/explore/lantern.js"></script>
+<script src="js/explore/lab.js"></script>
+<script src="js/explore/analysis.js"></script>
+<script src="js/explore/assist.js"></script>
+<script src="js/explore/port.js"></script>
+<script src="js/explore/voice.js"></script>
+<script src="js/voicepack.js"></script>
+<script src="js/explore/boss_mode.js"></script>
 <script src="js/mock_expedition.js"></script>
 <script src="js/mock_explore.js"></script>
 <script src="js/mock_naval.js"></script>
+<script src="js/mock_port.js"></script>
 <script src="js/mock.js"></script>
 <script src="js/bridge.js"></script>
 <script src="js/screens/login.js"></script>
