@@ -491,7 +491,7 @@ steps with flags on instead.
 3. W4-SEC-6: should a follow-up repeat a point whose correction was just shown?
 4. W4-SEC-8: whether AC-EAI-07 is meant to be reachable with the reviewed pack.
 
-### W4-SEC-6 and W4-SEC-8 on `4c90d2a` (re-checked, both still open)
+### W4-SEC-6 and W4-SEC-8 on `4c90d2a` (re-checked, both still open then; W4-SEC-8 is fixed on `f8917ae`, see the next section)
 
 The rulings in `docs/plans/w4-rulings.md` (lines 151 and 153) sent both to PM or the tech lead. I found no later ruling
 or code change for either.
@@ -516,6 +516,39 @@ or code change for either.
   - What remains: either content-model adds contexts to the boss items, or the tech lead rules that AC-EAI-07 does not
     have to be reachable with the reviewed pack. After that, an end-to-end run where `pick_reason` actually fires
     should be added to the leak checks.
+
+### W4 findings: status on `f8917ae` (branch qa-w5v)
+
+Each line names the fix and the regression tests; the tests passed on `f8917ae` (228 passed across the files named
+here and the W5v files).
+
+| Finding | Status | Fix | Regression tests |
+| --- | --- | --- | --- |
+| W4-SEC-1 pending packs served in production | **Fixed** | `6385b35`; tests opt in with `allow_pending_packs` (`3d3c186`, `269e3e8`, `84ede02`) | `test_core_w4_sec.py::test_w4_sec_1_pending_pack_is_refused_and_logged`, `::test_w4_sec_1_only_the_explicit_dev_setting_loads_pending_packs`, `::test_w4_sec_1_docker_image_leaves_out_dev_packs` |
+| W4-SEC-2 markup survives draft cleaning | **Fixed** | `6385b35`; comparison signs kept `ffe0210` | `test_core_w4_sec.py::test_w4_sec_2_markup_is_cleaned_until_stable_and_comparisons_keep_their_meaning` |
+| W4-SEC-3 draft text in `events` | **Fixed** | `e79bbe1`, `1992aab` | `test_core_w4_sec.py::test_w4_sec_3_every_client_payload_logged_by_the_hub_goes_through_event_log_payload`, `::test_w4_sec_3_helper_drops_the_text`; `test_lab_w4_sec.py::test_w4_sec_3_event_log_payload_redacts_draft_text_keeps_length` |
+| W4-SEC-4 author's draft on every own `EXP_LAB` result | **Fixed** | `e79bbe1` | `test_lab_w4_sec.py::test_w4_sec_4_author_draft_rides_only_on_draft_and_draft_view_results` |
+| W4-SEC-5 invisible format characters pass cleaning | **Fixed** | `6385b35` | `test_core_w4_sec.py::test_w4_sec_5_zero_width_and_direction_marks_are_control_characters`; `test_core_sanitize.py` |
+| W4-SEC-6 follow-up answer shown just before it is asked | **Open (PM)** | none: ruled a P0 design question for PM (w4-rulings W4-SEC-6). Re-checked on `4c90d2a` (section above); `questions.py` `followup_question` is unchanged on `f8917ae` | none (not a defect until ruled) |
+| W4-SEC-7 `EXP_GUIDE` toggles commit a save | **Fixed** | `bed2407` | `test_lab_w4_sec.py::test_w4_sec_7_guide_mode_unchanged_writes_no_save`, `::test_w4_sec_7_default_mode_follow_is_unchanged_on_first_follow` |
+| W4-SEC-8 boss `pick_reason` never fires with the reviewed pack | **Fixed** (re-ruled W5v, `aaeac73`) | `acb7737` (extra same-type candidates on sure-wrong points, also solo), `1d53a19` (learning tier 2), `12f9fb1` (suggested records the tier), `f8917ae` (tier 2 needs an item never shown: `eai_v1.items_shown`) | `test_flow_w5v_boss_pick.py` (1 and 4 players, reviewed pack); `test_flow_w5v_pick_leak.py` (leak check with the reason firing, below); `test_lab_w5v_boss_extra.py`, `test_lab_w5v_shown.py`, `test_learning_boss_items.py`, `test_learning_boss_pick.py`; client `test_w5v_reason_text.py` |
+| W4-SEC-9 ambiguous exception location in logs | **Fixed** | `6385b35` | `test_core_w4_sec.py::test_w4_sec_9_where_names_the_innermost_frame_inside_this_repository`, `::test_w4_sec_9_where_falls_back_outside_the_repository` |
+
+**W4-SEC-8 leak check, no longer vacuous** (`backend/tests/test_flow_w5v_pick_leak.py`, 1 and 4 players, real Hub,
+every flag on, unmodified reviewed pack). amy predicts the shadow lab wrong at confidence 3; at the zone-2 boss she
+gets a tier-2 pick. In that round amy reconnects inside grace and resends JOIN_ROOM, and with a team ben reconnects.
+- The test fails unless the pick really happens (a tier-2 reason in amy's frames, a `suggested {source: boss}` row).
+- amy: the reason only in her own EXP_BATTLE / RESULT, never in a frame that carries a `mode_offer` (G08 G.2).
+- Not in any reconnect copy, the JOIN_ROOM resend copy or the public battle snapshot.
+- Not in any frame of any team-mate (reason key, `pick_reason`, the reason text).
+- Not in any team-mate's `/me/history`, `/me/profile`, `/me/review`, or the session replay, read after the session
+  ended (all 200). `/sessions/{id}/boss_report` is operator-only: a player's token gets 404.
+- Not in the server log (every logger, DEBUG) or any `events` row. `suggested {source: boss}` exists only for amy,
+  on p2, tier 2.
+- `items_shown`: kept in amy's save on the server, and in no frame and no REST body of anyone, amy included.
+- Sensitivity, checked by hand and reverted: logging the reason in `coop.py` and adding `items_shown` to the battle
+  snapshot each make the test fail.
+- Passed 3 + 5 times. Owners if it ever fails: lab-engine (coop.py), learning (director).
 
 ## W5-G08. Boss answer mode (`EXP_BOSS_MODE`) and `input_mode`: acceptance and probes (written before the code)
 

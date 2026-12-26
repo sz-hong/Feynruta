@@ -1502,3 +1502,58 @@ before and after; same setup as W5.11 on 357573c)
 
 Tests on 4c90d2a: the load-tool, flow and W5u set passed (107). All 37 test files named in
 `docs/plans/acceptance-matrix.md` passed (448).
+
+### W5.20 Regression on f8917ae (W5v boss picks, `items_shown`): every run passes; boss picks measured
+
+**What changed.** FR-EAI-07 now fires (W4-SEC-8 ruling, tier 2 `boss.sure_wrong_new_item`). A boss round builds up
+to 12 extra candidates and calls `director_view_for`. Each player keeps `eai_v1.items_shown` (at most 60 ids) in the
+save.
+
+**The new path was not measured by the old traffic.** The tool predicted at level 2 only, so no player had an
+unresolved confidence-3 wrong first answer. On 4c90d2a, F8G50a had 0 `suggested {source: boss}` rows; every
+predicted row had confidence 2. Two smoke runs on f8917ae (10 rooms) still had 0 picks:
+- With a share of predicts at level 3, only a player's *first* predict counts (learning `sure_wrong` needs
+  `is_first`), and the pack has one lab item.
+- A later independent ok `predicted` / `answered` / `revised` resolves the point (`build_director_view`); the
+  tool's variant (`transfer`) answered ok in the same lab.
+
+Tool change (qa-w5v): `--sure-wrong-share F`. That share of players predict wrong at level 3 on their first predict,
+then keep the misconception (always the wrong choice, no variant). `check_db` reports `boss_picks` by reason_key,
+`boss_pick_users` and `predicted_wrong_conf3`. Tests: `test_flow_loadtest_cli.py::test_sure_wrong_share_*`,
+`::test_check_db_counts_boss_picks_by_reason`. A third smoke run had 24 picks for 6 users.
+
+**Setup.**
+- Image `qa-f8917ae` was built from `git archive f8917ae`; the tool is qa-w5v.
+- Flags: W4 flags including `strategy_registry_enabled` (run3.sh), plus the G env.
+- Each run took `suite.lock` on its own, 09:38–10:12 UTC: bench, F9R1, F9G50, F9M, F9R2, bench.
+- Bench at 0.5 CPU: 91.1 and 92.2 ms. Host load max 1.57, no pytest samples.
+
+| §11.3 row | F9G50 (G08, `--g08-blind`, `--sure-wrong-share 0.25`) | F9M (churn, W4 traffic) | F9R1 / F9R2 (6d6fdb5, 30+180 s) |
+| --- | --- | --- | --- |
+| other p95 < 300 ms | 34.8 PASS | 12.5 PASS | 10.5 / 8.5 |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 37.3 / 61.8 PASS | 9.5 / 48.0 PASS | 9.2 / 44.7; 7.6 / 38.0 |
+| tx p95 < 50 ms (max) | 0.35 PASS | 0.41 PASS | 0.35 / 0.36 |
+| lock wait p95 < 100 ms | 0.001 PASS | 0.001 PASS | 0.001 / 0.001 |
+| non-injected errors = 0 | 0 PASS | 0 PASS | 0 / 0 |
+| duplicate / missing (labs; G08) | 0 / 0 (3015); 0 / 0 PASS | 0 / 0 (3703) PASS | 0 / 0 |
+| RSS < 400 MB | 167 PASS | 157 PASS | 137 / 137 |
+| gen-2 max; WAL max | 293 ms; 58.0 ms | 256 ms; 42.2 ms | |
+| CPU; throttled; core-ms per request | 38.8 %; 0.41; 1.64 | 35.0 %; 0.21; 2.08 | 33.6 %, 1.93 / 32.8 %, 1.92 |
+
+**Boss picks under load (F9G50).**
+- 1 579 battles (duration p50 0.86 s, p99 10.8 s, max 15.7 s).
+- 21 players had a confidence-3 wrong first predict; all 21 got boss picks.
+- 84 `suggested {source: boss}` rows, all `boss.sure_wrong_new_item` (tier 2); no tier 1, as expected with the
+  reviewed pack.
+- Saves carry on average 15.5 `items_shown` ids.
+- F9M has no boss traffic (F6M type), so it has 0 picks by design. It measures the `mark_shown` and save path of the
+  other encounters.
+
+**Against the references.**
+- F9M's other p95 is 1.32 × its references; F8M on 4c90d2a was 0.96 ×. EXP_LAB p95 is 1.13 ×.
+- Core-ms per request relative to the references is 1.08 (F8M: 1.02), so the churn path uses about 6 % more CPU per
+  request.
+- All values stay far under the thresholds. One run each cannot tell the host from W5v. I have not profiled it.
+
+Tests on f8917ae: the W5v, W4-SEC and AC-EAI-07 files passed (228). The new leak check
+`test_flow_w5v_pick_leak.py` passed 3 + 5 times; see `eai-p0-review.md`.
