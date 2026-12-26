@@ -472,6 +472,7 @@ class LabClient:
 
     async def open(self) -> None:
         self.note("open")
+        self.opens_n = getattr(self, "opens_n", 0) + 1
         self.expect_close, self.closed_code = False, None
         self.opened_at = round(time.perf_counter() - self.st.t0, 1)
         self.ws = await websockets.connect(self.ws_url, max_size=2 ** 22, open_timeout=30)
@@ -1139,6 +1140,16 @@ class Room:
         if m["type"] == "ERROR":
             st.err(f"EXP_LAB move noon:{m['payload'].get('code')}")
 
+    async def _boss_sample(self, where: str, c: LabClient, state: dict, reply: dict) -> None:
+        """關主戰中非預期的拒絕：本端用來決定的狀態、收到的戰況、近期事件（含踢除／重連）與 Server 的看法。"""
+        try:
+            srv = await self.seam("POST", "/_loadtest/boss_state", {"user": c.name})
+        except Exception as exc:                           # noqa: BLE001
+            srv = {"seam_error": repr(exc)}
+        self.st.sample(where, user=c.name, state=state, reply=reply.get("payload"), now=c.boss_state(), server=srv,
+                       opens=getattr(c, "opens_n", None), frames=list(getattr(c, "bhist", ()))[-8:],
+                       events=[e for e in getattr(c, "ev_hist", ()) if e[1] != "move"][-12:])
+
     async def _boss_reconnect(self, c: LabClient) -> None:
         """G08 §A.5／§G.1：選前斷線、寬限期內回來，拿回 mode_offer（倒數不重計）。"""
         self.st.g08_count("reconnect before choosing")
@@ -1252,6 +1263,7 @@ class Room:
                             st.g08_count("late choice after own deadline (expected)")
                         else:
                             st.err(f"EXP_BOSS_MODE:{r['payload'].get('code')}")
+                            await self._boss_sample(f"EXP_BOSS_MODE:{r['payload'].get('code')}", c, s, r)
                         continue
                     st.g08_count(f"mode {act}")
                     blind = getattr(self.args, "g08_blind", False)
@@ -1273,6 +1285,7 @@ class Room:
                 acted = True
                 if r["type"] == "ERROR":
                     st.err(f"EXP_ANSWER boss:{r['payload'].get('code')}")
+                    await self._boss_sample(f"EXP_ANSWER boss:{r['payload'].get('code')}", c, s, r)
                     continue
                 c.bdone.add(rnd)
                 if mode in ("free", "compose"):

@@ -171,6 +171,9 @@ def test_unexpected_refusal_is_an_error(monkeypatch):
     cs[0].script.reply = refuse
     asyncio.run(room._boss())
     assert any(k.startswith("EXP_BOSS_MODE:WRONG_STEP") or k.startswith("EXP_INTERACT") for k in st.errors), st.errors
+    if any(k.startswith("EXP_BOSS_MODE:WRONG_STEP") for k in st.errors):            # KX4 (W5.18): with a sample
+        smp = [x for x in st.samples if x["where"] == "EXP_BOSS_MODE:WRONG_STEP"]
+        assert smp and {"state", "reply", "now", "server", "frames", "events"} <= set(smp[0]), st.samples
 
 
 # ------------------------------------------------------------------ check_db: duplicate and missing boss outcomes
