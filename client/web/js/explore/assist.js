@@ -20,6 +20,7 @@
     "director.two_indep_ok": "最近兩題都自己答對了，換一個不同的場景用同一個道理。",
     "director.fallback": "依你目前的紀錄，沿用下一步建議。",
     "boss.sure_wrong_new_context": "這一回合給你換了新情境，驗證你上次很有把握的那個想法。",
+    "boss.sure_wrong_new_item": "這一回合換一題新的，再檢查一次你上次很有把握的那個想法。",   // W5v（W4-SEC-8）：不是新情境
   };
   const reasonText = key => REASON_TEXT[key] || REASON_TEXT["director.fallback"];
 

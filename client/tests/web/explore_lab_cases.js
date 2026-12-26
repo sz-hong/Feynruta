@@ -625,6 +625,27 @@ const CASES = {
     return [!leak && own.includes("換了新情境") && cleared, { leak, own, cleared }];
   },
 
+  async w5v_boss_pick_reason_new_item(page) {                    // W5v（W4-SEC-8）：第二級原因的文字（不稱新情境）
+    await island(page, "boss");
+    const base = await page.evaluate(() => {
+      const e = APP.screens.explore.debug().world.encounters.find(x => x.kind === "boss");
+      const q = window.FEYN_MOCK_EXP.questions.find(x => x.question && x.question.type === "choice") || window.FEYN_MOCK_EXP.questions[0];
+      const battle = { hp: 6, hp_max: 6, round: 1, alive: ["alice"], last: [], team: false, members: ["alice"] };
+      return { e, q: q.question, battle };
+    });
+    const start = { encounter_id: base.e.encounter_id, start: true, battle: base.battle,
+      encounter: { ...base.e, line: "來吧", boss_name: "霧王", question: base.q, battle: base.battle } };
+    await inject(page, "EXP_BATTLE", start);
+    await page.waitForSelector(".exp-panel");
+    await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: base.battle,
+      pick_reason: { reason_key: "boss.sure_wrong_new_item", point_id: "p2" } });
+    const own = await page.evaluate(() => (document.querySelector(".exp-pickreason") || {}).textContent || "");
+    await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: { ...base.battle, round: 2 }, pick_reason: null });
+    const cleared = await page.evaluate(() => !document.querySelector(".exp-pickreason"));
+    return [own.includes("這一回合換一題新的，再檢查一次你上次很有把握的那個想法。") && !own.includes("新情境") && cleared,
+      { own, cleared }];
+  },
+
   async w4b_followup_choice_by_type(page) {                       // I-12：追問卡依類型、選擇題送 choice_id（不帶 text）
     const label = await toFollowup(page);
     const a = await page.evaluate(() => { const c = document.querySelector(".exp-panel");

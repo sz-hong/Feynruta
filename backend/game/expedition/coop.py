@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import random
 
 from shared.protocol import ErrorCode, ProtocolError, server_message
 
@@ -27,6 +28,7 @@ RALLY_REACH = 6.5          # 加入集合的距離（規格 6，留一點延遲�
 JIGSAW_MIN = 2
 JIGSAW_MAX = 4
 BOSS_MAX_ROUNDS = 8
+BOSS_EXTRA_MAX = 12                                # W5v：個人化選題的額外候選上限（每回合）
 JIGSAW_PROMPT = "每個人只看得到自己手上的石塊。一起把石塊放進空位，排出正確的因果順序（從原因到結果）。"
 
 
@@ -308,7 +310,7 @@ class CoopMixin:
         mode_round = qtype == "talk" and self._boss_modes_on() and not legacy
         if mode_round:                                   # G08 A.1：講的回合只用有核可組句的重點
             qs = self._boss_mode_round(b, cid, qs)
-        picks = self._boss_picks(b, cid, qs)
+        picks = self._boss_picks(b, cid, qs, qtype=qtype, exclude=exclude, compose_only=mode_round)
         for i, u in enumerate(b["alive"]):
             cur = self.players[u].current
             slot, reason = picks.get(u, (i, None))
@@ -326,20 +328,29 @@ class CoopMixin:
             self._boss_mode_setup(b, cid)
         return True
 
-    def _boss_picks(self, b: dict, cid: str, qs: list) -> dict:
+    def _boss_picks(self, b: dict, cid: str, qs: list, qtype: str | None = None, exclude=None,
+                    compose_only: bool = False) -> dict:
         """AC-EAI-07（P1）：learning.director.pick_boss_items 依本人歷程換題；全隊 (概念, 題型) 不變。
-        旗標關（PM-2）或出錯 → 原出題順序。相容者寫一筆本人的 suggested {source: boss}。"""
+        旗標關（PM-2）或出錯 → 原出題順序。相容者寫一筆本人的 suggested {source: boss}。
+        W5v（W4-SEC-8）：有人在本概念有未解決的信心 3 答錯時，qs 後面另接同 (概念, 題型)、落在那些重點上的
+        額外候選（_boss_extra_candidates；slot ≥ 人數，只給個人化選題用），單人也能換題。"""
         if not (self.exp_ai and self.flags.get("strategy_registry_enabled")):
             return {}
         from ...learning.director import BossCandidate, boss_suggested_fields, pick_boss_items
         try:
-            cands = [BossCandidate(i, key.get("point_id"), key.get("item_id") or f"boss:{i}", key.get("context_id"))
-                     for i, (_, key) in enumerate(qs)]
             views = {}
             for u in b["alive"]:
                 v = self.director_view_for(self.players[u], cid)
                 if v is not None:
                     views[u] = v
+            wanted: list[str] = []
+            for v in views.values():
+                if v.concept_id == cid:
+                    wanted += [sw.point_id for sw in v.sure_wrong if sw.point_id not in wanted]
+            if wanted and qtype is not None:
+                qs.extend(self._boss_extra_candidates(b, cid, qtype, qs, wanted, exclude, compose_only))
+            cands = [BossCandidate(i, key.get("point_id"), key.get("item_id") or f"boss:{i}", key.get("context_id"))
+                     for i, (_, key) in enumerate(qs)]
             picks = pick_boss_items(views, players=list(b["alive"]), concept_id=cid, candidates=cands)
         except Exception:
             log.exception("boss picks failed")
@@ -349,6 +360,42 @@ class CoopMixin:
                 self._buffer_event(self.players[u], "suggested", encounter_id=b["encounter_id"],
                                    **boss_suggested_fields(views[u], cands[slot]))
         return picks
+
+    def _boss_extra_candidates(self, b: dict, cid: str, qtype: str, qs: list, points: list, exclude,
+                               compose_only: bool) -> list:
+        """W5v：同 (概念, 題型)、重點在 points 裡、本回合還沒有的題（以 item_id 去重）。只用已審核的主題包內容
+        （不含 AI 迷霧段落）、遵守這座島的洩答排除（World.excluded）；方式回合的「講」只用有核可組句的重點。
+        不用遊戲的亂數（因果鏈洗牌用本回合固定種子的區域亂數），所以沒有被選上時一切與現行相同。"""
+        from .boss_modes import compose_points
+        from .questions import _excluded_ids, auto_quiz, pack_fog_ids
+        c = self.pack.concept(cid)
+        want = set(points)
+        if qtype == "talk":
+            pool = compose_points(self.pack, cid) if compose_only else list(c.points)
+            refs = [{"point_id": pt.point_id} for pt in pool if pt.point_id in want]
+        elif qtype in ("fog", "quiz", "scenario"):
+            ids = _excluded_ids(self.pack, cid, qtype, exclude)
+            if ids is None:
+                ids = {"fog": lambda: pack_fog_ids(c), "quiz": lambda: [q["quiz_id"] for q in auto_quiz(c)],
+                       "scenario": lambda: [s.scenario_id for s in c.scenarios]}[qtype]()
+            field = {"fog": "fog_ids", "quiz": "quiz_ids", "scenario": "scenario_ids"}[qtype]
+            refs = [{field: [i]} for i in ids]
+        else:
+            refs = [{}]                                   # chain：每個概念只有一題
+        local = random.Random(f"boss-extra:{b['encounter_id']}:{b['round']}")
+        have = {key.get("item_id") for _, key in qs}
+        out = []
+        for ref in refs:
+            try:
+                q, key = make_question(self.pack, qtype, cid, ref, 0, local)
+            except (ValueError, KeyError):
+                continue
+            if key.get("point_id") in want and key.get("item_id") and key["item_id"] not in have:
+                have.add(key["item_id"])
+                out.append((q, key))
+            if len(out) >= BOSS_EXTRA_MAX:
+                break
+        return out
 
     def _battle_public(self, b: dict) -> dict:
         pub = {"hp": b["hp"], "hp_max": b["hp_max"], "round": b["round"] + 1, "max_rounds": BOSS_MAX_ROUNDS,
