@@ -396,3 +396,63 @@ def test_blind_state_after_a_reconnect_follows_the_server(tmp_path, monkeypatch)
         assert s["in_battle"] and s["round"] == 1 and s["mode"] == "offered" and not s["answered"], s
     finally:
         srv.close()
+
+
+class SoloScript(Script):
+    """Solo battle (specs/protocol.md G08: one member → no mode timeout, left_s null): the clock never times out."""
+
+    def state(self, user):
+        out = super().state(user)
+        if out.get("in_battle"):
+            out["members"] = len(self.names)
+        return out
+
+    def expire(self):
+        if len(self.names) >= 2:
+            super().expire()
+        else:
+            self.settle()
+
+
+def test_solo_battle_never_waits_for_a_timeout_that_does_not_exist(monkeypatch):
+    """Lab-engine suspect 1: a one-member battle has no mode deadline, so a "wait" plan would never end the round.
+    A real player acts; the tool must too (it chooses free instead and counts that)."""
+    st, room, cs, calls = _boss_room(monkeypatch, {"a": "wait"})
+    script = SoloScript(["a"])
+    cs[0].script = script
+    seam = room.seam
+
+    async def solo_seam(method, path, body=None):
+        if path == "/_loadtest/boss_state":
+            return script.state(body["user"])
+        return await seam(method, path, body)
+    room.seam = solo_seam
+
+    async def sleep(*a, **k):
+        script.expire()
+    monkeypatch.setattr(loadtest.asyncio, "sleep", sleep)
+    monkeypatch.setattr(loadtest, "BOSS_MAX_S", 2)
+    out = asyncio.run(room._boss())
+    assert st.errors == {}, st.errors
+    assert out[("a", "answered")] == 1
+    assert st.g08_sent.get("wait -> free (solo battle has no mode timeout)") == 1
+
+
+def test_blind_state_knows_a_solo_battle(tmp_path, monkeypatch):
+    """The server side of suspect 1: a one-member battle offers the mode with left_s null and never times out."""
+    from backend.tests import flow_g08 as g
+    g.compose_packs(tmp_path, monkeypatch)
+    g.pin_talk_first(monkeypatch)
+    srv = g.g08_server(tmp_path, 1)
+    try:
+        o, (amy,) = g.users_at_boss(srv, 1)
+        marks = g.start_battle([amy])
+        la = loadtest.LabClient(amy.name, loadtest.LabStats(g08=True), None, "ws://x", "pw")
+        _feed(la, amy, marks[0])
+        s = la.boss_state()
+        assert s["in_battle"] and s["mode"] == "offered" and s["members"] == 1, s
+        srv.advance(60)
+        _feed(la, amy, marks[0])
+        assert la.boss_state()["mode"] == "offered"                        # no timeout in a solo battle
+    finally:
+        srv.close()

@@ -447,7 +447,8 @@ class LabClient:
         q = self.bq[1] if self.bq and self.bq[0] == rnd else None
         return {"in_battle": True, "round": rnd, "mode": self.bmode.get(rnd),
                 "answered": bool(me.get("answered")) or rnd in self.bdone, "alive": bool(me.get("alive", True)),
-                "waiting": len(pub.get("waiting", [])), "answer": blind_answer(q)}
+                "waiting": len(pub.get("waiting", [])), "answer": blind_answer(q),
+                "members": len(pub.get("members", []))}
 
     @property
     def injected_closes(self) -> int:
@@ -1204,6 +1205,10 @@ class Room:
                 rnd, mode = s["round"], s.get("mode")
                 if mode == "offered":
                     act = plans.setdefault((c.name, rnd), pick_boss_mode(c.name, rnd))
+                    if act == "wait" and s.get("members", len(cs)) < 2:
+                        # 單人戰沒有方式倒數（specs/protocol.md G08：left_s = null），等不到逾時；真人會選，工具也選
+                        act = plans[(c.name, rnd)] = "free"
+                        st.g08_count("wait -> free (solo battle has no mode timeout)")
                     if act == "wait":
                         continue
                     if act == "reconnect":
