@@ -493,3 +493,29 @@ def test_state_read_before_a_reconnect_is_not_acted_on(monkeypatch):
     asyncio.run(room._boss())
     assert st.errors == {}, st.errors
     assert st.g08_sent.get("state stale after a reconnect (re-read)") == 1
+
+
+def test_member_kicked_while_the_rally_filled_is_left_out_not_an_error(monkeypatch):
+    """KY1 (W5.18): a member offline (kicked, in grace) when the others gathered is not needed (coop._rally_check:
+    「所有在線的人都到了」), so the battle starts without it and its EXP_INTERACT gets BUSY. That follows from the
+    injected kick: count it and fight without that member. Without an injected close it stays an error."""
+    for injected in (True, False):
+        st, room, cs, calls = _boss_room(monkeypatch, {"a": "free", "b": "free"})
+        a, b = cs
+        a.script.names.remove("b")                                        # the server's battle has a only
+        real = b.req
+
+        async def b_req(t, payload, kind=None, timeout=30):
+            if t == "EXP_INTERACT":
+                return {"type": "ERROR", "payload": {"code": "BUSY"}}
+            return await real(t, payload, kind, timeout)
+        b.req = b_req
+        if injected:
+            b.expect_injected_close(loadtest.KICK_CODE)                   # kicked just before the boss
+        out = asyncio.run(room._boss())
+        if injected:
+            assert st.errors == {}, st.errors
+            assert st.g08_sent.get("kicked while the rally filled: left out (expected)") == 1
+            assert out[("a", "answered")] == 1 and ("b", "answered") not in out
+        else:
+            assert st.errors == {"EXP_INTERACT boss:BUSY": 1}, st.errors

@@ -1207,6 +1207,7 @@ class Room:
         if enc is None:
             st.err("g08: no zone-3 boss in EXP_WORLD")
             return out
+        kmarks = dict(zip((c.name for c in cs), round_marks(cs)))   # 注入的踢除／斷線：從這裡起算
         ready = await self.seam("POST", "/_loadtest/boss_ready", {"user": cs[0].name, "zone": G08_ZONE})
         if ready.get("opened"):                                    # fresh: false 沿用的島，關主已打倒
             st.g08_count("boss already beaten (kept island)")
@@ -1214,6 +1215,7 @@ class Room:
         for c in cs:
             c.boss_reset()
             await c.move_to(enc["x"], enc["z"] + 1)
+        left_out: list = []
         for c in cs:
             r = await c.req("EXP_INTERACT", {"encounter_id": G08_BOSS}, "other")
             if r["type"] == "ERROR" and r["payload"].get("code") == "TOO_FAR":    # 位置還沒到（剛重連）：再走一次
@@ -1226,9 +1228,15 @@ class Room:
                     st.sample("EXP_INTERACT boss:TOO_FAR", user=c.name, client_enc={"x": enc["x"], "z": enc["z"]},
                               client_seed=(c.world or {}).get("seed"), cs0_seed=(cs[0].world or {}).get("seed"),
                               server_first=pos1, server_second=pos2, events=list(getattr(c, "ev_hist", [])))
+            if r["type"] == "ERROR" and r["payload"].get("code") == "BUSY" and c.injected_closes > kmarks[c.name]:
+                # 集合時他被踢（寬限中、不在線）：只等在線的人，戰鬥已開始、他進不去（coop._rally_check）。注入的結果
+                st.g08_count("kicked while the rally filled: left out (expected)")
+                left_out.append(c)
+                continue
             if r["type"] == "ERROR":
                 st.err(f"EXP_INTERACT boss:{r['payload'].get('code')}")
                 return out
+        cs = [c for c in cs if c not in left_out]
         st.g08_count("battles")
         plans: dict[tuple[str, int], str] = {}
         timed: set[tuple[str, int]] = set()
