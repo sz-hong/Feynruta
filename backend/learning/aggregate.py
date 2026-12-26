@@ -255,7 +255,8 @@ class _Flags:
 
 # ---------------------------------------------------------------- 下一步的逐重點狀態（metrics.next_step 的增量版）
 
-_EMPTY_POINT = ((), (), False, (), (), False)      # sure_wrong 命中、supported 命中、有首答、參與、獨立答對、有遷移
+_EMPTY_POINT = ((), (), False, (), (), False, frozenset())
+# sure_wrong 命中、supported 命中、有首答、參與、獨立答對、有遷移、已結算的 item_id（SureWrong.items；上限＝題數）
 
 
 class _Partition:
@@ -300,8 +301,11 @@ class _Partition:
         pid = e.get("point_id")
         if not pid or f["ai_item"]:
             return
-        sw, sup, has_first, part, oks, has_tr = self.point(pid)
+        sw, sup, has_first, part, oks, has_tr, its = self.point(pid)
         verb = e["verb"]
+        iid = e.get("item_id")
+        if verb in SETTLE_VERBS and iid is not None and iid not in its:
+            its = its | {iid}                          # 寫入時複製：上一層的集合不動
         first = (verb in SETTLE_VERBS and verb in FIRST_VERBS and f["is_first"]
                  and e.get("qtype") not in NON_FIRST_QTYPES and f["independent"])
         indep_ok = verb in TRANSFER_VERBS and f["independent"] and e["verdict"] == "ok"
@@ -315,22 +319,23 @@ class _Partition:
         if verb not in SETTLE_VERBS:
             part = part + (e["event_id"],)
         n = BASIS_MAX                                  # 依據只列最近幾筆（§3.5），常駐狀態不隨歷史成長
-        self.points[pid] = (sw[-n:], sup[-n:], has_first or first, part[-n:], oks[-n:], has_tr or f["is_transfer"])
+        self.points[pid] = (sw[-n:], sup[-n:], has_first or first, part[-n:], oks[-n:], has_tr or f["is_transfer"],
+                            its)
 
     def director_view(self, pack_id: str, concept_id: str, pts: list[str], due_points: set[str]) -> DirectorView:
         sw = []
         for pid in pts:
-            hits = self.point(pid)[0]
-            if hits:
+            pt = self.point(pid)
+            if pt[0]:
                 ctx = frozenset(self.flags._get("point_ctx", pid) or ()) - {None}
-                sw.append(SureWrong(pid, tuple(hits), ctx))
+                sw.append(SureWrong(pid, tuple(pt[0]), ctx, pt[6]))
         return DirectorView(pack_id, concept_id, tuple(sw), self._attr("firsts"), self._attr("fups"),
                             self.next_step(pts, due_points))
 
     def next_step(self, pts: list[str], due_points: set[str]) -> Optional[dict]:
         for rule in _RULES:
             for pid in pts:
-                sw, sup, has_first, part, oks, has_tr = self.point(pid)
+                sw, sup, has_first, part, oks, has_tr, _ = self.point(pid)
                 if rule == "next.lesson_due":
                     basis = [] if pid in due_points else None
                 elif rule == "next.sure_wrong":

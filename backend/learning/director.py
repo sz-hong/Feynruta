@@ -17,7 +17,8 @@ from .events import NON_ASSESSED_VERBS, SETTLE_VERBS, TRANSFER_VERBS, derive_fla
 from .metrics import BASIS_MAX, _first_candidate, _memberships, next_step
 
 __all__ = ["DirectorView", "SureWrong", "Option", "Suggestion", "BossCandidate", "build_director_view", "direct",
-           "pick_boss_items", "suggested_fields", "boss_suggested_fields", "BOSS_REASON", "TRIGGERS", "INTENT_ROWS", "REASON_TEMPLATES"]
+           "pick_boss_items", "suggested_fields", "boss_suggested_fields", "BOSS_REASON", "BOSS_REASON_ITEM", "TRIGGERS",
+           "INTENT_ROWS", "REASON_TEMPLATES"]
 
 TRIGGERS = ("zone_entered", "encounter_done", "peer_ended", "free_explore")     # §3.4：只在這四個時點更新
 
@@ -29,7 +30,8 @@ INTENT_ROWS = (
     ("vary_context", "director.two_indep_ok"),     # 4 最近兩次正式首答都無協助答對
 )
 FALLBACK_REASON = "director.fallback"               # 5 沒有足夠紀錄：沿用現有下一步提示（裁定 2）
-BOSS_REASON = "boss.sure_wrong_new_context"
+BOSS_REASON = "boss.sure_wrong_new_context"         # 關主第一級：同一重點的新情境
+BOSS_REASON_ITEM = "boss.sure_wrong_new_item"       # 關主第二級：沒有新情境時，同一重點、本人沒結算過的題（W4-SEC-8）
 
 # 本人日誌的「選題原因」：只描述行為，不評論能力（SPEC-EXP-LEARN §3.5）
 REASON_TEMPLATES: dict[str, str] = {
@@ -39,6 +41,7 @@ REASON_TEMPLATES: dict[str, str] = {
     "director.two_indep_ok": "最近兩題都自己答對了，換一個不同的場景用同一個道理。",
     "director.fallback": "依你目前的紀錄，沿用下一步建議。",
     BOSS_REASON: "這一回合給你換了新情境，驗證你上次很有把握的那個想法。",
+    BOSS_REASON_ITEM: "這一回合換一題新的，再檢查一次你上次很有把握的那個想法。",     # 待 PM 核可（W4-SEC-8）
 }
 
 
@@ -49,6 +52,7 @@ class SureWrong:
     point_id: str
     basis: tuple[str, ...]            # 未解決的信心 3 獨立答錯（最近 BASIS_MAX 筆）
     contexts: frozenset               # 本人在這個重點已結算過的 context_id（判定「新情境」）
+    items: frozenset = frozenset()    # 本人在這個重點已結算過的 item_id（關主第二級「沒結算過的題」；W4-SEC-8）
 
 
 @dataclass(frozen=True)
@@ -95,7 +99,8 @@ def build_director_view(events: Iterable[Mapping], *, pack_id: str, concept_id: 
                             and order_key(x) > order_key(e) for x in evp)]
         if hits:
             ctx = frozenset(e.get("context_id") for e in evp if e["verb"] in SETTLE_VERBS) - {None}
-            sw.append(SureWrong(pid, tuple(hits[-BASIS_MAX:]), ctx))
+            its = frozenset(e.get("item_id") for e in evp if e["verb"] in SETTLE_VERBS) - {None}
+            sw.append(SureWrong(pid, tuple(hits[-BASIS_MAX:]), ctx, its))
     nxt = next_step(list(point_order), mine, due_points=set(due_points), items=items or {})
     return DirectorView(pack_id, concept_id, tuple(sw), firsts, followups, nxt)
 
@@ -209,45 +214,68 @@ class BossCandidate:
     context_id: Optional[str]
 
 
+def _new_context(c: BossCandidate, sw: SureWrong) -> bool:
+    return c.point_id == sw.point_id and c.context_id is not None and c.context_id not in sw.contexts
+
+
+def _new_item(c: BossCandidate, sw: SureWrong) -> bool:
+    return c.point_id == sw.point_id and c.item_id not in sw.items
+
+
+_BOSS_TIERS = ((_new_context, BOSS_REASON), (_new_item, BOSS_REASON_ITEM))
+
+
 def pick_boss_items(views: Mapping[str, DirectorView], *, players: Sequence[str], concept_id: str,
                     candidates: Sequence[BossCandidate]) -> dict[str, tuple[int, Optional[str]]]:
-    """AC-EAI-07（P1）：這一回合每位在場者各一題。全隊的 (概念, 題型) 由 lab-engine 照舊決定，這裡不改。
+    """AC-EAI-07（P1；W4-SEC-8）：這一回合每位在場者各一題。全隊的 (概念, 題型) 由 lab-engine 照舊決定，這裡不改。
 
     candidates：lab-engine 照舊用 boss_round_question 依 offset 產生的同型候選（保持遊戲亂數序列），
-    slot 即 offset。players：b["alive"] 的順序。views：本人在本回合概念的 DirectorView。
-    1. 「相容」：本人在本概念有未解決的信心 3 答錯，且有候選命中同一重點、帶 context_id、且該情境本人在此重點
-       沒有結算過（新情境；沒有 context_id 不判新，裁定 6）。依 players 順序先替相容者各取第一個未被取走的
-       候選，原因 BOSS_REASON（只回給本人，呼叫端不得放進共用狀態）。
-    2. 其餘人依 players 順序取最小的未被取走的 slot，原因 None。沒有相容者時結果等於原出題順序。
-    不用亂數。候選少於人數時 ValueError（每人一題、彼此不同）。"""
-    if len(candidates) < len(players):
-        raise ValueError("boss round needs one candidate per player")
+    slot 即 offset；可以比人數多——slot < len(players) 是「原出題」（須每人一個），其餘只供個人化選題。
+    players：b["alive"] 的順序。views：本人在本回合概念的 DirectorView。
+
+    「個人化」只給本人在本概念有未解決信心 3 答錯（sure_wrong）的重點，候選須同一 point_id：
+    1. 第一級（BOSS_REASON）：候選帶 context_id，且本人在此重點沒結算過這個情境（沒有 context_id 不判新，裁定 6）。
+    2. 第二級（BOSS_REASON_ITEM）：第一級之後仍沒有題的人；候選的 item_id 本人在此重點沒結算過（SureWrong.items）。
+    公平：先依 players 順序把所有人的第一級挑完，再依 players 順序挑第二級（一位玩家的第二級不搶別人的第一級）；
+    每人依 sure_wrong 的重點順序取第一個符合、未被取走的候選（slot 小者先）。
+    3. 其餘人依 players 順序取最小的未被取走的「原出題」slot，原因 None；額外候選不給未個人化的人。
+       沒有任何個人化時結果等於原出題順序。
+    彼此不重複、不用亂數、與 candidates 的排列無關。原因只回給本人，呼叫端不得放進共用狀態。
+    原出題少於人數時 ValueError（每人一題、彼此不同）。"""
     by_slot = sorted(candidates, key=lambda c: c.slot)
+    original = [c for c in by_slot if c.slot < len(players)]
+    if len(original) < len(players):
+        raise ValueError("boss round needs one candidate per player")
     taken: set[int] = set()
     out: dict[str, tuple[int, Optional[str]]] = {}
-    for u in players:
-        v = views.get(u)
-        if v is None or v.concept_id != concept_id:
-            continue
-        for sw in v.sure_wrong:
-            c = next((c for c in by_slot if c.slot not in taken and c.point_id == sw.point_id
-                      and c.context_id is not None and c.context_id not in sw.contexts), None)
-            if c is not None:
-                out[u] = (c.slot, BOSS_REASON)
-                taken.add(c.slot)
-                break
+    for fits, reason in _BOSS_TIERS:
+        for u in players:
+            v = views.get(u)
+            if u in out or v is None or v.concept_id != concept_id:
+                continue
+            for sw in v.sure_wrong:
+                c = next((c for c in by_slot if c.slot not in taken and fits(c, sw)), None)
+                if c is not None:
+                    out[u] = (c.slot, reason)
+                    taken.add(c.slot)
+                    break
     for u in players:
         if u not in out:
-            c = next(c for c in by_slot if c.slot not in taken)
+            c = next(c for c in original if c.slot not in taken)   # 未個人化的人數 ≤ 剩下的原出題數
             out[u] = (c.slot, None)
             taken.add(c.slot)
     return {u: out[u] for u in players}
 
 
-def boss_suggested_fields(view: DirectorView, cand: BossCandidate) -> dict:
-    """本人的 ``suggested {source: boss}`` 事件欄位（SPEC-EVENT §3）：只寫進本人的證據，供本人日誌查原因。"""
+def boss_suggested_fields(view: DirectorView, cand: BossCandidate, reason: Optional[str] = None) -> dict:
+    """本人的 ``suggested {source: boss}`` 事件欄位（SPEC-EVENT §3）：只寫進本人的證據，供本人日誌查原因。
+
+    reason：pick_boss_items 實際用的原因（建議傳入）；省略時依同樣的分級推回（第一級 → BOSS_REASON，
+    否則第二級 → BOSS_REASON_ITEM）。suggested 不評量：不影響任何指標、分母或遷移判定。"""
     sw = next((s for s in view.sure_wrong if s.point_id == cand.point_id), None)
-    out = {"concept_id": view.concept_id, "source": "boss", "trigger": "boss_round", "reason_key": BOSS_REASON,
+    if reason is None:
+        reason = next((r for fits, r in _BOSS_TIERS if sw is not None and fits(cand, sw)), BOSS_REASON)
+    out = {"concept_id": view.concept_id, "source": "boss", "trigger": "boss_round", "reason_key": reason,
            "item_id": cand.item_id, "basis": list(sw.basis[-BASIS_MAX:]) if sw else []}
     if cand.point_id is not None:
         out["point_id"] = cand.point_id
