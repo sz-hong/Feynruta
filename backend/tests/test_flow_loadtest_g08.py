@@ -462,3 +462,34 @@ def test_blind_state_knows_a_solo_battle(tmp_path, monkeypatch):
         assert la.boss_state()["mode"] == "offered"                        # no timeout in a solo battle
     finally:
         srv.close()
+
+
+def test_state_read_before_a_reconnect_is_not_acted_on(monkeypatch):
+    """KX4 (W5.18) candidate: the loop reads every member's state, then acts member by member. If a member is kicked
+    and reconnects in between, the server may have released it (game.py on_disconnect) and the state is stale; acting
+    on it is refused (WRONG_STEP). A real client has dropped its battle on EXP_WORLD by then. The tool re-reads."""
+    st, room, cs, calls = _boss_room(monkeypatch, {"a": "free", "b": "free"})
+    a, b = cs
+    room.clients = [b, a]                                                    # b acts first
+    script = a.script
+    released = set()
+    real_b_req, real_a_req = b.req, a.req
+
+    async def b_req(t, payload, kind=None, timeout=30):
+        if t == "EXP_ANSWER" and script.round == 2 and "a" not in released:  # a is kicked + back while b answers
+            released.add("a")
+            a.opens_n = getattr(a, "opens_n", 0) + 1
+            script.names.remove("a")
+        return await real_b_req(t, payload, kind, timeout)
+
+    async def a_req(t, payload, kind=None, timeout=30):
+        if "a" in released and t in ("EXP_BOSS_MODE", "EXP_ANSWER"):
+            a.sent.append((t, payload))
+            return {"type": "ERROR", "payload": {"code": "WRONG_STEP"}}
+        return await real_a_req(t, payload, kind, timeout)
+    b.req, a.req = b_req, a_req
+    real_state = script.state
+    script.state = lambda user: {"in_battle": False} if user in released else real_state(user)
+    asyncio.run(room._boss())
+    assert st.errors == {}, st.errors
+    assert st.g08_sent.get("state stale after a reconnect (re-read)") == 1

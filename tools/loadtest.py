@@ -1235,6 +1235,7 @@ class Room:
         end = time.perf_counter() + BOSS_MAX_S
         while time.perf_counter() < end:
             states = [await self._state(c) for c in cs]
+            opened = [getattr(c, "opens_n", 0) for c in cs]       # 讀狀態時的連線；之後重連過 → 這份狀態作廢
             for (name, rnd), act in plans.items():                 # 不選的人：回合過了就是逾時（Server 記一筆）
                 s = states[[c.name for c in cs].index(name)]
                 if act == "wait" and (name, rnd) not in timed and (not s.get("in_battle") or s["round"] > rnd
@@ -1246,7 +1247,12 @@ class Room:
                 st.boss_s.append(round(time.perf_counter() - (end - BOSS_MAX_S), 2))
                 break
             acted = False
-            for c, s in zip(cs, states):
+            for c, s, o in zip(cs, states, opened):
+                if getattr(c, "opens_n", 0) != o:
+                    # 讀完狀態後被踢／重連：Server 可能已讓他退出戰鬥（game.py on_disconnect），EXP_WORLD 已重置本端；
+                    # 用舊狀態送出會被拒（WRONG_STEP）。下一圈重讀（W5.18 KX4）
+                    st.g08_count("state stale after a reconnect (re-read)")
+                    continue
                 if not s.get("in_battle") or s["answered"] or not s["alive"]:
                     continue
                 rnd, mode = s["round"], s.get("mode")
