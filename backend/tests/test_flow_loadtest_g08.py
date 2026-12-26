@@ -406,6 +406,26 @@ def test_blind_state_after_a_reconnect_follows_the_server(tmp_path, monkeypatch)
         srv.close()
 
 
+def test_blind_state_leaves_the_battle_on_a_world_without_a_battle_copy(tmp_path, monkeypatch):
+    """The drop half of RP2, kept after W5u: when the server did not keep the player in the battle, the reconnect
+    brings EXP_WORLD and no EXP_BATTLE copy (game.py on_reconnect; specs/protocol.md "重連"), and the real client has
+    dropped its battle (client/app.py _track_battle). The blind state must not stay in the battle."""
+    from backend.tests import flow_g08 as g
+    g.compose_packs(tmp_path, monkeypatch)
+    g.pin_talk_first(monkeypatch)
+    srv = g.g08_server(tmp_path, 2)
+    try:
+        o, (amy, ben) = g.users_at_boss(srv, 2)
+        marks = g.start_battle([amy, ben])
+        la = loadtest.LabClient(amy.name, loadtest.LabStats(g08=True), None, "ws://x", "pw")
+        _feed(la, amy, marks[0])
+        assert la.boss_state()["in_battle"]
+        la.boss_world()                                                   # a world snapshot with no copy after it
+        assert la.boss_state() == {"in_battle": False}
+    finally:
+        srv.close()
+
+
 class SoloScript(Script):
     """Solo battle (specs/protocol.md G08: one member → no mode timeout, left_s null): the clock never times out."""
 
