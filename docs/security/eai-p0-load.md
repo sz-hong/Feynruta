@@ -1267,3 +1267,92 @@ Each run had its own lock.
 - The largest count with all §11.3 rows passing in every run is therefore 40. 50 passes all rows in one of two runs.
 
 Step 5 (finding the largest room count, and a 1 CPU / 1 GB run) was not needed for W4: AI-off passes at 50 rooms.
+
+### W5.17 "g08: boss battle did not finish": the cause is the load tool, and G08 at 50 rooms is re-run (4f3461f)
+
+**Short version:** the error came from the load tool. A player kicked after settling its round leaves the battle on
+the server. The tool's blind state never learned that and waited out its own 180 s limit. The fixed tool passes G08
+at 50 rooms in both formal runs on 4f3461f.
+
+#### Reproduction
+
+All runs use `--g08-blind`, the G env, all faults, and 30 + 600 s. Each run took suite.lock on its own. The script
+stops at the first non-injected error and keeps the DB.
+
+| Run | Image / tool | Setup | Battles | "did not finish" | Other non-injected errors |
+| --- | --- | --- | --- | --- | --- |
+| RP1 | 3d5293a / b6c315b | 0.5 CPU, 50 rooms, kicks every 300 s (as F6G50) | 1559 | 0 | 0 |
+| RP2 | 3d5293a / b6c315b + samples | 0.5 CPU, 50 rooms, `--kick-every 10` (61 kicks) | 1488 | **5** | 1 kick 4000 classed as non-injected (tool, fixed below) |
+| FX1 | 3d5293a / 06e2c55 (fixed) | same as RP2 (60 kicks) | 1450 | **0** | 1 `JOIN_ROOM ALREADY_IN_ROOM`, 1 `round TimeoutError` (no sample; stress-only, see below) |
+
+**What the five RP2 samples show.** All five have the same pattern:
+- In each, exactly one client still reads "in battle". Its round is settled: `free` in VKTW4, `compose` in 48RCK and
+  WTYU3, `skip` in S606X and 67TJX.
+- Its recent events show `kick_relogin`, then close 4000 and a reopen within 0.1–0.4 s.
+- The server's `boss_state` for that player is `in_battle: false`.
+- The other three players' last frame is round 9 with `retreat: true`: the battle ended normally.
+
+The events table for VKTW4 gives the timeline (session 10, relative to the battle start):
+- +0.28 s: rp2u0093 sends `ready` and `free` for round 4, then `EXP_ANSWER`.
+- About +0.4 s: the kick. rp2u0093 sends nothing more.
+- +5.0 s and +10.4 s: the other three play rounds 5–8; the battle ends in retreat after round 8.
+- +210 s: the session ends `ABANDONED` when the tool gives up.
+
+**Cause.**
+- On the server, `ExpeditionGame.on_disconnect` keeps a participant in the battle only for an undecided mode round
+  (`boss_keep_on_disconnect`). Anyone else is released at once (`_release` → `_coop_detach`).
+- On reconnect, `boss_on_reconnect` sends no `EXP_BATTLE`, because the player no longer has a battle.
+- The real client drops its battle on `EXP_WORLD` (client/app.py `_track_battle`; lab-engine checked `buildWorld`).
+  The tool's blind state did not, so it kept waiting for a battle it was no longer in.
+- **Fix (06e2c55):** `LabClient.boss_world()` resets the battle state on every `EXP_WORLD`. The `EXP_BATTLE` copy that
+  follows for a player still kept in the battle restores it.
+- Test: `test_blind_state_after_a_reconnect_follows_the_server`, server-backed. It covers a released player (settled,
+  out) and a kept player (undecided, back in with `offered`).
+
+**The original F6G50 instance.** Its DB is gone; it was overwritten by later runs, and it has no sample. The
+attribution rests on the same error with no other error, 2 kicks in the run, and the battle-duration distribution:
+- Over 6122 measured battles, the median is about 1 s, p99 about 11 s, and the max 16.3 s.
+- That is far below the 180 s limit, so a battle that was legitimately long is ruled out.
+
+**Lab-engine suspect 1 (a solo battle with a "wait" plan).**
+- A solo battle has no mode timeout (SPEC-PROTO G08, SPEC-EXP-SYNC §9.4). `test_blind_state_knows_a_solo_battle` shows
+  `offered` is still open after 60 s.
+- A "wait" plan there never ends the round. The tool now picks `free` instead and counts it (bc6223a).
+- `test_solo_battle_never_waits_for_a_timeout_that_does_not_exist` covers this.
+- It did not cause F6G50. A battle's roster (`members`) is fixed at the start, and `_boss_multi` reads the roster, so
+  a battle that shrinks keeps its deadlines. A battle that starts with fewer players than the room means another
+  client's `EXP_INTERACT` gets `BUSY`, and that would have been a second error. F6G50 had only the one error, and none
+  of the RP or F7 runs had a solo battle (the counter is 0).
+
+**Second tool fix (06e2c55).** A kick announced before a round took its marks, but landing inside the round, was
+classed as non-injected. `round_marks` now counts an announced, still-open injected close in the round.
+`test_kick_announced_before_the_round_and_landing_in_it_is_injected` covers it.
+
+**Not explained.** FX1's two errors appeared only at `--kick-every 10`, about 30 times the §11.2 kick rate, and had no
+sample. They are unclassified, not investigated, and did not appear in the formal runs.
+
+**Possible spec deviation (owner lab-engine; ruling pending).**
+- SPEC-EXP-SYNC §9.4, offline row: an offline participant leaves the battle at grace expiry.
+- The server releases an answered participant at once, even when it is back 0.5 s later.
+- SPEC-PROTO G08 「重連」 says 「已作答者照現行等待結算」, and the pre-G08 rule released at once, so the two specs read
+  differently.
+- Pinned as strict xfail: `test_flow_boss_offline_rule.py` (8a679df).
+
+#### G08 at 50 rooms, formal conditions, fixed tool (image qa-4f3461f)
+
+Setup: 50 × 4, W4 + G08 traffic with `--g08-blind`, AI off, all faults (kicks every 300 s), 0.5 CPU / 512 MB, 60 + 600 s.
+The bench at 0.5 CPU was 95.0 ms before and 92.8 ms after; no outside load (host load max 1.18).
+
+| §11.3 row | F7G50a | F7G50b |
+| --- | --- | --- |
+| other p95 < 300 ms | 51.2 PASS | 49.1 PASS |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 54.7 / 70.5 PASS | 52.0 / 67.0 PASS |
+| tx p95 < 50 ms (max of windows) | 0.39 PASS | 0.37 PASS |
+| lock wait p95 < 100 ms | 0.002 PASS | 0.001 PASS |
+| non-injected errors = 0 | 0 PASS | 0 PASS |
+| duplicate / missing (labs; G08 rows) | 0 / 0 (2995); 0 / 0 PASS | 0 / 0 (3081); 0 / 0 PASS |
+| RSS < 400 MB | 169 PASS | 168 PASS |
+| battles; duration p50 / p99 / max | 1566; 0.95 / 10.9 / 16.3 s | 1618; 0.85 / 10.8 / 16.0 s |
+| gen-2 max; WAL max; CPU, throttled | 325 ms; 54.1 ms; 41.3 %, 0.51 | 261 ms; 58.7 ms; 41.5 %, 0.52 |
+
+F6G50's FAIL stays in W5.16 as measured. Its cause was the tool, and both formal runs with the fixed tool pass.
