@@ -221,6 +221,20 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
                     "answered": user in b["answered"], "alive": user in b["alive"],
                     "waiting": len([u for u in b["alive"] if u not in b["answered"]]), "answer": _answer(cur)}
 
+    @app.post("/_loadtest/room_of")
+    async def room_of(body: dict, authorization: Optional[str] = Header(default=None)):
+        """錯誤現場（JOIN_ROOM／等 EXP_WORLD 逾時）：Hub 認為這位玩家在哪一房、是否連線、是否在寬限期（只讀）。"""
+        check(authorization)
+        user = str(body.get("user", ""))
+        room = hub.lobby.room_of(user)
+        g = getattr(room, "game", None) if room is not None else None
+        grace = hub._grace_room.get(user)
+        return {"room": getattr(room, "code", None), "connected": user in hub.connections,
+                "grace_room": getattr(grace, "code", None), "grace_task": user in hub.grace_tasks,
+                "in_game": bool(g is not None and user in getattr(g, "players", {})),
+                "game_disconnected": bool(g is not None and user in getattr(g, "disconnected", ())),
+                "members": sorted(getattr(g, "players", {}) or ()) if g is not None else None}
+
     if env.get(ENV_TRACE) == "1":
         # 只為了找記憶體成長（W3 qa-load）：tracemalloc 很慢，量延遲的跑次不要開
         import tracemalloc

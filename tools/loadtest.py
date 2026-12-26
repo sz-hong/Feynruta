@@ -575,6 +575,7 @@ class LabClient:
     async def _redeclare(self, code: str | None) -> None:
         """W5q：重連後對原島的 JOIN_ROOM。Server 只對本人重送快照；這裡照常套用（快照就是目前狀態，工具
         沒有拖到一半的拉桿等畫面狀態要保護），失敗則留在逐則位置（同 Client：不提示）。"""
+        self.note("re-declare JOIN_ROOM", code)
         try:
             r = await self.req("JOIN_ROOM", {"code": code, "team": "A", "exp_ai_v1": True, "pos_batch_v1": True})
         except (ConnectionError, asyncio.TimeoutError, websockets.ConnectionClosed, SocketClosed):
@@ -850,6 +851,7 @@ class Room:
         else:
             for c in self.clients:
                 c.world, c.world_ev, c.labs = None, asyncio.Event(), {}
+            a.note("CREATE_ROOM")
             r = await a.req("CREATE_ROOM", self.declare(a, {"mode": "expedition", "pack_id": self.args.pack,
                                                             "team_size": 4, "exp_ai_v1": True, "fresh": fresh}), "other")
             if r["type"] != "RESULT" or r["payload"].get("exp_ai") != 1:
@@ -858,10 +860,13 @@ class Room:
                 return
             code = r["payload"]["code"]
             for c in self.clients[1:]:
+                c.note("JOIN_ROOM", code)
                 j = await c.req("JOIN_ROOM", self.declare(c, {"code": code, "team": "A", "exp_ai_v1": True,
                                                               "fresh": fresh}), "other")
                 if j["type"] != "RESULT":
                     self.st.err(f"JOIN_ROOM {j['payload'].get('code')}")
+                    self.st.sample(f"JOIN_ROOM {j['payload'].get('code')}", user=c.name, code=code, reply=j["payload"],
+                                   members=await self._where())
             await asyncio.gather(*(asyncio.wait_for(c.world_ev.wait(), 20) for c in self.clients))
             await self.seam("POST", "/_loadtest/open_gates", {"user": a.name})
             self.code = code
@@ -882,6 +887,19 @@ class Room:
             return
         await self.leave_all(outcomes)
 
+    async def _where(self) -> list[dict]:
+        """錯誤現場：每位成員本端的狀態、近期事件，與 Hub 認為他在哪（/_loadtest/room_of；拿不到就記原因）。"""
+        out = []
+        for c in self.clients:
+            try:
+                srv = await self.seam("POST", "/_loadtest/room_of", {"user": c.name}) if self.seam else None
+            except Exception as exc:                       # noqa: BLE001
+                srv = {"seam_error": repr(exc)}
+            out.append({"user": c.name, "alive": c.alive, "room_code": c.room_code,
+                        "world": c.world_ev.is_set(), "redeclare": c.redeclare, "server": srv,
+                        "events": [e for e in getattr(c, "ev_hist", ()) if e[1] != "move"][-12:]})
+        return out
+
     async def leave_all(self, outcomes: collections.Counter) -> None:
         self.code = None
         for c in self.clients:
@@ -889,8 +907,12 @@ class Room:
         left = 0
         for c in self.clients:
             if c.alive:
+                c.note("LEAVE_ROOM")
                 r = await c.req("LEAVE_ROOM", {}, "other")
                 left += r["type"] == "RESULT"
+                c.note("LEAVE_ROOM reply", r["type"])
+            else:
+                c.note("LEAVE_ROOM skipped: socket not open")
         if left == len(self.clients):                             # 場次收工：這些結果必須都在資料庫裡（§2.3）
             for (name, kind), n in outcomes.items():
                 d = self.st.g08_closed.setdefault(name, {})
@@ -1305,6 +1327,7 @@ class Room:
                     self.st.err(f"round aborted by injected close: {type(exc).__name__}", injected=True)
                 else:
                     self.st.err(f"round {type(exc).__name__}: {exc}"[:100])
+                    self.st.sample(f"round {type(exc).__name__}", exc=repr(exc)[:300], members=await self._where())
                 self.code, self.kept_outcomes = None, collections.Counter()    # 這一島的結果不算收工
                 for c in self.clients:
                     c.room_code = None

@@ -141,6 +141,25 @@ def test_kick_announced_before_the_round_and_landing_in_it_is_injected():
         loop.close()
 
 
+def test_non_injected_round_error_records_where_everyone_is():
+    """FX1 (W5.18): `round TimeoutError` had no sample. A non-injected round error now records each member's state."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        st = loadtest.LabStats()
+        cs = [FakeClient(f"u{i}", st) for i in range(4)]
+        room = _room(st, cs)
+
+        async def stuck_round() -> None:
+            raise asyncio.TimeoutError()
+        _run_one_round(room, stuck_round)
+        smp = [x for x in st.samples if x["where"] == "round TimeoutError"]
+        assert len(smp) == 1 and [w["user"] for w in smp[0]["members"]] == ["u0", "u1", "u2", "u3"], st.samples
+        assert all({"alive", "room_code", "world", "server", "events"} <= set(w) for w in smp[0]["members"])
+    finally:
+        loop.close()
+
+
 def test_unexpected_4000_without_injection_is_still_an_error():
     """§11.3：沒有注入任何關閉時的 4000 是非注入錯誤，照算。"""
     loop = asyncio.new_event_loop()

@@ -32,6 +32,9 @@ def test_boss_seams_require_the_token_and_an_island(tmp_path):
                            ("/_loadtest/boss_state", {"user": "nobody"})):
             assert tc.post(path, json=body).status_code == 401
             assert tc.post(path, json=body, headers=h).status_code == 409
+        assert tc.post("/_loadtest/room_of", json={"user": "nobody"}).status_code == 401
+        r = tc.post("/_loadtest/room_of", json={"user": "nobody"}, headers=h).json()
+        assert r["room"] is None and r["connected"] is False and r["grace_room"] is None
 
 
 # ------------------------------------------------------------------ the boss loop against a scripted server
