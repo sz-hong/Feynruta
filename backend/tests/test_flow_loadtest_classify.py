@@ -119,6 +119,28 @@ def test_injected_kick_mid_round_is_not_a_non_injected_error():
         loop.close()
 
 
+def test_kick_announced_before_the_round_and_landing_in_it_is_injected():
+    """RP2 (W5.17, --kick-every 10): the kick task announces the close (expect_injected_close) and is still in the
+    REST login when the round takes its marks; the 4000 lands inside the round. That close was injected (§11.2)."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        st = loadtest.LabStats()
+        cs = [FakeClient(f"u{i}", st) for i in range(4)]
+        cs[2].expect_injected_close(loadtest.KICK_CODE)              # kick in flight: socket still open
+        room = _room(st, cs)
+
+        async def kicked_round() -> None:
+            await cs[2].login()                                      # the kick's login closes the old socket now
+            await cs[2].open()
+            raise _closed_4000()
+        _run_one_round(room, kicked_round)
+        assert st.errors == {}, st.errors
+        assert any(k.startswith("round aborted by injected close") for k in st.injected), st.injected
+    finally:
+        loop.close()
+
+
 def test_unexpected_4000_without_injection_is_still_an_error():
     """§11.3：沒有注入任何關閉時的 4000 是非注入錯誤，照算。"""
     loop = asyncio.new_event_loop()

@@ -325,6 +325,7 @@ class LabStats:
     w4_sent: dict[str, int] = field(default_factory=dict)                   # 每種 W4 動作送了幾次（覆蓋率）
     g08: bool = False                                                       # --g08-traffic：關主作答方式（G08）
     g08_sent: dict[str, int] = field(default_factory=dict)
+    boss_s: list = field(default_factory=list)          # 每場關主戰從開打到全員離開戰鬥的秒數
     g08_closed: dict[str, dict[str, int]] = field(default_factory=dict)     # 已收工場次：每人 answered／unanswered
     samples: list[dict] = field(default_factory=list)
     pos: dict[str, int] = field(default_factory=dict)                      # W5m：位置訊框與最後位置檢查（覆蓋率）
@@ -403,6 +404,12 @@ class LabClient:
         self.bq: tuple[int, dict] | None = None      # (回合, 本人的題面)
         self.bdone: set[int] = set()                 # 本人已作答或跳過的回合（RESULT 不一定帶戰況）
 
+    def boss_world(self) -> None:
+        """EXP_WORLD（登入或重新宣告後的快照）：先當作不在戰鬥裡，和 client/app.py `_track_battle` 一樣；
+        Server 仍把本人留在戰鬥裡時，緊接著會送帶 encounter 的 EXP_BATTLE 副本（boss_on_reconnect），由 boss_seen 取回。
+        已定案的人斷線就離開戰鬥（game.py on_disconnect），回來後不會再收到戰況：不重置就會一直以為還在打（W5.17）。"""
+        self.bpub = None
+
     def boss_seen(self, p: dict) -> None:
         res = p.get("result")
         if isinstance(res, dict) and res is not p:
@@ -414,6 +421,10 @@ class LabClient:
         pub = pub if isinstance(pub, dict) else res.get("battle") if isinstance(res.get("battle"), dict) else None
         if pub is not None and "round" in pub:
             self.bpub = pub
+            h = self.__dict__.setdefault("bhist", collections.deque(maxlen=30))     # 錯誤現場：收到的戰況
+            h.append((round(time.perf_counter() - self.st.t0, 2), pub.get("round"), bool(pub.get("won")),
+                      bool(pub.get("retreat")), sorted(m.get("user") for m in pub.get("members", [])
+                                                       if isinstance(m, dict) and m.get("answered"))))
         rnd = (self.bpub or {}).get("round")
         if isinstance(p.get("mode_offer"), dict):
             self.bmode.setdefault(p["mode_offer"]["round"], "offered")
@@ -522,6 +533,7 @@ class LabClient:
                     self._remember(p.get("lab"))
                 elif t == "EXP_WORLD":
                     self.world = p
+                    self.boss_world()
                     self.world_ev.set()
                     self.note("EXP_WORLD", p.get("seed"))
                     if self.redeclare == "armed" and ws is self.ws:
@@ -653,9 +665,16 @@ def is_injected_close(exc: BaseException, clients: list[LabClient], marks: list[
     return owner is not None and owner in new
 
 
+def round_marks(clients: list[LabClient]) -> list[int]:
+    """一輪開始時的注入關閉計數（is_injected_close 的 marks）。已宣告、還沒關上的注入（踢除還在 REST 登入：
+    expect_close 為真、舊連線還開著）算在這一輪裡，否則落在這一輪的 4000 會被當成非注入（W5.17 RP2）。"""
+    return [c.injected_closes - (1 if c.expect_close and c.alive and c.injected_closes else 0) for c in clients]
+
+
 async def kick_relogin(c: LabClient, st: LabStats) -> None:
     """§11.2：REST 重新登入（被踢）。舊連線收到 close 4000，之後重連。"""
     c.expect_injected_close(KICK_CODE)
+    c.note("kick_relogin")
     st.err("kick_relogin", injected=True)
     await c.login()                                    # 舊連線收到 KICKED／close 4000
     await asyncio.gather(c.task, return_exceptions=True)
@@ -1176,6 +1195,7 @@ class Room:
                     out[(name, "unanswered")] += 1
                     st.g08_count("timeout")
             if not any(s.get("in_battle") for s in states):
+                st.boss_s.append(round(time.perf_counter() - (end - BOSS_MAX_S), 2))
                 break
             acted = False
             for c, s in zip(cs, states):
@@ -1249,6 +1269,7 @@ class Room:
                 except Exception as exc:                   # noqa: BLE001
                     srv = {"seam_error": repr(exc)}
                 snap.append({"user": c.name, "alive": c.alive, "bdone": sorted(getattr(c, "bdone", ())),
+                             "frames": list(getattr(c, "bhist", ()))[-12:], "events": list(getattr(c, "ev_hist", ()))[-12:],
                              "client": (c.boss_state() if hasattr(c, "boss_state") else None), "server": srv})
             st.sample("g08: boss battle did not finish", room=getattr(cs[0], "room_code", None), clients=snap,
                       plans={f"{n}:{r}": a for (n, r), a in plans.items()}, timed=sorted(f"{n}:{r}" for n, r in timed))
@@ -1269,7 +1290,7 @@ class Room:
                     self.st.err("room stopped: a client socket closed")
                     return
                 continue
-            marks = [c.injected_closes for c in self.clients]
+            marks = round_marks(self.clients)
             try:
                 await self.round()
             except Exception as exc:                              # noqa: BLE001
@@ -1373,6 +1394,9 @@ async def run_lab(args) -> dict:
            "client_loop_lag": pcts([d for _, d in st.loop_lag]),
            "w4_traffic": st.w4, "w4_sent": dict(sorted(st.w4_sent.items())),
            "g08_traffic": st.g08, "g08_sent": dict(sorted(st.g08_sent.items())),
+           "boss_battle_s": ({"n": len(st.boss_s), "p50": sorted(st.boss_s)[len(st.boss_s) // 2],
+                              "p99": sorted(st.boss_s)[min(len(st.boss_s) - 1, int(.99 * len(st.boss_s)))],
+                              "max": max(st.boss_s)} if st.boss_s else None),
            "pos_batch": getattr(args, "pos_batch", "auto"), "room_churn": not getattr(args, "no_room_churn", False), "rounds_per_island": getattr(args, "rounds_per_island", 0),
            "positions": dict(sorted(st.pos.items())),
            "positions_late_ms": sorted(st.pos_late),

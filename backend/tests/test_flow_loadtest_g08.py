@@ -141,6 +141,7 @@ def test_boss_loop_choices_resends_and_outcomes(monkeypatch):
     st, room, cs, calls = _boss_room(monkeypatch, plans)
     out = asyncio.run(room._boss())
     assert out == {("a", "answered"): 1, ("b", "answered"): 1, ("c", "unanswered"): 1, ("d", "unanswered"): 1}
+    assert len(st.boss_s) == 1 and 0 <= st.boss_s[0] < loadtest.BOSS_MAX_S       # battle duration recorded
     assert "/_loadtest/boss_ready" in calls
     assert st.errors == {}, st.errors
     sent = {c.name: [p.get("mode") for t, p in c.sent if t == "EXP_BOSS_MODE"] for c in cs}
@@ -261,8 +262,11 @@ def test_choice_past_deadline_before_the_timer_counts_the_timeout(monkeypatch):
 # ------------------------------------------------------------------ --g08-blind: state from received frames only
 
 def _feed(lc, u, since):
+    """Same dispatch as LabClient._read for the frames the blind state uses."""
     u.drain()
     for f in u.frames[since:]:
+        if f.get("type") == "EXP_WORLD" and hasattr(lc, "boss_world"):
+            lc.boss_world()
         if f.get("type") in ("RESULT", "ERROR", "EXP_BATTLE") and isinstance(f.get("payload"), dict):
             lc.boss_seen(f["payload"])
     return len(u.frames)
@@ -356,5 +360,39 @@ def test_unfinished_battle_records_a_sample_with_client_and_server_state(monkeyp
     smp = [x for x in st.samples if x["where"] == "g08: boss battle did not finish"]
     assert len(smp) == 1
     assert [c["user"] for c in smp[0]["clients"]] == ["a", "b"]
-    assert all("alive" in c and "server" in c and "client" in c for c in smp[0]["clients"])
+    assert all("alive" in c and "server" in c and "client" in c and "frames" in c and "events" in c
+               for c in smp[0]["clients"])
     assert "/_loadtest/boss_state" in calls and smp[0]["clients"][0]["server"] is not None
+
+
+def test_blind_state_after_a_reconnect_follows_the_server(tmp_path, monkeypatch):
+    """RP2 (W5.17): a player kicked after settling its round left the battle on the server, got no battle frame on
+    reconnect, and the blind state stayed in the battle until BOSS_MAX_S. On reconnect the server sends EXP_WORLD and,
+    only for a player it kept in the battle, the EXP_BATTLE copy after it (game.py on_reconnect, boss_on_reconnect;
+    specs/protocol.md "重連"). The real client drops its battle on EXP_WORLD (client/app.py _track_battle); so must
+    the blind state, and take the battle back from that copy."""
+    from backend.tests import flow_g08 as g
+    from backend.tests import flow_w4 as w
+    g.compose_packs(tmp_path, monkeypatch)
+    g.pin_talk_first(monkeypatch)
+    srv = g.g08_server(tmp_path, 3)
+    try:
+        o, (amy, ben, cal) = g.users_at_boss(srv, 3)
+        marks = g.start_battle([amy, ben, cal])
+        st = loadtest.LabStats(g08=True)
+        la, lb = (loadtest.LabClient(u.name, st, None, "ws://x", "pw") for u in (amy, ben))
+        ia, ib = _feed(la, amy, marks[0]), _feed(lb, ben, marks[1])
+        assert la.boss_state()["in_battle"] and lb.boss_state()["mode"] == "offered"
+        amy.ok("EXP_BOSS_MODE", {"encounter_id": g.BOSS, "round": 1, "mode": "skip"})   # amy settled round 1
+        la.bdone.add(1)
+        ia = _feed(la, amy, ia)
+        w.reconnect(srv, amy, gap=0.5)
+        w.reconnect(srv, ben, gap=0.5)                                    # ben has not chosen: kept (G08 A.5)
+        ia, ib = _feed(la, amy, ia), _feed(lb, ben, ib)
+        in_srv = {u.name: bool((o.current(u.name) or {}).get("battle")) for u in (amy, ben)}
+        assert in_srv == {amy.name: False, ben.name: True}, in_srv
+        assert la.boss_state() == {"in_battle": False}
+        s = lb.boss_state()
+        assert s["in_battle"] and s["round"] == 1 and s["mode"] == "offered" and not s["answered"], s
+    finally:
+        srv.close()
