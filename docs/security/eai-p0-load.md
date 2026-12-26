@@ -1356,3 +1356,67 @@ The bench at 0.5 CPU was 95.0 ms before and 92.8 ms after; no outside load (host
 | gen-2 max; WAL max; CPU, throttled | 325 ms; 54.1 ms; 41.3 %, 0.51 | 261 ms; 58.7 ms; 41.5 %, 0.52 |
 
 F6G50's FAIL stays in W5.16 as measured. Its cause was the tool, and both formal runs with the fixed tool pass.
+
+### W5.18 Kick stress: FX1's `JOIN_ROOM ALREADY_IN_ROOM` and `round TimeoutError` are the tool; nobody gets stuck
+
+**Answer.** All three errors seen under kick stress come from the load tool. A real player kicked (re-login) at that
+moment ends up in a state the protocol defines, and the normal client actions get it out. No product defect, so there
+is no failing product test. The offline rule ruled in W5.17 (lab-engine g04-w5u) is a separate matter.
+
+**FX1 (kept DB, users fx1u0090–0093).** Both errors are one event.
+- Room W01W0 (session 1104) left the island at about 487 s. The new room SA9KO (session 1150) has only 0090–0092.
+- fx1u0093 stays in W01W0 until 507.5 s, which is the tool's 20 s wait for EXP_WORLD.
+- 0093 was mid-kick when the room left, so `leave_all` skipped its LEAVE_ROOM (it sends only on an open socket).
+- The server keeps a kicked player on the island: a kick is a disconnect with grace, and AUTH reconnects it
+  (SPEC-EXP-SYNC §6.2; main.py `Hub.kick`, `on_authenticated`).
+- Its JOIN_ROOM to SA9KO is therefore refused with ALREADY_IN_ROOM, as specs/protocol.md requires (JOIN_ROOM in another
+  room). The tool then waits 20 s for an EXP_WORLD that cannot come, which gives `round TimeoutError`.
+- The except handler's LEAVE_ROOM at 507.5 s removes 0093 from W01W0, so the server recovered as soon as the client asked.
+
+**Is a real player stuck?** No. `test_flow_kick_rejoin.py` (passes) does it on the real server:
+1. kick by re-login with no LEAVE_ROOM;
+2. reconnect: the player is still on the old island (§6.2);
+3. JOIN_ROOM to another room → ALREADY_IN_ROOM;
+4. LEAVE_ROOM → RESULT, and JOIN_ROOM → OK with EXP_WORLD.
+
+**Tool fix.** Before LEAVE_ROOM (`leave_all`, and the loop's error path), the tool waits up to 15 s for an injected
+reconnect still in progress (`back_from_injected_close`). A non-injected close is not waited for. Red then green:
+`test_leave_all_waits_for_an_injected_reconnect_before_leaving`.
+
+**Samples added.** For a JOIN_ROOM error and a non-injected round error, the sample records where each member is:
+client state, recent events, and the server's view from the new `/_loadtest/room_of` seam (room, connected, grace,
+in game). A boss refusal sample (`_boss_sample`) records the state the tool acted on, the reply, the server's boss state,
+the reconnect count and the recent frames.
+
+**Reproduction under kick stress** (image qa-4f3461f, 50 × 4, W4 + G08 blind, 0.5 CPU / 512 MB, 30 + 600 s; each run
+stops the chain on its first error and keeps its DB):
+
+| run | kick every | kicks | battles | errors |
+| --- | --- | --- | --- | --- |
+| KX1–KX3 | 10 s | 61 each | 1516 / 1495 / 1528 | 0 |
+| KX4 | 10 s | 61 | 1488 | `EXP_ANSWER boss:WRONG_STEP` ×1 (before boss samples) |
+| KX5–KX9 | 5 s | 119–121 | 1526 / 1524 / 1522 / 1549 / 1526 | 0 |
+| KY1 (all fixes) | 5 s | 121 | 1552 | `EXP_INTERACT boss:BUSY` ×1 |
+
+These runs include the leave fix, so FX1's pair did not recur (11 runs, about 1060 kicks). KX10–KX12 were not run;
+the chain was stopped by hand after KX9 to apply the WRONG_STEP fix. KY2 did not run because KY1 stopped the chain.
+
+**KX4 `EXP_ANSWER boss:WRONG_STEP`: tool, stale state.** The boss loop reads every member's state, then acts member by
+member. If a member is kicked and reconnects in between, the server may have released it (game.py `on_disconnect`). The
+tool then answers from the old state and is refused. A real client resets on EXP_WORLD and would not send it. There is no
+sample (the run came before `_boss_sample`), so this is the likely cause rather than a proven one. The test reproduces
+exactly this error without the fix: `test_state_read_before_a_reconnect_is_not_acted_on`. Fix: a state read before the
+member's last reconnect is dropped and read again (counted as "state stale after a reconnect (re-read)").
+
+**KY1 `EXP_INTERACT boss:BUSY`: tool, member in kick grace at the rally.** Session 783: 0290–0292 started the boss at
+325.8 s. 0293 has no event from 323.4 s until its next session at 329.4 s, so it was offline (kicked) when the others
+gathered. The rally starts once every *online* member is ready (coop.py `_rally_check`: 「所有在線的人都到了」), so 0293
+was not in the battle, and its own EXP_INTERACT got BUSY "a battle is in progress" (coop.py `_boss_interact`). A real
+player sees the battle in progress and can fight the boss once it ends, so it is not stuck. The tool now counts this as
+expected only if the member had an injected close after the boss step began; otherwise it is still an error
+(`test_member_kicked_while_the_rally_filled_is_left_out_not_an_error`).
+
+**Setup kept for the confirmation run after g04-w5u:** `scratchpad/w5/g4f.sh` (bench, F7G50a, F7G50b, bench) and
+images qa-4f3461f and the build directory `scratchpad/img4f3`. The new image is built from the merged commit.
+
+Tests: the full load-tool and flow set is 89 passed, 1 xfailed (the offline rule), 3 runs.
