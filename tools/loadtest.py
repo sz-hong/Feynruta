@@ -668,6 +668,19 @@ def is_injected_close(exc: BaseException, clients: list[LabClient], marks: list[
     return owner is not None and owner in new
 
 
+RECONNECT_WAIT_S = 15.0                                 # LEAVE_ROOM 前等注入的重連最多幾秒
+
+
+async def back_from_injected_close(c: LabClient, wait_s: float | None = None) -> None:
+    """注入的斷線／踢除還在重連：等它回來再送 LEAVE_ROOM。Server 把被踢的人留在島上（SPEC-EXP-SYNC §6.2），
+    不送就還在舊房，下一次 JOIN_ROOM 回 ALREADY_IN_ROOM（W5.18 FX1）。非注入的關閉不等。"""
+    wait_s = RECONNECT_WAIT_S if wait_s is None else wait_s
+    for _ in range(int(wait_s / 0.05)):                  # 計次而不看時鐘（測試會凍結 perf_counter）
+        if c.alive or not c.expect_close:
+            return
+        await asyncio.sleep(0.05)
+
+
 def round_marks(clients: list[LabClient]) -> list[int]:
     """一輪開始時的注入關閉計數（is_injected_close 的 marks）。已宣告、還沒關上的注入（踢除還在 REST 登入：
     expect_close 為真、舊連線還開著）算在這一輪裡，否則落在這一輪的 4000 會被當成非注入（W5.17 RP2）。"""
@@ -907,6 +920,7 @@ class Room:
             c.room_code = None
         left = 0
         for c in self.clients:
+            await back_from_injected_close(c)
             if c.alive:
                 c.note("LEAVE_ROOM")
                 r = await c.req("LEAVE_ROOM", {}, "other")
@@ -1345,6 +1359,7 @@ class Room:
                 for c in self.clients:
                     c.room_code = None
                     try:
+                        await back_from_injected_close(c)
                         if c.alive:
                             await c.req("LEAVE_ROOM", {}, timeout=10)
                     except Exception:                             # noqa: BLE001

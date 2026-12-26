@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import types
 
 import pytest
@@ -25,6 +26,12 @@ def _closed(rcvd: int | None, sent: int | None) -> ConnectionClosedError:
     both = rcvd is not None and sent is not None
     return ConnectionClosedError(Close(rcvd, "") if rcvd else None, Close(sent, "") if sent else None,
                                  True if both else None)
+
+
+@pytest.fixture(autouse=True)
+def _short_reconnect_wait(monkeypatch):
+    """Sockets these tests drop never come back; do not wait the real 15 s for each."""
+    monkeypatch.setattr(loadtest, "RECONNECT_WAIT_S", 0.3)
 
 
 class FakeWS:
@@ -156,6 +163,38 @@ def test_non_injected_round_error_records_where_everyone_is():
         smp = [x for x in st.samples if x["where"] == "round TimeoutError"]
         assert len(smp) == 1 and [w["user"] for w in smp[0]["members"]] == ["u0", "u1", "u2", "u3"], st.samples
         assert all({"alive", "room_code", "world", "server", "events"} <= set(w) for w in smp[0]["members"])
+    finally:
+        loop.close()
+
+
+def test_leave_all_waits_for_an_injected_reconnect_before_leaving():
+    """FX1 (W5.18): a member was mid-kick when the room left the island, so the tool skipped its LEAVE_ROOM. The
+    server kept it on the old island (SPEC-EXP-SYNC §6.2: a kick is a disconnect with grace; reconnect restores), and
+    the next JOIN_ROOM got ALREADY_IN_ROOM (protocol.md JOIN_ROOM). A real player who comes back on the island leaves
+    again; the tool must too: wait for the injected reconnect, then send LEAVE_ROOM."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        st = loadtest.LabStats()
+        cs = [FakeClient(f"u{i}", st) for i in range(4)]
+        sent = []
+        for c in cs:
+            async def req(t, p, kind=None, timeout=30, c=c):
+                sent.append((c.name, t))
+                return {"type": "RESULT", "payload": {}}
+            c.req = req
+        room = _room(st, cs)
+        cs[3].expect_injected_close(loadtest.KICK_CODE)                  # kicked: old socket closed, not yet back
+        cs[3].task.set_result(None)
+
+        async def go():
+            async def back():
+                await asyncio.sleep(0.05)
+                await cs[3].open()
+            asyncio.ensure_future(back())
+            await room.leave_all(collections.Counter())
+        loop.run_until_complete(go())
+        assert ("u3", "LEAVE_ROOM") in sent, sent
     finally:
         loop.close()
 
