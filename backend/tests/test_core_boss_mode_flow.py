@@ -31,7 +31,7 @@ def table(tmp_path, monkeypatch):
     made = []
 
     def build(n):
-        srv = FlowServer(tmp_path / f"bm{len(made)}.db", boss_explain_modes=True,
+        srv = FlowServer(tmp_path / f"bm{len(made)}.db", boss_explain_modes=True, boss_phases=False,
                          boss_mode_timeout_s=TIMEOUT, boss_mode_ready_grace_s=GRACE)
         made.append(srv)
         for c in srv.hub.packs[PACK].concepts:

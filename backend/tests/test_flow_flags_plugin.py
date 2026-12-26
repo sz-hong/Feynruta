@@ -10,7 +10,8 @@ import os
 from backend.config import Settings, get_settings
 from backend.tests import flow_flags
 
-W4 = ("lab_roles", "lab_continue_solo", "strategy_registry_enabled", "cross_pack_recall")
+W4 = ("lab_roles", "lab_continue_solo", "strategy_registry_enabled", "cross_pack_recall",
+      "port_cards", "boss_explain_modes", "boss_phases", "fog_followups")
 
 
 def _sweep_active() -> bool:
@@ -25,7 +26,7 @@ def test_flags_default_off_without_the_plugin():
     assert all(getattr(s, f) is False for f in W4)
 
 
-def test_force_on_sets_all_four_and_undo_restores():
+def test_force_on_sets_every_flag_and_undo_restores():
     before = tuple(getattr(Settings(), f) for f in W4)
     env_before = {f: os.environ.get("FEYNRUTA_" + f.upper()) for f in W4}
     undo = flow_flags.force_on()
@@ -83,3 +84,9 @@ def test_expected_off_only_entries_name_real_tests():
         src = (root / path).read_text(encoding="utf-8")
         assert f"def {name.split('[')[0]}(" in src, nodeid
         assert reason
+
+
+def test_the_sweep_covers_every_flag_the_hub_hands_to_games():
+    """A flag added to the Hub but not to the sweep would make "flags on" a partial check (found on 31c33bd)."""
+    from backend.main import W4_FLAGS
+    assert set(flow_flags.FLAGS) == set(W4_FLAGS) == set(W4)

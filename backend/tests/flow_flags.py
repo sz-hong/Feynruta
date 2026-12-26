@@ -1,4 +1,4 @@
-"""Flags-on sweep: run any test selection with all four W4 flags forced on (SYNC §12).
+"""Flags-on sweep: run any test selection with every feature flag forced on (SYNC §12).
 
 Use either form (both are CI-runnable):
 
@@ -8,9 +8,9 @@ Use either form (both are CI-runnable):
 With the plugin selected but neither switch set, it does nothing, so the ordinary
 flags-off run is unchanged. When forced on:
 
-* every ``Settings()`` gets the four flags True unless the caller passes the flag as a
+* every ``Settings()`` gets the flags in ``FLAGS`` True unless the caller passes the flag as a
   keyword (tests that pin a flag-off side keep it);
-* every game's ``flags`` (LabMixin._lab_init) starts with the four on, so lab tests that
+* every game's ``flags`` (LabMixin._lab_init) starts with them on, so lab tests that
   build ExpeditionGame without the Hub are swept too (the Hub overwrites from Settings);
 * ``FEYNRUTA_<FLAG>=1`` is set, so ``get_settings()`` (production start-up) agrees.
 
@@ -28,14 +28,20 @@ import pytest
 from backend.config import Settings
 
 ENV = "FEYNRUTA_W4_FLAGS_ON"
-FLAGS = ("lab_roles", "lab_continue_solo", "strategy_registry_enabled", "cross_pack_recall")
+FLAGS = ("lab_roles", "lab_continue_solo", "strategy_registry_enabled", "cross_pack_recall",
+         "port_cards", "boss_explain_modes", "boss_phases", "fog_followups")
 
 
 _DEFAULT = "asserts the flags-off default by building Settings()/a game with no flags (SYNC §12)"
 _MEMBERS = "AC-LAB-13 members whitelist: lab_roles adds members[].role and has_draft (protocol P1-A)"
 _HOLDER = "L08/L12 holder rule: with lab_roles the operator role keeps or passes control (SPEC-COOP roles)"
+_PORT = ("the test turns the flag or the extension room off after the players landed; port_cards writes eai_v1.port "
+         "at landing (SPEC-JOURNEY). Hub sets both before anyone lands")
 
 EXPECTED_OFF_ONLY = {
+    "backend/tests/test_core_config.py::test_g08_flags_default_off_and_env_override": _DEFAULT,
+    "backend/tests/test_lab_port_card.py::test_ac_jny_07_flag_off_and_general_room_write_no_port_field": _PORT,
+    "backend/tests/test_lab_w5v_shown.py::test_ac_w5v2_3c_general_room_records_nothing_and_save_is_unchanged": _PORT,
     "backend/tests/test_content_strategies.py::test_ext_03p_flag_off_reads_nothing": _DEFAULT,
     "backend/tests/test_content_villagers.py::test_ext_06b_flag_off_by_default": _DEFAULT,
     "backend/tests/test_core_config.py::test_w4_flags_default_off": _DEFAULT,
@@ -99,8 +105,7 @@ def force_on():
 
 def pytest_addoption(parser):
     parser.addoption("--w4-flags-on", action="store_true", default=False,
-                     help="force lab_roles, lab_continue_solo, strategy_registry_enabled and "
-                          "cross_pack_recall on for every Settings() in this run")
+                     help="force every feature flag in FLAGS on for every Settings() in this run")
 
 
 def _wanted(config) -> bool:

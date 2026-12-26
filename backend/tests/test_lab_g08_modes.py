@@ -44,7 +44,7 @@ def talk_rounds(monkeypatch):
 
 def _box(users=("amy", "ben"), flag=True, status="approved"):
     b = Box(users, seed=5, pack=_pack(status))
-    b.g.flags["boss_explain_modes"] = flag
+    b.g.flags.update(boss_explain_modes=flag, boss_phases=False)   # 方式選擇本身；階段另測（全開那一輪也固定）
     b.g.lab_cfg = {**getattr(b.g, "lab_cfg", {}), "boss_mode_timeout_s": 30, "boss_mode_ready_grace_s": 5}
     enc = b.g.world.encounters[BOSS]
     for u in users:

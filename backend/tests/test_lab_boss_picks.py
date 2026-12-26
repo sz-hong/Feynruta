@@ -35,7 +35,7 @@ def ctx_questions(monkeypatch):
 
 def _box(flag):
     b = Box(("amy", "ben"), seed=3)
-    b.g.flags["strategy_registry_enabled"] = flag
+    b.g.flags.update(strategy_registry_enabled=flag, boss_phases=False, boss_explain_modes=False)   # 題型由測試固定
     return b
 
 

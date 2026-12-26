@@ -93,7 +93,7 @@ def test_c_real_play_monster_followup_after_settlement_without_reward(srv_of, n)
 
 
 def test_flags_off_real_play_has_no_monster_followup(srv_of):
-    srv = srv_of()
+    srv = srv_of(fog_followups=False)
     us = _users(srv, 2)
     oracle = Oracle(srv)
     mon = next(e["encounter_id"] for e in us[0].world["encounters"] if e["kind"] == "monster" and e["zone"] == 0)

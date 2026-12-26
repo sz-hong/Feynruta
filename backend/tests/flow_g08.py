@@ -90,6 +90,8 @@ def g08_server(tmp_path, n: int, *, side: str = "on", g08: bool = True, **kw) ->
     if g08:
         flags.update(G08_FLAGS)
         flags["boss_mode_timeout_s"] = TIMEOUT_S
+    else:
+        flags.update({k: False for k in G08_FLAGS})      # explicit, so the flags-on sweep keeps this side off
     return FlowServer(tmp_path / f"g08-{side}-{n}.db", **flags, **kw)
 
 

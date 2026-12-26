@@ -173,7 +173,7 @@ def test_ac_w5v_5_modes_talk_extras_only_on_compose_points(monkeypatch, tmp_path
 
     def mk(views):
         b = Box(("amy", "ben"), seed=3, pack=pack)
-        b.g.flags.update(strategy_registry_enabled=True, boss_explain_modes=True)
+        b.g.flags.update(strategy_registry_enabled=True, boss_explain_modes=True, boss_phases=False)
         for u in ("amy", "ben"):
             sw = views.get(u, ())
             b.g.learning_ctx[u] = {"history_view": FakeHistory(lambda cid, sw=sw: DirectorView(

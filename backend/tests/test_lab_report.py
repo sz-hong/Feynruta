@@ -133,6 +133,7 @@ def test_w1_boss_round_uses_island_exclusions_and_no_ai_fogs_in_extension_rooms(
     monkeypatch.setattr(coop, "boss_round_type", fake_type)
     monkeypatch.setattr(coop, "boss_round_question", fake_q)
     b = Box(("amy",))
+    b.g.flags.update(boss_phases=False, boss_explain_modes=False)   # 開啟時不只走 boss_round_type，另有測試
     b.g.ai_fogs["solar-altitude"] = ["sentinel"]
     b.g.players["amy"].current = {"encounter_id": "x", "public": {}}
     b.g._battle_questions({"concept_ids": ["solar-altitude"], "round": 0, "last_type": None, "alive": ["amy"],
