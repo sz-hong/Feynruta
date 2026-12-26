@@ -533,6 +533,26 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | AC-SYNC-34 | 注入時鐘；甲、乙在 `predict`；丁在島上別處；丙發起關主集合 | `t = 1` 甲送 `EXP_RALLY_SKIP`；乙不回應；丁走到集合 | `t = 1` 起 `need` 不含甲；`t = 29.9` 仍含乙；`t = 30` 不含乙，丙、丁到齊即開戰；若乙在 `t = 20` 走到集合，乙離組、`pending` 仍為 `locked` |
 | AC-SYNC-34a | 甲集合，乙看證據卡，丙探索，丁在 T−1 秒登島 | 乙略過，丙不動，丁另測有無到場 | T 秒甲與已到場者開戰，乙保有證據，不等丙丁。甲若在其他人到場前離開則取消。一般房仍等所有在線者 |
 
+### 9.4 關主戰一定有進展（W5t）
+
+等待名單 W＝還在場（`alive`）、本回合還沒定（不在 `answered`）的人。進行中的戰鬥 W 一定不空（W 空了就結算這一回合），W 上每個人一定屬於下表其中一列；「截止時間」那一欄有值的，一定出現在 `next_deadline()`，Hub 在每次 dispatch 與寬限變動後重排（§8）：
+
+| 狀態 | 誰結束它 | Server 的截止時間 |
+| --- | --- | --- |
+| 多人房（開戰名單 ≥ 2）選方式中（`offered`） | 本人送 `free`／`compose`／`skip`；不選則 Server 記 `timeout`（到期時離線記 `disconnected`） | （第一次 `ready`，或送出 + `boss_mode_ready_grace_s`）+ `boss_mode_timeout_s` |
+| 單人選方式中 | 本人 | 沒有（單人不限時，SPEC-PROTO G08） |
+| 已選 `free`／`compose`，或不是「講」的回合：等作答 | 本人作答；AI 判定中則 AI 結果或備案（§10） | 沒有作答時限 |
+| 離線（上面任何一列） | 回來之後同上一列；寬限期滿離島，離島即退出戰鬥（`_battle_leave`） | `grace_sec`（多人房選方式中另有上面的倒數） |
+| 伺服器端轉移交易失敗的退避中 | 計時器在退避到期時重試，超過 `storage_retry_max` 次凍結那個轉移 | `storage_retry_s` |
+
+不會被關在外面：W 上連線中的人，「最少的合法動作」（選方式中按跳過、其他時候作答）一定被接受並讓他離開 W；截止之後才到的選擇回 `ALREADY_SUBMITTED`，此時計時器一定已經或馬上記下逾時。
+
+上限：
+
+- 全員離線：`grace_sec`（加交易退避）內結束。全員照最少的合法動作走：`BOSS_MAX_ROUNDS`（8）回合內結束。
+- 連線中的人不作答，戰鬥就等他（沒有作答時限）。這是規則，不是卡住；Client 端的計時（例如壓測工具的 180 秒）要扣掉這段。
+- 「講」的回合最多 4 回合（題型不連續重複；有階段時「講」只在第一階段）。玩家都立即作答、但每個「講」回合都有人不選時，Server 自己等的時間最多 4 ×（`boss_mode_ready_grace_s` + `boss_mode_timeout_s`）：預設 140 秒，壓測設定（4 秒、1 秒）20 秒。每一次「選定後離線、沒有回來」另加最多 `grace_sec`（預設 60 秒），每一次交易退避最多 `storage_retry_s` × `storage_retry_max`（預設 30 秒）。
+
 ## 10. AI 背景任務上限
 
 P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有上限。現況：`_after_dispatch` 對每個請求直接 `create_task`，只有每小時額度，沒有並行或排隊上限（`main.py:163-169`）；房間銷毀時不取消，任務照樣跑完才被 `room.game is not game` 丟棄（`main.py:229`）；只有關閉 Server 時才取消（`main.py:503-504`）。
