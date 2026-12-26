@@ -66,6 +66,20 @@ BOSS_MAX_S = 180                        # 一場關主戰最多等幾秒（8 回
 BOSS_MODES = (("compose", .35), ("free", .30), ("skip", .15), ("wait", .12), ("reconnect", .08))
 
 
+def predict_choice(share: float, rnd=random.random, choice=random.choice, first: bool = True,
+                   sure_wrong: bool = False) -> tuple[str, int]:
+    """實驗預測的 (choice_id, level)。關主個人化選題（FR-EAI-07，SPEC-EXP-LEARN §3.6）要本人有未解決的「信心 3
+    答錯」：只看正式首答（learning metrics `sure_wrong`：is_first），之後獨立答對的 predicted／answered／revised
+    就算解決（director.build_director_view）。主題包只有一個實驗，所以只有本人第一次預測算數。
+    share 比例的玩家在第一次預測送錯的選項、信心 3，之後一直選錯（sure_wrong=True：持續的迷思，也不做變式，
+    見 Room._evidence）；其餘照舊（隨意選、信心 2）。"""
+    if sure_wrong:
+        return "outside", 2
+    if first and share > 0 and rnd() < share:
+        return "outside", 3                    # rubric shadow_comparison_v1：正解是 inside
+    return choice(["inside", "outside"]), 2
+
+
 def blind_answer(q: dict | None):
     """--g08-blind：照題面形狀作答（不知正解；compose 取前 slots 張、fog 任一句、chain 原順序、quiz 任一選項）。"""
     if not q:
@@ -966,7 +980,14 @@ class Room:
                     st.w4_count("EXP_GUIDE help")
                     # w4-companion §3：沒有提示卷時照現行回錯誤（lab_hint：INVALID_MESSAGE）
                     await self._probe(c, "EXP_GUIDE", {"action": "help"}, expect=("INVALID_MESSAGE",))
-                await c.lab(lab_id, "predict", choice_id=random.choice(["inside", "outside"]), level=2)
+                choice_id, level = predict_choice(getattr(self.args, "sure_wrong_share", 0.0),
+                                                  first=not getattr(c, "predicted_once", False),
+                                                  sure_wrong=getattr(c, "sure_wrong", False))
+                c.predicted_once = True
+                if level == 3:
+                    c.sure_wrong = True
+                    st.g08_count("sure-wrong player (first predict wrong at confidence 3)")
+                await c.lab(lab_id, "predict", choice_id=choice_id, level=level)
                 if st.w4 and delay == 0 and random.random() < 0.15:   # W4：已鎖定、提早轉入私人副本（continue_solo）
                     m = await c.lab(lab_id, "continue_solo", dup=False)
                     st.w4_count("continue_solo")
@@ -1034,7 +1055,7 @@ class Room:
     async def _evidence(self, c: LabClient, lab_id: str) -> None:
         m = await c.lab(lab_id, "evidence", item_id="sa-p2-ev", choice_ids=EV_OK)
         v = (m["payload"].get("private") or {}).get("variant") if m["type"] == "RESULT" else None
-        if v and v.get("item_id") in VARIANT_OK:
+        if v and v.get("item_id") in VARIANT_OK and not getattr(c, "sure_wrong", False):   # 變式答對會解決 sure_wrong
             m = await c.lab(lab_id, "transfer", item_id=v["item_id"], choice_ids=VARIANT_OK[v["item_id"]])
         if self.st.w4 and m["type"] == "RESULT":
             await self._followup(c, (m["payload"].get("result") or {}).get("followup"))
@@ -1521,10 +1542,25 @@ def check_db(path: str, inflight: list[int], g08_expect: dict | None = None) -> 
            "evidence_rows": q("SELECT COUNT(*) FROM expedition_evidence"),
            "sessions": q("SELECT COUNT(*) FROM sessions"),
            "db_mb": round(os.path.getsize(path) / 1e6, 2)}
+    cols = {r[1] for r in con.execute("PRAGMA table_info(expedition_evidence)")}
+    if {"detail", "confidence", "verdict"} <= cols:
+        out.update(_check_boss_picks(con))
     if g08_expect is not None:
         out.update(_check_g08(con, g08_expect))
     con.close()
     return out
+
+
+def _check_boss_picks(con) -> dict:
+    """W5v：關主個人化選題實際發生幾次（本人的 suggested {source: boss}，依 reason_key），與它的前提（信心 3 答錯的預測）。"""
+    q = lambda sql: con.execute(sql).fetchone()[0]                   # noqa: E731
+    boss = "verb = 'suggested' AND json_extract(detail, '$.source') = 'boss'"
+    picks = con.execute(f"SELECT json_extract(detail, '$.reason_key'), COUNT(*) FROM expedition_evidence "
+                        f"WHERE {boss} GROUP BY 1").fetchall()
+    return {"boss_picks": {k: n for k, n in picks},
+            "boss_pick_users": q(f"SELECT COUNT(DISTINCT username) FROM expedition_evidence WHERE {boss}"),
+            "predicted_wrong_conf3": q("SELECT COUNT(*) FROM expedition_evidence "
+                                       "WHERE verb = 'predicted' AND confidence = 3 AND verdict = 'wrong'")}
 
 
 def _check_g08(con, expect: dict) -> dict:
@@ -1702,6 +1738,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--rounds-per-island", type=int, default=0,
                     help="lab，配 --no-room-churn：同一座島做幾輪就收工換新島（0＝不換）。附加變體："
                          "實際一趟最多約 6–8 組輪（每人每活動首答＋2 變式），不是 §11.2 的正式條件")
+    ap.add_argument("--sure-wrong-share", type=float, default=0.0,
+                    help="lab：這個比例的玩家第一次預測送「有把握的錯」（錯的選項、信心 3），讓關主個人化選題（FR-EAI-07）會發生")
     ap.add_argument("--g08-blind", action="store_true",
                     help="lab：配合 --g08-traffic；回合狀態只從收到的 EXP_BATTLE／RESULT 推，不問 seam（量測工具本身的負擔）。"
                          "不知道正解，照題面形狀隨意作答；不重送作答")

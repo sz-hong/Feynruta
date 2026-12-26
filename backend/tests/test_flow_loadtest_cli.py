@@ -160,3 +160,42 @@ def test_run_lab_sets_faults_on_stats_and_skips_kicks():
     """run_lab 由 --faults 決定 LabStats.faults，none 時不排全場踢除。"""
     assert loadtest.kicks_enabled(_args()) is True
     assert loadtest.kicks_enabled(_args("--faults", "none")) is False
+
+
+def test_sure_wrong_share_makes_some_predicts_wrong_at_confidence_3():
+    """W5v load (FR-EAI-07): boss picks need an unresolved first answer that is wrong at confidence 3
+    (SPEC-EXP-LEARN §3.6; learning metrics `sure_wrong`). The traffic otherwise predicts at level 2 only, so the new
+    path would not be measured. Only a formal first answer counts (is_first), and the pack has one lab item, so
+    `--sure-wrong-share F` applies to a player's first predict only: that share goes wrong at level 3."""
+    assert _args().sure_wrong_share == 0.0
+    assert _args("--sure-wrong-share", "0.25").sure_wrong_share == 0.25
+    seq = iter([0.1, 0.9])
+    pick = lambda share: loadtest.predict_choice(share, rnd=lambda: next(seq), choice=lambda xs: xs[0])  # noqa: E731
+    assert pick(0.25) == ("outside", 3)                 # PREDICT_WRONG of the shadow rubric, sure
+    assert pick(0.25) == ("inside", 2)                  # otherwise as before: random choice, level 2
+    assert loadtest.predict_choice(0.0, rnd=lambda: 0.0, choice=lambda xs: xs[1]) == ("outside", 2)
+    assert loadtest.predict_choice(1.0, rnd=lambda: 0.0, choice=lambda xs: xs[0], first=False) == ("inside", 2)
+    # a later independent ok predicted/answered/revised resolves it (director.build_director_view), so that player
+    # keeps the misconception: always the wrong choice, and no variant (Room._evidence)
+    assert loadtest.predict_choice(0.0, choice=lambda xs: xs[0], first=False, sure_wrong=True) == ("outside", 2)
+
+
+def test_check_db_counts_boss_picks_by_reason(tmp_path):
+    """Report how many boss picks with a reason occurred: suggested events with source boss, by reason_key."""
+    import sqlite3
+    db = tmp_path / "e.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE expedition_evidence (username TEXT, verb TEXT, confidence INTEGER, verdict TEXT, "
+                "detail TEXT, attempt_id TEXT, session_id INTEGER, lab_id TEXT)")
+    con.execute("CREATE TABLE exp_lab_actions (action TEXT, session_id INTEGER, username TEXT, lab_id TEXT)")
+    con.execute("CREATE TABLE sessions (id INTEGER)")
+    rows = [("a", "suggested", None, None, '{"source":"boss","reason_key":"boss.sure_wrong_new_item"}'),
+            ("b", "suggested", None, None, '{"source":"boss","reason_key":"boss.sure_wrong_new_item"}'),
+            ("a", "suggested", None, None, '{"source":"director","reason_key":"director.fallback"}'),
+            ("a", "predicted", 3, "wrong", "{}"), ("b", "predicted", 2, "wrong", "{}")]
+    con.executemany("INSERT INTO expedition_evidence (username, verb, confidence, verdict, detail) VALUES (?,?,?,?,?)", rows)
+    con.commit(); con.close()
+    out = loadtest.check_db(str(db), [])
+    assert out["boss_picks"] == {"boss.sure_wrong_new_item": 2}
+    assert out["boss_pick_users"] == 2
+    assert out["predicted_wrong_conf3"] == 1
