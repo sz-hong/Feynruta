@@ -1396,7 +1396,7 @@ stops the chain on its first error and keeps its DB):
 | KX1–KX3 | 10 s | 61 each | 1516 / 1495 / 1528 | 0 |
 | KX4 | 10 s | 61 | 1488 | `EXP_ANSWER boss:WRONG_STEP` ×1 (before boss samples) |
 | KX5–KX9 | 5 s | 119–121 | 1526 / 1524 / 1522 / 1549 / 1526 | 0 |
-| KY1 (all fixes) | 5 s | 121 | 1552 | `EXP_INTERACT boss:BUSY` ×1 |
+| KY1 (leave + stale-state fixes) | 5 s | 121 | 1552 | `EXP_INTERACT boss:BUSY` ×1 |
 
 These runs include the leave fix, so FX1's pair did not recur (11 runs, about 1060 kicks). KX10–KX12 were not run;
 the chain was stopped by hand after KX9 to apply the WRONG_STEP fix. KY2 did not run because KY1 stopped the chain.
@@ -1414,7 +1414,7 @@ gathered. The rally starts once every *online* member is ready (coop.py `_rally_
 was not in the battle, and its own EXP_INTERACT got BUSY "a battle is in progress" (coop.py `_boss_interact`). A real
 player sees the battle in progress and can fight the boss once it ends, so it is not stuck. The tool now counts this as
 expected only if the member had an injected close after the boss step began; otherwise it is still an error
-(`test_member_kicked_while_the_rally_filled_is_left_out_not_an_error`).
+(`test_member_kicked_while_the_rally_filled_is_left_out_not_an_error`). This last fix has not yet run under load.
 
 **Setup kept for the confirmation run after g04-w5u:** `scratchpad/w5/g4f.sh` (bench, F7G50a, F7G50b, bench) and
 images qa-4f3461f and the build directory `scratchpad/img4f3`. The new image is built from the merged commit.
