@@ -121,7 +121,7 @@ def test_2_hint_before_choosing_is_refused_without_spending_and_allowed_after(ta
 
 def test_2_pick_reason_waits_until_the_choice(talk_rounds, monkeypatch):
     from backend.tests.test_lab_g08_modes import _box
-    monkeypatch.setattr(coop_mod.CoopMixin, "_boss_picks", lambda self, b, cid, qs: {"amy": (0, BOSS_REASON)})
+    monkeypatch.setattr(coop_mod.CoopMixin, "_boss_picks", lambda self, b, cid, qs, **kw: {"amy": (0, BOSS_REASON)})
     b = _box()
     offer = [m for u, m in b.sent if u == "amy" and m["type"] == "EXP_BATTLE"]
     assert offer and all("pick_reason" not in m["payload"] for m in offer)
