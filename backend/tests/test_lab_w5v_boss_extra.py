@@ -7,19 +7,22 @@ fogs), the island's leak exclusion (`World.excluded`), talk rounds with boss mod
 compose items, no duplicate item in a round, built without the game's rng. Flag off, or no sure-wrong point, or no
 matching extra → the round is byte-identical to today (keys, picks, rng state).
 
-Until G03's tier 2 lands, tests run against backend/tests/boss_pick_stub.py (the agreed contract).
+Tier 2 itself is learning's (pick_boss_items, SPEC-EXP-LEARN §3.6).
 """
 from __future__ import annotations
 
 import json
 import random
-from dataclasses import dataclass, fields
 
 import pytest
 
 import backend.game.expedition.coop as coop_mod
-from backend.learning.director import BOSS_REASON, DirectorView, SureWrong
-from backend.tests import boss_pick_stub as stub
+from backend.learning.director import (
+    BOSS_REASON,
+    BOSS_REASON_ITEM,
+    DirectorView,
+    SureWrong,
+)
 from backend.tests.test_lab_director import FakeHistory
 from backend.tests.test_lab_kit import PACK, Box
 
@@ -27,21 +30,8 @@ BOSS = "z2-boss"
 CID = "solar-altitude"
 NAMES = ("amy", "ben", "cal", "dee")
 
-if "items" in {f.name for f in fields(SureWrong)}:
-    def sure_wrong(pid, items=frozenset()):
-        return SureWrong(pid, ("e1",), frozenset(), items=frozenset(items))
-else:
-    @dataclass(frozen=True)
-    class _SW(SureWrong):
-        items: frozenset = frozenset()
-
-    def sure_wrong(pid, items=frozenset()):
-        return _SW(pid, ("e1",), frozenset(), frozenset(items))
-
-
-@pytest.fixture(autouse=True)
-def tier2(monkeypatch):
-    stub.install(monkeypatch)
+def sure_wrong(pid, items=frozenset()):
+    return SureWrong(pid, ("e1",), frozenset(), frozenset(items))
 
 
 def _pin(monkeypatch, qtype):
@@ -122,7 +112,7 @@ def test_ac_w5v_2_sure_wrong_player_gets_an_unseen_item_on_the_point_also_solo(m
     _start(b)
     amy = b.p("amy").current
     assert amy["key"]["point_id"] == "p2" and amy["qtype"] == "quiz"
-    assert amy["pick_reason"] == {"reason_key": stub.BOSS_REASON_ITEM, "point_id": "p2"}
+    assert amy["pick_reason"] == {"reason_key": BOSS_REASON_ITEM, "point_id": "p2"}
     assert len(set(_keys(b).values())) == n                                  # no duplicate question
     others = {u: k for u, k in _keys(b).items() if u != "amy"}
     assert set(others.values()) <= set(_keys(base).values())                 # others keep normal questions
@@ -139,7 +129,7 @@ def test_ac_w5v_3_settled_items_are_not_offered_again(monkeypatch):
     b = _box(1, views={"amy": [sure_wrong("p2", items={first})]})
     _start(b)
     cur = b.p("amy").current
-    assert cur.get("pick_reason", {}).get("reason_key") == stub.BOSS_REASON_ITEM     # other p2 quiz items remain
+    assert cur.get("pick_reason", {}).get("reason_key") == BOSS_REASON_ITEM     # other p2 quiz items remain
     assert cur["key"]["item_id"] != first and cur["key"]["point_id"] == "p2"
 
 
@@ -171,8 +161,8 @@ def test_ac_w5v_4_extras_respect_leak_exclusion_and_reviewed_content(monkeypatch
 def test_ac_w5v_5_modes_talk_extras_only_on_compose_points(monkeypatch, tmp_path):
     """Boss modes on, talk round: extras only on points with approved compose items; the picked point gets its
     compose question; a point without compose is never offered."""
-    from backend.tests import flow_g08 as g
     from backend.packs.loader import load_packs
+    from backend.tests import flow_g08 as g
     d = g.compose_packs(tmp_path, monkeypatch)
     pack = load_packs(str(d))["jh-science-seasons"]
     c = pack.concept(CID)
@@ -244,5 +234,5 @@ def test_ac_w5v_8_reason_is_not_in_shared_state(monkeypatch):
     bt = b.g.battles[BOSS]
     assert "pick_reason" not in json.dumps(b.g._battle_public(bt))
     assert "pick_reason" not in json.dumps(b.p("amy").current["public"], ensure_ascii=False)
-    assert stub.BOSS_REASON_ITEM not in json.dumps([m for u, m in b.sent if u == "ben"], ensure_ascii=False)
-    assert BOSS_REASON != stub.BOSS_REASON_ITEM
+    assert BOSS_REASON_ITEM not in json.dumps([m for u, m in b.sent if u == "ben"], ensure_ascii=False)
+    assert BOSS_REASON != BOSS_REASON_ITEM

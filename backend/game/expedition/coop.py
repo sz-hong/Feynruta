@@ -358,7 +358,7 @@ class CoopMixin:
         for u, (slot, reason) in picks.items():
             if reason is not None:
                 self._buffer_event(self.players[u], "suggested", encounter_id=b["encounter_id"],
-                                   **boss_suggested_fields(views[u], cands[slot]))
+                                   **boss_suggested_fields(views[u], cands[slot], reason))
         return picks
 
     def _boss_extra_candidates(self, b: dict, cid: str, qtype: str, qs: list, points: list, exclude,

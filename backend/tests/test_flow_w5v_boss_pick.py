@@ -6,7 +6,7 @@ with the private tier-2 reason; team-mates see nothing (canary over every frame 
 in a broadcast, in a reconnect copy or in the public battle snapshot. 1 and 4 players.
 
 Everyone answers boss questions wrong at confidence 1 (no HP loss, no damage), so the battle runs its 8 rounds.
-Until G03's tier 2 lands, `pick_boss_items` is the contract stub (backend/tests/boss_pick_stub.py).
+Tier 2 is learning's pick_boss_items (SPEC-EXP-LEARN §3.6); the suggested event records the tier used.
 """
 from __future__ import annotations
 
@@ -14,16 +14,26 @@ import json
 
 import pytest
 
-from backend.tests import boss_pick_stub as stub
-from backend.tests.flow_harness import (LAB_ENC, PREDICT_OK, PREDICT_WRONG, FlowServer, Oracle, lab_noon, land,
-                                        prepare_zone, to_lab_zone, walk_to)
+from backend.learning.director import BOSS_REASON_ITEM
+from backend.tests.flow_harness import (
+    LAB_ENC,
+    PREDICT_OK,
+    PREDICT_WRONG,
+    FlowServer,
+    Oracle,
+    lab_noon,
+    land,
+    prepare_zone,
+    to_lab_zone,
+    walk_to,
+)
 from backend.tests.flow_w4 import NAMES
 
 ALL_ON = {f: True for f in ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
                             "port_cards", "boss_explain_modes", "boss_phases", "fog_followups")}
 BOSS = "z2-boss"
 CID = "solar-altitude"
-KEY = stub.BOSS_REASON_ITEM
+KEY = BOSS_REASON_ITEM
 
 
 def _lab(o, users):
@@ -97,7 +107,6 @@ def _fight(srv, o, users) -> list[dict]:
 
 @pytest.mark.parametrize("n", [1, 4])
 def test_ac_w5v_e2e_reviewed_pack_sure_wrong_player_gets_a_new_item_with_a_private_reason(tmp_path, monkeypatch, n):
-    stub.install(monkeypatch)
     srv = FlowServer(tmp_path / f"w5v-{n}.db", **ALL_ON)
     try:
         o = Oracle(srv)
@@ -133,7 +142,7 @@ def test_ac_w5v_e2e_reviewed_pack_sure_wrong_player_gets_a_new_item_with_a_priva
             raw = "".join(f.get("_raw", "") for f in u.frames[marks[u.name]:])
             assert KEY not in raw and "pick_reason" not in raw, u.name
         ev = [e for e in g.players[amy.name].events_mem if e["verb"] == "suggested" and e.get("source") == "boss"]
-        assert ev and all(e["point_id"] == "p2" for e in ev)
+        assert ev and all(e["point_id"] == "p2" and e["reason_key"] == KEY for e in ev)
         for u in users[1:]:
             assert not [e for e in g.players[u.name].events_mem if e["verb"] == "suggested" and e.get("source") == "boss"]
     finally:
