@@ -135,6 +135,7 @@ def test_w5v_pick_reason_reaches_only_its_player_and_items_shown_never_leaves(tm
         for u in users:
             assert u.req("LEAVE_ROOM", {})["type"] == "RESULT"
         srv.settle()
+        srv.call(srv.hub.flush_reports)                      # reports are written in the background (SYNC §11.5)
         for u in users:
             assert sid is not None
             resp = [srv.get(u.name, p) for p in ("/me/history", "/me/profile", "/me/review",
