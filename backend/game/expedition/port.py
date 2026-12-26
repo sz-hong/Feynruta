@@ -127,7 +127,7 @@ def mark_history(st: dict, eai: Mapping, current_pkey: Optional[str], prior: Seq
 
 
 SEEN_KEYS = ("seen_ids", "seen_variants", "exposed_items", "seen_v", "seen_unknown", "seen_trimmed", "last_context")
-CARRY_EAI = ("solutions_seen", "probes_seen")       # 也是本人「看過什麼」：組句的遺跡解法、試玩探針
+CARRY_EAI = ("solutions_seen", "probes_seen", "items_shown")   # 也是本人「看過什麼」：組句的遺跡解法、試玩探針、被出過的題（W5v）
 
 
 def fresh_carry(save: Optional[Mapping]) -> Optional[dict]:

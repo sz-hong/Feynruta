@@ -65,6 +65,7 @@ AI_FOG_TEXT_MAX = 80        # AI 迷霧講法每句的字數上限（提示詞�
 LOG_MAX = 200               # 航海日誌最多保留的題數
 TALK_BONUS = 1              # 村民反問答對的燈火加成（§4.2）；答錯不扣分
 TALK_QTYPES = ("retell", "followup")   # 再講一次、反問：只進日誌，不算探索度、校準、星等與回饋句
+SHOWN_KEY = "items_shown"   # W5v：eai_v1 裡本人被出過的主題包題目 item_id（SPEC-EXP-AI §3.4；跨趟、fresh 保留）
 HINT_FALLBACK = "先想想題目問的是哪個條件在改變，再比較改變前後的差別。"   # w4-rulings X-3：題目沒有 hint 時的通用提示（不含正解）
 
 
@@ -761,6 +762,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             public["question"] = q
         cur["public"] = public
         p.current = cur
+        self.mark_shown(p, cur.get("key"))               # W5v：出題就算出過（重試換題時也是）
         item = self.activity_for(p, enc.encounter_id) if self.exp_ai else None
         if item is not None:                            # P25：活動村民的文字入口，不寫 busy（§3.6），首答 attempt_id 在出題時核發
             self._freeze_ctx(p, enc.encounter_id, item)  # G-2：舊路徑直接改正式玩家（與 lab_text_settled 相同）
@@ -1160,6 +1162,39 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         """出題時再篩一次（活動所在的島，§1.9.6）；沒有活動的島原樣回傳。"""
         return self.world.screen_ai_fogs(concept_id, self.ai_fogs.get(concept_id, ()))
 
+    def shown_cap(self) -> int:
+        """W5v：已出題清單的上限＝主題包題目總數（每個概念：重點＋迷霧段落＋選擇題（含自動是非題）＋情境題
+        （沒有情境題時用選擇題代）＋因果鏈 1 題）。"""
+        cap = getattr(self, "_shown_cap", None)
+        if cap is None:
+            from .questions import auto_quiz
+            cap = 0
+            for c in self.pack.concepts:
+                quiz = len(auto_quiz(c))
+                cap += len(c.points) + len(c.fog) + quiz + (len(c.scenarios) or quiz) + 1
+            self._shown_cap = cap = max(cap, 1)
+        return cap
+
+    def mark_shown(self, p: Player, key: dict | None) -> None:
+        """W5v：題目交給本人的那一刻，記下主題包題目的 item_id（本人私有，只在擴充房）。AI 迷霧段落、沒有 item_id
+        的 key（村民與怪物追問）不記。不重複、照第一次出題的順序，超過上限丟最舊。只改記憶體：跟著既有的存檔時機寫。"""
+        if not self.exp_ai or not key:
+            return
+        item = key.get("item_id")
+        if not item or (key.get("origin") or "pack") != "pack":
+            return
+        shown = p.eai.get(SHOWN_KEY)
+        if not isinstance(shown, list):
+            shown = []
+        if item in shown:
+            p.eai[SHOWN_KEY] = shown
+            return
+        p.eai[SHOWN_KEY] = (shown + [item])[-self.shown_cap():]
+
+    def shown_items(self, p: Player) -> frozenset:
+        shown = p.eai.get(SHOWN_KEY)
+        return frozenset(x for x in shown if isinstance(x, str)) if isinstance(shown, list) else frozenset()
+
     def _fog_origin(self, concept_id: str, key: dict) -> str:
         """迷霧題的來源（SPEC-EVENT origin）：錯句出自 AI 段落就是 ai。questions.make_question 的 key 尚未帶 origin。"""
         for seg in self.ai_fogs.get(concept_id, ()):
@@ -1222,6 +1257,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         public, fkey = followup_question(self.pack.concept(key["concept_id"]), key["point_id"])
         p.talk = {**base, "stage": "followup", "point_name": name, "original": None, "question": public["prompt"],
                   "card": public["card"], "key": fkey, "wrongs": fkey["wrongs"], "ai_original": fkey["original"]}
+        self.mark_shown(p, fkey)                         # W5v：追問帶 item_id 才記（現行沒有）
         if self.exp_ai:                                  # I-12：村民反問也是 Followup（原題，可領加成 G-7）
             fu = apprentice.Followup("original", asker="villager", card=public["card"], prompt=public["prompt"],
                                      key=fkey, bonus_eligible=True, concept_id=key["concept_id"],
@@ -1261,6 +1297,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
                   "question": fu.prompt, "card": fu.card, "key": fu.key, "wrongs": fu.key["wrongs"],
                   "ai_original": fu.key["original"], "followup": dataclasses.asdict(fu), "asker": "monster",
                   "monster_asked": [*asked, fu.key["monster_id"]]}
+        self.mark_shown(p, fu.key)                       # W5v：追問帶 item_id 才記（現行沒有）
         return True
 
     def _talk_correction(self, t: dict) -> dict:

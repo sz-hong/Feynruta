@@ -11,6 +11,7 @@ _state_msg、_apply、_clear、_boss_ready。
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 import random
@@ -326,6 +327,8 @@ class CoopMixin:
                 cur.pop(k, None)
         if mode_round:
             self._boss_mode_setup(b, cid)
+        for u in b["alive"]:                             # W5v：選完題（含方式回合換題）才記本人拿到的那一題
+            self.mark_shown(self.players[u], self.players[u].current.get("key"))
         return True
 
     def _boss_picks(self, b: dict, cid: str, qs: list, qtype: str | None = None, exclude=None,
@@ -336,7 +339,11 @@ class CoopMixin:
         額外候選（_boss_extra_candidates；slot ≥ 人數，只給個人化選題用），單人也能換題。"""
         if not (self.exp_ai and self.flags.get("strategy_registry_enabled")):
             return {}
-        from ...learning.director import BossCandidate, boss_suggested_fields, pick_boss_items
+        from ...learning.director import (
+            BossCandidate,
+            boss_suggested_fields,
+            pick_boss_items,
+        )
         try:
             views = {}
             for u in b["alive"]:
@@ -349,9 +356,20 @@ class CoopMixin:
                     wanted += [sw.point_id for sw in v.sure_wrong if sw.point_id not in wanted]
             if wanted and qtype is not None:
                 qs.extend(self._boss_extra_candidates(b, cid, qtype, qs, wanted, exclude, compose_only))
-            cands = [BossCandidate(i, key.get("point_id"), key.get("item_id") or f"boss:{i}", key.get("context_id"))
+            shown = {u: self.shown_items(self.players[u]) for u in views}
+            seen_any = frozenset().union(*shown.values()) if shown else frozenset()
+            # W5v：第一級「新情境」也要沒出過——任何在場者出過的候選不帶 context_id（已審核的關主題本來就沒有）
+            cands = [BossCandidate(i, key.get("point_id"), key.get("item_id") or f"boss:{i}",
+                                   None if key.get("item_id") in seen_any else key.get("context_id"))
                      for i, (_, key) in enumerate(qs)]
-            picks = pick_boss_items(views, players=list(b["alive"]), concept_id=cid, candidates=cands)
+            # W5v：第二級要「沒出過」：把本人的已出題併進 SureWrong.items（副本，不改共用的 view）
+            merged = {u: dataclasses.replace(v, sure_wrong=tuple(dataclasses.replace(sw, items=sw.items | shown[u])
+                                                                 for sw in v.sure_wrong)) if shown[u] else v
+                      for u, v in views.items()}
+            picks = pick_boss_items(merged, players=list(b["alive"]), concept_id=cid, candidates=cands)
+            for u, (slot, reason) in list(picks.items()):    # 保險：拿到的題已出過就不附原因
+                if reason is not None and cands[slot].item_id in shown.get(u, ()):
+                    picks[u] = (slot, None)
         except Exception:
             log.exception("boss picks failed")
             return {}
@@ -542,6 +560,7 @@ class CoopMixin:
             pl.current = {"encounter_id": enc.encounter_id, "kind": "cliff", "jigsaw": j, "qtype": "chain",
                           "key": key, "question": q, "hint_used": False, "helper": enc.encounter_id in pl.done,
                           "public": {**enc.public(), "line": "", "question": None}}
+            self.mark_shown(pl, key)                     # W5v：拼圖遺跡的每位成員都看到這一題
         out = [Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": enc.encounter_id, "busy_by": members[0]}))]
         return out + self._jigsaw_push(j, skip=requester, start=True)
 
