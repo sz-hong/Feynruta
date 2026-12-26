@@ -150,7 +150,7 @@ G10 設計見 `docs/plans/w5-g10.md`；G08 契約見 `docs/plans/w5-g08-contract
 | W4-SEC-5 | 低 | 零寬與方向控制字元（QA 所列各碼位）算控制字元；清理後為空 → `INVALID_MESSAGE` | backend-core |
 | W4-SEC-6 | 低 | 追問答案等於剛顯示的更正仍給 +1：屬 P0 既有設計，送 PM | PM |
 | W4-SEC-7 | 低 | 模式沒變就不寫存檔 | lab-engine |
-| W4-SEC-8 | 資訊 | 已審核教材只有一個 `context_id`，挑題理由不會出現：屬內容缺口，列入 PM 回報 | 技術主管 |
+| W4-SEC-8 | 資訊 | 已審核教材只有一個 `context_id`，關主題都是 `context_id: None`，挑題理由不會出現，等於 FR-EAI-07 沒有生效。**改裁定（W5v）**：不等新教材。選題分兩級：(1) 同一重點的新情境（現行，`boss.sure_wrong_new_context`）；(2) 沒有新情境時，同一重點、本人沒有結算過的題（以 `item_id` 判定，`boss.sure_wrong_new_item`）。第二級的說明文字不得稱為新情境；`context_id` 仍是 None，不算遷移、不進遷移指標（裁定 6 對指標不變）。單人也適用。文字「這一回合換一題新的，再檢查一次你上次很有把握的那個想法。」送 PM 核可 | learning、lab-engine |
 | W4-SEC-9 | 低 | 記錄本專案內最深一層的完整相對路徑與行號 | backend-core |
 | 港口角色 | — | 第三、四人共同擔任查證者，不得為 `role: null` | lab-engine |
 | 延遲漂移 | 觀察 | 找出原因再決定修法；定位前不宣稱 30 分鐘以上的容量 | qa-security 量測、backend-core 修 |
