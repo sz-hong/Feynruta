@@ -1177,6 +1177,10 @@ class Hub:
             data = await self.ai.run(req.kind, req.data, on_retry=on_retry)
         except AIUnavailable:
             data = None
+        except Exception as exc:                                  # noqa: BLE001  後端 bug：同樣走備案，不讓玩家一直等
+            log.error("room %s: AI %s failed outside the backend contract: %s", room.code, req.kind,
+                      type(exc).__name__)                         # 只記類型（訊息可能含玩家文字，specs/ai.md §2 第 5 條）
+            data = None
         if room.game is not game or game.finished:
             return
         if room.session_id is not None and (data is None or not hasattr(game, "take_ai_log")):

@@ -19,6 +19,30 @@ async def test_ac_w5t_a0_boss_battle_always_progresses(tmp_path, monkeypatch, se
     assert "ended" in run.covered
 
 
+@pytest.mark.parametrize("ai", ["fatal", "crash"])
+async def test_ac_w5t_a1_free_answer_gets_a_verdict_when_the_ai_backend_fails(tmp_path, monkeypatch, ai):
+    """自由講解交給 AI 判定，AI 後端失敗：照約定（FatalAIError）或約定以外的例外（後端 bug）都走備案判定，
+    作答的人不會一直「等結果」，回合照常結算（SPEC-EXP-SYNC §9.4、SPEC-AI §2）。"""
+    f = BossFuzz(tmp_path, 7, monkeypatch)
+    f.run.n, f.ai, f.all_talk = 2, ai, True
+    f.flags["boss_phases"] = False
+    await f.setup()
+    try:
+        amy, ben = f.users
+        rnd = f.battle["round"] + 1
+        for u in (amy, ben):
+            r = await f.send(u, "EXP_BOSS_MODE", {"encounter_id": BOSS, "round": rnd, "mode": "free"})
+            assert r["type"] == "RESULT", r
+        r = await f.send(amy, "EXP_ANSWER", {"encounter_id": BOSS, "level": 2, "answer": "太陽高度角比較大"})
+        assert r["type"] == "RESULT" and r["payload"].get("pending") == "ai", r
+        await f.settle()
+        assert not f.g.players[amy].current.get("awaiting")          # 備案已判定
+        assert amy in f.battle["answered"]
+        f.check()
+    finally:
+        await f.close()
+
+
 @pytest.mark.parametrize("seed", range(16))
 async def test_ac_w5t_a2_server_waits_at_most_four_talk_rounds(tmp_path, monkeypatch, seed):
     """§9.4 上限：其他回合都立即作答、每個「講」回合都沒人選，Server 自己等的時間
