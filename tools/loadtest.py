@@ -407,7 +407,8 @@ class LabClient:
     def boss_world(self) -> None:
         """EXP_WORLD（登入或重新宣告後的快照）：先當作不在戰鬥裡，和 client/app.py `_track_battle` 一樣；
         Server 仍把本人留在戰鬥裡時，緊接著會送帶 encounter 的 EXP_BATTLE 副本（boss_on_reconnect），由 boss_seen 取回。
-        已定案的人斷線就離開戰鬥（game.py on_disconnect），回來後不會再收到戰況：不重置就會一直以為還在打（W5.17）。"""
+        Server 沒留他時（離開島、或未作答的非講解回合斷線：expedition.md §6.1；SPEC-EXP-SYNC §9.4）不會再收到戰況：
+        不重置就會一直以為還在打（W5.17）。"""
         self.bpub = None
 
     def boss_seen(self, p: dict) -> None:

@@ -6,6 +6,9 @@
 > claude/eloquent-knuth-p5rjii (4c283b4: the naval/bluff lesson fix and the movement fix) and adding the AC-JNY
 > journeys. Updated on g03-w5n (from 1f7572d merged with 4f98efe) after the product fixes for `first_action`, the
 > director card held behind an open card (AC-JNY-03) and the overstepping-verdict fallback (AC-EAI-05).
+> Re-checked on `4c90d2a` (branch qa-w5t): every listed test still exists, and the 37 listed test files pass (448
+> passed). No status changed. AC-EAI-07 is still covered only with a `context_id` added in the tests; with the
+> reviewed pack `pick_reason` cannot fire (W4-SEC-8 in `docs/security/eai-p0-review.md`).
 >
 > **Rule for this table.** A test is listed only after I read its body; its name alone was not enough. A row is
 > "passed by test" only when the listed tests cover every clause of the AC. Otherwise the row names the clause that

@@ -48,7 +48,7 @@ Status as of `fe0ab2a`, checked on branch `qa-w3-close`.
 | S-10 batched departures lose removals and settlement (DEFECT-4) | High | **Fixed** | `90d3258` (lab-engine: departures folded in order into one timer plan) | QA repro `backend/tests/test_flow_lab_timers.py::test_departures_handled_in_one_timer_firing_still_settle` (strict xfail removed in `3b1308c`); `backend/tests/test_lab_timers_w3.py::test_ac_lab_p09_l15_three_departures_in_one_firing_close_and_settle_once`; load check: 0 missing settlements in AC-SYNC-40/41 and the 30-min soak (`docs/security/eai-p0-load.md` §0) |
 | Spec ambiguity 1: lab villager behind two bosses (no remote repeat) | — | **Deferred to PM**. Owner: PM, then content-model. Worked around for load tests by the test-only launcher seam `tools/loadserver.py`, which cannot be enabled in production (`backend/tests/test_flow_loadseam.py`). | none (workaround `8eb9924`) | `backend/tests/test_flow_loadseam.py` |
 | Spec ambiguity 5: §11.4 `--faults none`, `--fake-ai saturate`, disconnect and kick faults | — | **Fixed** (tool) | `8eb9924` (disconnect and kick faults); `5db5c1f` (`--faults all\|none`, `--fake-ai`, `--launch-server`) | `backend/tests/test_flow_loadtest_cli.py`, `backend/tests/test_flow_loadtest_classify.py` |
-| Load defects DEFECT-5 to DEFECT-8 (see `docs/security/eai-p0-load.md`) | High / Medium | **Fixed**: every §11.3 row passes in the formal AC-SYNC-40, AC-SYNC-41 and 30-min soak at `292f22b` (merged at `fe0ab2a`). | See `eai-p0-load.md` §0.1 | `tools/loadtest.py --scenario lab` (§0 numbers); not unit-testable at 0.5 vCPU |
+| Load defects DEFECT-5 to DEFECT-8 (see `docs/security/eai-p0-load.md`) | High / Medium | **Fixed**: every §11.3 row passes in the formal AC-SYNC-40, AC-SYNC-41 and 30-min soak at `292f22b` (merged at `fe0ab2a`). Re-checked on `4c90d2a`: see `eai-p0-load.md` W5.19. | See `eai-p0-load.md` §0.1 | `tools/loadtest.py --scenario lab` (§0 numbers); not unit-testable at 0.5 vCPU |
 
 **W3 exit condition: "no unaddressed High/Medium". Met.**
 
@@ -77,10 +77,10 @@ Each row has a test that passes on this branch.
 | Pre-reveal: no `EXP_SHARED` before reveal, the member list in `EXP_LAB` is limited to `{user,status,online}`, and the departed position stays frozen while the gate is active. | LAB §2.3/§2.5 (P24/P30), AC-LAB-37 | `test_flow_journey.py`, `test_flow_resilience.py::test_ac_lab_37_*` |
 | A REST login kicks the old socket (close 4000), and the old token gets 401. A second WebSocket with the same token replaces the first. | AC-SYNC-23/24 | `test_flow_resilience.py` |
 | SQL is parameterised. The only f-strings build `?` placeholder lists or `PRAGMA` with an int. The evidence insert uses a column whitelist. | deployment 注入 | review of `backend/store/db.py` |
-| Packs load only from the operator-configured `packs_dir`. `_read_json` refuses files that resolve outside the pack folder, and split packs refuse unknown files. Clients pick packs by `pack_id` dictionary lookup, never by path. | content-pack §2 | `backend/packs/loader.py:65-80` |
+| Packs load only from the operator-configured `packs_dir`. `_read_json` refuses files that resolve outside the pack folder, and split packs refuse unknown files. Clients pick packs by `pack_id` dictionary lookup, never by path. | content-pack §2 | `backend/packs/loader.py:66-81` (`_read_json`, `_load_split`; line numbers at `4c90d2a`) |
 | AI: the per-room (8) and global (32) pending caps reject extra jobs with `queue_full`. The FakeAI call log keeps each user's text separate. | SYNC §10 | `test_canary_sweep...` (FakeAI `calls` per user) |
-| Evidence size: `evidence_max_rows` (250,000) plus an hourly purge. `exp_lab_actions` is purged 24 h after the session ends. | SYNC §2.5 | `backend/store/db.py:610-660` |
-| Labs per room: each lab encounter has one group, up to `lab_group_max` (4) members; a fifth join gets `BUSY`. Variants are capped at `lab_variant_max_per_island` (2). | LAB L02, §12 | `lab.py:339,648` |
+| Evidence size: `evidence_max_rows` (250,000) plus an hourly purge. `exp_lab_actions` is purged 24 h after the session ends. | SYNC §2.5 | `backend/store/db.py:1190-1249` (`purge`; line numbers at `4c90d2a`) |
+| Labs per room: each lab encounter has one group, up to `lab_group_max` (4) members; a fifth join gets `BUSY`. Variants are capped at `lab_variant_max_per_island` (2). | LAB L02, §12 | `lab.py:896` (`_join`, group full), `lab.py:408,2021` (`variant_left`); line numbers at `4c90d2a` |
 
 ## Findings
 
@@ -161,7 +161,8 @@ in depth for future templates.
 - **Clause.** SYNC §8: a due deadline is handled once under the room lock. SYNC §1 (write timing): `visit_ended`
   is written after the player leaves the island. LAB L15/P09: when the last member leaves, the group closes and
   locked first answers settle.
-- **Cause.** While `_lab_queue` or `_flush_due` is set, `lab_next_deadline()` (`lab.py:1513`) returns
+- **Cause** (line numbers at `0be8406`; now `lab_next_deadline` is `lab.py:2103` and `_fire_room` `main.py:1317`).
+  While `_lab_queue` or `_flush_due` is set, `lab_next_deadline()` (`lab.py:1513`) returns
   `self.clock()`, which is "now" at call time. `_fire_room` (`main.py:716`) first takes `now = mono_clock()`,
   then calls `next_deadline()`, and returns early when `nd > now`. With `time.monotonic()` the second reading is
   always larger, so `on_timer` never runs for these items. The task re-arms at once (`_real_sleep_until` does not
@@ -186,7 +187,7 @@ in depth for future templates.
 
 - **Clause.** LAB P09/L15: a locked first answer is not revoked; the group settles it when it closes. SYNC §11.3:
   missing settlements must be 0.
-- **Cause.** `lab_on_timer` (`lab.py:1527-1576`) builds one `LabPlan` per `_lab_queue` entry, all from the same
+- **Cause** (line numbers at `0be8406`; `lab_on_timer` is now `lab.py:2119`). `lab_on_timer` (`lab.py:1527-1576`) builds one `LabPlan` per `_lab_queue` entry, all from the same
   pre-state, and the Hub then commits them one after another. When three departures are handled in one firing,
   each plan removes only "its" member. Applying them in sequence leaves `members = [amy, ben]` (both gone from
   the island), `departed = [cal]`, phase `operate` and holder `None`. The group never closes, and `cal`'s locked
@@ -489,6 +490,32 @@ steps with flags on instead.
    ruled shape for those seats, or should they get a shared verifier seat?
 3. W4-SEC-6: should a follow-up repeat a point whose correction was just shown?
 4. W4-SEC-8: whether AC-EAI-07 is meant to be reachable with the reviewed pack.
+
+### W4-SEC-6 and W4-SEC-8 on `4c90d2a` (re-checked, both still open)
+
+The rulings in `docs/plans/w4-rulings.md` (lines 151 and 153) sent both to PM or the tech lead. I found no later ruling
+or code change for either.
+
+- **W4-SEC-6: still open (decision for PM).**
+  - Code: `followup_question` (`backend/game/expedition/questions.py:119`) still sets, for a point without a close
+    misconception, `answer_card.content` and `correction` to the same `point.content`. The villager path calls it
+    at `game.py:1222`, and the I-12 apprentice path at `apprentice.py:477`.
+  - Probe on `4c90d2a` (the `_villager_followup` steps from `test_flow_w4_security.py`, flags on): the follow-up card
+    was `why`. The `EXP_RESULT` just before it carried the answer text. Pasting that text back gave verdict `ok` and
+    +1 light.
+  - What remains: PM decides whether a follow-up may repeat a point whose correction was just shown. If not, the
+    template or the shown correction changes (owners content-model / learning). There is no test, because this is
+    not a defect until that is ruled.
+- **W4-SEC-8: still open (content gap; decision for the tech lead).**
+  - The reviewed pack `content/packs/jh-science-seasons.json` still has one `context_id` in total.
+  - Boss and encounter questions are built with `context_id: None` (`questions.py:149` `_ids`, w4-rulings §1.3 and
+    ruling 6). So `pick_boss_items` (`backend/learning/director.py:212`, compatibility check at 218–234) never finds a compatible candidate.
+  - AC-EAI-07 is "passed by test" only through tests that add a `context_id` to the candidates
+    (`test_lab_boss_picks.py`, `test_learning_boss_pick.py`). End to end, the `pick_reason` leak check still passes
+    vacuously with the reviewed pack.
+  - What remains: either content-model adds contexts to the boss items, or the tech lead rules that AC-EAI-07 does not
+    have to be reachable with the reviewed pack. After that, an end-to-end run where `pick_reason` actually fires
+    should be added to the leak checks.
 
 ## W5-G08. Boss answer mode (`EXP_BOSS_MODE`) and `input_mode`: acceptance and probes (written before the code)
 

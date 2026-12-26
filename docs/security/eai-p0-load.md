@@ -1420,3 +1420,85 @@ expected only if the member had an injected close after the boss step began; oth
 images qa-4f3461f and the build directory `scratchpad/img4f3`. The new image is built from the merged commit.
 
 Tests: the full load-tool and flow set is 89 passed, 1 xfailed (the offline rule), 3 runs.
+
+### W5.19 Confirmation on 4c90d2a (lab-engine's offline fix W5u): every run passes
+
+**Image and tool.** Image `qa-4c90d2a` was built from `git archive 4c90d2a`. The load tool is the one in 4c90d2a
+(W5.18 fixes included). Branch qa-w5t. Each run took `suite.lock` on its own, 05:05–07:59 UTC, in one background chain.
+Every run is listed; none was repeated or dropped. CPU bench at 0.5 CPU: 90.9 ms before and 93.2 ms after G08 (stop
+above 150). No outside load: host load max 1.71, no pytest samples in any run.
+
+**1. G08 at 50 rooms, formal conditions** (W4 + G08 traffic, `--g08-blind`, AI off, all faults, 0.5 CPU / 512 MB, 60 + 600 s)
+
+| §11.3 row | F8G50a | F8G50b |
+| --- | --- | --- |
+| other p95 < 300 ms | 17.8 PASS | 27.3 PASS |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 20.0 / 57.9 PASS | 30.5 / 60.3 PASS |
+| tx p95 < 50 ms (max of windows) | 0.32 PASS | 0.36 PASS |
+| lock wait p95 < 100 ms | 0.001 PASS | 0.001 PASS |
+| non-injected errors = 0 | 0 PASS | 0 PASS |
+| duplicate / missing (labs; G08 rows) | 0 / 0 (3081); 0 / 0 PASS | 0 / 0 (3095); 0 / 0 PASS |
+| RSS < 400 MB | 168 PASS | 169 PASS |
+| battles; duration p50 / p99 / max | 1608; 0.79 / 10.8 / 15.7 s | 1606; 0.79 / 10.9 / 15.8 s |
+| gen-2 max; WAL max; CPU, throttled | 209 ms; 5.3 ms; 34.7 %, 0.35 | 214 ms; 52.5 ms; 37.4 %, 0.40 |
+
+Latencies are below F7G50 (W5.17, about 50 ms). This chain has no reference run next to the G08 runs, so the
+difference is not attributed to the product.
+
+**2. Kick stress** (as part 1, 30 + 600 s, `--kick-every 10` and `5`; the chain continued past errors)
+
+| run | kicks | battles | other / EXP_LAB p95 | dup / missing (labs; G08) | RSS max | gen-2 max | WAL max | errors |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| KZ10a | 61 | 1505 | 53.2 / 55.4 | 0 / 0; 0 | 164 | 274 | 58.9 | 0 |
+| KZ10b | 61 | 1512 | 45.0 / 46.5 | 0 / 0; 0 | 169 | 303 | 70.9 | 0 |
+| KZ10c | 61 | 1531 | 35.4 / 39.4 | 0 / 0; 0 | 168 | 221 | 56.9 | 0 |
+| KZ5a | 121 | 1525 | 37.6 / 39.2 | 0 / 0; 0 | 167 | 308 | 59.4 | 0 |
+| KZ5b | 121 | 1489 | 36.9 / 42.5 | 0 / 0; 0 | 167 | 215 | 54.2 | 0 |
+| KZ5c | 121 | 1544 | 24.6 / 28.3 | 0 / 0; 0 | 169 | 188 | 24.6 | 0 |
+
+- Every §11.3 row passes in all six (tx max 0.37 ms, lock 0.002 ms, longest battle 16.1 s).
+- There were no errors, so there was nothing to classify.
+- The W5.18 stale-state re-read fired once each in KZ10b and KZ5b, with no error.
+- The rally BUSY case ("kicked while the rally filled") did not occur in any run, so that fix is still not exercised
+  under load. Its unit test passes.
+
+**3. Regression, AI off** (formal §11.1 conditions, 60 + 600 s; references on 6d6fdb5, 30 + 180 s)
+
+| §11.3 row | F8N (no churn, formal) | F8M (churn) | F8R1 / F8R2 |
+| --- | --- | --- | --- |
+| other p95 < 300 ms | 9.5 PASS | 6.1 PASS | 6.5 / 6.2 |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 5.0 / 9.0 PASS | 5.3 / 19.8 PASS | 5.7 / 16.0; 5.0 / 9.4 |
+| tx p95 < 50 ms (max) | 0.39 PASS | 0.32 PASS | 0.35 / 0.26 |
+| lock wait p95 < 100 ms | 0.001 PASS | 0.001 PASS | 0.001 / 0.001 |
+| non-injected errors = 0 | 0 PASS | 0 PASS | 0 / 0 |
+| duplicate / missing settlements | 0 / 0 (3669) PASS | 0 / 0 (3697) PASS | 0 / 0 |
+| RSS < 400 MB | 286 PASS | 158 PASS | 138 / 138 |
+| gen-2 max; WAL max | 91 ms; 4.5 ms | 103 ms; 6.9 ms | |
+
+- Against its references, F8M runs at 0.96 of the reference p95. F6M on 3d5293a ran at about 0.93 (W5.16). No
+  regression.
+- The absolute values are low because the host was fast: the references are 6 ms today against 52 ms in W5.16.
+- F8N still grows linearly on the kept island (75 → 286 MB), the same as F6N (W5.16).
+
+**4. 30-minute soak** (25 rooms, aged users, all flags, W4 + G08 traffic, 30 + 1800 s; 270 s reference on 6d6fdb5
+before and after; same setup as W5.11 on 357573c)
+
+| Run | lab p95 | p95 first / last 5 min (median) | anon start → end (max) | RSS (/debug/stats) | WAL max; > 64 MiB | gen-2 pauses | Throttled |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| S8REF1 6d6fdb5 | 3.7 ms | — | 50 → 96 MiB | — | 367 MiB; 18 / 34 | — | 0.06 |
+| S8OAK 4c90d2a | 4.1 ms | 4 / 4 ms | 51 → 109 MiB (109) | 84 → 129 MB | 64 MiB; 0 / 186 | 7, max 139 ms | 0.08 |
+| S8REF2 6d6fdb5 | 3.9 ms | — | 51 → 97 MiB | — | 368 MiB; 8 / 34 | — | 0.06 |
+
+- **RSS trend.** Per 5 minutes, max: 110, 119, 124, 126, 129, 129 MB. The increase per block falls (+9, +5, +2, +3,
+  0), and it is flat for the last 10 minutes. cgroup anon plateaus at 109 MiB, against 110–112 MiB on 357573c.
+- **gen-2 pauses.** 7 collections. Pauses p50 19.5 ms and p95 139 ms; one 10 s window over 100 ms (139 ms at minute
+  15.6). The others are 69 ms at minute 7.2, 58 ms at 24.6, and 6–12 ms during warm-up. They do not grow over time.
+- **Latency.** p95 stays at 3.3–5.2 ms in every minute; there is no drift. The host was fast (references 3.7–3.9 ms,
+  against 38 / 12 ms in W5.11), so compare with W5.11 through the references.
+- **WAL.** Maximum 64 MiB, under the 4 × 64 MB bound. No "could not be truncated" warnings.
+- **Correctness.** 0 duplicate and 0 missing settlements. G08 table and client agree with no gaps (2 518 answered,
+  938 unanswered). 1 284 battles. Errors 0; BUSY, Traceback, WARNING and ERROR lines in the server log 0.
+- **Stop.** `docker stop` gives ExitCode 0, OOMKilled false.
+
+Tests on 4c90d2a: the load-tool, flow and W5u set passed (107). All 37 test files named in
+`docs/plans/acceptance-matrix.md` passed (448).
