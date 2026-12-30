@@ -53,6 +53,7 @@ class SureWrong:
     basis: tuple[str, ...]            # 未解決的信心 3 獨立答錯（最近 BASIS_MAX 筆）
     contexts: frozenset               # 本人在這個重點已結算過的 context_id（判定「新情境」）
     items: frozenset = frozenset()    # 本人在這個重點已結算過的 item_id（關主第二級「沒結算過的題」；W4-SEC-8）
+    known: bool = True                # W6-R12：歷程已知（沒有不知道是哪一題的已結算舊列）；不明 → 關主兩級都不宣稱「新」
 
 
 @dataclass(frozen=True)
@@ -99,8 +100,8 @@ def build_director_view(events: Iterable[Mapping], *, pack_id: str, concept_id: 
                             and order_key(x) > order_key(e) for x in evp)]
         if hits:
             ctx = frozenset(e.get("context_id") for e in evp if e["verb"] in SETTLE_VERBS) - {None}
-            its = frozenset(e.get("item_id") for e in evp if e["verb"] in SETTLE_VERBS) - {None}
-            sw.append(SureWrong(pid, tuple(hits[-BASIS_MAX:]), ctx, its))
+            its = frozenset(e.get("item_id") for e in evp if e["verb"] in SETTLE_VERBS)
+            sw.append(SureWrong(pid, tuple(hits[-BASIS_MAX:]), ctx, its - {None}, None not in its))
     nxt = next_step(list(point_order), mine, due_points=set(due_points), items=items or {})
     return DirectorView(pack_id, concept_id, tuple(sw), firsts, followups, nxt)
 
@@ -215,11 +216,12 @@ class BossCandidate:
 
 
 def _new_context(c: BossCandidate, sw: SureWrong) -> bool:
-    return c.point_id == sw.point_id and c.context_id is not None and c.context_id not in sw.contexts
+    return (sw.known and c.point_id == sw.point_id and c.context_id is not None
+            and c.context_id not in sw.contexts)
 
 
 def _new_item(c: BossCandidate, sw: SureWrong) -> bool:
-    return c.point_id == sw.point_id and c.item_id not in sw.items
+    return sw.known and c.point_id == sw.point_id and c.item_id not in sw.items
 
 
 _BOSS_TIERS = ((_new_context, BOSS_REASON), (_new_item, BOSS_REASON_ITEM))
