@@ -91,13 +91,13 @@ def test_g08_g4_seasons_doc_lists_monster_closing_templates():
 
 
 def test_g08_w5h_seasons_doc_lists_monster_counterexample_question_frame():
-    """G08 W5h：精英怪第 2 則的反例問句框列入 §2.6 待 PM 核可清單；§2.6.1 不再說反例句本身就是題幹。"""
+    """G08 W5h：精英怪第 2 則的反例問句框列入 §2.6 核可清單（W6-9：PM 已核可）；§2.6.1 不再說反例句本身就是題幹。"""
     from backend.game.expedition.apprentice import MONSTER_CX_PROMPT
     doc = SEASONS_DOC.read_text(encoding="utf-8")
     s26 = doc[doc.index("## 2.6 "):doc.index("### 2.6.1")]
     assert MONSTER_CX_PROMPT in s26
     row = next(x for x in s26.splitlines() if x.startswith("| 反例問句 |"))
-    assert "☐" in row
+    assert "☑" in row and "8097935350" in row
     s261 = doc[doc.index("### 2.6.1"):doc.index("## 3. 需要 PM 決定")]
     assert "這句就是第 2 則追問的題幹" not in s261 and MONSTER_CX_PROMPT in s261
 
