@@ -180,7 +180,7 @@ def test_suggested_fields_record_the_reason_actually_used():
 
 
 def test_tier2_template_text_does_not_claim_a_new_context():
-    assert REASON_TEMPLATES[BOSS_REASON_ITEM] == "這一回合換一題新的，再檢查一次你上次很有把握的那個想法。"
+    assert REASON_TEMPLATES[BOSS_REASON_ITEM] == "換個例子，看看上次的想法還適用嗎？"
     assert BOSS_REASON_ITEM == "boss.sure_wrong_new_item" and "情境" not in REASON_TEMPLATES[BOSS_REASON_ITEM]
 
 

@@ -637,13 +637,15 @@ const CASES = {
       encounter: { ...base.e, line: "來吧", boss_name: "霧王", question: base.q, battle: base.battle } };
     await inject(page, "EXP_BATTLE", start);
     await page.waitForSelector(".exp-panel");
+    const none = await page.evaluate(() => !document.querySelector(".exp-pickreason"));   // W6-8：Server 沒送原因就不顯示
     await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: base.battle,
       pick_reason: { reason_key: "boss.sure_wrong_new_item", point_id: "p2" } });
     const own = await page.evaluate(() => (document.querySelector(".exp-pickreason") || {}).textContent || "");
     await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: { ...base.battle, round: 2 }, pick_reason: null });
     const cleared = await page.evaluate(() => !document.querySelector(".exp-pickreason"));
-    return [own.includes("這一回合換一題新的，再檢查一次你上次很有把握的那個想法。") && !own.includes("新情境") && cleared,
-      { own, cleared }];
+    const text = await page.evaluate(() => APP.expAssist.reasonText("boss.sure_wrong_new_item"));
+    return [none && own.includes("換個例子，看看上次的想法還適用嗎？") && text === "換個例子，看看上次的想法還適用嗎？"
+      && !own.includes("新情境") && !own.includes("換一題新的") && cleared, { none, own, cleared, text }];
   },
 
   async w4b_followup_choice_by_type(page) {                       // I-12：追問卡依類型、選擇題送 choice_id（不帶 text）

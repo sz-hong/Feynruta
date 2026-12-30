@@ -62,7 +62,8 @@ def report_tallies(report: Mapping, evidence: Iterable[Mapping] | None = None,
 
     - 有版本：概念與雷達讀 stats；evidence 中的教具首答（獨立首答，§3.4）只進概念，不灌入雷達六軸
       （AC-EAI-13g P0）。文字入口目前由 stats 的 talk 計入（evidence 的 answered 不重複計，見交付報告）。
-    - 無版本：讀 log（排除 retell、followup），沒有 log 時讀 concepts[].points；標 legacy，
+    - 無版本但有 answer_summary（#80 期間的報告）：讀它，標 legacy，不標 capped。
+    - 其他無版本：讀 log（排除 retell、followup），沒有 log 時讀 concepts[].points；標 legacy，
       log 達到 200 筆時標 capped（無法回補）。"""
     concepts: dict[str, list] = {}
     skills: dict[str, list] = {}
@@ -90,6 +91,15 @@ def report_tallies(report: Mapping, evidence: Iterable[Mapping] | None = None,
                     add(concepts, e["concept_id"], 1, VERDICT_SCORE.get(e["verdict"], 0.0))
         return {"concepts": {k: tuple(v) for k, v in concepts.items()},
                 "skills": {k: tuple(v) for k, v in skills.items()}, "legacy": False, "capped": False}
+    # main（#80）期間寫的探險報告：沒有 summary_version，但帶不截斷的 answer_summary → 讀它，不讀截斷的 log
+    old = report.get("answer_summary")
+    if old is not None:
+        for table, rows in ((concepts, old.get("concepts") or {}), (skills, old.get("skills") or {})):
+            for key, row in rows.items():
+                if table is concepts or key in SKILLS:
+                    add(table, key, row.get("answered", 0), row.get("correct", 0.0))
+        return {"concepts": {k: tuple(v) for k, v in concepts.items()},
+                "skills": {k: tuple(v) for k, v in skills.items()}, "legacy": True, "capped": False}
     log = report.get("log")
     capped = False
     if log is not None:

@@ -26,7 +26,8 @@ LAB_ONCE_VERBS = ("revealed", "skipped")
 MULTI_VERBS = ("encounter_entered", "encounter_left", "hint_used", "answer_seen", "peer_result_seen",
                "manipulated", "observed", "probe_offered")      # probe_offered：SYNC §1 {visit_id}:{verb}:{seq}
 NON_ASSESSED_VERBS = ("suggested", "followup_offered", "taught",   # W4（X-7）：讀取端認得，但不評量
-                      "unanswered", "boss_material_shortage")       # W5 G08（contract §G.1、§G.3）
+                      "unanswered", "boss_material_shortage",       # W5 G08（contract §G.1、§G.3）
+                      "boss_waited")                                # W6-2／W6-5 b：隊友等離線者的額外時間
 SETTLE_UNIQUE = ("predicted", "answered", "revised")
 SETTLE_VERBS = SETTLE_UNIQUE + ("provided_evidence",)
 VERBS = frozenset(VISIT_VERBS + ZONE_VERBS + LAB_ONCE_VERBS + MULTI_VERBS + SETTLE_VERBS + NON_ASSESSED_VERBS)
@@ -96,6 +97,8 @@ VERB_FIELDS: dict[str, dict[str, bool]] = {
     # W5 G08
     "unanswered": {"round": False, "unanswered_reason": True, "mode_open_ms": False},
     "boss_material_shortage": {"round": False},
+    # W6-2（lab-engine）／W6-5 b：每位在線、正在等的隊友每回合一筆
+    "boss_waited": {"round": True, "offline_wait_ms": True},
 }
 _VERB_ONLY = {f for spec in VERB_FIELDS.values() for f in spec}
 
@@ -166,6 +169,7 @@ class _Event(BaseModel):
     compose_order_ok: Optional[bool] = None
     unanswered_reason: Optional[Literal[UNANSWERED_REASONS]] = None  # type: ignore[valid-type]
     mode_open_ms: Optional[int] = Field(default=None, ge=0, le=86_400_000)
+    offline_wait_ms: Optional[int] = Field(default=None, ge=1, le=600_000)
     round: Optional[int] = Field(default=None, ge=0, le=99)
     hint_source: Optional[Literal["card", "apprentice"]] = None
     revealed_as: Optional[Literal["locked", "observing"]] = None
@@ -334,7 +338,8 @@ def validate_event(raw: Mapping, *, strict_ids: bool = True) -> dict:
         raise EventError(f"{verb}: covers_item_ids not allowed")
     if verb in ("encounter_entered",):
         _require(e, ("encounter_id", "path"))
-    if verb in ("encounter_left", "probe_offered", "followup_offered", "unanswered", "boss_material_shortage"):
+    if verb in ("encounter_left", "probe_offered", "followup_offered", "unanswered", "boss_material_shortage",
+                "boss_waited"):
         _require(e, ("encounter_id",))
     if verb in ("suggested",):
         _require(e, ("concept_id",))
