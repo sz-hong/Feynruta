@@ -24,6 +24,7 @@ from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .boss_modes import BossModeMixin
+from .boss_offline import BossOfflineMixin
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
 from .port import PortMixin
@@ -284,7 +285,7 @@ def _ai_verdict(result, key: str) -> Optional[str]:
     return v if v in ("ok", "partial") else "wrong"
 
 
-class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOfflineMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
@@ -406,7 +407,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         if self.exp_ai and p.current and p.current.get("lab"):
             rel = self.lab_on_disconnect(p)            # P08、P10、L07：留在組內（離線），不釋放實驗占用
         elif self.exp_ai and self.boss_keep_on_disconnect(p):
-            rel = []                                   # G08 A.5／G.1：方式回合中斷線，倒數照走，寬限內可回來
+            rel = self.boss_on_disconnect(p)             # W6-2：留在戰鬥裡，更新額度並通知在線的參戰者                                   # G08 A.5／G.1：方式回合中斷線，倒數照走，寬限內可回來
         else:
             rel = self._release(p)
         self._saves.append((user, p.save()))
@@ -416,10 +417,11 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     def on_reconnect(self, user: str) -> list[Outbound]:
         if user not in self.players:
             return []
+        pre = self.boss_before_back(user)               # W6-2：截止含等號，先記用完再處理回來
         self.disconnected.discard(user)
         extra = (self.lab_on_reconnect(self.players[user]) + self.boss_on_reconnect(self.players[user])
                  if self.exp_ai else [])
-        return (self._welcome(user) + extra + [self._broadcast_pos(self.players[user], joined=True)]
+        return (self._welcome(user) + pre + extra + [self._broadcast_pos(self.players[user], joined=True)]
                 + self._coop_recheck() + self._states_others(user))
 
     def resync(self, user: str) -> list[Outbound]:
@@ -1083,7 +1085,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     def next_deadline(self) -> Optional[float]:
         ds = [self.move_deadline()]
         if self.exp_ai:
-            ds += [self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline()]
+            ds += [self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline(),
+                   self.boss_offline_next_deadline()]
         ds = [d for d in ds if d is not None]
         return min(ds) if ds else None
 
@@ -1091,7 +1094,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         moves = self.flush_moves(now) + self.flush_batch(now)
         if not self.exp_ai:
             return moves
-        return moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.lab_on_timer(now)
+        return (moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.boss_offline_on_timer(now)
+                + self.lab_on_timer(now))
 
     def on_timer_giveup(self, now: float) -> list[Outbound]:
         return self.lab_timer_giveup(now) if self.exp_ai else []

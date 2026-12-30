@@ -137,7 +137,7 @@ def test_2_pick_reason_waits_until_the_choice(talk_rounds, monkeypatch):
 
 
 @pytest.mark.parametrize("n", [2, 4])
-def test_a_chosen_then_offline_waits_for_grace_then_the_round_resolves(talk_rounds, n):
+def test_a_chosen_then_offline_waits_the_offline_budget_then_the_round_resolves(talk_rounds, n):
     from backend.tests.test_lab_g08_modes import _box
     users = NAMES[:n]
     b = _box(users)
@@ -147,11 +147,13 @@ def test_a_chosen_then_offline_waits_for_grace_then_the_round_resolves(talk_roun
     for u in users[1:]:
         _answer(b, u, "正午太陽最高")
     bt = b.g.battles[BOSS]
-    b.tick(600)                                          # 已選方式就沒有倒數：等重連或寬限期滿
+    b.tick(9.9)                                          # W6-2：已選方式、離線 → 隊友合計最多再等 10 秒（§9.4.1）
     assert bt["round"] == 0 and "amy" in bt["alive"]
+    b.tick(0.1)
+    assert bt["round"] == 1 and "amy" in bt["alive"] and bt["out"] == ["amy"]
+    assert [r["reason"] for r in bt["unanswered_log"]] == ["disconnected"]
     b.deliver(b.g.on_grace_expired("amy"))
-    assert bt["round"] == 1 and "amy" not in bt["alive"] and set(bt["alive"]) == set(users[1:])
-    assert not [e for e in b.p(users[1]).events_mem if e["verb"] == "unanswered"]
+    assert "amy" not in bt["alive"] and set(bt["alive"]) == set(users[1:])
 
 
 def test_b_everyone_skips_every_round_ends_as_a_normal_retreat_and_can_retry(talk_rounds):

@@ -563,6 +563,27 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 - 連線中的人不作答，戰鬥就等他（沒有作答時限）。這是規則，不是卡住；Client 端的計時（例如壓測工具的 180 秒）要扣掉這段。
 - 「講」的回合最多 4 回合（題型不連續重複；有階段時「講」只在第一階段）。玩家都立即作答、但每個「講」回合都有人不選時，Server 自己等的時間最多 4 ×（`boss_mode_ready_grace_s` + `boss_mode_timeout_s`）：預設 140 秒，壓測設定（4 秒、1 秒）20 秒。每一次「選定後離線、沒有回來」另加最多 `grace_sec`（預設 60 秒），每一次交易退避最多 `storage_retry_s` × `storage_retry_max`（預設 30 秒）。
 
+### 9.4.1 斷線保留與隊友多等上限（W6-2，裁定 W6-R7、W6-R8）
+
+擴充房的所有關主戰都適用，與 G08 旗標無關；取代上一節「不在 W 上的離線者（W5u）」與「離線，講的回合還沒定」兩列裡「立即退出」「結算時退出」的部分。一般房照舊（離線即退出）。
+
+- **保留**：參戰者離線後留在戰鬥裡（`alive`），直到島上的斷線寬限 `grace_sec`（60 秒）期滿才退出（`_battle_leave`，不扣不給）。任何題型都一樣。
+- **本回合**：W（還在場、本回合有題、還沒定的人）裡只剩離線者，且至少一位參戰者在線時，起算全隊這一回合的**合計**額度 `boss_offline_wait_s`（`lab_cfg`，預設 10 秒，試玩值）。有人回來就停表（剩餘額度凍結），再離線接著扣，不重置。額度用完時，W 上每位離線者記 `unanswered {unanswered_reason: disconnected}`（任何題型；`answered` 裡 `damage 0`），不呼叫 `_apply`：不算答錯、不扣血、不扣燈火、不進日誌、錯題與到期複習，不算個人學習機會。然後照常結算。原有較早的截止（選方式倒數）照原樣，先到先算。截止含等號：`now ≥ 截止` 即用完；回來的請求與計時器同一時刻到，先記用完再處理回來。
+- **後續回合**：出題時仍離線的參戰者這一回合**不出題、不等他**（`b["out"]`；本人副本 `sitting_out: true`），回來之後從下一回合起照常出題。已作答後才離線：已在 `answered`，不拖延，回合照常結算，他的作答照常計入。
+- **全員離線（含單人）**：沒有在線的參戰者時額度不走、選方式倒數不記逾時、回合不推進；保留到寬限期滿，各自退出，最後一人退出時撤退。出題時沒有任何在線的參戰者 → 這一回合暫停出題（`held`），第一位回來的人回來時才出題。
+- **畫面**：`battle.members[].offline: true`（離線的參戰者）；有離線的參戰者時 `battle.offline_wait = {users, left_s, running}`（`users`：本回合有題、還沒定的離線者；`left_s`：剩餘額度，無條件進位；`running`：是否在扣）。狀態切換（開始扣、停表、用完）時送一則 `EXP_BATTLE` 給在線的參戰者。共用快照，不含任何人的題目或作答。
+- **事件**：額度用掉 > 0 的回合結算時，替每位在線、在等的參戰者寫一筆 `boss_waited {round, offline_wait_ms}`（不評量；欄位待 learning 定稿，learning W6-5 的 p90 用）。離線者本人寫 `unanswered`。
+- **上限**：每回合在線者最多多等 `boss_offline_wait_s`；8 回合合計 ≤ 80 秒（預設）。
+
+### 9.5 關主戰快照與還原（W6-1，裁定 W6-R1～R6）
+
+介面（lab-engine 提供，backend-core 儲存；只在擴充房）：
+
+- `game.boss_dirty: set[str]`：狀態變了的關主戰 `encounter_id`（開戰、出題、選方式、作答鎖定、回合結算、成員離開或離線、結束）。backend-core 在 `take_saves()` 之後讀，與同一次 dispatch 的存檔同一筆交易寫入，提交後自行清空；交易失敗就留著，下次再寫。
+- `game.boss_snapshot(encounter_id) -> dict`：純 JSON。頂層可讀欄位 `v`（1）、`battle_id`（整場不變，還原後沿用）、`encounter_id`、`pack_id`、`pack_revision`、`members`、`rev`（每次變動 +1）、`over`。其餘不透明：回合狀態（體力、回合、階段、上一題型、`answered`、`modes`、`out`、額度剩餘秒數）、每位成員本人的題目、答案鍵、首答、方式、`pick_reason`、組句卡與遊戲亂數狀態。所有時間存**剩餘秒數**，停機時間不計入。`over: true`（已結束或不認得）→ 刪除該列。
+- `game.boss_restore(snapshot, user) -> list[Outbound]`：在認領的島 `add_player` 之後呼叫。第一次重建戰鬥，之後每位進島的成員各呼叫一次。回傳本人的副本（重連副本加 `restored: true`）。`v` 不認得、`pack_revision` 不同、不是成員、這座島的同一關主已開或忙碌 → `ValueError`（backend-core 刪除該列，不扣不給）。計時從那位玩家載入完成（這次呼叫）起繼續；還沒回來的成員視為離線（§9.4.1），從認領起算 `grace_sec` 沒回來就退出。
+- 結算只生效一次：已作答的燈火與體力已隨當時的存檔寫入，還原不重算；`answered` 原樣還原，回合只結算一次。草稿不存在伺服器，只還原已鎖定的作答。快照內容只送本人，不進任何廣播、log 或別人的 REST（W6-R5）。
+
 ## 10. AI 背景任務上限
 
 P0 不新增 LLM 呼叫，但現有 `verify_repair`、`generate_fog` 也要有上限。現況：`_after_dispatch` 對每個請求直接 `create_task`，只有每小時額度，沒有並行或排隊上限（`main.py:163-169`）；房間銷毀時不取消，任務照樣跑完才被 `room.game is not game` 丟棄（`main.py:229`）；只有關閉 Server 時才取消（`main.py:503-504`）。

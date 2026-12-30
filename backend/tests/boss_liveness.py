@@ -11,6 +11,9 @@ boss_phases、fog_followups 與「每回合都講」隨 seed。每一步之後�
   （選方式回合按跳過、其他回合作答），戰鬥在 BOSS_MAX_ROUNDS 回合內結束。
 - I3 沒有人被關在外面：等待名單上連線中的人送出「最少的合法動作」，Server 不會拒絕後還讓他留在名單上、又沒有
   會處理他的截止時間。
+- I4（W6-2，SPEC-EXP-SYNC §9.4.1，取代 W5u）：離線的參戰者留在戰鬥裡直到寬限期滿（任何題型）；每回合全隊多等的
+  時間不超過 `boss_offline_wait_s`；只剩離線者在等、有人在線時，額度一定在扣、而且排了截止時間；全員離線時不推進；
+  每人每回合最多一筆未作答，離線未答只記 disconnected；勝利時參戰者（不含自己離開的人）各記一次關主。
 """
 from __future__ import annotations
 
@@ -165,8 +168,7 @@ class BossFuzz:
         return not b["over"] and self.g.battles.get(BOSS) is b
 
     def waiting(self) -> list[str]:
-        b = self.battle
-        return [u for u in b["alive"] if u not in b["answered"]]
+        return self.g._boss_waiting(self.battle)
 
     def mode_of(self, u: str) -> Optional[dict]:
         return (self.battle.get("modes") or {}).get(u)
@@ -206,8 +208,10 @@ class BossFuzz:
         if b.get("modes"):
             self.talk_rounds.add(b["round"])
         w = self.waiting()
+        if not w and not (not b["answered"] and all(u in self.g.disconnected for u in b["alive"])):
+            self.fail("I1: active battle with nobody to wait for")      # 例外：出題時沒有人在線（held，W6-2）
         if not w:
-            self.fail("I1: active battle with nobody to wait for")
+            self.run.covered.add("w6:held")
         rt = self.hub._timer(self.room)
         rd = self.hub._room_deadline(self.room)
         if rd is not None and not rt.busy and self.hub.room_timer_task(self.room) is None:
@@ -243,15 +247,12 @@ class BossFuzz:
             self.run.covered.add("wait:answer:" + (m["state"] if m else cur.get("qtype", "?")))
 
     def check_w5u(self) -> None:
-        """I4（W5u，SPEC-EXP-SYNC §9.4）：離線還留在戰鬥裡的人，一定是本回合已經定了、或「講」的回合還沒定；
-        已定了才離線的人留到那一回合結算（寬限期滿離島除外）；勝利時參戰者（不含自己離開的人）各記一次關主；
-        每人每回合最多一筆未作答。"""
+        """I4（W6-2）：見檔頭。"""
         b = self.battle
         log = [(r["user"], r["round"]) for r in b.get("unanswered_log", [])]
         if len(log) != len(set(log)):
             self.fail(f"I4: an unanswered row recorded twice: {log}")
         if not self.active:
-            self.kept.clear()
             if b["over"] and BOSS in self.g.opened:
                 for u in b["members"]:
                     p = self.g.players.get(u)
@@ -259,35 +260,37 @@ class BossFuzz:
                         self.fail(f"I4: win: {u} boss record {BOSS in p.bosses}, left={u in b['left']}")
                 self.run.covered.add("w5u:won")
             return
+        wait = float(self.g.lab_cfg.get("boss_offline_wait_s", 10))
+        if not (-1e-9 <= b.get("wait_left", wait) <= wait + 1e-9):
+            self.fail(f"I4: offline budget out of range: {b.get('wait_left')}")
+        w = self.waiting()
+        online = [u for u in b["alive"] if u not in self.g.disconnected]
+        should = bool(w) and all(u in self.g.disconnected for u in w) and bool(online) and b.get("wait_left", 0) > 0
+        if should and b.get("wait_since") is None:
+            self.fail("I4: only offline players are waited for, someone is online, and the budget is not running")
+        if not should and b.get("wait_since") is not None:
+            self.fail("I4: the budget is running but the team is not waiting only for offline players")
+        if b.get("wait_since") is not None:
+            self.run.covered.add("w6:budget_running")
+            dl = b["wait_since"] + b["wait_left"]
+            rd = self.hub._room_deadline(self.room)
+            if rd is None or rd > dl + 1e-9:
+                self.fail(f"I4: budget deadline {dl} not scheduled (room deadline {rd})")
         for u in b["alive"]:
-            if u in self.g.disconnected and u not in b["answered"] and u not in (b.get("modes") or {}):
-                self.fail(f"I4: {u} is offline and unanswered in a non-talk round but still in the battle")
-            if u in self.g.disconnected and u in b["answered"]:
-                self.run.covered.add("w5u:offline_settled_in_battle")
-        for u, rnd in list(self.kept.items()):
-            if b["round"] != rnd or u not in self.g.disconnected or u not in self.g.players:
-                del self.kept[u]
-                continue
-            if u not in b["alive"]:
-                self.fail(f"I4: {u} settled round {rnd + 1}, went offline, and left before the round settled")
+            if u in self.g.disconnected:
+                self.run.covered.add("w6:offline_in_battle")
+        for r in b.get("unanswered_log", []):
+            if r["reason"] == "disconnected":
+                self.run.covered.add("w6:unanswered_disconnected")
 
     def after_drop(self, u: str, before: Optional[tuple]) -> None:
-        """斷線（含被踢）之後立刻檢查 W5u 的去留。before＝斷線前（在場、已定、在「講」的回合裡、回合）。"""
+        """斷線（含被踢）之後：還在寬限內，一定還在戰鬥裡（W6-2，任何題型）。"""
         if before is None or not self.active or u not in self.g.disconnected:
             return
-        settled, talk, rnd = before
         b = self.battle
-        if b["round"] != rnd:
-            return
-        stays = settled or talk
-        if stays and (u not in b["alive"] or (self.g.players[u].current or {}).get("battle") is not b):
-            self.fail(f"I4: {u} (settled={settled}, talk={talk}) left the battle on disconnect")
-        if not stays and u in b["alive"]:
-            self.fail(f"I4: {u} unanswered in a non-talk round stayed in the battle on disconnect")
-        if settled:
-            self.kept[u] = rnd
-            self.run.covered.add("w5u:kept_settled")
-        self.run.covered.add(f"w5u:drop:{'settled' if settled else 'talk' if talk else 'non_talk'}")
+        if u not in b["alive"] or (self.g.players[u].current or {}).get("battle") is not b:
+            self.fail(f"I4: {u} left the battle on disconnect")
+        self.run.covered.add("w6:kept_on_disconnect")
 
     def before_drop(self, u: str) -> Optional[tuple]:
         b = self.battle

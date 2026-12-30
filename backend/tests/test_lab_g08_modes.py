@@ -225,7 +225,8 @@ def test_g1_offline_at_the_deadline_is_disconnected_and_leaves_after_the_round(t
     assert b.g.battles[BOSS]["unanswered_log"][0]["reason"] == "disconnected"
     _answer(b, "ben", "正午太陽最高")
     bt = b.g.battles[BOSS]
-    assert bt["round"] == 1 and bt["alive"] == ["ben"] and b.p("amy").current is None   # 照離線規則退出
+    # W6-2（SPEC-EXP-SYNC §9.4.1）：離線者留到寬限期滿，下一回合不出題給他
+    assert bt["round"] == 1 and bt["alive"] == ["amy", "ben"] and bt["out"] == ["amy"]
 
 
 def test_a1_no_approved_compose_redraws_for_the_whole_team_and_never_offers(talk_rounds):

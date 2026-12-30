@@ -303,16 +303,21 @@ class CoopMixin:
             cid, qtype = boss_round_type(self.pack, b["concept_ids"], b["round"], b["last_type"], self.rng,
                                          exclude=exclude)
         b["last_type"] = qtype
+        active = list(b["alive"])
+        if self._boss_w6():                              # W6-2：出題時仍離線的人這一回合不出題、不等他
+            active = [u for u in b["alive"] if not self._boss_is_offline(u)]
+            self._boss_round_reset(b, active)
+        b["active"] = active
         pub = self._battle_public(b)
         # SPEC-AI §1.1 第 3 條：區域與最終關主的回合題只用主題包段落（一般房也適用）。
         # 候選照舊依 offset 產生（遊戲亂數序列不變），預設第 i 位拿第 i 題。
         qs = [boss_round_question(self.pack, cid, qtype, b["round"], self.rng, offset=i, ai_fogs=(), exclude=exclude)
-              for i in range(len(b["alive"]))]
+              for i in range(len(active))]
         mode_round = qtype == "talk" and self._boss_modes_on() and not legacy
         if mode_round:                                   # G08 A.1：講的回合只用有核可組句的重點
             qs = self._boss_mode_round(b, cid, qs)
         picks = self._boss_picks(b, cid, qs, qtype=qtype, exclude=exclude, compose_only=mode_round)
-        for i, u in enumerate(b["alive"]):
+        for i, u in enumerate(active):
             cur = self.players[u].current
             slot, reason = picks.get(u, (i, None))
             q, key = qs[slot]
@@ -327,7 +332,7 @@ class CoopMixin:
                 cur.pop(k, None)
         if mode_round:
             self._boss_mode_setup(b, cid)
-        for u in b["alive"]:                             # W5v：選完題（含方式回合換題）才記本人拿到的那一題
+        for u in active:                                 # W5v：選完題（含方式回合換題）才記本人拿到的那一題
             self.mark_shown(self.players[u], self.players[u].current.get("key"))
         return True
 
@@ -346,7 +351,7 @@ class CoopMixin:
         )
         try:
             views = {}
-            for u in b["alive"]:
+            for u in b.get("active", b["alive"]):
                 v = self.director_view_for(self.players[u], cid)
                 if v is not None:
                     views[u] = v
@@ -366,7 +371,7 @@ class CoopMixin:
             merged = {u: dataclasses.replace(v, sure_wrong=tuple(dataclasses.replace(sw, items=sw.items | shown[u])
                                                                  for sw in v.sure_wrong)) if shown[u] else v
                       for u, v in views.items()}
-            picks = pick_boss_items(merged, players=list(b["alive"]), concept_id=cid, candidates=cands)
+            picks = pick_boss_items(merged, players=list(b.get("active", b["alive"])), concept_id=cid, candidates=cands)
             for u, (slot, reason) in list(picks.items()):    # 保險：拿到的題已出過就不附原因
                 if reason is not None and cands[slot].item_id in shown.get(u, ()):
                     picks[u] = (slot, None)
@@ -422,6 +427,7 @@ class CoopMixin:
         if self.exp_ai:                                   # SYNC §9.2：不逐人公布，只給全隊總傷害
             pub["last"] = []
             pub["last_damage"] = sum(a["damage"] for a in b["last"])
+            self.boss_offline_public(b, pub)              # W6-2：離線與額度（共用）
         return pub
 
     def _battle_flush_shared(self, b: dict) -> list[Outbound]:
@@ -443,13 +449,15 @@ class CoopMixin:
         b["answered"][p.user] = {"user": p.user, "verdict": verdict, "level": level, "damage": damage}
         if p.hp <= 0 and p.user in b["alive"]:          # 體力歸零：退出這場戰鬥（_apply 之後會送回入口）
             b["alive"].remove(p.user)
-        if any(u not in b["answered"] for u in b["alive"]):
+        if self._boss_waiting(b):
+            self._boss_wait_sync(b)                      # W6-2：只剩離線者 → 開始扣額度
             result["battle"] = self._battle_public(b)
             return self._battle_push(b, [u for u in b["alive"] if u != p.user])
         return self._battle_resolve(b, me=p.user, result=result)
 
     def _battle_resolve(self, b: dict, me: str | None = None, result: dict | None = None) -> list[Outbound]:
         """這一回合大家都答完了：扣關主體力，然後勝利、撤退或出下一題。"""
+        self.boss_waited_events(b)                       # W6-2：本回合隊友多等的時間（不評量）
         b["last"] = list(b["answered"].values())
         b["hp"] = max(0, b["hp"] - sum(a["damage"] for a in b["last"]))
         b["answered"] = {}
@@ -463,8 +471,8 @@ class CoopMixin:
         elif b["round"] >= BOSS_MAX_ROUNDS or not b["alive"]:
             end = {"retreat": True}
         else:
-            if self._boss_modes_on():
-                self.boss_drop_disconnected(b)            # G08：方式回合中離線、還沒回來的人照離線規則退出
+            if self._boss_modes_on() and not self._boss_w6():
+                self.boss_drop_disconnected(b)            # G08：方式回合中離線、還沒回來的人照離線規則退出（W6-2 起不用）
             if not b["alive"]:
                 end = {"retreat": True}
             elif not self._battle_questions(b):          # G.3 安全網：教材不足 → 撤退（reason 給客戶端）
@@ -478,7 +486,7 @@ class CoopMixin:
             msg: dict = {"battle": pub}
             if "gate_opened" in end:
                 msg["gate_opened"] = end["gate_opened"]
-            if not end and b.get("modes"):
+            if not end and (b.get("modes") or u in (b.get("out") or ())):
                 msg.update(self.boss_owner_fields(u, b))         # G08：mode_offer 取代題目（只在本人副本）
             elif not end:
                 msg["next_question"] = self.players[u].current["question"]
@@ -533,8 +541,9 @@ class CoopMixin:
         (b.get("modes") or {}).pop(user, None)          # G08：離開的人不留倒數、不補未作答
         if not b["alive"]:
             return self._battle_end(b)
-        if b["answered"] and all(u in b["answered"] for u in b["alive"]):
+        if b["answered"] and not self._boss_waiting(b):
             return self._battle_resolve(b)
+        self._boss_wait_sync(b)
         return self._battle_push(b, b["alive"])
 
     # ------------------------------------------------------------------ 拼圖遺跡
