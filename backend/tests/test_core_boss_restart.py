@@ -76,6 +76,22 @@ class BossStub(TimedExpedition):
             del self.ev_buf[:len(rows)]
         return LabPlan(reply={}, writes=writes, apply=apply, outbound=lambda: [])
 
+    def boss_on_reconnect(self, p):
+        b = self.battle
+        if b is None or p.user not in b["members"]:
+            return []
+        return [Outbound(to_user(p.user), server_message("EXP_BATTLE", {"my_answer": b["answers"].get(p.user)}))]
+
+    def remove_player(self, user):
+        out = super().remove_player(user)
+        b = self.battle
+        if b is not None and user in b["members"]:
+            b.setdefault("left", []).append(user)
+            if set(b["left"]) >= set(b["members"]):        # 最後一位成員離開：戰鬥結束
+                self.battle = None
+            self.boss_dirty.add(BOSS)
+        return out
+
     # ---- 遊戲
     def handle(self, user, msg_type, payload):
         if msg_type != "EXP_ANSWER" or payload.encounter_id != BOSS:
@@ -218,9 +234,14 @@ async def test_storage_error_holds_result_and_teammate_pushes(w):
     assert r["type"] == "ERROR" and r["payload"]["code"] == "STORAGE_RETRY"
     assert len(battles(h, "bob")) == bob_before and w.rows() == []
     assert room.game.boss_dirty == {BOSS}
+    mark = len(h.sent("amy"))
     r = await h.send("amy", "EXP_ANSWER", answer())                       # 重送
     assert r["type"] == "ERROR" and r["payload"]["code"] == "ALREADY_SUBMITTED"
     assert len(battles(h, "bob")) == bob_before + 1                      # 暫存的推送在提交後送出
+    after = h.sent("amy")[mark:]                                          # 本人：先收到自己的戰鬥副本（已作答）
+    kinds = [m["type"] for m in after]
+    assert kinds.index("EXP_BATTLE") < kinds.index("ERROR")
+    assert after[kinds.index("EXP_BATTLE")]["payload"] == {"my_answer": f"{SECRET}-amy"}
     (row,) = w.rows()
     assert f"{SECRET}-amy" in row["snapshot"]
     assert len(w.q("SELECT 1 FROM events WHERE type = 'BOSS_TEST'")) == 2
@@ -358,3 +379,60 @@ async def test_failed_write_is_retried_by_the_room_timer(w):
     await w.clock.advance(h.hub.settings.storage_retry_s + 0.1)
     assert len(battles(h, "bob")) == bob_before + 1
     assert len(w.rows()) == 1 and not room.game.boss_dirty
+
+
+async def test_fresh_join_does_not_claim(w):
+    """§9.6：「重新開始」登島不認領、不還原；列留給其他成員。"""
+    h = w.h
+    await w.island("amy", "bob")
+    await h.send("amy", "EXP_ANSWER", answer())
+    await w.stop()
+    h = await w.boot()
+    await h.connect("amy")
+    await h.send("amy", "CREATE_ROOM", {"mode": "expedition", "pack_id": "test-pack", "team_size": 4,
+                                        "exp_ai_v1": True, "fresh": True})
+    room = h.room("amy")
+    assert room.game.restored == [] and battles(h, "amy") == []
+    (row,) = w.rows()
+    assert row["owner_session"] is None
+    rb = await w.island("bob")
+    assert rb.game.restored == ["bob"]
+
+
+async def test_everyone_leaves_deletes_row_in_that_step(w):
+    """§9.6：沒有重啟、全員離開 → 同一步刪列（不留給下次重啟復活）。"""
+    h = w.h
+    await w.island("amy", "bob")
+    await h.send("amy", "EXP_ANSWER", answer())
+    await h.send("amy", "LEAVE_ROOM")
+    assert len(w.rows()) == 1
+    await h.send("bob", "LEAVE_ROOM")
+    assert w.rows() == []
+
+
+async def test_last_write_failing_at_room_end_is_retried(w):
+    """§9.6：最後一人離開時那一筆（存檔、over 刪列）寫入失敗 → 同 _final_retry 重試，不隨房間丟掉。"""
+    h = w.h
+    await w.island("amy", "bob")
+    await h.send("amy", "EXP_ANSWER", answer())
+    await h.send("amy", "LEAVE_ROOM")
+    h.hub.db._fault = 1
+    await h.send("bob", "LEAVE_ROOM")
+    assert len(w.rows()) == 1                                             # 還沒寫進去
+    await w.clock.advance(h.hub.settings.storage_retry_s + 0.1)
+    await w.clock.settle()
+    assert w.rows() == []
+
+
+async def test_rows_of_ended_sessions_do_not_come_back(w):
+    """安全網：擁有者場次已結束的列，啟動與清除時刪掉（在把擁有者清成 NULL 之前）。"""
+    h = w.h
+    room = await w.island("amy", "bob")
+    await h.send("amy", "EXP_ANSWER", answer())
+    sid = room.session_id
+    await w.stop()
+    c = sqlite3.connect(str(w.tmp_path / "hub.db"))
+    c.execute(f"UPDATE sessions SET ended_at = 1 WHERE id = {sid}")
+    c.commit()
+    await w.boot()
+    assert w.rows() == []

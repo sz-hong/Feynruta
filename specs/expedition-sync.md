@@ -592,11 +592,11 @@ CREATE TABLE boss_battles (
 3. 這個場次還沒寫的 `xp_items`（之後收尾只寫剩下的；`floor` 照舊以全部總和計算）；
 4. 每個 dirty 的 `encounter_id`：`over: true` → `DELETE … WHERE battle_id = ? AND owner_session = 本場次`；否則 upsert，`ON CONFLICT (battle_id) DO UPDATE … WHERE owner_session = 本場次`（別的場次已認領的列，舊島不會再蓋掉）。
 
-提交成功後才清 `boss_dirty`、套用 LabPlan、送出 `RESULT` 與推送。失敗（`StorageError`）：記憶體的戰鬥狀態不回滾。存檔、XP 指標、`boss_dirty` 留著，下一次派送（計時器或任何動作）再寫。請求者收到 `STORAGE_RETRY`；這次的推送暫存在房間，下一次提交成功後依序先送。重送時，Hub 先重試這筆提交，再交給狀態機。所以玩家在作答寫入資料庫之前看不到判定，崩潰後也不能看過判定再答一次。`boss_dirty` 為空的派送與一般房照舊。
+提交成功後才清 `boss_dirty`、套用 LabPlan、送出 `RESULT` 與推送。失敗（`StorageError`）：記憶體的戰鬥狀態不回滾。存檔、XP 指標、`boss_dirty` 留著，下一次派送（計時器或任何動作）再寫。請求者收到 `STORAGE_RETRY`；這次的推送暫存在房間，下一次提交成功後依序先送。重送時，Hub 先重試這筆提交；成功後送出暫存的推送，並給請求者 `boss_on_reconnect` 的本人戰鬥副本（畫面回到已作答），再交給狀態機（重送的答案得 `ALREADY_SUBMITTED`，表示已收下，不是錯誤）。`boss_flush` 與 `boss_snapshot` 在提交失敗後的下一次呼叫必須交出同樣的內容（緩衝只在 apply 清除、快照是純函式）。所以玩家在作答寫入資料庫之前看不到判定，崩潰後也不能看過判定再答一次。`boss_dirty` 為空的派送與一般房照舊。
 
 **啟動**：`init()` 之後執行 `UPDATE boss_battles SET owner_session = NULL`。上一個行程的戰鬥全部變成可認領，包含「認領後、還原前」當掉的那一場。
 
-**登島與認領**（擴充房、本人 `add_player` 之後，持有房鎖）：
+**登島與認領**（擴充房、本人 `add_player` 之後，持有房鎖；`fresh`「重新開始」登島不認領、不還原，列留給其他成員）：
 
 1. 房間已還原過、本人是那場的成員 → 以同一份快照呼叫 `boss_restore(snapshot, user)` 重新接上（W6-R3：其他成員只能進這座島）。
 2. 否則查 `owner_session IS NULL`、`pack_id` 相同、本人在 `members_json` 內的列（最多一列，取 `updated_at` 最新）。`started_at` 超過 24 h 或 `pack_revision` 與本島主題包不同 → 刪除，不扣不給（W6-R3）。
@@ -604,7 +604,7 @@ CREATE TABLE boss_battles (
 4. 認領成功 → `boss_restore(snapshot, user)`，回傳的推送只給本人，在 `add_player` 的推送之後送出。`ValueError`（版本、主題包、成員不符；本島沒有那個關主遭遇、概念不同，或已經開戰）→ 刪除該列，不扣不給。其他例外 → 放回 `owner_session = NULL`，只記例外型別。
 5. 進了別座島的成員：沒有任何還原訊息，可正常開新戰（新戰鬥有新的 `battle_id`）。
 
-**關閉與維護**：戰鬥在遊戲中結束（贏、撤退、全員離開）時，`over: true` 的快照在同一筆交易刪除該列。**正常關機（SIGTERM）不刪**：關機不經過遊戲內的結束，計時器與寬限 task 被取消，最後一次提交的快照留著等認領。每小時的清除（§2.5）刪掉 `owner_session IS NULL` 且 `started_at` 超過 24 h 的列。
+**關閉與維護**：戰鬥在遊戲中結束（贏、撤退、全員離開）時，`over: true` 的快照在同一筆交易刪除該列。遊戲已結束（最後一人離開）而最後那一筆沒寫進去：同 `_final_retry`，每 `storage_retry_s` 重試、最多 `storage_retry_max` 次，存檔與刪列不隨房間丟掉。安全網：啟動時（清成 NULL 之前）與每小時清除，刪掉擁有者場次已有 `ended_at` 的列。**正常關機（SIGTERM）不刪**：關機不經過遊戲內的結束，計時器與寬限 task 被取消，最後一次提交的快照留著等認領。每小時的清除（§2.5）刪掉 `owner_session IS NULL` 且 `started_at` 超過 24 h 的列。
 
 **負載**：每次戰鬥轉移多一條 upsert（快照 ≤ 約 12 KB），存檔與證據併成一筆交易。§11.3 門檻不變；每次轉移的寫入成本由壓測量測並記錄。
 

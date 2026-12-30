@@ -856,6 +856,11 @@ class Hub:
             if game.finished and self.exp_ai_of(room) and not getattr(room, "_final_timer", False):
                 room._final_timer = True
                 await self._final_timer(room, game)
+            if game.finished and self._boss_due(room) and not getattr(room, "_boss_final", False):
+                room._boss_final = True                # §9.6：收尾那一筆沒寫進去 → 同 _final_retry 重試，不隨房間丟掉
+                task = asyncio.create_task(self._boss_final_retry(room))
+                self.tick_tasks.add(task)
+                task.add_done_callback(self.tick_tasks.discard)
             await self._expedition_persist(room, game)
         for req in game.take_ai_requests():
             if self.ai is None or not self.ai_budget.allow(_actor.get()):   # 沒有 AI 或額度用完：改用備案
@@ -945,7 +950,34 @@ class Hub:
         for item in held:
             if item is not pending:                   # 這一批（pending）由呼叫端照原本的路徑送
                 await self._deliver(room, *item)
+        for u in sorted(getattr(room, "_boss_resync", None) or ()):
+            await self._deliver(room, self._boss_resync(room, u))
+        room._boss_resync = set()
         return True
+
+    async def _boss_final_retry(self, room: Room) -> None:
+        """遊戲已結束（最後一人離開）而關主戰的最後一筆（存檔、over 刪列）沒寫進去：storage_retry_s 後重試。"""
+        _actor.set(None)
+        for _ in range(self.settings.storage_retry_max):
+            await self.sleep_until(self.mono_clock() + self.settings.storage_retry_s)
+            async with self._room_lock(room):
+                if not self._boss_due(room) or await self._boss_commit(room):
+                    return
+        log.critical("room %s: final boss battle write lost after %s retries", room.code,
+                     self.settings.storage_retry_max)
+
+    def _boss_resync(self, room: Room, user: str) -> list[Outbound]:
+        """STORAGE_RETRY 之後補寫成功：給請求者自己的戰鬥副本（同重連），畫面回到已作答的狀態。"""
+        game = room.game
+        p = (getattr(game, "players", None) or {}).get(user)
+        fn = getattr(game, "boss_on_reconnect", None)
+        if p is None or fn is None:
+            return []
+        try:
+            return list(fn(p))
+        except Exception as exc:                       # noqa: BLE001
+            log.error("room %s: boss resync failed (%s)", room.code, type(exc).__name__)
+            return []
 
     async def _boss_land(self, room: Room, user: str) -> None:
         """§9.6 登島（持有房鎖、add_player 之後）：接回本島已還原的戰鬥，或認領一場等待中的戰鬥並還原。"""
@@ -1077,7 +1109,8 @@ class Hub:
         async with self._room_lock(room):
             self._set_pos_batch(room, user, pos_batch)
             await self.dispatch(room, room.game.add_player(user, save))
-            await self._boss_land(room, user)
+            if not fresh:                              # §9.6：「重新開始」不認領、不還原（列留給其他成員）
+                await self._boss_land(room, user)
 
     async def _assign_trial(self, room: Room, user: str) -> None:
         """protocol「固定分組」：本場次登島過的人（只增不減）→ assign_trial → game.trial 與 session_trial。"""
@@ -1839,6 +1872,7 @@ class Hub:
                 data, out = handled
                 if self._boss_due(room) and not await self._boss_commit(room, (list(out), None)):
                     # §9.6：這次的關主戰轉移（含第一個答案）寫進資料庫之前，不回 RESULT、不推給隊友
+                    room._boss_resync = (getattr(room, "_boss_resync", None) or set()) | {user}
                     self._schedule_room_timer(room)
                     raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage busy; try again")
                 if msg.type in ("EXP_MOVE", "SEA_STEER"):   # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）

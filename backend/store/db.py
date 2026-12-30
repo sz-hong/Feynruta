@@ -204,6 +204,8 @@ CREATE TABLE IF NOT EXISTS boss_battles (
 
 SCHEMA_VERSION = 1
 BOSS_KEEP_S = 24 * 3600          # §9.6、W6-R3：等待認領的關主戰保留 24 h
+_DROP_ENDED_BOSS = ("DELETE FROM boss_battles WHERE owner_session IN "    # 安全網：擁有的場次已結束
+                    "(SELECT id FROM sessions WHERE ended_at IS NOT NULL)")
 BACKUP_KEEP_S = 7 * 86400        # 備份檔在下一次成功啟動且已過 7 天時刪除（§2.4 第 7 點）
 D1_SPAN = timedelta(days=7)      # d1_end = created_at + 7 天（data-model §2.1）
 
@@ -1160,6 +1162,7 @@ class Database:
                 except BaseException:
                     c.execute("ROLLBACK")
                     raise
+            c.execute(_DROP_ENDED_BOSS)                                    # §9.6：已結束場次的列不復活
             c.execute("UPDATE boss_battles SET owner_session = NULL WHERE owner_session IS NOT NULL")   # §9.6 啟動
             self._expire_backups()
 
@@ -1261,7 +1264,7 @@ class Database:
         stats["evidence_deleted"] = n
         stats["boss_battles_deleted"] = await self._run(lambda c: c.execute(     # §9.6：等待認領超過 24 h
             "DELETE FROM boss_battles WHERE owner_session IS NULL AND started_at < ?",
-            (now - BOSS_KEEP_S,)).rowcount)
+            (now - BOSS_KEEP_S,)).rowcount + c.execute(_DROP_ENDED_BOSS).rowcount)
         stats["evidence_rows"] = rows
         self.evidence_capped = stats["evidence_rows"] > evidence_max_rows
         if self.evidence_capped:
