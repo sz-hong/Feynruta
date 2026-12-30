@@ -97,10 +97,14 @@
         call("onReplay", ev.data);
         break;
       case "reply":
+        if (APP.expPort && APP.expPort.onReply(ev)) break;     // W5：EXP_PORT_CHOICE／EXP_PORT_CHECK
         call("onReply", ev);
         break;
       case "harbor":
         call("onHarbor", ev);
+        break;
+      case "port":                     // W5-1：回港卡（只給本人；港口裡才顯示）
+        if (APP.expPort) APP.expPort.onCard(ev.card);
         break;
       case "boat":
         call("onBoat", ev);
@@ -115,6 +119,12 @@
         else if (ev.type === "SEA_END" && st.naval) st.naval.end = ev.payload;
         else if (st.naval && st.naval.start && (ev.type === "SEA_SHIP" || ev.type === "SEA_CREW" || ev.type === "SEA_EVENT")) keep(st.naval.start, ev);
         call("onNaval", ev);
+        break;
+      case "voice":                    // G11：語音能力與狀態（只在島上）
+        if (APP.expVoice) APP.expVoice.onEvent(ev);
+        break;
+      case "voicepack":                // G11（PM-15）：語音套件的安裝畫面（只有 FEYNRUTA_VOICE 開著才會來）
+        if (APP.voicePack) APP.voicePack.onEvent(ev);
         break;
       case "toast":
         ui.toast(ev.text, ev.level);

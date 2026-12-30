@@ -15,7 +15,12 @@ permissions:
 
 jobs:
   test:
-    name: pytest
+    name: pytest (${{ matrix.flags }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # W4（SYNC §12）：旗標全關（預設）與全開兩邊都要一直跑；全開由 backend/tests/flow_flags.py 強制
+        flags: [w4-flags-off, w4-flags-on]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -34,7 +39,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 \
             libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 \
-            libxkbfile1 libasound2t64 libxshmfence1 libgbm1
+            libxkbfile1 libasound2t64 libxshmfence1 libgbm1 \
+            libpulse0 libva2 libva-drm2 libva-x11-2   # QtMultimedia／QtTextToSpeech（G11 語音）
 
       - name: Install Python dependencies
         run: pip install -r requirements.txt
@@ -44,4 +50,6 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           FEYNRUTA_AI: fake
-        run: pytest -q
+          FEYNRUTA_W4_FLAGS_ON: ${{ matrix.flags == 'w4-flags-on' && '1' || '' }}
+        # python -m 讓 repo 根目錄在 sys.path，-p 才載得到 backend.tests.flow_flags
+        run: python -m pytest -q -p backend.tests.flow_flags

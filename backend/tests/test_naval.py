@@ -126,18 +126,66 @@ def test_only_captain_steers_and_speed_is_clamped(game, clock):
     _, out = game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": 50, "z": 20, "heading": 0.2}))
     assert types(out) == ["SEA_SHIP"]
     assert a.x == pytest.approx(N.SPEED_MAX * 0.5 + 1.5) and a.heading == pytest.approx(0.2)
-    # 太快送：0.05 秒內的第二次移動被忽略
-    _, out = game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": a.x + 0.1, "z": 20, "heading": 0.2}))
-    assert out == []
+    # W5k：0.05 秒內的移動照樣套用（最新船位），只是不廣播；間隔到才送一則
+    first = a.x
+    clock.t += 0.01
+    _, out = game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": first + 0.1, "z": 20, "heading": 0.3}))
+    assert "SEA_SHIP" not in types(out) and a.x == pytest.approx(first + 0.1) and a.heading == pytest.approx(0.3)
+    for _ in range(4):                                     # 間隔內連送：速度上限從上一次廣播的位置量起，不累加
+        clock.t += 0.005
+        game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": first + 50, "z": 20, "heading": 0.3}))
+    assert a.x - first <= N.SPEED_MAX * 0.03 + 1.5 + 1e-9
+    due = game.next_deadline()
+    assert due is not None
+    clock.t = due
+    out = game.on_timer(due)
+    assert types(out) and set(types(out)) == {"SEA_SHIP"}
+    assert all(o.audience.key != "amy" for o in out)   # 不回送給掌舵的人
+    assert game.next_deadline() is None
+
+
+@pytest.mark.parametrize("between", ["none", "helm", "draw"])
+def test_actions_between_steers_never_add_speed_slack(game, clock, between):
+    """補送船位（本人的動作）或放開再接手舵輪，都不會重算速度起點：寬限每 0.05 秒最多一次。"""
+    a = game.ships["A"]
+    clock.t += 0.5
+    game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": 0, "z": 20, "heading": 0}))
+    x0, t0 = a.x, clock.t
+    for _ in range(20):                                    # 0.04 秒內 20 輪
+        clock.t += 0.002
+        game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": 45, "z": 20, "heading": 0}))
+        if between == "helm":
+            game.handle("amy", "SEA_HELM", payload("SEA_HELM", {"take": False}))
+            game.handle("amy", "SEA_HELM", payload("SEA_HELM", {"take": True}))
+        elif between == "draw" and game.gunners["amy"].current is None:
+            game.gunners["amy"].ready_at = clock.t
+            game.handle("amy", "SEA_DRAW", payload("SEA_DRAW", {"action": "repair"}))
+            game.gunners["amy"].current = None
+    assert a.x - x0 <= N.SPEED_MAX * (clock.t - t0) + 1.5 + 1e-9
+
+
+def test_a_new_captain_gets_the_pending_ship_position(game, clock):
+    a = game.ships["A"]
+    clock.t += 0.5
+    game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": 1, "z": 20, "heading": 0}))
+    clock.t += 0.01
+    game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": 1.5, "z": 20, "heading": 0}))
+    game.on_disconnect("amy")
+    _, out = game.handle("ben", "SEA_HELM", payload("SEA_HELM", {"take": True}))
+    got = msgs(out, "SEA_SHIP", "ben")
+    assert [m["x"] for m in got] == [1.5] == [a.x]
+    assert game.next_deadline() is None and a.captain == "ben"
 
 
 def test_ships_stay_in_arena_and_do_not_collide(game, clock):
     a, b = game.ships["A"], game.ships["B"]
     a.x, a.z = 0.0, N.ARENA - 1
+    a.anchor = None                                        # 測試直接擺船：速度起點跟著重設
     clock.t += 1
     game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": 0, "z": N.ARENA + 5, "heading": 0}))
     assert math.hypot(a.x, a.z) == pytest.approx(N.ARENA)
     a.x, a.z, b.x, b.z = 0.0, 10.0, 0.0, 0.0
+    a.anchor = None
     clock.t += 1
     game.handle("amy", "SEA_STEER", payload("SEA_STEER", {"x": 0, "z": 5, "heading": 1.0}))
     assert (a.x, a.z) == (0.0, 10.0) and a.heading == pytest.approx(1.0)     # 不能撞上去，只轉向

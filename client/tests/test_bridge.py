@@ -136,3 +136,43 @@ def test_connection_status_is_pushed(win):
     ev = win.events[-1]
     assert ev["conn"] == "reconnecting" and "conn" in ev["changed"]
     assert win.state.connected is False
+
+
+# ======================================================================
+# SPEC-UI §7.1「兩端的範圍」bridge 列：EXP_LAB 沿用通用 send Slot，不新增 Slot
+# ======================================================================
+
+def test_ui71_exp_lab_round_trip_through_send_slot(win):
+    from shared.protocol import client_message, result
+
+    class Ws:
+        sent = []
+
+        def send(self, t, p=None, cb=None):
+            client_message(t, p or {})
+            self.sent.append((t, p, cb))
+
+    win.ws = Ws()
+    win._on_message(msg("EXP_WORLD", {"pack_id": "p", "title": "T", "zones": [], "encounters": []}))
+    payload = {"lab_id": "L1", "action_id": "a1", "action": "move", "control_id": "sun", "value_id": "a45", "rev": 0}
+    assert win.bridge.send("EXP_LAB", json.dumps(payload)) == ""
+    t, p, cb = win.ws.sent[-1]
+    assert (t, p) == ("EXP_LAB", payload)
+    cb(result(3, {"lab": {"lab_id": "L1", "phase": "operate", "members": [],
+                          "controls": {"sun": {"holder": "alice", "value_id": "a45", "rev": 1, "idle_ms": 0,
+                                               "noon_any": False}}}, "private": {"stage": "locked"}}))
+    rep = [e for e in win.bridge.sent if e["kind"] == "reply"][-1]
+    assert rep["action"] == "EXP_LAB" and rep["ok"] and rep["payload"]["lab"]["controls"]["sun"]["rev"] == 1
+    assert win.bridge.send("EXP_LAB", json.dumps({**payload, "rev": "x"})) != ""      # 不合法：回原因、不送
+    assert len(win.ws.sent) == 1
+
+
+def test_library_entry_fetches_history_once(win, monkeypatch):
+    """G01 W5 附註：進圖書塔只取一次歷程（learning.js enter() 會呼叫 loadLearning；showScreen 不再另外取）。
+    歷程 GET 每人每分鐘 30 次（RATE_LIMITED），重複取會吃掉額度。"""
+    calls = []
+    monkeypatch.setattr(win, "refresh_learning", lambda: calls.append(1))
+    win.bridge.showScreen("learning")
+    assert calls == [] and win.screen == "learning"
+    win.bridge.loadLearning()                    # learning.js enter()
+    assert calls == [1]

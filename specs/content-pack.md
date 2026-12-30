@@ -28,7 +28,7 @@
 - `rubric_id` 指向包層 `rubrics` 中有版本的判準，含預測正解、證據集合與順序、部分正確規則、變式正解與更正。**判準是答案的唯一來源**：活動、變式、台詞、提示都不得寫正解。給分規則只能引用既有判定，不可指定獎勵。公開題目只含操作所需資訊。
 - 題號在包內唯一。重點在所屬概念內解析。變式必須同概念、同重點，且符合 §1.6 的「實質變式」。變式可引用獨立的終端題，不能遞迴產生變式。引用需存在、唯一且與活動相容。
 
-港史案例（P1）可改用以下設定。卡片 ID 指向該活動的公開資料，揭曉後才可翻閱。
+港史案例（P1）可改用以下設定。卡片 ID 指向該活動的公開資料，在操作階段翻閱（共用控制 `page`），全部翻過才揭曉（W4 裁定，與 SPEC-ACT §3 一致）。
 
 ```json
 {
@@ -286,7 +286,7 @@ P1 的句框、槽位與詞庫白名單 schema 見 [SPEC-AI §8.1](ai.md)，P0 �
 | `origin` | `"pack"`（預設） | 主題包檔案只能是 `"pack"`。寫 `"ai"` 時載入失敗並指出 `fog_id`（AC-AI-04）。`"ai"` 只由 Server 在開島時加給 `generate_fog` 的段落（[SPEC-AI §1.1](ai.md)） |
 | `review` | `"approved"`／`"pending"`；預設跟隨包的 `status`：`reviewed` → `approved`，其他 → `pending` | 只有 `approved` 可上正式島 |
 | `source` | 字串，預設 `""` | 新攻防、反例與證據攻防只可引用 `origin: "pack"`、`review: "approved"` 且 `source` 非空的段落 |
-| `elite` | 布林，預設 `false` | P0 只解析不使用；P1 精英追問上限 2 次，未標一律一般 |
+| `elite` | 布林（嚴格，不接受字串），預設 `false`；不序列化差異：預設值照舊輸出 | 迷霧怪證據追問上限：`elite: true` 最多 2 次，未標一律 1 次（[w5-g08-contract §C](../docs/plans/w5-g08-contract.md)）。查詢：`Pack.fog_followup_limit(concept_id, fog_id) -> int`（未知段落 `KeyError`）。精英怪不額外發燈火或圖鑑（PM-12） |
 
 ### 1.9 提前洩答的排除規則
 
@@ -310,6 +310,119 @@ PM 要用「同一個無提示新情境」比較文字版與操作版（[SPEC-EX
 | 出現時機 | 本人在這座島上**第一次**對該重點的委託走到 `done` 或 `retry_later` 時，在**原回饋卡**上提供一次可選的「換個情境試試」（PM Q4），文字入口與操作入口相同。可直接回島；略過不算錯，記為未作答，另報作答率 |
 | 作答 | 沒有日影盤、沒有提示卷、沒有台詞；三選一加信心 1–3，以單人實例的 `EXP_LAB predict` 送出，立即判定 |
 | 計分 | 不改燈火、體力、錯題與 `done`，不占修正變式次數（`lab_variant_max_per_island`），只寫學習事件（`predicted`，`item_id` 為探針）。兩組用同一題、無提示。每人每個探針終身一次，跨島不再出現 |
+
+### 1.11 虛構練習標示與審稿紀錄（PM-3、I-9）
+
+虛構的練習教材（例如港史練習包）必須在包層**明確宣告**，載入器不從出處文字猜測。
+
+| 欄位 | 內容與檢查 |
+| --- | --- |
+| `fictional` | 布林，預設 `false`（不序列化）。`true` 表示本包含虛構練習內容 |
+| `practice_notice` | `{kind: "fictional_practice", label: "虛構練習", text}`，`text` 1–80 字。只有 `fictional: true` 的包可以寫，否則 PackError（路徑 `fictional`）。`fictional: true` 而沒寫時，補預設文字「本島內容為虛構練習資料，不作史實引用。」。Server 在進場題目、卡片畫面與揭曉後回顧的投影都附上 `notice: {label, text}`，Client 必須顯示 |
+| `review_record` | `{reviewer, reviewed_on: "YYYY-MM-DD", scope}`。`fictional: true` 的包要以 `status: reviewed` 載入，必須有這筆紀錄，否則 PackError（路徑 `review_record`） |
+
+三個欄位未使用時都不序列化，既有包的 `pack_revision` 不變。審稿包範例見 [docs/content-review/harbor-history.md](../docs/content-review/harbor-history.md)。
+
+### 1.12 遷移情境（回港「已獨立成功」，W5-5）
+
+回港卡「從比較影長換成反推時刻」（[SPEC-JOURNEY §3](player-journey.md)）要給玩家**未見過**的第二情境，且不得用留給試玩比較的探針。符合下列條件的包層變式就是遷移情境；卡片的邀請句用變式的選填欄位 `invite`（見下）。同一題可以同時當修正變式與遷移情境（PM，PR #82）。
+
+| 條件 | 內容 |
+| --- | --- |
+| 已核可 | 包為 `status: reviewed`。待審包的變式不算（不提供遷移卡） |
+| 反推 | `variant_kind` 含 `reverse`。只含 `control` 的變式只當練習（例如 `sa-p2-two-poles`），永不當遷移卡（PM，PR #82） |
+| 不是探針 | `probe: false`。探針（§1.10）一律不當遷移情境 |
+| 有判準 | 由同概念、同重點的活動 `variant_ids` 引用；判準在該活動 `rubric_id` 的 `variants[variant_id]` |
+| 未見 | 情境鍵（`context_id`，沒有時用 `variant_id`）與 `variant_id` 都不在玩家看過的集合裡，也不等於該活動自己的 `context_id` |
+
+Server 查詢（lab-engine 用）：
+
+```python
+Pack.transfer_contexts(concept_id: str, point_id: str, seen: Iterable[str] = ()) -> list[TransferContext]
+# TransferContext(variant_id, context_key, concept_id, point_id, item_id, rubric_id, variant_kind: tuple[str, ...], prompt, invite: str)
+```
+
+- `seen` 放玩家在該重點看過的 `context_id` 與 `variant_id`（例如 `port.last_context` 的值，以及修正變式已出過的 `variant_id`）。
+- 回傳順序依包內 `variants` 順序。
+- `invite` 是已核可的邀請句；沒有核可句時是空字串，卡片改用範本句。
+
+**邀請句 `invite`**（變式的選填欄位）：
+
+| 欄位 | 規則 |
+| --- | --- |
+| `invite` | 1–40 字純文字（不得含 `{}<>$%`）。不得寫出該變式任何正解選項的文字（載入時以判準檢查，路徑 `variants[i].invite`）。探針不得有 |
+| `invite_status` | `approved`／`pending`；有 `invite` 而未寫時視為 `pending`。沒有 `invite` 時不得寫 |
+| `invite_reviewer` | `approved` 必填，1–40 字 |
+
+- `approved` 只能出現在 `status: reviewed` 的包。`pending` 的邀請句先照上表驗證，通過後移除：不序列化、不改 `pack_revision`，**玩家拿不到**。
+- 練習卡（修正變式）也可以用同一欄位；是否顯示由 lab-engine 決定。
+- 沒有符合者、或概念與重點不存在，回空清單。這時不出遷移卡，改走「同目標的可行任務」或無建議（W5-5），不得臨時生成內容。
+- 各包各重點目前有無遷移情境、缺的待補項目，見 [docs/content-review/transfer-contexts.md](../docs/content-review/transfer-contexts.md)。
+
+### 1.13 組句判準（關主「講」回合，G08）
+
+依 [w5-g08-contract §A.4、§G.2](../docs/plans/w5-g08-contract.md)。每個重點可選填 `compose`，給關主「講」回合的組句作答方式用（`EXP_BOSS_MODE` 選 `compose`）。
+
+```json
+"compose": {
+  "goal": "說明燈塔的燈怎樣讓船看得到",
+  "evidence": [
+    {"evidence_id": "oil",  "text": "燈裡加滿油", "source": "…"},
+    {"evidence_id": "bell", "text": "敲鐘三下",   "source": "…", "distractor_reason": "敲鐘和燈亮不亮無關"}
+  ],
+  "answers":  [["oil", "wick", "fire", "shutter"], ["wick", "oil", "fire", "shutter"]],
+  "examples": {"ok": [["oil", "wick", "fire", "shutter"]], "wrong": [["fire", "oil", "wick", "shutter"]]},
+  "status": "approved",
+  "reviewer": "…"
+}
+```
+
+| 欄位 | 規則（違反即 PackError，路徑如 `concepts[0].points[0].compose.answers[1]`） |
+| --- | --- |
+| `goal` | 1–60 字純文字，題目要玩家說明的事 |
+| `evidence` | 3–8 張卡，`evidence_id` 不重複；`text` 1–60 字純文字；`source` **必填**非空。帶 `distractor_reason`（1–80 字）者是干擾卡，至少 1 張；非干擾卡至少 2 張，且每張都要出現在答案裡 |
+| `answers` | 1–6 個**等價**的正確順序，任一個都判 `ok`。每個答案只引用已知卡、不含干擾卡、同一張不重複、長度相同（＝`slots`，即全部非干擾卡的一種排列），任兩個答案不得相同。多種順序都合理卻列不完時先改題 |
+| `examples` | `ok` 至少 1 個且每個都在 `answers` 裡；`wrong` 至少 1 個且都不在 `answers` 裡，只引用已知卡。供審稿與測試 |
+| `status` | `approved`／`pending`（預設）。`approved` 必須有 `reviewer`，而且只能在 `status: reviewed` 的包裡 |
+
+- **只有核可的算數**：`pending` 先照上表驗證，通過後當作不存在（同 PM-8），不序列化，`pack_revision` 不變。未核可時全隊在抽題時就改抽非文字題型（§G.2）。
+- **共用閘門**：`Pack.compose_for(concept_id, point_id) -> Compose | None`。lab-engine 判斷要不要送 `mode_offer`、改抽，與免打字檢查（§1.14）都只用這個查詢。
+- **判定**：`Compose.grade(answer) -> "ok" | "partial" | "wrong"`。等於任一答案為 `ok`；恰好選了全部非干擾卡、沒有干擾卡但順序不在答案中為 `partial`（選對證據、順序錯）；其餘（含干擾卡、張數不對、重複、非字串清單）為 `wrong`。`Compose.slots` 是要排的張數，`Compose.distractors()` 是干擾卡。
+- 題面只送 `{evidence_id, text}` 並打亂順序；`source`、`distractor_reason`、`answers`、`examples` 不送 Client（揭曉後才可給 `source`）。
+- 正式包未經自然科教材審查者與 PM 逐條核可前不得標 `approved`；程式與端對端測試用 `content/packs/test/compose-test.json`（虛構、不在預設載入目錄）。季節包候選與審核清單見 [docs/content-review/boss-compose.md](../docs/content-review/boss-compose.md)。
+
+### 1.14 開局免打字路徑檢查（AC-JNY-04，G08 §D、§G.5）
+
+開局建島後，Server 用**當次種子建出的 world、實際主題包與實際開啟的功能**檢查能否不打字、不用麥克風、不靠 AI 走完全島。純函式，不改 world、不耗亂數、**不影響遊戲**；結果只寫入開局紀錄與教材報告，並給教材頁。不新增訊息。
+
+```python
+from backend.packs.typing_free import typing_free, teacher_notes, REASONS
+typing_free(pack, world, features: Iterable[str]) -> {"ok": bool, "gaps": [{"zone": int, "reason": str, "scope": "seed" | "pack"}]}
+teacher_notes(report, world) -> list[str]
+```
+
+| 檢查 | 通過條件 | 不通過的 `reason` |
+| --- | --- | --- |
+| 每區開門 | 排除洩答題後（建島時已排除）的非文字遭遇：迷霧怪、遺跡、奇花、寶箱；`exp_ai` 開啟時再加掛了活動的村民。至少 `BOSS_MIN_DONE`（3）個 | `zone_nontext_short` |
+| 關主講解回合 | `boss_explain_modes` 開啟（有核可組句就能組句，否則全隊改抽，§1.13） | `boss_talk_needs_text`（`scope: pack`） |
+| 關主可輪替 | 每個概念排除本島洩答後仍有題的非文字題型（`quiz`、`fog`、`chain`、`scenario`；組句開啟且有核可組句時另加 `talk`）至少兩種，才能不連續同型 | `boss_material_shortage` |
+
+- `zone` 是區索引；`-1` 是山頂守塔者（檢查全部概念）。
+- `scope: "seed"`：同一包、同一組功能，換種子可能就夠。`scope: "pack"`：怎樣都不夠（整包缺題，或需要的功能沒開）。
+- **先試已審核的替代再報缺口**：講解回合的改抽、核可組句、其他已審核迷霧段落都算。AI 迷霧段落、`pending` 的組句或段落、沒開的功能（組句、擴充房活動）與語音**一律不算**。
+- `teacher_notes`：不通過時第一行是「本局不支援全程免打字」，其後每個缺口一行（區名、原因、範圍）。通過時回空清單：要標「支援」須另有無 AI、無麥克風、無必填文字的全程測試佐證（§G.5），這個檢查不宣稱支援。
+
+### 1.15 只限開發／測試的包（`dev_only`，PM PR #82）
+
+港史包等練習或測試資料，即使改成 `status: reviewed` 並填 `review_record`，也**不得自動上線**。
+
+| 欄位 | 規則 |
+| --- | --- |
+| `dev_only` | 布林（嚴格），預設 `false`，`false` 時不序列化（既有包的 `pack_revision` 不變）。`true` 表示只給開發／測試島 |
+
+- `Pack.shippable` ＝ `status == "reviewed"` 且 `dev_only` 為 false。正式房只能用 shippable 的包。
+- Server 載入時（`_servable_packs`）：`dev_only` 包與未審核的包一樣，只在 `allow_pending_packs` 時載入；否則記 ERROR、不列出、不能開房。把 `FEYNRUTA_PACKS_DIR` 指到開發目錄，或把檔案搬進根目錄，都不會讓它上線。
+- `content/packs/dev/harbor-history.json` 與 `content/packs/test/compose-test.json` 都標 `dev_only: true`。
 
 ## 2. 後續分檔與編輯器
 

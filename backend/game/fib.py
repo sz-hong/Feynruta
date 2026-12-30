@@ -8,8 +8,9 @@ from __future__ import annotations
 import difflib
 import random
 import re
+import time
 import unicodedata
-from typing import Optional
+from typing import Callable, Optional
 
 from shared.protocol import ErrorCode, ProtocolError, Step, server_message
 
@@ -196,7 +197,7 @@ class FibGame(BaseGame):
 
     def __init__(self, pack: Pack, concept_ids: list[str], teams: dict[str, list[str]], creator: str,
                  rng: Optional[random.Random] = None, grace_sec: float = 60, rounds: int = DEFAULT_ROUNDS,
-                 ai_seats: int = 0, team_size: int = 3) -> None:
+                 ai_seats: int = 0, team_size: int = 3, clock: Optional[Callable[[], float]] = None) -> None:
         teams = {t: list(teams.get(t, [])) for t in ("A", "B")}
         taken = set(teams["A"] + teams["B"])
         bots = [n for n in BOT_NAMES if n not in taken][:max(0, ai_seats)]
@@ -221,6 +222,10 @@ class FibGame(BaseGame):
         self._bluff_rid: Optional[str] = None
         self.history: list[dict] = []
         self.notes: dict[str, list[dict]] = {u: [] for u in self.humans}   # 每位真人每一輪的押注結果（概念紀錄）
+        # AC-SYNC-06d：每位真人每一輪的作答 (concept_id, point_id, 押中真話, 投票時刻)；只給 lesson_checks
+        self.clock = clock or time.monotonic
+        self.vote_at: dict[str, float] = {}             # 本輪：user -> 投票時刻
+        self.checks: dict[str, list[tuple]] = {u: [] for u in self.humans}
         self.step = Step.FIB_WRITE
 
     # ------------------------------------------------------------------ helpers
@@ -270,7 +275,7 @@ class FibGame(BaseGame):
 
     def _enter_write(self) -> list[Outbound]:
         self.step = Step.FIB_WRITE
-        self.fakes, self.options, self.votes = {}, [], {}
+        self.fakes, self.options, self.votes, self.vote_at = {}, [], {}, {}
         if self.bots:
             self._bots_write()
         return [self._step_msg(), Outbound(ALL, server_message("FIB_ROUND", self._round_payload()))]
@@ -374,6 +379,7 @@ class FibGame(BaseGame):
         if option is None or user in option["authors"]:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "unknown option or your own")
         self.votes[user] = p.option_id
+        self.vote_at[user] = self.clock()
         return {}, self._maybe_complete()
 
     def _maybe_complete(self) -> list[Outbound]:
@@ -417,6 +423,10 @@ class FibGame(BaseGame):
                    "why_wrong": None if o["is_truth"] else self._why_wrong(cid, point, o["text"])}
                   for o in self.options]
         for voter, oid in self.votes.items():          # 概念紀錄（v12）：這一輪有沒有押中航海日誌
+            # AC-SYNC-06d：押中真話＝知道這個重點；只有在還有別人的說法可選時才算一筆作答（真話沒有作者）
+            if voter in self.humans and any(not o["is_truth"] and voter not in o["authors"] for o in self.options):
+                self.checks[voter].append((cid, point.point_id, by_id[oid]["is_truth"],
+                                           self.vote_at.get(voter, self.clock())))
             if voter in self.humans:
                 self.notes[voter].append({"kind": "fib", "qtype": "fib", "concept_id": cid, "point_id": point.point_id,
                                           "prompt": self._round_payload()["prompt"], "answer": by_id[oid]["text"],
@@ -470,8 +480,12 @@ class FibGame(BaseGame):
         xp = self.final_xp()
         # 概念紀錄寫在 log（同探險的航海日誌，學習者模型照每一輪押中與否算答對率）；concepts 維持空的，
         # 不動間隔複習、錯題本與經驗值（計分不變，uxredesign C5）
+        # lesson_checks：只給 challenge() 的錯題再挑戰（AC-SYNC-06d），不進 concepts
+        end = self.clock()
         return {u: {"mode": self.mode, "stars": 0, "xp": xp[u], "concepts": [], "calibration": [], "flags": [],
                     "log": list(self.notes[u]),
+                    "lesson_checks": [{"concept_id": c, "point_id": p, "success": ok, "ago_s": max(0.0, end - t)}
+                                      for c, p, ok, t in self.checks[u]],
                     "counts": {"fog_hits": self.truth_hits[u], "fib_fooled": self.fooled[u]},
                     "fib": {"rounds": len(self.questions), "truth_hits": self.truth_hits[u], "fooled": self.fooled[u]}}
                 for u in self.humans}

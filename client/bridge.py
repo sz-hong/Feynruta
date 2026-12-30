@@ -98,8 +98,7 @@ class GameBridge(QObject):
             self.win.set_screen(name)
             if name == "lobby":
                 self.win._refresh_rooms()
-            else:
-                self.win.refresh_learning()
+            # 圖書塔：learning.js enter() 會呼叫 loadLearning，這裡不再另外取（歷程 GET 有每分鐘上限）
 
     @Slot()
     def loadLearning(self) -> None:  # noqa: N802
@@ -108,6 +107,61 @@ class GameBridge(QObject):
     @Slot(int)
     def replay(self, session_id: int) -> None:
         self.win._replay(session_id)
+
+    # ------------------------------------------------------------------ 語音（G11，ADR-0002）：網頁只送按鍵與確認，收預覽文字
+
+    @Slot(bool)
+    def voiceEnable(self, on: bool) -> None:  # noqa: N802
+        self.win.voice.enable(bool(on))
+
+    @Slot()
+    def voicePress(self) -> None:  # noqa: N802
+        self.win.voice.press()
+
+    @Slot()
+    def voiceRelease(self) -> None:  # noqa: N802
+        self.win.voice.release()
+
+    @Slot(str)
+    def voiceCancel(self, reason: str) -> None:  # noqa: N802
+        self.win.voice.cancel(reason if reason in ("user", "blur", "leave") else "user")
+
+    @Slot(str)
+    def voiceTurn(self, key: str) -> None:  # noqa: N802
+        self.win.voice.set_turn(key)
+
+    @Slot(str, str, result=str)
+    def voiceConfirm(self, action: str, payload: str) -> str:  # noqa: N802
+        return self.win.voice.confirm(action, _load(payload)) or ""
+
+    # 語音套件（PM-15）：只有玩家在安裝畫面按下才下載；FEYNRUTA_VOICE 關著時全部不做事
+    @Slot()
+    def voicePackInfo(self) -> None:  # noqa: N802
+        if self.win.voice_pack is not None:
+            self.win.voice_pack.push()
+
+    @Slot()
+    def voicePackInstall(self) -> None:  # noqa: N802
+        if self.win.voice_pack is not None:
+            self.win.voice_pack.install()
+
+    @Slot()
+    def voicePackCancel(self) -> None:  # noqa: N802
+        if self.win.voice_pack is not None:
+            self.win.voice_pack.cancel()
+
+    @Slot()
+    def voicePackRemove(self) -> None:  # noqa: N802
+        if self.win.voice_pack is not None:
+            self.win.voice_pack.remove()
+
+    @Slot(bool)
+    def readAloud(self, on: bool) -> None:  # noqa: N802
+        self.win.voice.set_read_aloud(bool(on))
+
+    @Slot(str)
+    def say(self, text: str) -> None:
+        self.win.voice.say(text)
 
     @Slot(str)
     def expedition(self, payload: str) -> None:

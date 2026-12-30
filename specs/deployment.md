@@ -50,6 +50,22 @@ python -m client.main http://127.0.0.1:8000
 
 參數是 Server 的網址。省略時依序使用環境變數 `FEYNRUTA_SERVER`，再來是正式版 Server（`client/net/rest.py` 的 `DEFAULT_SERVER`，目前是部署在 Render 的 `https://feynruta.onrender.com`）。登入畫面不顯示 Server 網址。
 
+`FEYNRUTA_VOICE=1`（Client 端，預設關）開放選用語音（G11）。在 Windows x64 與 macOS arm64 實機驗證完成前，正式版不開：沒有設定時畫面不出現語音按鈕，也不建立系統語音。開放後，語音輸入與朗讀仍各自預設關閉。
+
+**語音套件（PM-15，ADR-0002 §11）。** 開了 `FEYNRUTA_VOICE` 之後，港口選單會多一個「🎤 語音套件（選用）」。打開後先顯示下載量（約 198 MB）、安裝時需要的空間（約 367 MB）、裝好後佔用（約 153 MB）與這台電腦的可用空間；只有按「安裝」才下載。按「取消安裝」不留任何檔案；下載中關掉程式只是暫停，下次按「繼續下載」從斷點接著下載（整包的 SHA-256 照樣比對）；可以移除（安裝中不能移除；有檔刪不掉時畫面會說，並保留「移除」）。安裝不使用麥克風。來源固定為 `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2`（整包與每個檔的 SHA-256 寫在 `client/voice/pack.py`），裝在使用者資料夾的 `voice/` 下（路徑可以有中文與空白）。
+
+**學校預先部署（離線）。** 在有網路的電腦下載上面的官方檔案並解開，取出 `sherpa-onnx-whisper-base/` 裡的 `base-encoder.int8.onnx`、`base-decoder.int8.onnx`、`base-tokens.txt` 三個檔。Client 載入模型前會比對三個檔的 SHA-256，不符就不使用（語音按鈕不出現，其他照常）；學校的資料夾不會被「移除」動到。放法有兩種，建議用第一種（不需要環境變數，從開始選單、Finder 開啟都找得到）：
+
+1. **固定位置（整台電腦共用，唯讀）**：
+   - Windows：`C:\ProgramData\Feynruta\voice\sherpa-onnx-whisper-base\`（實際是 `%ProgramData%`）。用系統管理員建立資料夾、放入三個檔，一般使用者只給讀取權限。
+   - macOS：`/Library/Application Support/Feynruta/voice/sherpa-onnx-whisper-base/`。例如 `sudo mkdir -p "/Library/Application Support/Feynruta/voice/sherpa-onnx-whisper-base"`，複製三個檔進去後 `sudo chmod -R a+rX,go-w "/Library/Application Support/Feynruta"`。
+2. **任意資料夾＋環境變數 `FEYNRUTA_VOICE_PACK_DIR`**（優先於固定位置）。設法同下面的 `FEYNRUTA_VOICE`。
+
+**各系統怎麼設定 Client 的環境變數（`FEYNRUTA_VOICE`、`FEYNRUTA_VOICE_PACK_DIR`；PM-17 試玩要開 `FEYNRUTA_VOICE=1`）。** 程式只在啟動時讀一次，設定後要重新開啟 Feynruta。
+- Windows：命令提示字元執行 `setx FEYNRUTA_VOICE 1`（只對目前使用者；整台電腦用系統管理員執行 `setx /M FEYNRUTA_VOICE 1`），之後從開始選單或檔案總管開啟就會帶到。取消：`reg delete HKCU\Environment /v FEYNRUTA_VOICE /f`（或 `/M` 設的用 `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`）。
+- macOS：從 Finder、Dock 開啟的程式**不會**帶到終端機裡 `export` 的變數。可以：（a）在終端機執行 `launchctl setenv FEYNRUTA_VOICE 1`，之後從 Finder 開啟的程式都會帶到，重新開機後失效（每次開機重設，或用 LaunchAgent 在登入時執行同一行）；（b）試玩時直接從終端機啟動：`FEYNRUTA_VOICE=1 /Applications/Feynruta.app/Contents/MacOS/Feynruta`。
+- 以上 macOS 與 Windows 的設法尚未在實機上驗證（ADR-0002 §11.6）。
+
 整個 Client 是一款 3D 遊戲：開場是夜晚的燈塔，登入後相機飛到群島上空的港口大廳，配對、各模式的遊戲、揭曉、結算、學習歷程都在同一片 3D 群島中進行（滑鼠拖曳可環視、滾輪縮放）。電腦需要支援 3D（QtWebEngine 與 WebGL）。
 
 Windows 上 Client 會自動改用 OpenGL 合成畫面（`QSG_RHI_BACKEND=opengl`）；Qt 6 預設的 Direct3D 11 會讓地圖、左側欄等面板閃爍。要換回來，啟動前自己設定 `QSG_RHI_BACKEND`（例如 `d3d11`）即可。
@@ -114,7 +130,9 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000 --env-file .env
 | `FEYNRUTA_AI` | 有金鑰時為 `claude`，否則 `off` | `off`：不用 AI（自動比對）；`fake`：假 AI，不連網也能試玩 AI 流程；`claude`：使用 Claude |
 | `FEYNRUTA_AI_MODEL` | `claude-opus-5-5` | 使用的模型，例如改成 `claude-sonnet-5-5` 可降低成本與延遲 |
 | `FEYNRUTA_DB_PATH` | `feynruta.db` | SQLite 資料庫位置 |
+| `FEYNRUTA_DB_WAL_MAX_MB` | `64` | WAL 的上限（MB）：用到 1/4 就讓 WAL 從頭重用，超過 4 倍才截斷（見「資料庫的耐久性」的 WAL 上限） |
 | `FEYNRUTA_PACKS_DIR` | `content/packs` | 主題包目錄 |
+| `FEYNRUTA_ALLOW_PENDING_PACKS` | （關） | 設 `1` 才載入 `status: pending` 的包，只用於開發與測試；正式版不設（W4-SEC-1） |
 
 沒有金鑰時想看 AI 流程，可以改用假 AI：
 
@@ -222,6 +240,7 @@ Server 對外開放時的防護。限流與額度都只存在記憶體、單一�
 - 超過時回 HTTP 429、錯誤碼 `RATE_LIMITED`，訊息裡有還要等幾秒。
 - 密碼 8–128 字元（PBKDF2 對超長字串很耗 CPU，設上限避免被拿來拖慢伺服器）。
 - 帳號 3–20 字，只能用字母（含中文等各國文字）、數字、底線與連字號，不能有空白、引號、`<`、`>` 等可能被當成 HTML 或跳脫字元的符號。
+- 註冊與登入的帳號、聊天文字（`CHAT`、`EXP_CHAT`）在 Server 收到時先**刪除**雙向文字控制字元（U+202A–U+202E、U+2066–U+2069）與 C0／C1 控制字元（U+0000–U+001F、U+007F–U+009F；聊天文字保留換行 `\n`），再做長度與格式檢查（W3 裁定；docs/security/eai-p0-review.md S-7）。刪除後的帳號才拿去比對與儲存，所以 `am\u202Ey` 與 `amy` 是同一個帳號；刪除後變成空字串的聊天訊息回 `INVALID_MESSAGE`。
 - 登入 token 7 天後失效，要重新登入；同一個帳號重新登入時舊的 token 立刻失效（原本就有）。
 
 **WebSocket**
@@ -232,7 +251,7 @@ Server 對外開放時的防護。限流與額度都只存在記憶體、單一�
 
 **REST**
 
-- 請求 body 超過 16 KB 就回 413。
+- 請求 body 超過 16 KB 就回 413。以實際收到的位元組計算，不只看 `Content-Length`：分塊上傳（沒有 `Content-Length`）讀到第 16 KB 以上就停止讀取並回 413。
 - `GET /healthz` 給託管平台做健康檢查（不需登入、不碰資料庫）。
 
 **注入**
@@ -345,9 +364,84 @@ flowchart LR
 | 映像檔 | CD 在合併到 `main` 時推送 `:main`；`v*` tag 另推 `X.Y.Z`、`X.Y`、`latest`。映像檔要設成 Public，Render 才能不登入就拉取 |
 | 對外 | 只有 HTTPS／WSS（Render 提供憑證）；容器內聽 8000 埠 |
 | 健康檢查 | Health Check Path 設 `/healthz` |
-| 資料庫 | SQLite，`/data/feynruta.db`（Dockerfile 的 `FEYNRUTA_DB_PATH`），存在 Render 的持久硬碟 |
+| 資料庫 | SQLite，`/data/feynruta.db`（Dockerfile 的 `FEYNRUTA_DB_PATH`），存在 Render 的持久硬碟。WAL＋`synchronous=NORMAL`，見下方「資料庫的耐久性」 |
 | 持久硬碟 | 1 GB，Mount Path `/data`（2026-12-13 掛上）；重新部署、重啟都不會清空 |
 | AI | Claude API；金鑰只放在 Render 的環境變數，不在 repo、不在 Client |
+
+**WebSocket 壓縮**（W3 效能，SPEC-EXP-SYNC §11.5）：Docker 映像檔的 uvicorn 設 `--ws-per-message-deflate false`，不做 permessage-deflate。訊息多半是幾百位元組的 JSON，壓縮省下的頻寬很少；在 0.5 CPU 上，每則推送都要為每位收件人各壓一次（壓縮狀態每條連線一份，無法共用），每條連線還常駐一組 zlib 狀態。§11.1 的負載下關掉壓縮後，`EXP_LAB` p50 從 67 ms 降到 13 ms、p95 從 185 ms 降到 129 ms（150 秒的比較）。Client 不需要改：壓縮本來就是雙方協商的選項。
+
+**資料庫的耐久性**（W3 技術主管裁定，ADR-0001 §10）：Server 開資料庫時設 `PRAGMA journal_mode=WAL` 與 `PRAGMA synchronous=NORMAL`（新建的資料庫先設 `auto_vacuum = INCREMENTAL` 再切 WAL）。
+
+- 程序當掉、被 Render 重啟或重新部署（Render 的失敗方式）：已 `COMMIT` 的交易都在，不會遺失。
+- 整台機器斷電或作業系統當掉：可能遺失最後幾筆 `COMMIT`，但資料庫不會損毀，重開後是某個一致的時間點。
+- `/data` 旁會有 `feynruta.db-wal`、`feynruta.db-shm`，屬於資料庫的一部分；備份或搬移時三個檔一起，或用 `VACUUM INTO`。
+
+**WAL 的上限**（W5.9，W5.10 改成重用而不截斷）：`db_wal_max_mb`（環境變數 `FEYNRUTA_DB_WAL_MAX_MB`，預設 64）。
+
+- 只做 PASSIVE checkpoint 時，持續寫入（加上不斷的讀取）下 WAL 永遠不會從頭重用，soak 長到 974 MB。
+- 背景 checkpoint 每 50 筆寫入一次（兩次之間每 8 筆看一次 WAL 檔大小，超過上限就提前做）。在鎖外連做 PASSIVE
+  （不擋寫入，最多 6 次），直到一次只寫回不到 32 頁。WAL 裡的頁數到上限的 1/4，且估計的尾巴（還沒寫回的頁＋上一次寫回的量）
+  不超過 128 頁時，短暫停寫：先拿主讀取連線的鎖（等讀取結束時寫入照常）、再拿寫入鎖，只做一次 PASSIVE 寫回尾巴。
+  全部寫回就算成功（`wal_restarts`），下一筆寫入從頭重用 WAL；檔案不截斷，停在用過的最高點（約上限的 1/4–3/4）。
+  尾巴太長這一輪不停寫，下一輪再追。
+- 真正的 `wal_checkpoint(TRUNCATE)`（`wal_truncations`）只在：啟動時（上次留下的 WAL；別的程序在讀就最多等 0.2 秒、放棄、照常啟動）、
+  關閉時（最後一條連線關閉時 SQLite 寫回並刪除 WAL）、WAL 檔超過上限的 4 倍時（被釘住過）。
+- `journal_size_limit` ＝ 上限：WAL 曾被釘住而超過上限時，放開後第一次重用的那筆寫入在自己的 `COMMIT` 內把檔案截回上限
+  （ftruncate）。伺服器映像檔、`--cpus 0.5` 實測：225 MB 截到 64 MB 的那筆寫入 47 ms，只發生一次（舊做法：TRUNCATE 停寫 301 ms）。
+- 停寫時間（W5.10 實測，伺服器映像檔、`--cpus 0.5`、64 MB 上限、一個每 2 ms 讀一次的執行緒、每筆交易 10 頁、各 60 秒）：
+
+  | 寫入速度 | 舊（W5.9 TRUNCATE）停寫 p50 / 最長 | 新 停寫 p50 / p95 / 最長 | 寫入呼叫最長 舊 → 新 | WAL 最大 舊 → 新 |
+  |---|---|---|---|---|
+  | 3 MB/s | 111 / 113 ms | 3.0 / 14.2 / 14.2 ms | 111 → 50 ms | 64 → 28 MB |
+  | 5 MB/s | 137 / 204 ms | 3.1 / 10.9 / 13.5 ms | 254 → 47 ms | 64 → 26 MB |
+  | 10 MB/s | 124 / 149 ms | 3.2 / 16.7 / 54 ms | 192 → 54 ms | 64 → 50 MB |
+
+  舊做法停寫的 110–130 ms 裡，60–100 ms 是 CFS 節流（拿著鎖時用完 0.5 CPU 的配額），其餘是鎖內寫回 PASSIVE 之後又進來的頁與
+  ftruncate；fsync 本身不到 1 ms。先拿寫入鎖再等讀取鎖時，停寫的大半在等讀取鎖（最長 70 ms），所以改成先拿讀取鎖。
+  寫入呼叫的最長約 50 ms 是 CFS 節流（行程已用滿 0.5 CPU），不是停寫。checkpoint 的 CPU：每分鐘 0.25–0.8 秒（0.4–1.3% 的
+  一顆 CPU），和每 200 筆一次時（0.2–0.7 秒）差不多——寫回的總頁數相同，多出來的只是次數（每分鐘 92–307 次，各兩次 fsync）。
+- 停寫期間：寫入在事件迴圈上排隊（W5.16，見下方「寫入的排隊」），事件迴圈不卡；`_read` 改到執行緒等、`_read_sync` 改用臨時連線，讀取不等。停寫期間不開始 GC（`gc.disable()`，結束時照原狀恢復）：QA DG5 最慢的一筆寫入（678 ms）是停寫裡的一次全量回收。
+- `GET /debug/stats` 的 `wal`（同 stats token 規則）：`bytes`（WAL 檔大小）、`log_bytes`（上次 checkpoint 看到 WAL 裡的頁數 × 4120）、
+  `pause_ms` 與 `pause_ms_10s`（停寫的 p50/p95/max/count，後者只算最近 10 秒）、`truncations`、`restarts`、`skips`、
+  `over_hard`、`write_waits`。
+- 上限：checkpoint 跟得上時 WAL 檔約為上限的 1/4 加上一輪 checkpoint 期間的寫入。寫入快過 checkpoint 時，
+  WAL 到上限的 4 倍、checkpoint 又還在跑，新的寫入先等它做完（非同步等，不卡事件迴圈），所以約 4 × `db_wal_max_mb`。
+  **這不是無條件的硬上限**：別的連線的讀取交易一直開著（或別的程序在讀），寫回不完或 TRUNCATE 等 0.2 秒等不到就放棄，
+  5 秒內不再試；這段期間寫入照常，WAL 可以超過 4 倍。此時記 WARNING「WAL is … could not be truncated」（每分鐘最多一則），
+  並累計 `wal_over_hard`。同一程序內的讀取都很短，不會造成這種情況。
+- 耐久性不變：checkpoint 只把已 `COMMIT` 的頁面搬回資料庫檔，仍是 WAL＋`synchronous=NORMAL`。
+- 清除（啟動時與每小時）分批刪除，每批 2000 列一筆交易，批與批之間 WAL 檔超過上限就先等（或做）一次 checkpoint。一筆交易的 WAL 截不掉：
+  伺服器映像檔的 SQLite（Debian 套件）編譯時開了 `SQLITE_SECURE_DELETE`，預設 `secure_delete=1`，刪除會把釋放的頁面
+  補零寫一遍；soak 的種子資料庫在啟動清除時一次寫了 350 MB WAL（同一個清除在 `secure_delete=0` 時只寫 30 MB）。
+
+**寫入的排隊**（W5.16）：寫入鎖空著就在事件迴圈上直接做（同 SYNC §11.5）。鎖被拿著（checkpoint 停寫、執行緒裡的清除），
+或前面已有寫入在排隊時，寫入排進事件迴圈上的 FIFO：一個執行緒替整個佇列等鎖，拿到後在事件迴圈上依到達順序做完，
+每段最多 20 ms，段與段之間讓出一次迴圈。以前每筆都改到執行緒等，之後的寫入看到鎖被執行緒裡的寫入拿著也跟著改走執行緒，
+0.5 CPU 下每筆都付 GIL 交接、執行緒池等待與回到迴圈的代價，連成最長 235 筆、2.0 s 的車隊（QA DG5）。
+提交在回覆之前、同一房的順序、取消（排進去的寫入照樣做完，呼叫端拿到 `CancelledError`，同以前 `to_thread` 的行為）、
+關閉都不變；清除的大批寫入仍在執行緒。
+
+**記憶體與 GC**（W5.16）：
+- 動作帳本（`game.action_ledger`）每一筆存成原 `RESULT` payload 的 JSON 文字（一個字串，GC 不追蹤、不必 deepcopy）；
+  第一次的 `RESULT` 與重送（加 `"duplicate": true`）都從這份文字組成，位元組與以前相同（只有 `req_id` 不同）。
+  上限：本場次成功的 `EXP_LAB` 數 × 編碼後的大小，整個場次都留著（SYNC §4：記憶體快速路徑是本場次全部）。
+- 啟動完成後（資料庫、主題包、第一次清除之後）`gc.collect()` 再 `gc.freeze()`：靜態內容移到永久代，之後的全量回收不再掃它們；
+  關閉時 `gc.unfreeze()`。之後產生的循環垃圾照常回收（凍結的只有啟動時已存在的物件）。
+- `GET /debug/stats` 的 `gc`（同 stats token 規則）：`collections`（各代次數）、`collected`、`uncollectable`、
+  `gen2_pause_ms` 與 `gen2_pause_ms_10s`（p50/p95/max/count）、`frozen`、`thresholds`、`counts`。
+- 實測（QA 的 loadtest，50 房、換房、W4 流量、`--cpus 0.5 --memory 512m`、各 300 秒；基準 53a4277 加上 GC 統計）：
+
+  | | 基準 | ＋帳本存文字 | ＋凍結 | ＋寫入排隊 |
+  |---|---|---|---|---|
+  | gen-2 暫停最長 | 903 ms | 596 ms | 226 ms | 318 ms |
+  | 交易 p95（每 10 秒取樣）最高 | 385 ms | 368 ms | 173 ms | 0.8 ms |
+  | 房鎖等待 p95 最高 | 286 ms | 305 ms | 21 ms | 165 ms |
+  | 交易或房鎖 p95 ≥ 50 ms 的取樣 | 15/44 | 7/44 | 3/44 | 1/43 |
+  | 每個請求的 CPU | 4.66 ms | 4.25 ms | 4.21 ms | 4.13 ms |
+
+  行程用滿 0.5 CPU，單次執行之間差異不小（gen-2 暫停落在哪一個取樣、暫停多長）。
+- 30 分鐘（同上，全部改動）：交易 p95 每個取樣都 ≤ 1 ms；gen-2 共 7 次、每次回收約 7.5 萬個物件，`uncollectable` 0；記憶體（不含頁快取）前 20 分鐘長到約 385 MB 後持平在 345–376 MB（各快取到上限），沒有一直長的垃圾。gen-2 暫停跟著常駐的狀態變長（362 → 510 ms），房鎖等待 p95 的高點都在這些暫停與 CFS 節流上。
+- 帳本大小（同一次的資料庫）：每筆 JSON p50 2.0 KB、最大 3.8 KB；loadtest 的場次最多 21 筆、約 45 KB。
 
 **Render 上要設的環境變數**
 

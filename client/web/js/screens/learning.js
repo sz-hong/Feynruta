@@ -161,6 +161,18 @@
     return tips.length ? ui.el("div.lm-next", "🧭 " + tips.join("；") + "。") : null;
   }
 
+  /** 圖書塔「歷程」：跨趟、依主題包的個人分析（GET /me/profile → learner_model.expedition_analysis，SPEC-EXP-LEARN §6）。
+   * 沒有這個欄位（舊 Server、沒玩過擴充房）就不顯示；跨趟沒有「全島成果」，不列。 */
+  function expeditionAnalysis(lm) {
+    const all = lm && lm.expedition_analysis;
+    if (!all || typeof all !== "object" || !APP.expAnalysis) return null;
+    const parts = Object.entries(all).map(([pk, a]) => {
+      const n = APP.expAnalysis.render(a, { conceptName: cid => conceptTitle(pk, cid) });
+      return n ? ui.el("div.an-pack", [ui.el("div.an-title", `🏝️ ${packTitle(pk)}`), n]) : null;
+    }).filter(Boolean);
+    return parts.length ? ui.el("div", [ui.el("label", "探險個人分析（跨趟；只有你看得到）"), ...parts]) : null;
+  }
+
   function renderPanel() {
     const { el, button } = ui;
     const L = APP.store.learning || {};
@@ -194,6 +206,7 @@
         el("div.muted", "🌫️ 還沒探索　🌱 萌芽（答對 < 50%）　🌿 成長中　🌳 掌握（答對 ≥ 80%、答過 3 題、通過一次間隔複習）"),
         conceptMap(p.learner_model),
         weakest(p.learner_model),
+        expeditionAnalysis(p.learner_model),
         el("label", "題型雷達（島上六種題型各自的答對率）"),
         skillRadar(p.learner_model),
         el("label", "信心校準（每一趟的平均；只有你看得到，不作為成績）"),
@@ -279,6 +292,9 @@
       lines.push(el("div.item.static", { style: { background: "rgba(120,80,20,.12)" } }, [
         el("b", `第 ${i + 1} 趟　${(v.ended_at || "").slice(0, 16).replace("T", " ")}`),
         el("div.muted", `${e.cleared ? "🏆 通關　" + "★".repeat(v.stars || 0) : "探索中"}　探索 ${ex.done ?? "?"}/${ex.total ?? "?"}　燈火 +${v.xp ?? 0}　答了 ${e.answers ?? (v.log || []).length} 題`)]));
+      // 當趟的個人分析（visits[].expedition.analysis；已結算的保留當時結果）。舊報告沒有就略過
+      const an = APP.expAnalysis && APP.expAnalysis.render(e.analysis, { conceptName: cid => conceptTitle(data.pack_id, cid) });
+      if (an) lines.push(an);
       (v.log || []).forEach(r => lines.push(el("div.item.static", { html:
         `${SQUARES[r.verdict] || "⬜"} <small>${TALK_TAGS[r.qtype] ? TALK_TAGS[r.qtype] : `信心 ${r.level}`}</small>`
         + (r.repaired ? ' <b style="color:#2f8a4f">✨ 已修正</b>' : "") + ` ${ui.esc(r.prompt || "")}`

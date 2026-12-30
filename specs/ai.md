@@ -89,7 +89,7 @@
 2. Hub 用 `asyncio.create_task` 呼叫 AI，不阻塞事件迴圈（單一執行緒的 asyncio，狀態機的方法都是同步的，不需另外上鎖）。
 3. 回應後交給狀態機，**狀態機確認仍在等同一個請求編號**才套用；否則丟棄。
 4. 總共嘗試 3 次（含第一次）；逾時、429、5xx、連線錯誤重試；其他 4xx 與拒答直接失敗。玩家在等的請求每次重試以 `AI_STATUS` 通知。
-5. 3 次失敗或總時間超過該函式的逾時 → 使用備案（玩家在等的請求另廣播 `AI_STATUS {state: fallback}`）。**場次永遠不會因 AI 卡住。**
+5. 3 次失敗或總時間超過該函式的逾時 → 使用備案（玩家在等的請求另廣播 `AI_STATUS {state: fallback}`）。**場次永遠不會因 AI 卡住。**後端拋出約定以外的例外（不是 `RetryableAIError`／`FatalAIError`，例如解析輸出的 bug）也一樣：不重試、直接走備案，Hub 只記例外類型（不記內容，可能含玩家文字）（W5t）。
 6. 場次暫停中收到回應：先保存，恢復時再套用。
 7. 傳給 AI 前遮蔽疑似個資（電話、地址、身分證格式）；不傳帳號名稱。
 8. **呼叫額度**（v13）：Hub 建立 AI task 前先問 `AIBudget`。每位玩家每小時 200 次、全站每小時 3000 次（正式預設，`FEYNRUTA_AI_PER_USER_HOUR`、`FEYNRUTA_AI_GLOBAL_HOUR` 可調，`0` 表示不限）。額度記在送出那則訊息的玩家身上；計時器或 AI 回覆後接著觸發的請求只算全站。額度不足時不呼叫 AI，直接走第 5 條的備案（同 AI 關閉）。建議另在 Anthropic Console 為金鑰設每月花費上限。
@@ -215,6 +215,19 @@ SPEC-EXP-AI §3.1 原本要依「缺哪個因果環節、命中哪張迷思卡�
 
 **G07、G10 生成契約**　§6 的輸出白名單與 §8 的拒絕規則同時適用。G07 進區預取一組公共情境，出題凍結前才接受。G10 在結算已有本人事實後才要求改寫，開啟詳細回顧時若未完成就沿用規則句。兩者不阻塞畫面，逾時 5 秒內最多 3 次嘗試，沿用現有模型與 low 設定。FakeAI 取第一個合法組合。錯配重點、未知事實、改數字、跨人或遲到皆丟棄。各自補至少五組正常及異常評估範例。試玩共用 §8.6 增量額度，每人每趟三類合計不超過 6 次，其中情境及回顧各最多 1 次。公共預取扣觸發者，私人扣本人，均扣全站，重試也計入。無額度直接用規則。
 
+**G10 `exp_recap` 產生端（W5-16）**　companion 出提示詞、輸出模型與驗證；backend-core 接 AI 佇列；lab-engine 的 `port_recap_result` 決定是否採用（已展示、本人畫面仍開著、非 control、每趟一次）。
+
+- **觸發**：本人回顧已用規則句展示後，且至少有 1 項事實。沒有事實不呼叫、不扣額度。kind `exp_recap`，`low`、5 秒、3 次嘗試（§8.5）。
+- **輸入只含本人本趟、已在規則回顧中的事實**：每項給本次請求內的代號（`f1`、`f2`…）、類別（`success`／`repair`）、規則句與可用詞句。事件 ID 含趟次，不送模型；Server 留代號 → 事件 ID 的對照。另附可用句框（`template_id`、類別、含 `{slot}` 的文字、槽位）。不送帳號、名稱、房間、趟次、隊友、聊天或玩家原文。
+- **句框與詞句**：每類 3 個已核可句框（列入 PM 內容審核清單），唯一槽 `point` 只能填該事實的重點名稱（主題包字串）。模型只能選事實、句框與詞句 ID，不能寫字。
+- **嚴格輸出** `{fact_id, template_id, slots}`，`extra="forbid"`；`slots` 的槽名在輸出模型逐一明列（目前只有 `point`），缺槽或多槽即格式不符。依序拒絕：格式不符 `schema`；代號不在本次請求 `unknown_fact`；句框不存在或類別不符 `bad_template`；槽位不一一對應 `bad_slots`；值不是該事實可用的詞句 ID（含自由文字）`unknown_phrase`；組句 > 80 字 `too_long`；組句含規則句沒有的數字 `changed_numbers`。逾時或無法呼叫 `timeout`。被拒時規則回顧不變。
+- **交給 lab-engine**：代號換回事件 ID，槽位換成詞句文字，加上本人與趟次，連同本次句框表一起交給 `port_recap_result`。
+- **FakeAI**：取第一項事實、該類第一個句框、第一個詞句。案例至少涵蓋正常、逾時、格式錯誤與越權（新事實、改數字、自由文字、他人代號）。
+- AC-AI-09 的 P0 清單不變：`exp_recap` 的輸出模型另列 `P1_SCHEMAS`，旗標開啟時才由 backend-core 註冊。
+- **backend-core 接線**（W5-16；訊息見 SPEC-PROTOCOL「AI 改寫的回顧」）：`exp_ai_enabled` 與 `port_cards` 都開時，Hub 啟動時才註冊
+  `exp_recap`（`AIRunner` 時限 5 秒；Claude 後端的輸出模型取 `P1_SCHEMAS`、effort `low`；FakeAI 用 `recap.fake_output`）。
+  本人規則回顧實際送出後，在房鎖外呼叫 `build_request` → `produce` → `Hub.on_recap_result`；額度見 §8.6；`control` 組不呼叫。
+
 ## 8. P1 `exp_dialogue` 的啟用前置條件
 
 > P1 · 以下條件全部達成，才能打開 `exp_dialogue` 旗標，而且只開給 A/B 實驗組。
@@ -296,7 +309,9 @@ Opus 5.5 無法關閉思考，只能用 `effort` 控制；`exp_dialogue` 的 5 �
 | 項目 | 上限（試玩值） |
 | --- | --- |
 | 每人每趟 `exp_dialogue` | 6 次（設定鍵 `exp_dialogue_per_visit`） |
-| 每房同時待處理 | 依 SPEC-ARCH 的 `ai_room_pending_max` |
+| 每人每趟私人 AI 呼叫（目前只有 `exp_recap`，含重試） | 6 次（設定鍵 `exp_private_calls_per_visit`）；超過走規則句，記 `budget_visit` |
+| 每人每趟 `exp_recap` | 1 次（第一次規則回顧展示後）；重試另算進上一列 |
+| 每房同時待處理 | 依 SPEC-ARCH 的 `ai_room_pending_max`；`exp_recap` 也算進去，並佔 `ai_concurrency`，滿了不排隊、記 `queue_full`（SPEC-PROTOCOL「AI 改寫的回顧」） |
 | 相同請求 | 合併為 1 次（快取鍵見 §9.2） |
 | 每房每趟增量（4 人） | ≤ 24 次，疊加在 §11 的 P0 數字上 |
 
