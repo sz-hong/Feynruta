@@ -66,9 +66,9 @@ from .learning import service as learning
 from .learning.review import lesson_due
 from .learning.events import row_to_event
 from .learning.metrics import boss_round_report
-from .packs.loader import load_packs
+from .packs.loader import load_packs, pack_revision
 from .security import AIBudget, RateLimiter, client_ip
-from .store.db import Conflict, Database, Duplicate, StorageError, port_state
+from .store.db import BOSS_KEEP_S, Conflict, Database, Duplicate, StorageError, port_state
 from .game.expedition import port as port_mod
 from .ai import recap as ai_recap
 from .packs import typing_free as typing_free_mod
@@ -448,6 +448,21 @@ class _EvidenceCapture:
         return lambda *a, **k: None
 
 
+def _boss_xp_done(room) -> dict:
+    """§9.6：每人 xp_items 已在關主結算交易寫入的筆數（收尾只寫剩下的）。"""
+    done = getattr(room, "_boss_xp_done", None)
+    if done is None:
+        done = room._boss_xp_done = {}
+    return done
+
+
+def _pack_rev(room, game) -> str:
+    rev = getattr(room, "_pack_rev", None)
+    if rev is None:
+        rev = room._pack_rev = pack_revision(game.pack)
+    return rev
+
+
 def _bump_epoch(room) -> None:
     room._epoch = _epoch(room) + 1
 
@@ -744,6 +759,10 @@ class Hub:
         if room is None:
             return
         _bump_epoch(room)                         # SYNC §4.2「提交後通知遺失」：房間有變動
+        if self._boss_due(room) and not await self._boss_commit(room, (list(outbound), exclude)):
+            await self._after_dispatch(room)       # §9.6：關主戰轉移沒寫進去 → 這批推送暫存，下一次提交成功後送
+            self._schedule_room_timer(room)
+            return
         if outbound:
             await self._flush_moves(room)        # §4.3：房間有其他推送，先送出暫存的轉動，順序不變
         await self._deliver(room, outbound, exclude)
@@ -848,22 +867,128 @@ class Hub:
         if game.finished and room.session_id is not None and not getattr(room, "_persisted", False):
             room._persisted = True
             totals = game.final_xp()   # 只含真人
+            done = _boss_xp_done(room)
             for user, items in game.xp_items.items():
                 if user not in totals:
                     continue
+                by_reason: dict[str, int] = {}
+                raw_all = sum(a for _, a in items)
+                for reason, amount in items[done.get(user, 0):]:      # §9.6：關主結算時已寫的不再寫
+                    by_reason[reason] = by_reason.get(reason, 0) + amount
+                for reason, amount in by_reason.items():
+                    if amount:
+                        await self.db.add_xp(user, room.session_id, amount, reason)
+                raw = raw_all
+                if totals[user] != raw:          # 整場光點最低為 0
+                    await self.db.add_xp(user, room.session_id, totals[user] - raw, "floor")
+                done[user] = len(items)
+            reason = "ABANDONED" if not game.active_humans() else "NORMAL"
+            await self.db.end_session(room.session_id, reason)
+            if game.score_public is not None:
+                await self._record_learning(room, game)
+
+    # ------------------------------------------------------------ §9.6 關主戰跨重啟（W6-1）
+
+    def _boss_due(self, room: Room) -> bool:
+        """擴充房、有場次，且有沒寫進資料庫的關主戰轉移（或上次沒寫進去而暫存的推送）。"""
+        game = room.game
+        if not isinstance(game, ExpeditionGame) or room.session_id is None or not self.exp_ai_of(room):
+            return False
+        return bool(getattr(game, "boss_dirty", None)) or bool(getattr(room, "_boss_held", None))
+
+    async def _boss_commit(self, room: Room, pending: Optional[tuple] = None) -> bool:
+        """§9.6 寫入：boss_flush（證據）＋全部待寫存檔＋還沒寫的 XP＋dirty 的快照，同一筆交易；成功後才清 dirty、
+        才送出暫存的推送。失敗：存檔與 dirty 留著，pending（這次的推送）排進暫存，回 False。快照不記日誌。"""
+        game, sid = room.game, room.session_id
+        held: list = getattr(room, "_boss_held", None) or []
+        if pending is not None:
+            held.append(pending)
+        room._boss_held = held
+        saves = (getattr(room, "_boss_saves", None) or []) + game.take_saves()
+        room._boss_saves = saves
+        dirty = sorted(getattr(game, "boss_dirty", None) or ())
+        snaps = [game.boss_snapshot(eid) for eid in dirty]
+        done = _boss_xp_done(room)
+        xp = {u: items[done.get(u, 0):] for u, items in game.xp_items.items() if len(items) > done.get(u, 0)}
+        flush = game.boss_flush() if hasattr(game, "boss_flush") else LabPlan.noop()
+        pack_id = room.pack_id
+
+        def extra(tx) -> None:
+            for user, state in saves:
+                tx.save_expedition(user, pack_id, state)
+            for user, items in xp.items():
                 by_reason: dict[str, int] = {}
                 for reason, amount in items:
                     by_reason[reason] = by_reason.get(reason, 0) + amount
                 for reason, amount in by_reason.items():
                     if amount:
-                        await self.db.add_xp(user, room.session_id, amount, reason)
-                raw = sum(by_reason.values())
-                if totals[user] != raw:          # 整場光點最低為 0
-                    await self.db.add_xp(user, room.session_id, totals[user] - raw, "floor")
-            reason = "ABANDONED" if not game.active_humans() else "NORMAL"
-            await self.db.end_session(room.session_id, reason)
-            if game.score_public is not None:
-                await self._record_learning(room, game)
+                        tx.add_xp(user, sid, amount, reason)
+            for sn in snaps:
+                tx.put_boss_battle(sn, sid)
+
+        try:
+            ok = await self._commit_plan(room, flush, extra=extra)
+        except (Conflict, Duplicate) as exc:          # 錯題快取過期等：下一次派送重新規劃、再寫
+            log.warning("room %s: boss transition not written: %s", room.code, type(exc).__name__)
+            for u in (flush.users or ()):
+                await self._reload_learning(room, u)
+            ok = False
+        if not ok:
+            room._boss_retry_at = self.mono_clock() + self.settings.storage_retry_s   # 沒人動作也會再試
+            return False
+        room._boss_retry_at = None
+        room._boss_saves = []
+        game.boss_dirty.difference_update(dirty)
+        for u, items in xp.items():
+            done[u] = done.get(u, 0) + len(items)
+        room._boss_held = []
+        for item in held:
+            if item is not pending:                   # 這一批（pending）由呼叫端照原本的路徑送
+                await self._deliver(room, *item)
+        return True
+
+    async def _boss_land(self, room: Room, user: str) -> None:
+        """§9.6 登島（持有房鎖、add_player 之後）：接回本島已還原的戰鬥，或認領一場等待中的戰鬥並還原。"""
+        game = room.game
+        if (not isinstance(game, ExpeditionGame) or room.session_id is None or not self.exp_ai_of(room)
+                or not hasattr(game, "boss_restore")):
+            return
+        restored: dict = getattr(room, "_boss_restored", None) or {}
+        for bid, snap in restored.items():
+            if user in (snap.get("members") or ()):
+                try:
+                    outs = game.boss_restore(snap, user)
+                except ValueError:
+                    log.info("room %s: boss battle not re-attached for a member", room.code)
+                    return
+                await self.dispatch(room, outs)
+                return
+        found = await self.db.find_boss_battle(user, room.pack_id)
+        if found is None:
+            return
+        bid = found["battle_id"]
+        if (self.db.clock() - found["started_at"] > BOSS_KEEP_S
+                or found["pack_revision"] != _pack_rev(room, game)):
+            log.info("room %s: closing an expired or outdated boss battle", room.code)
+            await self.db.drop_boss_battle(bid)
+            return
+        if not await self.db.claim_boss_battle(bid, room.session_id):
+            return                                    # 別座島先認領了
+        snap = found["snapshot"]
+        try:
+            outs = game.boss_restore(snap, user)
+        except ValueError:
+            log.info("room %s: boss battle cannot be restored here; closed", room.code)
+            await self.db.drop_boss_battle(bid)
+            await self.dispatch(room, [])
+            return
+        except Exception as exc:                       # noqa: BLE001  不記內容（W6-R5）
+            log.error("room %s: boss restore failed (%s); released", room.code, type(exc).__name__)
+            await self.db.release_boss_battle(bid, room.session_id)
+            return
+        restored[bid] = snap
+        room._boss_restored = restored
+        await self.dispatch(room, outs)
 
     async def _expedition_persist(self, room: Room, game: ExpeditionGame) -> None:
         """探險：存檔與每一趟的學習紀錄（specs/expedition.md §10、§13；SPEC-EXP-SYNC §2.3）。
@@ -952,6 +1077,7 @@ class Hub:
         async with self._room_lock(room):
             self._set_pos_batch(room, user, pos_batch)
             await self.dispatch(room, room.game.add_player(user, save))
+            await self._boss_land(room, user)
 
     async def _assign_trial(self, room: Room, user: str) -> None:
         """protocol「固定分組」：本場次登島過的人（只增不減）→ assign_trial → game.trial 與 session_trial。"""
@@ -1278,6 +1404,8 @@ class Hub:
             g = game.next_deadline()
             if g is not None:
                 ds.append(max(g, rt.retry_at) if rt.retry_at is not None else g)
+        if getattr(room, "_boss_retry_at", None) is not None and self._boss_due(room):
+            ds.append(room._boss_retry_at)                 # §9.6：關主戰轉移寫入失敗後的重試
         return min(ds) if ds else None
 
     def _schedule_room_timer(self, room: Room) -> None:
@@ -1332,6 +1460,10 @@ class Hub:
             await self._expire_grace(room, user)
             fired = True
         game, rt = room.game, self._timer(room)
+        bra = getattr(room, "_boss_retry_at", None)
+        if bra is not None and bra <= now and self._boss_due(room):
+            await self._boss_commit(room)
+            fired = True
         if game is None or game.finished or not self._alive(room):
             return fired
         nd = game.next_deadline()
@@ -1691,6 +1823,9 @@ class Hub:
             async with self._room_lock(room):
                 if user in _stale_members(room):           # 推送失敗後的快照還沒送到：先補
                     await self._resync_members(room, [user])
+                if self._boss_due(room) and not await self._boss_commit(room):    # §9.6：先補上次沒寫進去的
+                    self._schedule_room_timer(room)
+                    raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage busy; try again")
                 if msg.type == "EXP_LAB":
                     await self._handle_lab(conn, room, msg)
                     return
@@ -1702,6 +1837,10 @@ class Hub:
                     await self._run_action_plan(conn, room, msg, handled)
                     return
                 data, out = handled
+                if self._boss_due(room) and not await self._boss_commit(room, (list(out), None)):
+                    # §9.6：這次的關主戰轉移（含第一個答案）寫進資料庫之前，不回 RESULT、不推給隊友
+                    self._schedule_room_timer(room)
+                    raise ProtocolError(ErrorCode.STORAGE_RETRY, "storage busy; try again")
                 if msg.type in ("EXP_MOVE", "SEA_STEER"):   # 移動不回覆、不記錄，避免來回流量（同港口的 BOAT_MOVE）
                     # 位置不回傳給送出的人；開船觸發的開火、結束等訊息照常送給所有人
                     moves = [o for o in out if msg.type == "EXP_MOVE" or o.message.get("type") == "SEA_SHIP"]
