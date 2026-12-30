@@ -97,7 +97,7 @@ P1 的啟用前置條件：P0 的事件與五項指標已上線並通過 AC-EAI-
 | 級 | 條件 | `reason_key` | 本人日誌的文字 |
 | --- | --- | --- | --- |
 | 1 | 候選有 `context_id`，且本人在此重點沒有結算過這個情境（`SureWrong.contexts`；沒有 `context_id` 不判新） | `boss.sure_wrong_new_context` | 這一回合給你換了新情境，驗證你上次很有把握的那個想法。 |
-| 2 | 第一級挑完之後仍沒有題的人：候選的 `item_id` 不在 `SureWrong.items` 裡（learning 給的是本人結算過的題；lab-engine 呼叫前再併入本人在這個主題包被出過的題，所以實際口徑是「沒被出過」，SPEC-EXP-AI §3.4） | `boss.sure_wrong_new_item` | 這一回合換一題新的，再檢查一次你上次很有把握的那個想法。（待 PM 核可；不得稱為新情境） |
+| 2 | 第一級挑完之後仍沒有題的人：候選的 `item_id` 不在 `SureWrong.items` 裡（learning 給的是本人結算過的題；lab-engine 呼叫前再併入本人在這個主題包被出過的題，所以實際口徑是「沒被出過」，SPEC-EXP-AI §3.4） | `boss.sure_wrong_new_item` | 換個例子，看看上次的想法還適用嗎？（W6-8：PM 2026-12-26 核可；不得稱為新情境；只在本人的副本、Server 有送原因時顯示） |
 
 - **`SureWrong.items`**：本人在這個重點、全部紀錄（含本趟工作副本）中，結算動詞（`predicted`、`answered`、`revised`、`provided_evidence`）的 `item_id`；排除 AI 段落，與 `contexts` 相同口徑。沒有 `item_id` 的舊列略過。全量（`build_director_view`）與增量（`UserHistory.director_view`）相同；增量狀態在舊趟折進彙總後保留，大小以本人在這個重點碰過的題數為上限。
 - **沒被出過（W5v 裁定）**：結算紀錄看不到「出過但沒結算」的題（花、寶箱、迷霧怪、非講的關主回合都不寫結算證據）。所以呼叫端在副本上把本人的已出題（`eai_v1.items_shown`）併進 `SureWrong.items` 再呼叫；本函式不變。第一級的候選由呼叫端保證沒出過（出過的候選不帶 `context_id`）。

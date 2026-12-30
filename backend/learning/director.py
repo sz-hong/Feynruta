@@ -41,7 +41,7 @@ REASON_TEMPLATES: dict[str, str] = {
     "director.two_indep_ok": "最近兩題都自己答對了，換一個不同的場景用同一個道理。",
     "director.fallback": "依你目前的紀錄，沿用下一步建議。",
     BOSS_REASON: "這一回合給你換了新情境，驗證你上次很有把握的那個想法。",
-    BOSS_REASON_ITEM: "這一回合換一題新的，再檢查一次你上次很有把握的那個想法。",     # 待 PM 核可（W4-SEC-8）
+    BOSS_REASON_ITEM: "換個例子，看看上次的想法還適用嗎？",     # W6-8：PM 2026-12-26 核可（W4-SEC-8）
 }
 
 
