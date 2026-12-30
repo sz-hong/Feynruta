@@ -171,17 +171,21 @@ def test_bluff_disconnect_pause_rejoin_then_vote_counts_once():
     assert [c["success"] for c in g.m.learning_report()["a1"]["lesson_checks"]] == [False]
 
 
-def test_bluff_vote_then_leave_keeps_my_answer_and_no_vote_then_leave_has_none():
-    g = FibClocked(Clock(), teams={"A": ["a1", "a2"], "B": ["b1"]}, rounds=1)
+def test_bluff_leave_settles_and_only_revealed_rounds_are_answers():
+    """主動離場即結算（#79）：已公布的輪次留著；投了票但沒公布的那一輪不是作答（沒有人看到結果）。"""
+    g = FibClocked(Clock(), teams={"A": ["a1", "a2"], "B": ["b1"]}, rounds=2)
     g.start()
     g.write_all()
-    g.vote("a1", g.fake_id("a1", "b1"))                   # a1 親自投了再離開
+    g.vote("a1", g.fake_id("a1", "b1"))
+    g.vote("a2", g.truth_id("a2"))
+    g.vote("b1", g.truth_id("b1"))                        # 第 1 輪公布
+    g.write_all()
+    g.vote("a1", g.fake_id("a1", "b1"))                   # 第 2 輪：投了，還沒公布
     g.deliver(g.m.on_leave("a1"))
-    g.deliver(g.m.on_leave("a2"))                         # a2 沒投就離開
-    g.vote("b1", g.truth_id("b1"))
+    assert g.m.finished
     rep = g.m.learning_report()
-    assert [c["success"] for c in rep["a1"]["lesson_checks"]] == [False]
-    assert rep["a2"]["lesson_checks"] == []
+    assert {u: [c["success"] for c in rep[u]["lesson_checks"]] for u in rep} == {
+        "a1": [False], "a2": [True], "b1": [True]}
 
 
 def test_bluff_each_round_is_a_different_point():
