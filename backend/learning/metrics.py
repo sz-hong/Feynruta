@@ -797,7 +797,7 @@ def _verdict_row() -> dict:
 
 def boss_round_report(events: Iterable[Mapping], typing_free: Optional[Mapping] = None) -> dict:
     """SPEC-EXP-LEARN §7.8：講解依輸入方式分列（缺 input_mode 讀 text）、組句（操作推理）另列、
-    未作答三種原因與選擇畫面開啟毫秒、關主缺題、迷霧怪追問的結果次數、免打字檢查（原樣帶入，形狀不符丟 ValueError）。
+    未作答三種原因與選擇畫面開啟毫秒、關主缺題、隊友等離線者的額外毫秒（W6-5 b）、迷霧怪追問的結果次數、免打字檢查（原樣帶入，形狀不符丟 ValueError）。
     不進個人分析；未作答與缺題不影響任何個人指標。"""
     kept, _ = readable(events)
     explain = {m: _verdict_row() for m in INPUT_MODES}
@@ -805,6 +805,7 @@ def boss_round_report(events: Iterable[Mapping], typing_free: Optional[Mapping] 
     unanswered: dict[str, list] = {r: [] for r in UNANSWERED_REASONS}
     counts = {r: 0 for r in UNANSWERED_REASONS}
     shortage: list[str] = []
+    waits: list[float] = []
     monster = {o: 0 for o in ("answered", "skipped", "left")}
     for e in sorted(kept, key=order_key):
         verb = e["verb"]
@@ -826,8 +827,11 @@ def boss_round_report(events: Iterable[Mapping], typing_free: Optional[Mapping] 
                 unanswered[e["unanswered_reason"]].append(float(e["mode_open_ms"]))
         elif verb == "boss_material_shortage":
             shortage.append(e["encounter_id"])
+        elif verb == "boss_waited":                      # W6-5 b：每位等待的隊友每回合一筆
+            waits.append(float(e["offline_wait_ms"]))
     return {"explain": explain, "compose": compose,
             "unanswered": {r: {"n": counts[r], "mode_open_ms": quantiles(unanswered[r])} for r in UNANSWERED_REASONS},
             "material_shortage": {"n": len(shortage), "encounters": sorted(set(shortage))},
             "monster_followups": monster,
+            "offline_wait": {"n": len(waits), "ms": quantiles(waits)},
             "typing_free": _check_typing_free(typing_free)}
