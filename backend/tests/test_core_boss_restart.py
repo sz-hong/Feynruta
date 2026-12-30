@@ -35,6 +35,7 @@ class BossStub(TimedExpedition):
         self.ev_buf: list = []
         self.restored: list = []
         self.restore_raises = None
+        self.resync_dirties = False
         self.n = 0
 
     # ---- 介面（§9.5）
@@ -44,7 +45,8 @@ class BossStub(TimedExpedition):
             return {"v": 1, "battle_id": self._last_id, "encounter_id": eid, "over": True}
         return {"v": 1, "battle_id": b["battle_id"], "encounter_id": BOSS, "pack_id": self.pack.pack_id,
                 "pack_revision": pack_revision(self.pack), "members": list(b["members"]), "rev": b["rev"],
-                "over": False, "concepts": list(self.concepts), "answers": copy.deepcopy(b["answers"])}
+                "over": False, "concepts": list(self.concepts), "answers": copy.deepcopy(b["answers"]),
+                "round_opened": b.get("round_opened", False)}
 
     def boss_restore(self, snap, user):
         if self.restore_raises is not None:
@@ -53,6 +55,7 @@ class BossStub(TimedExpedition):
             raise ValueError("not restorable")
         if self.battle is None:
             self.battle = {k: copy.deepcopy(snap[k]) for k in ("battle_id", "members", "rev", "answers")}
+            self.battle["round_opened"] = snap.get("round_opened", False)
             self._last_id = snap["battle_id"]
         elif self.battle["battle_id"] != snap["battle_id"]:
             raise ValueError("busy")
@@ -80,6 +83,10 @@ class BossStub(TimedExpedition):
         b = self.battle
         if b is None or p.user not in b["members"]:
             return []
+        if self.resync_dirties:                              # W6-2 暫停的回合：重連時才開題（狀態改變）
+            b["rev"] += 1
+            b["round_opened"] = True
+            self.boss_dirty.add(BOSS)
         return [Outbound(to_user(p.user), server_message("EXP_BATTLE", {"my_answer": b["answers"].get(p.user)}))]
 
     def remove_player(self, user):
@@ -436,3 +443,23 @@ async def test_rows_of_ended_sessions_do_not_come_back(w):
     c.commit()
     await w.boot()
     assert w.rows() == []
+
+
+async def test_resync_that_changes_state_is_committed_before_it_is_sent(w):
+    """G04 W6-2：resync 可能開出暫停的回合（狀態改變）→ 也要先提交再送。"""
+    h = w.h
+    room = await w.island("amy", "bob")
+    room.game.resync_dirties = True
+    h.hub.db._fault = 1
+    await h.send("amy", "EXP_ANSWER", answer())
+    seen = {}
+    real = h.conns["amy"].ws.send_text
+
+    async def spy(text):
+        if '"EXP_BATTLE"' in text and "my_answer" in text:
+            seen["row"] = w.rows()[0]
+        await real(text)
+    h.conns["amy"].ws.send_text = spy
+    await h.send("amy", "EXP_ANSWER", answer())
+    assert '"round_opened":true' in seen["row"]["snapshot"]
+    assert not room.game.boss_dirty

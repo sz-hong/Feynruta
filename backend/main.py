@@ -950,9 +950,9 @@ class Hub:
         for item in held:
             if item is not pending:                   # 這一批（pending）由呼叫端照原本的路徑送
                 await self._deliver(room, *item)
-        for u in sorted(getattr(room, "_boss_resync", None) or ()):
-            await self._deliver(room, self._boss_resync(room, u))
-        room._boss_resync = set()
+        resync, room._boss_resync = sorted(getattr(room, "_boss_resync", None) or ()), set()
+        for u in resync:            # 經 dispatch：副本若開出新的回合（W6-2 暫停的回合），也先提交再送
+            await self.dispatch(room, self._boss_resync(room, u))
         return True
 
     async def _boss_final_retry(self, room: Room) -> None:
