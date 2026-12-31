@@ -1,4 +1,4 @@
-"""W6-10 (qa-security): defects found in the W6 acceptance, as strict xfail repros (they flip when fixed).
+"""W6-10 (qa-security): defects found in the W6 acceptance, as repros (W6-D1 fixed by backend-core: the timer LabPlan commits with the boss snapshot).
 
 Real Server (flow_harness: create_app + Database + ExpeditionGame, FakeAI, fake clock). Each test names the rule it
 checks and the owner.
@@ -31,8 +31,6 @@ def _answer(u, o):
     return r
 
 
-@pytest.mark.xfail(strict=True, reason="W6-D1 (backend-core, cc lab-engine): a timer-driven boss transition writes "
-                   "its buffered events twice; the second write hits Duplicate and logs ERROR")
 def test_w6_d1_offline_budget_expiry_writes_its_events_once_without_error(tmp_path, monkeypatch, caplog):
     """SPEC-EXP-SYNC §9.5 boss_flush ("與計時器的寫入同一路徑"; "只在 apply 清空") and §9.6 寫入: one transaction
     per transition. When the offline budget runs out (§9.4.1), on_timer returns the Outbound items and a flush LabPlan
@@ -57,8 +55,6 @@ def test_w6_d1_offline_budget_expiry_writes_its_events_once_without_error(tmp_pa
         srv.close()
 
 
-@pytest.mark.xfail(strict=True, reason="W6-D1 (backend-core, cc lab-engine): same double write on the mode countdown "
-                   "expiring for an offline member (unanswered/disconnected)")
 def test_w6_d1_mode_countdown_expiry_offline_writes_once_without_error(tmp_path, monkeypatch, caplog):
     """§9.4 table (選方式中的倒數照走，到期記 disconnected) + §9.5/§9.6 as above: ben offline before choosing, amy
     still choosing; ben's countdown expires on the timer."""
