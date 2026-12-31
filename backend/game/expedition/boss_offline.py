@@ -132,8 +132,9 @@ class BossOfflineMixin:
             if m["user"] in off:
                 m["offline"] = True
         pub["waiting"] = self._boss_waiting(b)
-        if off:
-            pub["offline_wait"] = {"users": [u for u in self._boss_waiting(b) if u in off],
+        users = [u for u in self._boss_waiting(b) if u in off]
+        if users:                                        # 沒有要等的人（都已定、或這回合不出題）就不送
+            pub["offline_wait"] = {"users": users,
                                    "left_s": self._boss_wait_left_s(b), "running": b.get("wait_since") is not None}
 
     def _boss_wait_now(self, b: dict) -> list[Outbound]:
