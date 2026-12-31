@@ -918,7 +918,8 @@ class Hub:
         return (bool(getattr(game, "boss_dirty", None)) or bool(getattr(room, "_boss_held", None))
                 or getattr(room, "_boss_unrec", None) is not None)
 
-    async def _boss_commit(self, room: Room, pending: Optional[tuple] = None) -> bool:
+    async def _boss_commit(self, room: Room, pending: Optional[tuple] = None,
+                           plan: Optional[LabPlan] = None) -> bool:
         """§9.6 寫入：boss_flush（證據）＋全部待寫存檔＋還沒寫的 XP＋dirty 的快照＋提交標記，同一筆交易；成功後才清
         dirty、才送出暫存的推送。失敗：存檔與 dirty 留著，pending（這次的推送）排進暫存，回 False。快照不記日誌。
 
@@ -943,7 +944,10 @@ class Hub:
         snaps = [game.boss_snapshot(eid) for eid in dirty]
         done = _boss_xp_done(room)
         xp = {u: items[done.get(u, 0):] for u, items in game.xp_items.items() if len(items) > done.get(u, 0)}
-        flush = game.boss_flush() if hasattr(game, "boss_flush") else LabPlan.noop()
+        if plan is not None:                          # 計時器轉移的 LabPlan：它已含 flush 的事件（W6-D1）
+            flush = plan
+        else:
+            flush = game.boss_flush() if hasattr(game, "boss_flush") else LabPlan.noop()
         room._boss_seq = getattr(room, "_boss_seq", 0) + 1
         att = BossAttempt(f"boss-{room._boss_seq}", flush, len(saves), {u: len(v) for u, v in xp.items()}, dirty)
         pack_id = room.pack_id
@@ -966,6 +970,9 @@ class Hub:
         try:
             ok = await self._commit_plan(room, flush, extra=extra)
         except (Conflict, Duplicate) as exc:          # 錯題快取過期等（已 ROLLBACK）：下一次派送重新規劃、再寫
+            if plan is not None:
+                self._boss_failed(room)
+                raise                                 # 計時器路徑照它自己的 Conflict／Duplicate 處理（重讀、重新規劃）
             log.warning("room %s: boss transition not written: %s", room.code, type(exc).__name__)
             for u in (flush.users or ()):
                 await self._reload_learning(room, u)
@@ -1591,11 +1598,23 @@ class Hub:
             if not isinstance(it, LabPlan):
                 pending.append(it)
                 continue
-            if pending:
+            boss = self._boss_due(room)
+            if pending and not boss:
                 await self.dispatch(room, pending)
                 pending = []
             try:
-                ok = await self._commit_plan(room, it)
+                if boss:
+                    # §9.6（W6-D1）：這個計時器轉移的 LabPlan（含緩衝事件）和關主戰快照、存檔、XP 同一筆交易；
+                    # 推送在提交之後送（失敗就暫存），不再另外 boss_flush 一次同樣的事件
+                    ok = await self._boss_commit(room, plan=it)
+                    if pending:
+                        if ok:
+                            await self.dispatch(room, pending)
+                        else:
+                            room._boss_held.append((pending, None))
+                        pending = []
+                else:
+                    ok = await self._commit_plan(room, it)
             except Conflict as exc:
                 if replanned:
                     log.warning("room %s: server-side plan conflicted again after reload: %r", room.code, exc)
