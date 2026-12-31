@@ -243,6 +243,20 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
                                  "out": sorted(b.get("out") or ())}
             return out
 
+    @app.post("/_loadtest/set_hp")
+    async def set_hp(body: dict, authorization: Optional[str] = Header(default=None)):
+        """W6-10 重啟驗收：把本人的體力設成 body.hp（1 以上），隨下一筆交易寫進存檔（只為了讓「被擊倒」快一點發生）。"""
+        check(authorization)
+        user = str(body.get("user", ""))
+        room = _island(user)
+        async with hub._room_lock(room):
+            p = room.game.players.get(user)
+            if p is None:
+                raise HTTPException(status_code=409, detail="user is not on an extension island")
+            p.hp = max(1, min(int(body.get("hp", p.hp)), p.hp_max))
+            room.game._saves.append((user, p.save()))
+        return {"hp": p.hp}
+
     @app.post("/_loadtest/room_of")
     async def room_of(body: dict, authorization: Optional[str] = Header(default=None)):
         """錯誤現場（JOIN_ROOM／等 EXP_WORLD 逾時）：Hub 認為這位玩家在哪一房、是否連線、是否在寬限期（只讀）。"""

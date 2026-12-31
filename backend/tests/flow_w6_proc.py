@@ -236,7 +236,7 @@ def wait_for(pred, what: str, timeout: float = 15.0):
     raise AssertionError(f"timed out: {what}")
 
 
-def act(srv: Proc, p: Player, mode: str = "compose", correct: bool = True) -> Optional[str]:
+def act(srv: Proc, p: Player, mode: str = "compose", correct: bool = True, level: int = 2) -> Optional[str]:
     """One settled step for p this round: choose a mode if offered, then answer. Returns the reply code
     (None = RESULT). Waits until the Server has p in `answered` (AI judged)."""
     s = state(srv, p)
@@ -251,9 +251,10 @@ def act(srv: Proc, p: Player, mode: str = "compose", correct: bool = True) -> Op
     assert ans is not None, (p.name, s)
     if not correct:
         ans = wrong(ans)
-    r = p.req("EXP_ANSWER", {"encounter_id": BOSS, "level": 2, "answer": ans})
+    r = p.req("EXP_ANSWER", {"encounter_id": BOSS, "level": level, "answer": ans})
     code = None if r["type"] == "RESULT" else r["payload"].get("code")
-    wait_for(lambda: (lambda b: not b or b.get("over") or b["round"] + 1 != rnd or p.name in b["answered"])(
+    wait_for(lambda: (lambda b: not b or b.get("over") or b["round"] + 1 != rnd or p.name in b["answered"]
+                      or p.name not in b["alive"])(
         peek(srv, p).get("battle")), f"{p.name} settled in round {rnd}")
     return code
 

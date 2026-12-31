@@ -23,26 +23,12 @@ pytest.importorskip("pytestqt")
 
 from backend.tests import flow_g08 as g  # noqa: E402
 from backend.tests.flow_harness import Oracle, prepare_zone, walk_to  # noqa: E402
+from backend.tests.flow_w6 import pin_rounds  # noqa: E402
 from backend.tests.flow_w6_bridge import Bridge, dropped, record_sanitizer  # noqa: E402
 
 BOSS = g.BOSS
 # client/rules/boss.py docstring: the mode-choice screen carries no question, point or pick reason
 ALLOWED_DROPS = {".pick_reason", ".encounter.question", ".battle.modes"}
-
-
-def pin_rounds(monkeypatch, first: str = "talk") -> None:
-    """Round 1 is `first`, every later round a quiz (deterministic: the battle's round draw uses the room rng)."""
-    from backend.game.expedition import coop
-    real_type = coop.boss_round_type
-
-    def pinned(pack, concept_ids, round_no, last_type, rng, exclude=None, *a, **k):
-        cid, _q = real_type(pack, concept_ids, round_no, last_type, rng, exclude, *a, **k)
-        return cid, (first if round_no == 0 else "quiz")
-    monkeypatch.setattr(coop, "boss_round_type", pinned)
-    monkeypatch.setattr(coop, "boss_phase_round", lambda pack, cids, r, lt, lp, rng, exclude=None, drop=():
-                        (*pinned(pack, cids, r, lt, rng, exclude), None))
-    monkeypatch.setattr(coop, "boss_plain_round", lambda pack, cids, r, lt, rng, exclude=None, drop=():
-                        pinned(pack, cids, r, lt, rng, exclude))
 
 
 def _land(srv, bridges):

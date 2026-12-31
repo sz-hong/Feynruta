@@ -48,6 +48,9 @@ def play(srv: w.Proc, ps: list[w.Player], stop=None, log=None) -> bool:
                 log.append((rnd, p.name, st.get("mode")))
             code = w.act(srv, p, _mode_of(p))
             assert code in (None, "NOTHING"), (p.name, rnd, code)
+        # the round may wait for an offline member (budget, §9.4.1): wait until it settles
+        w.wait_for(lambda: (lambda b: not b or b["over"] or b["round"] + 1 != rnd)(w.peek(srv, ps[0]).get("battle")),
+                   f"round {rnd} settles", timeout=30)
     raise AssertionError("battle did not end")
 
 
@@ -216,3 +219,157 @@ def test_restart_keeps_the_xp_of_rounds_settled_before_it(tmp_path, tmp_path_fac
         srv.stop()
     got = summary(srv, NAMES[:2])
     assert {u: d["xp"] for u, d in got.items()} == {u: d["xp"] for u, d in ref.items()}
+
+
+def _ev(srv, user):
+    return srv.rows("SELECT verb, session_id FROM expedition_evidence WHERE username=? AND encounter_id=?", user, w.BOSS)
+
+
+def _save(srv, user):
+    st = json.loads(srv.rows("SELECT state FROM expedition_saves WHERE username=? AND pack_id=?", user, w.PACK)[0][0])
+    return st.get("lights"), st.get("hp")
+
+
+def test_knocked_out_member_lands_first_and_does_not_claim(tmp_path, packs):
+    """§9.5 "快照頂層 members 只列還在場的成員：已離開或被擊倒的人不會被 Hub 認領這一列" and §9.6 4 (BossRestoreRefused →
+    the row stays claimable). ben is knocked out in round 2, the Server is killed, ben lands first on a new island,
+    then amy and cal join ben's island: amy claims there; ben gets no restored copy and no battle push; the battle
+    goes on without him and ends; ben's lanterns and HP are what they were when he was knocked out."""
+    srv = w.Proc(tmp_path, packs)
+    srv.start()
+    names = NAMES[:3]
+    try:
+        ps = [w.Player(srv, x) for x in names]
+        w.land(srv, ps, fresh=True)
+        w.to_boss(srv, ps)
+        assert play(srv, ps, stop=lambda rnd, i, st: rnd == 2 and i == 0) is True
+        amy, ben, cal = ps
+        srv.seam("set_hp", {"user": ben.name, "hp": 1})
+        assert w.act(srv, amy, _mode_of(amy)) is None
+        assert w.act(srv, ben, _mode_of(ben), correct=False, level=2) is None
+        b = w.peek(srv, ben)
+        assert ben.name not in (w.peek(srv, amy)["battle"]["alive"]), b
+        bid = w.peek(srv, amy)["battle"]["battle_id"]
+    finally:
+        srv.stop(signal.SIGKILL)
+        for p in locals().get("ps", []):
+            p.close()
+    ben_before = _save(srv, names[1])
+    (members,) = srv.rows("SELECT members_json FROM boss_battles")[0]
+    assert names[1] not in json.loads(members), members
+    srv.start()
+    try:
+        ben = w.Player(srv, names[1])
+        code = w.land(srv, [ben], fresh=False)
+        ben.drain(0.3)
+        assert srv.rows("SELECT owner_session FROM boss_battles") == [(None,)]       # not claimed by ben
+        assert not restored_copies(ben) and "battle" not in w.peek(srv, ben)
+        amy, cal = w.Player(srv, names[0]), w.Player(srv, names[2])
+        w.land(srv, [amy, cal], fresh=False, code=code)
+        for p in (amy, cal):
+            w.wait_for(lambda: restored_copies(p) or p.drain(0.1), f"{p.name} restored")
+        assert w.peek(srv, amy)["battle"]["battle_id"] == bid
+        mark = len(ben.frames)
+        assert play(srv, [amy, cal]) is False
+        ben.drain(0.3)
+        # only the island-wide end of the battle (gate opened), as for a knocked-out member without a restart
+        pushes = [f["payload"] for f in ben.frames[mark:] if f.get("type") == "EXP_BATTLE"]
+        assert all(x.get("battle", {}).get("won") and set(x) <= {"encounter_id", "battle", "gate_opened"}
+                   for x in pushes), pushes
+        for p in (amy, ben, cal):
+            p.ok("LEAVE_ROOM", {})
+            p.close()
+    finally:
+        srv.stop()
+    assert _save(srv, names[1]) == ben_before
+
+
+def test_members_return_at_different_times_and_one_to_another_island(tmp_path, packs):
+    """W6-R3: the first one back claims; the others attach only on that island; one who lands on another island gets
+    nothing from this battle ("無扣分、無事件") and can fight the boss there. W6-R4: members not back yet are offline
+    (§9.4.1). amy is back first, cal 2 s later on amy's island, ben on his own island."""
+    srv = w.Proc(tmp_path, packs)
+    srv.start()
+    names = NAMES[:3]
+    try:
+        ps = [w.Player(srv, x) for x in names]
+        w.land(srv, ps, fresh=True)
+        w.to_boss(srv, ps)
+        assert play(srv, ps, stop=lambda rnd, i, st: rnd == 2 and i == 0) is True
+        bid = w.peek(srv, ps[0])["battle"]["battle_id"]
+    finally:
+        srv.stop(signal.SIGTERM)
+        for p in locals().get("ps", []):
+            p.close()
+    ben_before = _save(srv, names[1])
+    ben_ev_before = _ev(srv, names[1])
+    srv.start()
+    try:
+        amy = w.Player(srv, names[0])
+        code = w.land(srv, [amy], fresh=False)
+        w.wait_for(lambda: restored_copies(amy) or amy.drain(0.1), "amy restored")
+        ben = w.Player(srv, names[1])
+        w.land(srv, [ben], fresh=False)                         # his own new island
+        ben.drain(0.3)
+        assert not restored_copies(ben) and "battle" not in w.peek(srv, ben)
+        assert w.act(srv, amy, _mode_of(amy)) is None
+        import time
+        time.sleep(2)
+        cal = w.Player(srv, names[2])
+        w.land(srv, [cal], fresh=False, code=code)
+        w.wait_for(lambda: restored_copies(cal) or cal.drain(0.1), "cal restored")
+        b = w.peek(srv, amy)["battle"]
+        assert b["battle_id"] == bid and names[1] in b["alive"]          # ben still a (offline) member
+        assert play(srv, [amy, cal]) is False
+        # ben, on his own island, can fight this boss there: a new battle
+        srv.seam("open_gates", {"user": ben.name})
+        w.to_boss(srv, [ben])
+        nb = w.peek(srv, ben)["battle"]
+        assert nb["battle_id"] != bid
+        for p in (amy, ben, cal):
+            p.ok("LEAVE_ROOM", {})
+            p.close()
+    finally:
+        srv.stop()
+    assert _ev(srv, names[1]) == ben_ev_before, _ev(srv, names[1])      # "無事件" from the old battle
+    lights, hp = _save(srv, names[1])
+    assert hp == ben_before[1] and lights == ben_before[0]               # "無扣分" (his new battle was not answered)
+
+
+def test_start_over_does_not_claim_and_the_member_is_offline(tmp_path, packs):
+    """§9.6 登島與認領: "fresh「重新開始」登島不認領、不還原，列留給其他成員"; §9.5: on the island but not attached →
+    offline, no question, no battle push. amy starts over on a new island, ben joins it (not start over) and claims."""
+    srv = w.Proc(tmp_path, packs)
+    srv.start()
+    names = NAMES[:2]
+    try:
+        ps = [w.Player(srv, x) for x in names]
+        w.land(srv, ps, fresh=True)
+        w.to_boss(srv, ps)
+        assert play(srv, ps, stop=lambda rnd, i, st: rnd == 2 and i == 0) is True
+        bid = w.peek(srv, ps[0])["battle"]["battle_id"]
+    finally:
+        srv.stop(signal.SIGKILL)
+        for p in locals().get("ps", []):
+            p.close()
+    srv.start()
+    try:
+        amy = w.Player(srv, names[0])
+        code = w.land(srv, [amy], fresh=True)
+        amy.drain(0.3)
+        assert srv.rows("SELECT owner_session FROM boss_battles") == [(None,)]
+        assert not restored_copies(amy)
+        ben = w.Player(srv, names[1])
+        w.land(srv, [ben], fresh=False, code=code)
+        w.wait_for(lambda: restored_copies(ben) or ben.drain(0.1), "ben restored")
+        assert w.peek(srv, ben)["battle"]["battle_id"] == bid
+        mark = len(amy.frames)
+        assert w.act(srv, ben, _mode_of(ben)) in (None, "NOTHING")
+        amy.drain(0.3)
+        assert not [f for f in amy.frames[mark:] if f.get("type") == "EXP_BATTLE"]
+        assert "battle" not in w.peek(srv, amy) or names[0] not in w.peek(srv, amy)["battle"]["answered"]
+        for p in (amy, ben):
+            p.ok("LEAVE_ROOM", {})
+            p.close()
+    finally:
+        srv.stop()
