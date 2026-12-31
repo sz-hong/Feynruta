@@ -499,8 +499,12 @@ class MainWindow(QMainWindow):
                 del self._lab_inflight[payload["action_id"]]
             if not ok:
                 code = p.get("code", "INVALID_MESSAGE")
-                if code == "STORAGE_RETRY" and lab_action and tries < LAB_STORAGE_TRIES:
-                    self._exp_send(action, payload, tries + 1)      # 同一 action_id 重送（ADR-0001 §5.4）
+                if code == "STORAGE_RETRY" and (lab_action or action == "EXP_ANSWER") and tries < LAB_STORAGE_TRIES:
+                    self._exp_send(action, payload, tries + 1)      # 同一 action_id（交答：同一份答案）重送（ADR-0001 §5.4、W6-1）
+                    return
+                if action == "EXP_ANSWER" and code == "ALREADY_SUBMITTED":
+                    # W6-1：交答已經寫入（例如重送前 Server 補寫了上一次）＝已收下；畫面由剛到的本人 EXP_BATTLE 決定，不報錯
+                    self.bridge.emit_event("reply", action=action, ok=False, payload={"code": code, "accepted": True})
                     return
                 text = self._exp_error_text(action, payload, code)
                 if action == "EXP_BOSS_MODE" and code in ("ALREADY_SUBMITTED", "WRONG_STEP"):

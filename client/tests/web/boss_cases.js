@@ -547,6 +547,110 @@ const CASES = {
     }
     return [Object.values(out).every(o => o.m.n >= 3 && o.m.inside && !o.m.overlap && o.m.visible && o.c.n >= 8 && o.c.inside && !o.c.overlap && o.send), out];
   },
+  // ---------------------------------------------------------------- W6-8（specs/client-ui.md §7.3）
+  async w6_offline_wait_teammates_see_who_and_how_long(page) {   // W6-2：隊友等離線的人，最多 10 秒（Server 給秒數，本機只倒數）
+    await modeScreen(page, "&g08=1&solo");                     // mock 的隊友不會自己推進回合；隊友名單由下面的副本給
+    const emit = extra => page.evaluate(([id, extra]) => APP.mockEmit({ kind: "exp", type: "EXP_BATTLE", payload: { encounter_id: id,
+      battle: { hp: 6, hp_max: 6, round: 1, max_rounds: 8, alive: ["alice", "bob"], last: [],
+        members: [{ user: "alice", alive: true, answered: true }, { user: "bob", alive: true, answered: false, offline: true }], ...extra } } }), [BOSS, extra]);
+    const bar = () => page.evaluate(() => { const n = document.querySelector(".exp-panel .exp-offwait");
+      return { wait: n ? n.textContent : null, mates: [...document.querySelectorAll(".exp-panel .exp-mate")].map(m => m.textContent) }; });
+    await emit({ offline_wait: { users: ["bob"], left_s: 10, running: true } });
+    await page.clock.runFor(100);
+    const a = await bar();
+    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_offline_wait_running_960x600.png") });
+    await page.clock.runFor(3000);
+    const b = await bar();
+    await emit({ offline_wait: { users: ["bob"], left_s: 7, running: false } });        // bob 回來又斷：暫停，秒數不動
+    await page.clock.runFor(3000);
+    const c = await bar();
+    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_offline_wait_paused_960x600.png") });
+    await emit({ offline_wait: { users: ["bob"], left_s: 2, running: true } });
+    await page.clock.runFor(5000);
+    const d = await bar();
+    await emit({});                                                                       // 沒有 offline_wait：不顯示
+    await page.clock.runFor(100);
+    const e = await bar();
+    const ok = /等 bob 回來：最多再 10 秒/.test(a.wait) && a.mates.some(t => t.includes("📴 bob（離線）")) && !a.mates.some(t => t.includes("⏳ bob"))
+      && /最多再 7 秒/.test(b.wait) && /bob 暫時離線/.test(c.wait) && /7 秒/.test(c.wait) && /最多再 0 秒/.test(d.wait) && e.wait === null;
+    return [ok, { a, b, c, d, e }];
+  },
+  async w6_back_sitting_out_or_settled_offline_no_wrong(page) {  // W6-2：回來時這回合沒有我的題（sitting_out）或已因離線結算
+    await island(page, "&g08=1");
+    const emit = extra => page.evaluate(([id, extra]) => { const d = APP.screens.explore.debug(), e = d.world.encounters.find(x => x.encounter_id === id);
+      const b = { hp: 5, hp_max: 6, round: 2, max_rounds: 8, alive: ["alice", "bob"], last: [],
+        members: [{ user: "alice", alive: true, answered: false }, { user: "bob", alive: true, answered: true }] };
+      APP.mockEmit({ kind: "exp", type: "EXP_BATTLE", payload: { encounter_id: id, encounter: { ...e, line: "", question: null, battle: b }, battle: b, ...extra } }); }, [BOSS, extra]);
+    await emit({ sitting_out: true });
+    await page.clock.runFor(200);
+    const a = { e: await D(page), t: await panelText(page), ta: await page.evaluate(() => document.querySelectorAll(".exp-panel textarea").length) };
+    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_sitting_out_960x600.png") });
+    await emit({ mode_offer: { round: 3, options: ["free", "compose"], can_skip: true, left_s: 20 } });   // 下一回合照常
+    await page.clock.runFor(200);
+    const b = await D(page);
+    await page.click(".exp-panel button:has-text(\"離開\")");
+    await page.clock.runFor(300);
+    await emit({ unanswered: { round: 2, reason: "disconnected" } });
+    await page.clock.runFor(200);
+    const c = { e: await D(page), t: await panelText(page) };
+    const ok = a.e && a.e.phase === "sitout" && a.t.includes("這一回合開始時你不在線上") && a.t.includes("下一回合就輪到你") && a.ta === 0 && noWrong(a.t)
+      && b && b.phase === "mode" && b.modeOffer.round === 3
+      && c.e && c.e.phase === "unanswered" && c.t.includes("這回合你剛好離線，沒有作答，不扣分。") && noWrong(c.t);
+    return [ok, { a: { e: a.e && a.e.phase, t: a.t.slice(0, 200), ta: a.ta }, b: b && b.phase, c: { e: c.e && c.e.phase, t: c.t.slice(0, 200) } }];
+  },
+  async w6_restored_after_restart_same_question_one_card_draft_kept(page) {   // W6-1：重啟後還原：同題、同方式、剩下的時間；不重複開卡；沒重新載入就留草稿
+    await modeScreen(page, "&g08=1&solo");
+    await page.click("[data-mode=free]");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "question");
+    await page.fill(".exp-panel textarea", "地軸傾斜，所以");
+    const q = await page.evaluate(() => APP.screens.explore.debug().enc.q);
+    const restore = () => page.evaluate(([id, q]) => { const d = APP.screens.explore.debug(), e = d.world.encounters.find(x => x.encounter_id === id);
+      const b = { hp: 6, hp_max: 6, round: 1, max_rounds: 8, alive: ["alice"], last: [], members: [{ user: "alice", alive: true, answered: false }] };
+      APP.mockEmit({ kind: "exp", type: "EXP_WORLD", payload: d.world });
+      APP.mockEmit({ kind: "exp", type: "EXP_BATTLE", payload: { encounter_id: id, encounter: { ...e, line: "", question: null, battle: b }, battle: b,
+        my_mode: "free", next_question: q, restored: true } }); }, [BOSS, q]);
+    await restore();
+    await page.clock.runFor(300);
+    const a = await page.evaluate(() => ({ panels: document.querySelectorAll(".exp-panel").length, cards: document.querySelectorAll(".exp-panel .card, .exp-panel .deckcard").length,
+      note: (document.querySelector(".exp-restored") || {}).textContent || null, ta: (document.querySelector(".exp-panel textarea") || {}).value,
+      e: APP.screens.explore.debug().enc }));
+    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_restored_960x600.png") });
+    await restore();                                                                     // 同一份還原副本再來一次：還是一張卡
+    await page.clock.runFor(300);
+    const b = await page.evaluate(() => ({ panels: document.querySelectorAll(".exp-panel").length, ta: (document.querySelector(".exp-panel textarea") || {}).value }));
+    const ok = a.panels === 1 && a.e && a.e.phase === "question" && a.e.myMode === "free" && a.note && a.note.includes("伺服器重新啟動過")
+      && a.ta === "地軸傾斜，所以" && b.panels === 1 && b.ta === "地軸傾斜，所以";
+    return [ok, { a: { ...a, e: a.e && { phase: a.e.phase, myMode: a.e.myMode } }, b }];
+  },
+  async w6_restored_mode_offer_keeps_remaining_time(page) {
+    await island(page, "&g08=1");
+    await page.evaluate(id => { const d = APP.screens.explore.debug(), e = d.world.encounters.find(x => x.encounter_id === id);
+      const b = { hp: 6, hp_max: 6, round: 3, max_rounds: 8, alive: ["alice", "bob"], last: [],
+        members: [{ user: "alice", alive: true, answered: false }, { user: "bob", alive: true, answered: false }] };
+      APP.mockEmit({ kind: "exp", type: "EXP_BATTLE", payload: { encounter_id: id, encounter: { ...e, line: "", question: null, battle: b }, battle: b,
+        mode_offer: { round: 3, options: ["free", "compose"], can_skip: true, left_s: 14 }, restored: true } }); }, BOSS);
+    await page.clock.runFor(200);
+    const t = await timerText(page), e = await D(page);
+    const note = await page.evaluate(() => (document.querySelector(".exp-restored") || {}).textContent || null);
+    const ok = e && e.phase === "mode" && /還有 14 秒/.test(t || "") && note && note.includes("剩下的時間都和剛才一樣");
+    return [ok, { t, e: e && e.phase, note }];
+  },
+  async w6_answer_already_submitted_after_retry_waits_without_error(page) {   // W6-1：重送後 ALREADY_SUBMITTED＝已收下：不報錯、不卡在「判定中」
+    await modeScreen(page, "&g08=1&solo");
+    await page.click("[data-mode=free]");
+    await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "question");
+    await page.evaluate(() => { APP.api.send = () => Promise.resolve(null); });           // 送出去後 Server 沒有馬上回結果
+    await page.fill(".exp-panel textarea", "地軸傾斜而且方向固定，所以陽光直射的位置會移動。");
+    await bet(page, 2);
+    await page.click(".exp-panel >> text=\"送出 ▸\"");
+    await page.clock.runFor(100);
+    await page.evaluate(() => APP.mockEmit({ kind: "reply", action: "EXP_ANSWER", ok: false, payload: { code: "ALREADY_SUBMITTED", accepted: true } }));
+    await page.clock.runFor(200);
+    const a = { e: await D(page), t: await panelText(page), toast: await page.evaluate(() => [...document.querySelectorAll(".toast")].map(n => n.textContent)) };
+    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_answer_accepted_960x600.png") });
+    const ok = a.e && a.e.phase === "submitted" && a.t.includes("答案已經交出") && !a.t.includes("判定中") && noWrong(a.t) && a.toast.length === 0;
+    return [ok, { e: a.e && a.e.phase, t: a.t.slice(0, 200), toast: a.toast }];
+  },
 };
 
 CASES.r1_team_offer_on_result_card_ready_after_5s_visible_countdown_round_passes_twice_then_next_works.capMs = 90000;   // 兩個完整回合的遊戲時間
