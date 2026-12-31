@@ -595,7 +595,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
   - 還沒回來的成員：視為離線（§9.4.1），從認領起算 `grace_sec` 還沒登這座島就退出（不扣不給）。他的題目留在伺服器，回來時原樣接回。
   - 判定中（等 AI 結果）重啟：結果已遺失，那位玩家回到可作答（不在 `answered`、草稿不存伺服器）。
   - 快照頂層 `members` 只列**還在場**（`alive`）的成員：已離開或被擊倒的人不會被 Hub 認領這一列。認領時這位玩家已不在場或正在別的遭遇 → `BossRestoreRefused`（`LookupError`，**不是** `ValueError`）：在任何狀態改變之前拋出，Hub 放開認領、保留該列（照 §9.6 第 4 點「其他例外」）。已重建後才登島、不能接回的人：已離開或被擊倒回空清單；正在別的遭遇 → `ValueError`（Hub 只記錄，不刪列）。
-  - 在島上但沒有接回這一場的成員（例如以「重新開始」登島）算**離線**（§9.4.1），不出題、不收戰鬥推送。
+  - 在島上但沒有接回這一場的成員（例如以「重新開始」登島）算**離線**（§9.4.1），不出題、不收戰鬥推送。例外：戰鬥結束時全島都收到的那一則 `EXP_BATTLE {encounter_id, battle: {won: true, …}, gate_opened}`（同沒有重啟時被擊倒的成員；W6-10 驗收，協調者裁定）照常收到。
   - `boss_dirty` 讀一次約 45 µs（4 人、講的回合，p50；大物件只比身分）；沒有戰鬥時是空的。
   - 提交通知遺失：由 Hub 的提交標記處理（§9.6），已提交的那一次照成功套用 flush，不會再寫同一批證據。`boss_mark_written` 不再被 Hub 呼叫。
   - `boss_flush()`：緩衝中的事件包成 LabPlan（與計時器的寫入同一路徑）；只在 `apply` 清空，提交失敗時下一次回同一批（同 `event_id`）再加上新的；沒有東西 → `LabPlan.noop()`。
