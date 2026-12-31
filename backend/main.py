@@ -56,6 +56,7 @@ from .auth.tokens import TokenStore
 from .config import Settings, get_settings, load_trial_teams
 from .game.expedition import ExpeditionGame
 from .game.expedition.lab import LAB_DEFAULTS
+from .game.expedition.boss_restore import BossRestoreRefused
 from .game.harbor import Harbor
 from .game.base import AIRequest, BaseGame, Outbound, to_user
 from .game.lobby import Lobby, Room, default_machine
@@ -1057,7 +1058,7 @@ class Hub:
             if user in (snap.get("members") or ()):
                 try:
                     outs = game.boss_restore(snap, user)
-                except ValueError:
+                except (ValueError, BossRestoreRefused):   # 已離開、被擊倒、在別的遭遇：正常情況
                     log.info("room %s: boss battle not re-attached for a member", room.code)
                     return
                 await self.dispatch(room, outs)
@@ -1080,6 +1081,10 @@ class Hub:
             log.info("room %s: boss battle cannot be restored here; closed", room.code)
             await self.db.drop_boss_battle(bid)
             await self.dispatch(room, [])
+            return
+        except BossRestoreRefused:                     # 這位現在不能接回（正常情況）：放開認領、保留該列給其他成員
+            log.info("room %s: boss battle not restored for this member; claim released", room.code)
+            await self.db.release_boss_battle(bid, room.session_id)
             return
         except Exception as exc:                       # noqa: BLE001  不記內容（W6-R5）
             log.error("room %s: boss restore failed (%s); released", room.code, type(exc).__name__)

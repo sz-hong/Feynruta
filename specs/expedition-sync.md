@@ -639,7 +639,7 @@ CREATE TABLE boss_battles (
 1. 房間已還原過、本人是那場的成員 → 以同一份快照呼叫 `boss_restore(snapshot, user)` 重新接上（W6-R3：其他成員只能進這座島）。
 2. 否則查 `owner_session IS NULL`、`pack_id` 相同、本人在 `members_json` 內的列（最多一列，取 `updated_at` 最新）。`started_at` 超過 24 h 或 `pack_revision` 與本島主題包不同 → 刪除，不扣不給（W6-R3）。
 3. 認領：`UPDATE boss_battles SET owner_session = 本場次 WHERE battle_id = ? AND owner_session IS NULL`，影響 1 列才算成功。SQLite 寫入是序列的，兩座島同時認領只有一座成功；失敗的那座什麼都不做。
-4. 認領成功 → `boss_restore(snapshot, user)`，回傳的推送只給本人，在 `add_player` 的推送之後送出。`ValueError`（版本、主題包、成員不符；本島沒有那個關主遭遇、概念不同，或已經開戰）→ 刪除該列，不扣不給。其他例外 → 放回 `owner_session = NULL`，只記例外型別。
+4. 認領成功 → `boss_restore(snapshot, user)`，回傳的推送只給本人，在 `add_player` 的推送之後送出。`ValueError`（版本、主題包、成員不符；本島沒有那個關主遭遇、概念不同，或已經開戰）→ 刪除該列，不扣不給。`BossRestoreRefused`（這位已離開、被擊倒或在別的遭遇；正常情況）→ 放回 `owner_session = NULL`、保留該列，記 info。其他例外 → 放回 `owner_session = NULL`，只記例外型別。
 5. 進了別座島的成員：沒有任何還原訊息，可正常開新戰（新戰鬥有新的 `battle_id`）。
 
 **關閉與維護**：戰鬥在遊戲中結束（贏、撤退、全員離開）時，`over: true` 的快照在同一筆交易刪除該列。遊戲已結束（最後一人離開）而最後那一筆沒寫進去：同 `_final_retry`，每 `storage_retry_s` 重試、最多 `storage_retry_max` 次，存檔與刪列不隨房間丟掉。安全網：啟動時（清成 NULL 之前）與每小時清除，刪掉擁有者場次已有 `ended_at` 的列。**正常關機（SIGTERM）不刪**：關機不經過遊戲內的結束，計時器與寬限 task 被取消，最後一次提交的快照留著等認領。每小時的清除（§2.5）刪掉 `owner_session IS NULL` 且 `started_at` 超過 24 h 的列。

@@ -463,3 +463,35 @@ async def test_resync_that_changes_state_is_committed_before_it_is_sent(w):
     await h.send("amy", "EXP_ANSWER", answer())
     assert '"round_opened":true' in seen["row"]["snapshot"]
     assert not room.game.boss_dirty
+
+
+async def test_restore_refused_releases_claim_at_info(w, caplog):
+    """G04 BossRestoreRefused（已離開、被擊倒、在別的遭遇）：正常情況 → 放開認領、保留列、只記 info。"""
+    import logging
+    from backend.game.expedition.boss_restore import BossRestoreRefused
+    caplog.set_level(logging.INFO)
+    h = w.h
+    await w.island("amy", "bob")
+    await h.send("amy", "EXP_ANSWER", answer())
+    await w.stop()
+    h = await w.boot()
+    orig = w.stub_cls
+
+    class Refuse(orig):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.restore_raises = BossRestoreRefused("busy")
+    w.stub_cls = Refuse
+    room = await w.island("amy")
+    (row,) = w.rows()
+    assert row["owner_session"] is None
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    w.stub_cls = orig
+    rb = await w.island("bob")                                            # 列還在：別的成員可以認領
+    assert rb.game.restored == ["bob"]
+    rb.game.restore_raises = BossRestoreRefused("knocked out")            # 接回時被拒：不拋出、不記 ERROR
+    await h.connect("carl")
+    await h.send("amy", "LEAVE_ROOM")
+    r = await h.send("amy", "JOIN_ROOM", {"code": rb.code, "team": "A", "exp_ai_v1": True})
+    assert r["type"] == "RESULT"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
