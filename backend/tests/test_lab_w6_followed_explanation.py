@@ -79,3 +79,23 @@ def test_ac_w6_3_6_general_room_keeps_the_bonus(seasons):
     r = _talk(g, "alice", "followup", _right(g, "alice"))[0]["talk_result"]
     assert r["lights"] == 1 and "followed_explanation" not in r
     assert "explained" not in (g.players["alice"].eai or {})
+
+
+def test_ac_w6_3_7_followup_event_records_followed_explanation(seasons, monkeypatch):
+    g = _exp(seasons)
+    rows = []
+    monkeypatch.setattr(type(g), "_buffer_event", lambda self, p, verb, **f: rows.append((verb, f)))
+    play(g, "alice", V0, level=2, verdict="ok")
+    _talk(g, "alice", "followup", _right(g, "alice"))
+    fo = [f for v, f in rows if v == "followup_offered"]
+    assert fo and fo[-1]["followed_explanation"] is True and fo[-1]["followup_outcome"] == "answered"
+
+
+def test_ac_w6_3_8_no_field_when_not_followed(seasons, monkeypatch):
+    g = _exp(seasons)
+    rows = []
+    monkeypatch.setattr(type(g), "_buffer_event", lambda self, p, verb, **f: rows.append((verb, f)))
+    play(g, "alice", V0, level=2, verdict="ok")
+    _talk(g, "alice", "followup", skip=True)
+    fo = [f for v, f in rows if v == "followup_offered"]
+    assert fo and "followed_explanation" not in fo[-1]

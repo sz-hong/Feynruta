@@ -1347,12 +1347,13 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
         return bool(self.exp_ai and point_id) and \
             f"{self.world.seed}:{enc_id}:{point_id}" in (p.eai.get(EXPLAINED_KEY) or [])
 
-    def _close_talk_followup(self, p: Player, t: dict, outcome: str) -> None:
+    def _close_talk_followup(self, p: Player, t: dict, outcome: str, followed_explanation: bool = False) -> None:
         """I-12／H-6：村民反問關閉 → 學徒文字略過計數、followup_offered（只本人；舊路徑，事件併入下一筆交易）。"""
         if not t.get("followup"):
             return
         ev = apprentice.close_followup(p.eai, followup_from(t["followup"]), outcome)
-        self._buffer_event(p, ev.verb, encounter_id=t["encounter_id"], **ev.fields)
+        extra = {"followed_explanation": True} if followed_explanation else {}   # W6-3：只在 true 時寫（練習、不評量）
+        self._buffer_event(p, ev.verb, encounter_id=t["encounter_id"], **ev.fields, **extra)
 
     def _on_exp_talk(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
@@ -1454,7 +1455,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
         if stage == "followup" and t.get("followup"):   # I-12：答錯才帶更正物件；關閉時寫 followup_offered
             result["correction"] = (self._talk_correction(t) if monster
                                     else followup_from(t["followup"]).correction() if verdict != "ok" else None)
-            self._close_talk_followup(p, t, "answered")
+            self._close_talk_followup(p, t, "answered", followed_explanation=explained)
         if stage == "retell":
             enc = self.world.encounters[t["encounter_id"]]
             self._talk_start(p, enc, key, t["text"], retell=False)

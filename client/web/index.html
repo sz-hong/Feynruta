@@ -581,6 +581,11 @@
   .exp-bossbar + .exp-mates .exp-mate { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.25); color: #ffe9d8; }
   .exp-mate.ok { background: #2f7a4b; border-color: #2f7a4b; color: #eafff0; }
   .exp-mate.down { opacity: .55; text-decoration: line-through; }
+  .exp-mate.off { opacity: .7; border-style: dashed; }                       /* W6-2：離線的隊友 */
+  .exp-offwait, .exp-restored { display: inline-block; max-width: 100%; box-sizing: border-box; margin: 4px 0 0; padding: 3px 10px;
+    font-size: 13px; line-height: 1.45; color: #ffe9d8; background: rgba(28,18,8,.78); border: 1px solid rgba(255,255,255,.22); border-radius: 8px; }
+  .exp-restored { display: block; margin: 4px 0; border-color: rgba(127,227,255,.45); }   /* 疊在 3D 場景上也看得清楚 */
+  .exp-followed { color: #2f7a4b; font-weight: 600; }
   .exp-slot.theirs { background: linear-gradient(180deg, #cfd9e6, #a9b8cc); cursor: not-allowed; }
   .exp-pool.exp-pool-empty { min-height: 14px; height: 14px; padding: 0; }
   .exp-owner { margin-left: auto; flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(0,0,0,.18); }

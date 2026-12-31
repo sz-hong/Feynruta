@@ -24,6 +24,9 @@ BOSS = "z2-boss"
 @pytest.fixture
 def quiz(monkeypatch):
     monkeypatch.setattr(coop_mod, "boss_round_type", lambda pack, cids, r, last, rng, exclude=None: (cids[0], "quiz"))
+    # flag boss_phases takes this path instead: pin it too, so the rule is tested on both flag sides
+    monkeypatch.setattr(coop_mod, "boss_phase_round",
+                        lambda pack, cids, r, last, phase, rng, exclude=None, drop=(): (cids[0], "quiz", phase))
 
 
 def _answer(b, u, correct=True, level=1):

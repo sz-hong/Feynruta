@@ -987,6 +987,22 @@ const CASES = {
     const n = await page.evaluate(() => document.querySelector(".exp-guide").textContent);
     return [r && r.tag && r.t.includes("示範") && r.t.includes("出處：<i>國中自然 第三冊</i>") && !r.i && !n.includes("出處"), { r, n }];
   },
+  async w6_followup_followed_explanation_says_done_without_lights(page) {   // W6-3：已收到說明後的追問：「已跟著說明完成」，不加燈火
+    await toFollowup(page);
+    const out = {};
+    for (const fe of [true, undefined]) {
+      if (fe === undefined) { await page.keyboard.press("Escape"); await page.waitForTimeout(50); await toFollowup(page); }
+      await page.evaluate(fe => { const d = APP.screens.explore.debug();
+        const r = { encounter_id: d.enc.id, stage: "followup", verdict: "ok", lights: fe ? 0 : 1, text: "影子最短", correction: { correction: "正午太陽最高。", source: "課本" } };
+        if (fe) r.followed_explanation = true;
+        APP.mockEmit({ kind: "exp", type: "EXP_TALK", payload: r }); }, fe);
+      await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "talkresult");
+      out[String(fe)] = await page.evaluate(() => ({ t: document.querySelector(".exp-panel").textContent,
+        done: (document.querySelector(".exp-followed") || {}).textContent || null, gain: !!document.querySelector(".exp-panel .exp-gain") }));
+    }
+    const a = out["true"], b = out["undefined"];
+    return [a.done === "已跟著說明完成" && !a.gain && a.t.includes("正午太陽最高") && b.done === null && b.gain, out];
+  },
 };
 
 require("./clocked").run(CASES, { gl: true, noRender: true, viewport: { width: 960, height: 600 },
