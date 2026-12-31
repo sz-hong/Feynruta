@@ -30,6 +30,21 @@ BOSS = g.BOSS
 ALLOWED_DROPS = {".pick_reason", ".encounter.question", ".battle.modes"}
 
 
+def pin_rounds(monkeypatch, first: str = "talk") -> None:
+    """Round 1 is `first`, every later round a quiz (deterministic: the battle's round draw uses the room rng)."""
+    from backend.game.expedition import coop
+    real_type = coop.boss_round_type
+
+    def pinned(pack, concept_ids, round_no, last_type, rng, exclude=None, *a, **k):
+        cid, _q = real_type(pack, concept_ids, round_no, last_type, rng, exclude, *a, **k)
+        return cid, (first if round_no == 0 else "quiz")
+    monkeypatch.setattr(coop, "boss_round_type", pinned)
+    monkeypatch.setattr(coop, "boss_phase_round", lambda pack, cids, r, lt, lp, rng, exclude=None, drop=():
+                        (*pinned(pack, cids, r, lt, rng, exclude), None))
+    monkeypatch.setattr(coop, "boss_plain_round", lambda pack, cids, r, lt, rng, exclude=None, drop=():
+                        pinned(pack, cids, r, lt, rng, exclude))
+
+
 def _land(srv, bridges):
     host = bridges[0]
     host.send("CREATE_ROOM", host.win._declare({"mode": "expedition", "pack_id": g.fh.PACK, "team_size": 4,
@@ -107,7 +122,7 @@ def _dropped_fields(seen):
 @pytest.fixture
 def three(tmp_path, monkeypatch, qtbot):
     g.compose_packs(tmp_path, monkeypatch)
-    g.pin_talk_first(monkeypatch)
+    pin_rounds(monkeypatch, "talk")
     seen = record_sanitizer(monkeypatch)
     srv = g.g08_server(tmp_path, 3)
     try:
@@ -188,3 +203,76 @@ def test_offline_wait_paused_running_unanswered_and_sitting_out_reach_the_page(t
     bad, empty_waits = _dropped_fields(seen)
     assert bad == [], bad
     assert empty_waits >= 1                            # W6-Q1 still happens (see _dropped_fields)
+
+
+@pytest.fixture
+def two(tmp_path, monkeypatch, qtbot):
+    """2 players, G08 talk modes off (direct answers), W6 rules on (exp_ai room)."""
+    g.compose_packs(tmp_path, monkeypatch)
+    pin_rounds(monkeypatch, "quiz")
+    seen = record_sanitizer(monkeypatch)
+    srv = g.g08_server(tmp_path, 2, g08=False)
+    try:
+        bridges = [Bridge(qtbot, srv.user(n)) for n in g.NAMES[:2]]
+        _land(srv, bridges)
+        o = _at_boss(srv, bridges)
+        yield srv, o, bridges, seen
+    finally:
+        srv.close()
+
+
+def _toasts(b):
+    return [e["text"] for e in b.win.bridge.sent if e["kind"] == "toast"]
+
+
+def test_storage_retry_then_already_submitted_is_taken_as_accepted(two):
+    """§9.6 寫入 + client-ui §7.3「交答沒寫入」: the boss answer's transaction fails once → STORAGE_RETRY; the Client
+    resends the same answer by itself; the Server commits the held transition, sends amy's own battle copy (answered)
+    and then ALREADY_SUBMITTED, which the Client reports as accepted, without a toast. ben's push comes only after
+    the commit. The round settles once."""
+    srv, o, (amy, ben), seen = two
+    names = [amy.fu.name, ben.fu.name]
+    b0 = g.battle(o, names[0])
+    hp0, rnd0 = b0["hp"], b0["round"]
+    ben_before = len(ben.page_battles())
+    toasts0 = len(_toasts(amy))
+    srv.hub.db._fault = 1
+    _answer(amy, o, [amy, ben])
+    codes = [f["payload"].get("code") for f in amy.fu.frames if f.get("type") == "ERROR"]
+    assert codes[-2:] == ["STORAGE_RETRY", "ALREADY_SUBMITTED"], codes
+    rep = amy.replies("EXP_ANSWER")
+    assert rep[-1]["ok"] is False and rep[-1]["payload"] == {"code": "ALREADY_SUBMITTED", "accepted": True}, rep
+    assert len(rep) == 1                                # one reply event to the page for the whole retry chain
+    assert _toasts(amy)[toasts0:] == []
+    own = [p for p in amy.page_battles()]
+    me = [m for m in own[-1]["battle"]["members"] if m["user"] == names[0]]
+    assert me and me[0]["answered"] is True, own[-1]
+    assert len(ben.page_battles()) > ben_before        # ben's push after the commit
+    ben.fu.drain()
+    _answer(ben, o, [amy, ben])
+    srv.settle()
+    _pump([amy, ben])
+    pub = [e["payload"]["battle"] for b in (amy, ben) for e in b.page("exp")
+           if e.get("type") in ("EXP_BATTLE", "EXP_RESULT") and isinstance(e["payload"].get("battle"), dict)]
+    settled = [b for b in pub if b["round"] == rnd0 + 2 or b.get("won") or b.get("retreat")]
+    assert settled, pub[-2:]                            # the round settled (public round is 1-based)
+    assert settled[0]["hp"] == hp0 - settled[0]["last_damage"], settled[0]   # amy's damage counted once
+    assert len({(b["round"], b["hp"]) for b in pub if b["round"] == rnd0 + 2}) == 1
+    bad, _ = _dropped_fields(seen)
+    assert bad == [], bad
+
+
+def test_storage_retry_three_times_shows_the_message_and_keeps_the_question(two):
+    """client-ui §7.3: up to 3 sends in all; 3 failures → toast「存檔忙碌，請再試一次」. The Server changed nothing:
+    the answer is not locked (§9.6 "Server 什麼都沒改" from the player's view: no RESULT), and the same answer
+    sent again later is accepted."""
+    srv, o, (amy, ben), seen = two
+    srv.hub.db._fault = 3
+    _answer(amy, o, [amy, ben])
+    codes = [f["payload"].get("code") for f in amy.fu.frames if f.get("type") == "ERROR"]
+    assert codes[-3:] == ["STORAGE_RETRY"] * 3, codes
+    assert "存檔忙碌，請再試一次" in _toasts(amy)
+    # the fourth try by the player: the held transition is committed first → already submitted (accepted)
+    _answer(amy, o, [amy, ben])
+    rep = amy.replies("EXP_ANSWER")[-1]
+    assert rep["payload"].get("accepted") is True or rep["ok"] is True, rep
