@@ -97,26 +97,20 @@ def _waits(b):
     return [p["battle"].get("offline_wait") for p in b.page_battles() if isinstance(p.get("battle"), dict)]
 
 
-def _empty_wait(raw) -> bool:
-    w = (raw.get("battle") or {}).get("offline_wait") if isinstance(raw, dict) else None
-    return isinstance(w, dict) and w.get("users") == []
-
-
 def _dropped_fields(seen):
-    """(paths, raw) for every real payload the Client changed beyond ALLOWED_DROPS. AMBIGUITY W6-Q1 (reported, not
-    decided here): after the budget ran out the Server keeps sending `offline_wait {users: [], running: false}` while
-    a participant sits out (§9.4.1 "有離線的參戰者時" + "users：本回合有題、還沒定的離線者" allows []), and the Client
-    whitelist requires a non-empty list (client-ui §7.3 "users 只留名單裡的成員") and drops it. Nothing would be
-    shown for an empty list either way, so the drop is counted separately in `empty_waits`."""
-    bad, empty_waits = [], 0
+    """(paths, raw) for every real payload the Client changed beyond ALLOWED_DROPS. W6-Q1 (decided: the Server sends
+    `offline_wait` only when `users` is not empty, SPEC-EXP-SYNC §9.4.1 after 8320a7a) → nothing may be dropped."""
+    bad = []
     for raw, kept in seen:
         extra = [d for d in dropped(raw, kept) if d not in ALLOWED_DROPS]
-        if extra == [".battle.offline_wait"] and _empty_wait(raw):
-            empty_waits += 1
-            continue
         if extra:
             bad.append((extra, raw))
-    return bad, empty_waits
+    return bad
+
+
+def _no_empty_wait(seen):
+    return [raw for raw, _k in seen if isinstance(raw, dict) and isinstance(raw.get("battle"), dict)
+            and isinstance(raw["battle"].get("offline_wait"), dict) and not raw["battle"]["offline_wait"].get("users")]
 
 
 @pytest.fixture
@@ -200,9 +194,8 @@ def test_offline_wait_paused_running_unanswered_and_sitting_out_reach_the_page(t
         pytest.fail("battle ended before ben got a question again")
     assert names[1] not in (b.get("out") or ())
     assert any("next_question" in p or "mode_offer" in p for p in ben.page_battles()[-2:]), ben.page_battles()[-2:]
-    bad, empty_waits = _dropped_fields(seen)
-    assert bad == [], bad
-    assert empty_waits >= 1                            # W6-Q1 still happens (see _dropped_fields)
+    assert _dropped_fields(seen) == []
+    assert _no_empty_wait(seen) == []                  # W6-Q1
 
 
 @pytest.fixture
@@ -258,8 +251,7 @@ def test_storage_retry_then_already_submitted_is_taken_as_accepted(two):
     assert settled, pub[-2:]                            # the round settled (public round is 1-based)
     assert settled[0]["hp"] == hp0 - settled[0]["last_damage"], settled[0]   # amy's damage counted once
     assert len({(b["round"], b["hp"]) for b in pub if b["round"] == rnd0 + 2}) == 1
-    bad, _ = _dropped_fields(seen)
-    assert bad == [], bad
+    assert _dropped_fields(seen) == []
 
 
 def test_storage_retry_three_times_shows_the_message_and_keeps_the_question(two):
