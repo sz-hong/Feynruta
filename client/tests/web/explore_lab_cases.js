@@ -999,7 +999,6 @@ const CASES = {
       await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "talkresult");
       out[String(fe)] = await page.evaluate(() => ({ t: document.querySelector(".exp-panel").textContent,
         done: (document.querySelector(".exp-followed") || {}).textContent || null, gain: !!document.querySelector(".exp-panel .exp-gain") }));
-      if (fe && process.env.SHOT_DIR) await page.screenshot({ path: require("path").join(process.env.SHOT_DIR, "w6_followed_explanation_960x600.png") });
     }
     const a = out["true"], b = out["undefined"];
     return [a.done === "已跟著說明完成" && !a.gain && a.t.includes("正午太陽最高") && b.done === null && b.gain, out];

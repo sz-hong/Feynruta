@@ -558,13 +558,11 @@ const CASES = {
     await emit({ offline_wait: { users: ["bob"], left_s: 10, running: true } });
     await page.clock.runFor(100);
     const a = await bar();
-    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_offline_wait_running_960x600.png") });
     await page.clock.runFor(3000);
     const b = await bar();
     await emit({ offline_wait: { users: ["bob"], left_s: 7, running: false } });        // bob 回來又斷：暫停，秒數不動
     await page.clock.runFor(3000);
     const c = await bar();
-    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_offline_wait_paused_960x600.png") });
     await emit({ offline_wait: { users: ["bob"], left_s: 2, running: true } });
     await page.clock.runFor(5000);
     const d = await bar();
@@ -584,7 +582,6 @@ const CASES = {
     await emit({ sitting_out: true });
     await page.clock.runFor(200);
     const a = { e: await D(page), t: await panelText(page), ta: await page.evaluate(() => document.querySelectorAll(".exp-panel textarea").length) };
-    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_sitting_out_960x600.png") });
     await emit({ mode_offer: { round: 3, options: ["free", "compose"], can_skip: true, left_s: 20 } });   // 下一回合照常
     await page.clock.runFor(200);
     const b = await D(page);
@@ -614,7 +611,6 @@ const CASES = {
     const a = await page.evaluate(() => ({ panels: document.querySelectorAll(".exp-panel").length, cards: document.querySelectorAll(".exp-panel .card, .exp-panel .deckcard").length,
       note: (document.querySelector(".exp-restored") || {}).textContent || null, ta: (document.querySelector(".exp-panel textarea") || {}).value,
       e: APP.screens.explore.debug().enc }));
-    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_restored_960x600.png") });
     await restore();                                                                     // 同一份還原副本再來一次：還是一張卡
     await page.clock.runFor(300);
     const b = await page.evaluate(() => ({ panels: document.querySelectorAll(".exp-panel").length, ta: (document.querySelector(".exp-panel textarea") || {}).value }));
@@ -647,7 +643,6 @@ const CASES = {
     await page.evaluate(() => APP.mockEmit({ kind: "reply", action: "EXP_ANSWER", ok: false, payload: { code: "ALREADY_SUBMITTED", accepted: true } }));
     await page.clock.runFor(200);
     const a = { e: await D(page), t: await panelText(page), toast: await page.evaluate(() => [...document.querySelectorAll(".toast")].map(n => n.textContent)) };
-    if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, "w6_answer_accepted_960x600.png") });
     const ok = a.e && a.e.phase === "submitted" && a.t.includes("答案已經交出") && !a.t.includes("判定中") && noWrong(a.t) && a.toast.length === 0;
     return [ok, { e: a.e && a.e.phase, t: a.t.slice(0, 200), toast: a.toast }];
   },
