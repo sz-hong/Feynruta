@@ -24,6 +24,12 @@ from ..plan import LabPlan
 SNAP_V = 1
 _CUR_SKIP = ("battle",)
 _B_SKIP = ("rng",)
+_BIG = frozenset({"public", "question", "key", "free_question", "compose_question", "compose_answers", "compose_meta"})
+
+
+class BossRestoreRefused(LookupError):
+    """這位玩家現在不能接回這一場（已離開、被擊倒、正在別的遭遇），但戰鬥本身還能給其他成員：
+    刻意不是 ValueError，backend-core 放開認領、保留該列（ValueError 才刪列）。在任何狀態改變之前拋出。"""
 
 
 def _jsonable(x):
@@ -45,6 +51,10 @@ class BossSnapshotMixin:
         if self.exp_ai:
             self._boss_scan()
         return d
+
+    @boss_dirty.setter
+    def boss_dirty(self, value) -> None:                     # 子類別（測試替身）可以換成自己的集合
+        self.__dict__["_boss_dirty"] = value
 
     def _boss_scan(self) -> None:
         seen: dict = self.__dict__.setdefault("_boss_seen", {})
@@ -68,11 +78,25 @@ class BossSnapshotMixin:
                 d.add(eid)
 
     def _boss_fingerprint(self, b: dict) -> str:
-        raw = {"b": {k: v for k, v in b.items() if k not in _B_SKIP and k != "rev"},
-               "p": {u: {k: v for k, v in (self.players[u].current or {}).items() if k not in _CUR_SKIP}
-                     for u in b["members"] if u in self.players
-                     and (self.players[u].current or {}).get("battle") is b}}
-        return hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+        """回合狀態全文＋每人本人狀態的小欄位；題目、答案鍵、組句卡這類大物件只比身分（出題、換題都換新物件）。
+        讀一次約幾十微秒，Hub 每次派送讀數次（含移動）。"""
+        cur_fp = []
+        for u in b["members"]:
+            p = self.players.get(u)
+            cur = p.current if p is not None else None
+            if not cur or cur.get("battle") is not b:
+                cur_fp.append(None)
+                continue
+            small, big = {}, []
+            for k, v in cur.items():
+                if k in _BIG:
+                    big.append((k, id(v)))
+                elif k not in _CUR_SKIP:
+                    small[k] = v
+            big.append(("public.question", id((cur.get("public") or {}).get("question"))))
+            cur_fp.append((small, big))
+        raw = ({k: v for k, v in b.items() if k not in _B_SKIP and k != "rev"}, cur_fp)
+        return hashlib.blake2b(repr(raw).encode(), digest_size=16).hexdigest()
 
     # ------------------------------------------------------------------ snapshot
 
@@ -103,7 +127,7 @@ class BossSnapshotMixin:
         rng = b.get("rng") or self.rng
         st = rng.getstate()
         return _jsonable({"v": SNAP_V, "battle_id": b["battle_id"], "encounter_id": eid, "pack_id": self.pack.pack_id,
-                          "pack_revision": pack_revision(self.pack), "members": list(b["members"]),
+                          "pack_revision": pack_revision(self.pack), "members": list(b["alive"]),   # 只給還在場的人認領
                           "rev": b.get("rev", 0), "over": False, "battle": body, "players": players,
                           "rng": [st[0], list(st[1]), st[2]]})
 
@@ -127,6 +151,11 @@ class BossSnapshotMixin:
         if b is None:
             if eid in self.opened or eid in self.busy:
                 raise ValueError("boss busy or opened here")
+            p = self.players[user]                           # 先全部檢查，才改狀態（認領中的列不因這個人被刪）
+            if user not in (body.get("alive") or ()) or user not in (snap.get("players") or {}):
+                raise BossRestoreRefused("not in the battle any more")
+            if p.current is not None:
+                raise BossRestoreRefused("player is busy")
             b = self._boss_rebuild(snap)
             out.append(Outbound(ALL, server_message("EXP_ENCOUNTER_UPDATE", {"encounter_id": eid,
                                                                              "busy_by": self.busy[eid]})))
@@ -168,7 +197,7 @@ class BossSnapshotMixin:
             (b.get("absent") or {}).pop(user, None)
             return []                                        # 已離開、被擊倒：不接回、不扣不給
         elif p.current is not None:
-            raise ValueError("player is busy")
+            raise ValueError("player is busy")               # 已重建、之後才登島的人：Hub 只記錄，不刪列
         else:
             cur = copy.deepcopy(held.pop(user))
             cur["battle"] = b
@@ -180,7 +209,7 @@ class BossSnapshotMixin:
         out = self.boss_back(p)
         if b["over"] or user not in b["alive"]:
             return out
-        out += self._battle_push(b, [u for u in b["alive"] if u != user and not self._boss_is_offline(u)])
+        out += self._battle_push(b, [u for u in b["alive"] if u != user and not self._boss_is_offline(u, b)])
         return out + [Outbound(to_user(user), server_message("EXP_BATTLE", {
             "encounter_id": b["encounter_id"], "encounter": p.current["public"], "battle": self._battle_public(b),
             "restored": True, **self.boss_owner_fields(user, b)}))]
@@ -202,6 +231,21 @@ class BossSnapshotMixin:
         return out
 
     # ------------------------------------------------------------------ flush
+
+    def boss_mark_written(self, user: str, event_ids) -> bool:
+        """Hub：boss_flush 的交易撞到已存在的證據（上一次其實已提交、只是通知遺失）→ 從緩衝拿掉那些事件，
+        下一次 boss_flush 不再給（其餘照舊）。回傳是否拿掉任何一筆。"""
+        ids = set(event_ids)
+        hit = False
+        p = self.players.get(user) or self._gone.get(user)
+        if p is not None and p.event_buf:
+            keep = [e for e in p.event_buf if e.get("event_id") not in ids]
+            hit = len(keep) != len(p.event_buf)
+            p.event_buf = keep
+        keep = [e for e in self._orphan_events if not (e.get("username") == user and e.get("event_id") in ids)]
+        if len(keep) != len(self._orphan_events):
+            self._orphan_events, hit = keep, True
+        return hit
 
     def boss_flush(self) -> LabPlan:
         """緩衝中的曝光與趟次事件 → LabPlan（同計時器的 flush）；沒有東西 → noop。"""

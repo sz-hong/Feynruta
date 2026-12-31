@@ -299,3 +299,83 @@ def test_ac_w6_1_14_every_question_type_restores_the_exact_question_and_key(monk
     nb, _ = _restart(b, ("amy", "ben"))
     for u in ("amy", "ben"):
         assert {k: nb.p(u).current.get(k) for k in keep[u]} == keep[u]      # Python-equal, not only JSON-equal
+
+
+# ---------------------------------------------------------------- review of e43c9e2
+
+def test_ac_w6_1_15_departed_or_knocked_out_member_is_never_offered_or_restored(quiz):
+    from backend.game.expedition.boss_restore import BossRestoreRefused
+    b, bt = _quiz_box(3)
+    early = _snap(b)                                      # amy still in it
+    b.deliver(b.g._battle_leave("amy", bt))
+    bt["alive"].remove("ben")                             # ben knocked out (HP 0 keeps him a member, not alive)
+    assert b.g.boss_snapshot(BOSS)["members"] == ["cal"]  # the Hub only offers the row to cal
+    nb = Box(("zed",), seed=11)
+    nb.add("amy", b.p("amy").save())
+    late = _snap(b)
+    late["members"] = ["amy", "cal"]                      # even if a stale copy lists him
+    for snap in (early, late):
+        if snap is early:
+            snap["battle"]["alive"] = ["cal"]
+        with pytest.raises(BossRestoreRefused):           # not ValueError: the Hub releases the claim, keeps the row
+            nb.g.boss_restore(snap, "amy")
+        assert BOSS not in nb.g.battles and BOSS not in nb.g.busy and nb.p("amy").current is None
+
+
+def test_ac_w6_1_16_busy_player_is_refused_before_anything_changes(quiz):
+    from backend.game.expedition.boss_restore import BossRestoreRefused
+    b, _ = _quiz_box(2)
+    snap = _snap(b)
+    nb = Box(("zed",), seed=11)
+    nb.add("amy", b.p("amy").save())
+    nb.p("amy").current = {"encounter_id": "elsewhere", "kind": "villager"}
+    with pytest.raises(BossRestoreRefused):
+        nb.g.boss_restore(snap, "amy")
+    assert BOSS not in nb.g.battles and BOSS not in nb.g.busy and nb.g.boss_dirty == set()
+
+
+def test_ac_w6_1_17_member_on_the_island_but_not_attached_counts_as_offline(quiz):
+    b, _ = _quiz_box(2)
+    snap = _snap(b)
+    nb = Box(("zed",), seed=11)
+    nb.add("ben", b.p("ben").save())                      # came back with "start over": on the island, no battle
+    nb.add("amy", b.p("amy").save())
+    nb.deliver(nb.g.boss_restore(snap, "amy"))
+    nbt = nb.g.battles[BOSS]
+    assert nb.g._boss_is_offline("ben", nbt) and nb.p("ben").current is None
+    _answer(nb, "amy")
+    nb.tick(10)                                           # the budget runs for ben like for any offline member
+    assert nbt["round"] == 1 and [r["user"] for r in nbt["unanswered_log"]] == ["ben"]
+    assert nb.p("ben").current is None and "ben" in nbt["out"]
+    _answer(nb, "amy")
+    nb.tick(10)
+    assert nbt["round"] == 2
+
+
+def test_ac_w6_1_18_unattached_member_gets_no_battle_messages(quiz):
+    b, _ = _quiz_box(2)
+    snap = _snap(b)
+    nb = Box(("zed",), seed=11)
+    nb.add("ben", b.p("ben").save())
+    nb.add("amy", b.p("amy").save())
+    nb.deliver(nb.g.boss_restore(snap, "amy"))
+    nb.sent.clear()
+    _answer(nb, "amy")
+    nb.tick(10)
+    assert not [m for r, m in nb.sent if r == "ben" and m["type"] == "EXP_BATTLE"]
+
+
+def test_ac_w6_1_19_rows_already_written_are_dropped_from_the_next_flush(quiz):
+    """A commit whose notice was lost: the Hub finds the rows in the evidence table and hands their ids back."""
+    b, _ = _quiz_box(2)
+    plan = b.g.boss_flush()
+    if not plan.is_noop:
+        b.run(plan)
+    b.g._buffer_event(b.p("amy"), "boss_waited", encounter_id=BOSS, concept_id="solar-altitude", round=1,
+                      offline_wait_ms=100)
+    b.g._buffer_event(b.p("amy"), "boss_waited", encounter_id=BOSS, concept_id="solar-altitude", round=2,
+                      offline_wait_ms=200)
+    first, second = [e["event_id"] for e in b.p("amy").event_buf]
+    assert b.g.boss_mark_written("amy", [first]) is True
+    assert [e["event_id"] for e in b.p("amy").event_buf] == [second]
+    assert b.g.boss_mark_written("amy", [first]) is False

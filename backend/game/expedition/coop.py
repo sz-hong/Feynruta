@@ -324,7 +324,7 @@ class CoopMixin:
         b["last_type"] = qtype
         active = list(b["alive"])
         if self._boss_w6():                              # W6-2：出題時仍離線的人這一回合不出題、不等他
-            active = [u for u in b["alive"] if not self._boss_is_offline(u)]
+            active = [u for u in b["alive"] if not self._boss_is_offline(u, b)]
             self._boss_round_reset(b, active)
         b["active"] = active
         pub = self._battle_public(b)
@@ -455,6 +455,8 @@ class CoopMixin:
         return self._shared_add(n) if n > 0 else []
 
     def _battle_push(self, b: dict, users) -> list[Outbound]:
+        if self.exp_ai:                                   # W6-1：不在島上、或在島上但沒接回這一場的人不收
+            users = [u for u in users if u in self.players and (self.players[u].current or {}).get("battle") is b]
         pub = self._battle_public(b)
         return [Outbound(to_user(u), server_message("EXP_BATTLE", {"encounter_id": b["encounter_id"], "battle": pub}))
                 for u in users]
@@ -502,7 +504,8 @@ class CoopMixin:
                **({"reason": end["reason"]} if "reason" in end else {})}
         # 結束時通知所有還在島上、沒有自己離開的參戰者（含被擊倒的人）；還沒結束時通知還在場的人
         notify = ([u for u in b["members"] if u not in b["left"] and u in self.players] if end
-                  else [u for u in b["alive"] if u in self.players])    # W6-1：還原後還沒回來的人不在島上
+                  else [u for u in b["alive"] if u in self.players       # W6-1：還原後還沒回來、或沒接回的人
+                        and (self.players[u].current or {}).get("battle") is b])
         out: list[Outbound] = []
         for u in notify:
             msg: dict = {"battle": pub}

@@ -208,7 +208,7 @@ class BossFuzz:
         if b.get("modes"):
             self.talk_rounds.add(b["round"])
         w = self.waiting()
-        if not w and (b["answered"] or any(not self.g._boss_is_offline(u) for u in b["alive"])):
+        if not w and (b["answered"] or any(not self.g._boss_is_offline(u, b) for u in b["alive"])):
             self.fail("I1: active battle with nobody to wait for")      # 唯一例外：沒有人答過、在場的人全離線（held，W6-2）
         if not w:
             self.run.covered.add("w6:held")
@@ -242,7 +242,9 @@ class BossFuzz:
             if cur.get("question") is None:
                 self.fail(f"I3: {u} is waited for with no question and no mode offer")
             if cur.get("awaiting"):
-                if not any(not t.done() for t in self.hub.ai_tasks):
+                if getattr(self.room, "_boss_retry_at", None) is not None:
+                    self.run.covered.add("w6:ai_held")       # §9.6：寫入失敗，AI 請求等重試成功才送出
+                elif not any(not t.done() for t in self.hub.ai_tasks):
                     self.fail(f"I1: {u} awaits an AI verdict but no AI task is running")
                 self.run.covered.add("wait:ai")
                 continue
@@ -308,6 +310,15 @@ class BossFuzz:
                   r["payload"].get("code") if r["type"] == "ERROR" else "")
         return r
 
+    def storage_retry(self, r: dict) -> bool:
+        """W6-1（SYNC §9.6）：關主戰的寫入失敗 → STORAGE_RETRY，房間計時器會在 storage_retry_s 後重試（不是卡住）。"""
+        if r["type"] != "ERROR" or r["payload"].get("code") != "STORAGE_RETRY":
+            return False
+        if getattr(self.room, "_boss_retry_at", None) is None:
+            self.fail("I3: STORAGE_RETRY on a boss action with no retry scheduled")
+        self.run.covered.add("w6:storage_retry")
+        return True
+
     async def minimal(self, u: str, valid_mix: bool) -> None:
         """等待名單上連線中的人：一個會被接受、會讓他離開名單的動作（I3）。"""
         b, p = self.battle, self.g.players[u]
@@ -320,6 +331,8 @@ class BossFuzz:
             self.run.covered.add(f"act:mode:{choice}:{r['type']}")
             if r["type"] == "ERROR":
                 dl = self.deadline_of(u)
+                if self.storage_retry(r):
+                    return
                 if not (dl is not None and self.clock() >= dl):      # 截止那一刻之後才到：計時器會記逾時
                     self.fail(f"I3: {u}'s {choice} was refused ({r['payload']}) with no deadline to settle it")
                 self.run.covered.add("edge:choice_at_deadline")
@@ -333,7 +346,7 @@ class BossFuzz:
                                              "answer": _answer(cur, correct)})
         self.run.covered.add(f"act:answer:{cur.get('qtype')}:{r['type']}")
         if r["type"] == "ERROR" and self.active and before == (b["round"], u in b["answered"]) \
-                and u in self.waiting():
+                and u in self.waiting() and not self.storage_retry(r):
             self.fail(f"I3: {u}'s answer was refused ({r['payload']}) and {u} is still waited for")
 
     async def invalid(self, u: str) -> None:

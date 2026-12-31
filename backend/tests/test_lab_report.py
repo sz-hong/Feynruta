@@ -135,9 +135,10 @@ def test_w1_boss_round_uses_island_exclusions_and_no_ai_fogs_in_extension_rooms(
     b = Box(("amy",))
     b.g.flags.update(boss_phases=False, boss_explain_modes=False)   # 開啟時不只走 boss_round_type，另有測試
     b.g.ai_fogs["solar-altitude"] = ["sentinel"]
-    b.g.players["amy"].current = {"encounter_id": "x", "public": {}}
-    b.g._battle_questions({"concept_ids": ["solar-altitude"], "round": 0, "last_type": None, "alive": ["amy"],
-                           "hp": 1, "hp_max": 1, "members": ["amy"], "answered": [], "last": []})
+    bt = {"concept_ids": ["solar-altitude"], "round": 0, "last_type": None, "alive": ["amy"],
+          "hp": 1, "hp_max": 1, "members": ["amy"], "answered": [], "last": [], "over": False}
+    b.g.players["amy"].current = {"encounter_id": "x", "public": {}, "battle": bt}   # W6-1：接在這一場才算在線
+    b.g._battle_questions(bt)
     assert seen["type_exclude"] is b.g.world.excluded and seen["q_exclude"] is b.g.world.excluded
     assert tuple(seen["ai_fogs"]) == ()
 

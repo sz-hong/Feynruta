@@ -938,6 +938,8 @@ class Hub:
             log.warning("room %s: boss transition not written: %s", room.code, type(exc).__name__)
             for u in (flush.users or ()):
                 await self._reload_learning(room, u)
+            if isinstance(exc, Duplicate):            # W6-1（G04）：上一次其實已提交（通知遺失）→ 已寫的事件不再寫
+                await self._boss_drop_written(room, flush)
             ok = False
         if not ok:
             room._boss_retry_at = self.mono_clock() + self.settings.storage_retry_s   # 沒人動作也會再試
@@ -2060,6 +2062,24 @@ class Hub:
             log.error("room %s: %s committed but its pushes failed (%s at %s); pushes skipped, resyncing members",
                       room.code, msg.type, type(exc).__name__, _where(exc))
             await self._resync_members(room, sorted(room.members()))
+
+    async def _boss_drop_written(self, room: Room, plan: LabPlan) -> None:
+        """§9.6：boss_flush 撞到已存在的證據 → 那些 event_id 交給 lab-engine 從緩衝拿掉（不記內容）。"""
+        cap = _EvidenceCapture()
+        try:
+            plan.writes(cap)
+        except Exception:                                   # noqa: BLE001
+            log.exception("room %s: could not inspect the boss flush", room.code)
+            return
+        mark = getattr(room.game, "boss_mark_written", None)
+        by_user: dict[str, list[str]] = {}
+        for row in cap.rows:
+            if row.get("username") and row.get("event_id"):
+                by_user.setdefault(row["username"], []).append(row["event_id"])
+        for u, ids in by_user.items():
+            found = await self.db.existing_evidence_ids(u, ids)
+            if found and mark is not None:
+                mark(u, sorted(found))
 
     async def _mark_settled(self, room: Room, plan: LabPlan) -> bool:
         """plan 想寫、但本人證據表已經有的結算 event_id → 交給 lab-engine 記成已結算（之後重新規劃會跳過）。"""

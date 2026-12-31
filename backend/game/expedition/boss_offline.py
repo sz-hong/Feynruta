@@ -32,8 +32,14 @@ class BossOfflineMixin:
     def _boss_wait_cfg(self) -> float:
         return float(self.lab_cfg.get("boss_offline_wait_s", WAIT_DEFAULT))
 
-    def _boss_is_offline(self, u: str) -> bool:
-        return u in self.disconnected or u not in self.players
+    def _boss_is_offline(self, u: str, b: dict | None = None) -> bool:
+        """離線：斷線中、不在島上，或在島上但沒有接回這一場（W6-1：還原後用「重新開始」登島的人）。"""
+        if u in self.disconnected or u not in self.players:
+            return True
+        if b is None:
+            return False
+        cur = self.players[u].current
+        return not (cur and cur.get("battle") is b)
 
     def _boss_waiting(self, b: dict) -> list[str]:
         """W：還在場、本回合有題、還沒定的人。"""
@@ -41,7 +47,7 @@ class BossOfflineMixin:
         return [u for u in b["alive"] if u not in b["answered"] and u not in out]
 
     def _boss_anyone_online(self, b: dict) -> bool:
-        return any(not self._boss_is_offline(u) for u in b["alive"])
+        return any(not self._boss_is_offline(u, b) for u in b["alive"])
 
     def _boss_round_reset(self, b: dict, active: list[str]) -> None:
         """出題時：本回合的出題名單與額度。不出題的人清掉上一回合的題目（不能再答、不能用提示）。"""
@@ -81,11 +87,11 @@ class BossOfflineMixin:
         pub = self._battle_public(b)
         return [Outbound(to_user(u), server_message("EXP_BATTLE", {
             "encounter_id": b["encounter_id"], "battle": pub, **self.boss_owner_fields(u, b)}))
-            for u in b["alive"] if not self._boss_is_offline(u)]
+            for u in b["alive"] if not self._boss_is_offline(u, b)]
 
     def _boss_wait_should_run(self, b: dict) -> bool:
         w = self._boss_waiting(b)
-        return (not b["over"] and bool(w) and all(self._boss_is_offline(u) for u in w)
+        return (not b["over"] and bool(w) and all(self._boss_is_offline(u, b) for u in w)
                 and self._boss_anyone_online(b))                     # 額度已用完（0）也照跑：截止就是現在
 
     def _boss_wait_sync(self, b: dict) -> bool:
@@ -97,7 +103,7 @@ class BossOfflineMixin:
         if run and b.get("wait_since") is None:
             b["wait_since"] = now
             b["waiters"] = sorted(set(b.get("waiters") or ()) |               # 在等的人：開始扣時在線的參戰者
-                                  {u for u in b["alive"] if not self._boss_is_offline(u)})
+                                  {u for u in b["alive"] if not self._boss_is_offline(u, b)})
             return True
         if not run and b.get("wait_since") is not None:
             b["wait_left"] = max(0.0, b["wait_left"] - (now - b["wait_since"]))
@@ -121,7 +127,7 @@ class BossOfflineMixin:
 
     def boss_offline_public(self, b: dict, pub: dict) -> None:
         """_battle_public（擴充房）：誰離線、額度狀態（共用，不含任何人的題目或作答）。"""
-        off = [u for u in b["alive"] if self._boss_is_offline(u)]
+        off = [u for u in b["alive"] if self._boss_is_offline(u, b)]
         for m in pub["members"]:
             if m["user"] in off:
                 m["offline"] = True
@@ -142,7 +148,7 @@ class BossOfflineMixin:
             return []
         b["wait_left"], b["wait_since"] = 0.0, None
         out: list[Outbound] = []
-        for u in [u for u in self._boss_waiting(b) if self._boss_is_offline(u)]:
+        for u in [u for u in self._boss_waiting(b) if self._boss_is_offline(u, b)]:
             if b["over"] or u not in self._boss_waiting(b):
                 continue
             out += self._boss_unanswered(u, b, "disconnected")
@@ -174,7 +180,7 @@ class BossOfflineMixin:
         cid = b["concept_ids"][b["round"] % len(b["concept_ids"])]
         for u in b["alive"]:
             p = self.players.get(u)
-            if p is None or self._boss_is_offline(u) or u not in (b.get("waiters") or ()):
+            if p is None or self._boss_is_offline(u, b) or u not in (b.get("waiters") or ()):
                 continue
             self._buffer_event(p, "boss_waited", encounter_id=b["encounter_id"], concept_id=cid,
                                round=min(99, b["round"] + 1), offline_wait_ms=spent)
@@ -190,7 +196,7 @@ class BossOfflineMixin:
         out = self._boss_wait_now(b)
         if b["over"] or out:
             return out
-        return self._battle_push(b, [u for u in b["alive"] if not self._boss_is_offline(u)])
+        return self._battle_push(b, [u for u in b["alive"] if not self._boss_is_offline(u, b)])
 
     def boss_before_back(self, user: str) -> list[Outbound]:
         """回來的請求與截止同時到：還算離線時先記用完（截止含等號）。"""
@@ -212,7 +218,7 @@ class BossOfflineMixin:
             if b["over"]:
                 return out
         if self._boss_wait_sync(b):
-            out += self._battle_push(b, [u for u in b["alive"] if u != p.user and not self._boss_is_offline(u)])
+            out += self._battle_push(b, [u for u in b["alive"] if u != p.user and not self._boss_is_offline(u, b)])
         if self._boss_wait_deadline(b) is not None and self.clock() >= self._boss_wait_deadline(b):
             out += self._boss_wait_expire(b, self.clock())
         return out
