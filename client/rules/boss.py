@@ -14,11 +14,12 @@ from typing import Any, Optional
 
 from client.rules.lab import _model_whitelist
 
-OWNER_KEYS = ("mode_offer", "my_mode", "next_question", "unanswered")
+OWNER_KEYS = ("mode_offer", "my_mode", "next_question", "unanswered", "sitting_out")   # W6-2：sitting_out
 MODES = ("free", "compose")
 CHOICES = ("ready", "free", "compose", "skip")
 REASONS = ("skipped", "timeout", "disconnected")
 MEMBER_KEYS = ("user", "alive", "answered")
+OFFLINE_WAIT_MAX_S = 600              # W6-2 offline_wait.left_s 的合理上限（試玩值 10）
 LAST_KEYS = ("user", "verdict", "level", "damage")
 NOT_NOW_TEXT = "現在不是選作答方式的時候。"
 COMPOSE_TEXT = "請把每一格都放上一張證據卡（不能重複）。"
@@ -62,6 +63,10 @@ def owner_fields(p: dict) -> Optional[dict]:
         if un is None:
             return {}
         out["unanswered"] = un
+    if "sitting_out" in p:                          # W6-2：開回合時不在線上，這回合沒有本人的題
+        if p["sitting_out"] is not True:
+            return {}
+        out["sitting_out"] = True
     if "next_question" in p and p["next_question"] is not None:
         q = p["next_question"]
         if _is_compose(q):
@@ -78,7 +83,21 @@ def owner_fields(p: dict) -> Optional[dict]:
         return {}
     if "unanswered" in out and mode not in (None, "skip"):
         return {}
+    if "sitting_out" in out and len(out) > 1:
+        return {}
     return out
+
+
+def _offline_wait(w: Any, users: set) -> Optional[dict]:
+    """W6-2 battle.offline_wait {users, left_s, running}：只留名單裡的成員、合理的秒數；不合格 → None（不顯示）。"""
+    if not isinstance(w, dict) or set(w) != {"users", "left_s", "running"}:
+        return None
+    us, left, run = w["users"], w["left_s"], w["running"]
+    if not isinstance(us, list) or not us or not all(isinstance(u, str) and u in users for u in us) or len(set(us)) != len(us):
+        return None
+    if not isinstance(left, int) or isinstance(left, bool) or not 0 <= left <= OFFLINE_WAIT_MAX_S or not isinstance(run, bool):
+        return None
+    return {"users": list(us), "left_s": left, "running": run}
 
 
 def sanitize_battle(b: Any) -> Any:
@@ -87,7 +106,13 @@ def sanitize_battle(b: Any) -> Any:
         return b
     b = {k: v for k, v in b.items() if k not in OWNER_KEYS and k != "modes"}
     if isinstance(b.get("members"), list):
-        b["members"] = [{k: m[k] for k in MEMBER_KEYS if k in m} for m in b["members"] if isinstance(m, dict)]
+        b["members"] = [{**{k: m[k] for k in MEMBER_KEYS if k in m}, **({"offline": True} if m.get("offline") is True else {})}
+                        for m in b["members"] if isinstance(m, dict)]
+    if "offline_wait" in b:                             # W6-2：隊友等離線的人（公開，大家一樣）
+        names = {m.get("user") for m in b["members"]} if isinstance(b.get("members"), list) else set()
+        w = _offline_wait(b.pop("offline_wait"), names)
+        if w is not None:
+            b["offline_wait"] = w
     if isinstance(b.get("last"), list):                 # 舊版逐人公布：只留結果，不留未作答原因或作答方式
         b["last"] = [{k: a[k] for k in LAST_KEYS if k in a} for a in b["last"] if isinstance(a, dict)]
     return b
@@ -124,6 +149,8 @@ def sanitize_payload(p: Any, reveal: bool = False) -> Any:
             p["compose_reveal"] = cr
     if isinstance(p.get("result"), dict):                 # EXP_ANSWER 的 RESULT {result: {...}}
         p["result"] = sanitize_payload(p["result"], reveal=reveal)
+    if "restored" in p and p["restored"] is not True:   # W6-1：伺服器重啟後還原的副本，只留 true
+        p.pop("restored")
     own = owner_fields(p)
     if own is None:
         return p
