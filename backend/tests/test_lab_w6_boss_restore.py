@@ -13,6 +13,7 @@ import json
 import pytest
 
 import backend.game.expedition.coop as coop_mod
+from backend.game.expedition.boss_modes import BossModeMixin
 from backend.game.plan import LabPlan
 from backend.tests.test_lab_kit import Box
 from backend.tests.test_lab_w6_boss_offline import _box as _quiz_box
@@ -24,6 +25,10 @@ BOSS = "z2-boss"
 @pytest.fixture
 def quiz(monkeypatch):
     monkeypatch.setattr(coop_mod, "boss_round_type", lambda pack, cids, r, last, rng, exclude=None: (cids[0], "quiz"))
+    # plain quiz rounds on both flag sides: boss_phases and boss_explain_modes (on with the flags) pick their own
+    # question types and mode rounds; the explain-mode rounds have their own tests (fixture `modes` / G08 files)
+    monkeypatch.setattr(coop_mod.CoopMixin, "_boss_phases_on", lambda self: False)
+    monkeypatch.setattr(BossModeMixin, "_boss_modes_on", lambda self: False)
 
 
 def _answer(b, u, correct=True, level=1):
@@ -292,6 +297,8 @@ def talk_rounds(monkeypatch):
 @pytest.mark.parametrize("qtype", ["quiz", "fog", "scenario", "chain", "talk"])
 def test_ac_w6_1_14_every_question_type_restores_the_exact_question_and_key(monkeypatch, qtype):
     monkeypatch.setattr(coop_mod, "boss_round_type", lambda pack, cids, r, last, rng, exclude=None: (cids[0], qtype))
+    monkeypatch.setattr(coop_mod.CoopMixin, "_boss_phases_on", lambda self: False)    # same rounds on both flag sides
+    monkeypatch.setattr(BossModeMixin, "_boss_modes_on", lambda self: False)
     b, _bt = _quiz_box(2)
     if b.p("amy").current.get("qtype") != qtype:
         pytest.skip(f"no {qtype} material for this boss in the test pack")

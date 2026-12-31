@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 
 import backend.game.expedition.coop as coop_mod
+from backend.game.expedition.boss_modes import BossModeMixin
 from backend.tests.test_lab_kit import Box
 from shared.protocol import ExpAnswerPayload
 
@@ -25,6 +26,10 @@ WAIT = 10.0
 @pytest.fixture
 def quiz(monkeypatch):
     monkeypatch.setattr(coop_mod, "boss_round_type", lambda pack, cids, r, last, rng, exclude=None: (cids[0], "quiz"))
+    # plain quiz rounds on both flag sides: boss_phases and boss_explain_modes (on with the flags) pick their own
+    # question types and mode rounds; the explain-mode rounds have their own tests (fixture `modes` / G08 files)
+    monkeypatch.setattr(coop_mod.CoopMixin, "_boss_phases_on", lambda self: False)
+    monkeypatch.setattr(BossModeMixin, "_boss_modes_on", lambda self: False)
 
 
 def _box(n, exp_ai=1):
