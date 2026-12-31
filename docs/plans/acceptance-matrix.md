@@ -160,3 +160,16 @@ rates a real class will show.
 | W6-Q1 `offline_wait {users: []}` | lab-engine | §9.4.1 "畫面" | fixed in 8320a7a; asserted in the bridge test |
 | Ruling recorded: the island-wide final `EXP_BATTLE {won, gate_opened}` also reaches members who are on the island but not attached (knocked out, "start over") | — | §9.5 (exception added on qa-w6) | `test_knocked_out_member_lands_first_and_does_not_claim` allows only that push |
 | Moved to the next batch (`w6-pm-decisions.md` §3): W6-6 account deletion, W6-7 identifiers, W6-5 material summary and teacher page, W6-9 elite condition and two teaching tools | backend-core, learning, content-model | W6-R10, W6-R11, W6-R13 | not accepted here. W6-6 and W6-7 are required before collecting real student data. |
+
+### W6 runs (on 5771693 = qa-w6 merged with 6bef34f, plus 081ce63)
+
+- qa-security W6 files (bridge, defects, disconnect, real-process restart), 3 runs per flag side under `suite.lock`:
+  53 passed and 2 skipped every time, with flags off and with `-p backend.tests.flow_flags`. The 2 skips are n = 1
+  "after the first answer", which is the same point as "settled". No xfail remains.
+- Owners' W6 files (`test_core_w6_q2_in_session.py`, `client/tests/test_w6_q2_session_gone.py`,
+  `test_lab_w6_boss_restore.py`, `client/tests/test_w6_boss_display.py`, `test_lab_w6_boss_offline.py`,
+  `test_core_boss_restart.py`, `test_core_boss_lost_notice.py`): 111 passed.
+- Before the merge, on a46dddd: the same qa files gave 51 passed, 2 skipped and 2 xfailed (W6-D2), 3 times. The
+  loadtest, loadseam and W6 owner set gave 155 passed.
+- Load (§11.3) was measured on a46dddd only. The D2 and Q2 fixes are not in that image; the coordinator ruled that they
+  don't touch the hot path beyond one dict update per boss settlement.
