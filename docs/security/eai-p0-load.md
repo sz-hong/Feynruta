@@ -1690,3 +1690,22 @@ its own, and the control is interleaved so host drift shows.
 **Open.** The lock-wait row stays unmet, by the new image (10 windows) and by the control (2 windows) on this host.
 I'm not calling it a pass. The remaining CPU and latency gap to the control is within the other thresholds. It is for
 the owners of W6-P1 to decide whether the marking wrapper should cost less.
+
+### W6.2 Capacity at 40 rooms on b3e08e5: every §11.3 row passes, with a thin lock-wait margin
+
+Same host, image, command and thresholds as the G50 runs in §W6.1, with `--rooms 40` (160 players). Order: new
+(FCG40a), control f8917ae (FCCG40), new (FCG40b). No pytest sample during any run.
+
+| §11.3 row | FCG40a (b3e08e5) | FCG40b (b3e08e5) | FCCG40 (control) |
+| --- | --- | --- | --- |
+| other p95 < 300 ms | 91.7 PASS | 97.5 PASS | 101.0 PASS |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 95.5 / 171.3 PASS | 102.4 / 169.0 PASS | 106.2 / 170.6 PASS |
+| tx p95 < 50 ms (max of windows) | 0.68 PASS | 0.95 PASS | 0.68 PASS |
+| room lock wait p95 < 100 ms (max of windows) | 0.003 PASS | **90.5** PASS | 0.003 PASS |
+| errors, duplicate / missing, G08 rows, RSS, log | PASS | PASS | PASS |
+
+- 40 rooms is the largest size measured where every row passes. The margin on lock wait is thin (90.5 of 100 ms in one
+  window), and the server still runs at 0.83–0.91 throttled on 0.5 CPU.
+- **50 rooms with boss traffic is still a fail** on the lock-wait row (§W6.1). This run doesn't change that verdict.
+- Tried and dropped: skipping the marking wrapper in rooms without a battle saves about 2 µs per call, roughly 0.1 %
+  of a request. So the wrapper doesn't explain the remaining gap. Its cause is not proven.
