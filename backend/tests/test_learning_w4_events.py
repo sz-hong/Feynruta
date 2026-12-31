@@ -167,3 +167,20 @@ def test_ac_ext_04e_apprentice_and_demo_assistance_in_metrics():
     m = personal_metrics(bing.events, VAR)
     assert (m["supported"]["num"], m["supported"]["den"]) == (1, 1)
     assert m["supported"]["sources"] == {"apprentice": 1}
+
+
+def test_w6_3_followed_explanation_is_optional_detail_and_never_assessed():
+    """W6-3（W6-R9）：followup_offered.followed_explanation（選填 bool）只是紀錄：不進任何指標、掌握、下一步。"""
+    v = Visit("jia", 2)
+    e = _followup(v, 80, outcome="answered", asker="villager", followup_kind="original", followed_explanation=True)
+    row = event_to_row(e)
+    assert row["detail"]["followed_explanation"] is True and row_to_event(row) == validate_event(e)
+    with pytest.raises(EventError):
+        validate_event({**e, "followed_explanation": "yes"})
+    clean = _jia(False)
+    marked = clean + [{k: x for k, x in e.items() if x is not None}]
+    plain = clean + [{k: x for k, x in e.items() if x is not None and k != "followed_explanation"}]
+    po = {"c1": ["p1"], "c9": ["p9"]}
+    assert personal_metrics(marked, VAR) == personal_metrics(plain, VAR) == personal_metrics(clean, VAR)
+    assert lesson_candidates_from_events(marked) == lesson_candidates_from_events(clean)
+    assert build_analysis(marked, items=VAR, point_order=po) == build_analysis(plain, items=VAR, point_order=po)

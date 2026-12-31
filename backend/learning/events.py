@@ -92,7 +92,8 @@ VERB_FIELDS: dict[str, dict[str, bool]] = {
     # W4（SPEC-EVENT §3）：不評量的動詞
     "suggested": {"source": True, "reason_key": True, "trigger": False, "intent": False, "template_id": False,
                   "basis": False},
-    "followup_offered": {"asker": True, "followup_kind": True, "followup_outcome": True},
+    "followup_offered": {"asker": True, "followup_kind": True, "followup_outcome": True,
+                         "followed_explanation": False},      # W6-3（W6-R9）：看過說明後答對 → 練習，非獨立掌握
     "taught": {"state_from": True, "state_to": True, "basis": False},
     # W5 G08
     "unanswered": {"round": False, "unanswered_reason": True, "mode_open_ms": False},
@@ -188,6 +189,7 @@ class _Event(BaseModel):
     asker: Optional[Literal["apprentice", "villager", "monster"]] = None
     followup_kind: Optional[Literal["original", "counterexample", "causal_link", "new_condition", "observe"]] = None
     followup_outcome: Optional[Literal["answered", "skipped", "left"]] = None
+    followed_explanation: Optional[bool] = None
     state_from: Optional[Literal[APPRENTICE_STATES]] = None  # type: ignore[valid-type]
     state_to: Optional[Literal[APPRENTICE_STATES]] = None  # type: ignore[valid-type]
 
