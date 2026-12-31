@@ -158,6 +158,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
    4. `ALTER TABLE lesson_book ADD COLUMN d1_end TEXT`（可為 NULL，舊版 Server 新增錯題時不會寫它）。
    5. 逐列回填：`d1_end = created_at + 7 天`。用 Python 的 `_dt`／`_iso`（`db.py:125-134`）換算，不用 SQLite 的日期函式，以保持現有 `isoformat()` 格式。只處理 `d1_end IS NULL` 的列，所以重跑無害。**不改寫** `due_d7` 或其他既有欄位（PM：保留原到期資料）。
    6. 讀取端遇到 `d1_end IS NULL`（退版期間舊版新增的列）視同 `created_at + 7 天`。
+   7. W6-1 的 `boss_battles`（§9.6）不是遷移：只新增一張表，和 §11.5 的索引一樣寫在 `_SCHEMA`（`CREATE TABLE IF NOT EXISTS`），`SCHEMA_VERSION` 仍為 1。舊版 Server 不讀不寫它。
 6. `user_version` 大於 `SCHEMA_VERSION`（被較新版寫過）：記警告、照常啟動。為此**遷移只能新增表、欄位與索引**，不得改名、刪欄或改語意，舊版才能退回執行。P0 沒有例外：`due_d7` 維持舊語意，新版 D7 失敗時同時寫 `due_d7` 與 `d1_done = 1`，退版後不會提早出題，也不會補發 XP（data-model §2.1 退版保護、AC-SYNC-06c）。
 7. 備份檔在下一次成功啟動且已過 7 天時刪除。
 
@@ -170,6 +171,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 | 一般場次事件（`expedition_evidence` 中非結算動詞：`encounter_*`、`manipulated`、`observed`、`skipped` 等） | `session_event_keep_days`（≤ 30 天，PM Q10 暫定） | 同上，依動詞分開計算期限 |
 | 證據列數上限 | `evidence_max_rows`（250,000，約 175 MB） | 超過時先刪 180 天以前的列；仍超過則停止寫入只表示參與的動詞（`manipulated`、`observed`），記警告 |
 | 備份檔 | §2.4 第 7 點 | — |
+| `boss_battles`（§9.6） | 戰鬥結束即刪；等待認領的列 24 h | 結束時同一筆交易刪除；每小時刪 `owner_session IS NULL` 且 `started_at` 超過 24 h 的列 |
 | 帳號刪除（目前沒有此功能） | — | 功能上線時一併刪除該帳號在上述兩表的列 |
 
 **PM Q10 前提**　上列期限是暫定上限。正式收集前須先確認學校政策、告知方式、刪除流程與備份清理；學校規定較短時以較短者為準。確認前**只用測試資料**，不收真實學生資料。備份檔（§2.4 第 7 點）也要在期限內清除。
@@ -595,6 +597,59 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
   - 已離開或被擊倒的成員：`boss_restore` 不拋錯、不接回、回空清單（第一位是他時仍重建戰鬥給其他人）。
   - `boss_flush()`：緩衝中的事件包成 LabPlan（與計時器的寫入同一路徑）；只在 `apply` 清空，提交失敗時下一次回同一批（同 `event_id`）再加上新的；沒有東西 → `LabPlan.noop()`。
 - 結算只生效一次：已作答的燈火與體力已隨當時的存檔寫入，還原不重算；`answered` 原樣還原，回合只結算一次。草稿不存在伺服器，只還原已鎖定的作答。快照內容只送本人，不進任何廣播、log 或別人的 REST（W6-R5）。
+
+### 9.6 關主戰跨重啟：儲存、認領與登島（W6-1，backend-core；W6-R1–R6）
+
+推翻 w5-g08-lab.md §3／§6「重啟即結束」。房間照舊不跨重啟（W6-R2）；跨重啟的只有擴充房（`exp_ai = 1`）的關主戰。快照內容與 `boss_dirty`／`boss_snapshot`／`boss_restore` 由 lab-engine 定義（§9.5）；本節是 Hub 與資料庫的部分。
+
+**表**（寫在 `_SCHEMA`，只新增，不改版本；§2.4 第 5 點之 7）：
+
+```sql
+CREATE TABLE boss_battles (
+    battle_id     TEXT PRIMARY KEY,          -- 快照的 battle_id，整場戰鬥（含還原後）不變
+    pack_id       TEXT NOT NULL,
+    pack_revision TEXT NOT NULL,
+    members_json  TEXT NOT NULL,             -- 開戰時的成員（JSON 陣列），認領時比對
+    rev           INTEGER NOT NULL,          -- 快照的 rev
+    snapshot      TEXT NOT NULL,             -- 不透明；任何廣播、日誌、他人的 REST 都不得出現（W6-R5）
+    owner_session INTEGER,                   -- 正在跑這場戰鬥的場次；NULL = 等待認領
+    started_at    REAL NOT NULL,             -- 第一次寫入的時刻（注入時鐘）；24 h 期限從這裡算
+    updated_at    REAL NOT NULL
+) WITHOUT ROWID
+```
+
+**寫入**（同一筆交易，W6-R2）：擴充房的一次派送（玩家動作、計時器、離島、斷線）之後 `game.boss_dirty` 非空，Hub 在送出**任何**東西（請求者的 `RESULT`、隊友的推送）之前開一筆交易，內容是：
+
+1. `game.boss_flush()`（LabPlan）：緩衝中的證據事件與 `lesson_attempts`；
+2. `take_saves()` 取出的全部存檔；
+3. 這個場次還沒寫的 `xp_items`（之後收尾只寫剩下的；`floor` 照舊以全部總和計算）；
+4. 每個 dirty 的 `encounter_id`：`over: true` → `DELETE … WHERE battle_id = ? AND owner_session = 本場次`；否則 upsert，`ON CONFLICT (battle_id) DO UPDATE … WHERE owner_session = 本場次`（別的場次已認領的列，舊島不會再蓋掉）。
+
+提交成功後才清 `boss_dirty`、套用 LabPlan、送出 `RESULT` 與推送。失敗（`StorageError`）：記憶體的戰鬥狀態不回滾。存檔、XP 指標、`boss_dirty` 留著，下一次派送（計時器或任何動作）再寫。請求者收到 `STORAGE_RETRY`；這次的推送暫存在房間，下一次提交成功後依序先送。重送時，Hub 先重試這筆提交；成功後送出暫存的推送，並給請求者 `boss_on_reconnect` 的本人戰鬥副本（畫面回到已作答），再交給狀態機（重送的答案得 `ALREADY_SUBMITTED`，表示已收下，不是錯誤）。`boss_flush` 與 `boss_snapshot` 在提交失敗後的下一次呼叫必須交出同樣的內容（緩衝只在 apply 清除、快照是純函式）。所以玩家在作答寫入資料庫之前看不到判定，崩潰後也不能看過判定再答一次。`boss_dirty` 為空的派送與一般房照舊。
+
+**啟動**：`init()` 之後執行 `UPDATE boss_battles SET owner_session = NULL`。上一個行程的戰鬥全部變成可認領，包含「認領後、還原前」當掉的那一場。
+
+**登島與認領**（擴充房、本人 `add_player` 之後，持有房鎖；`fresh`「重新開始」登島不認領、不還原，列留給其他成員）：
+
+1. 房間已還原過、本人是那場的成員 → 以同一份快照呼叫 `boss_restore(snapshot, user)` 重新接上（W6-R3：其他成員只能進這座島）。
+2. 否則查 `owner_session IS NULL`、`pack_id` 相同、本人在 `members_json` 內的列（最多一列，取 `updated_at` 最新）。`started_at` 超過 24 h 或 `pack_revision` 與本島主題包不同 → 刪除，不扣不給（W6-R3）。
+3. 認領：`UPDATE boss_battles SET owner_session = 本場次 WHERE battle_id = ? AND owner_session IS NULL`，影響 1 列才算成功。SQLite 寫入是序列的，兩座島同時認領只有一座成功；失敗的那座什麼都不做。
+4. 認領成功 → `boss_restore(snapshot, user)`，回傳的推送只給本人，在 `add_player` 的推送之後送出。`ValueError`（版本、主題包、成員不符；本島沒有那個關主遭遇、概念不同，或已經開戰）→ 刪除該列，不扣不給。其他例外 → 放回 `owner_session = NULL`，只記例外型別。
+5. 進了別座島的成員：沒有任何還原訊息，可正常開新戰（新戰鬥有新的 `battle_id`）。
+
+**關閉與維護**：戰鬥在遊戲中結束（贏、撤退、全員離開）時，`over: true` 的快照在同一筆交易刪除該列。遊戲已結束（最後一人離開）而最後那一筆沒寫進去：同 `_final_retry`，每 `storage_retry_s` 重試、最多 `storage_retry_max` 次，存檔與刪列不隨房間丟掉。安全網：啟動時（清成 NULL 之前）與每小時清除，刪掉擁有者場次已有 `ended_at` 的列。**正常關機（SIGTERM）不刪**：關機不經過遊戲內的結束，計時器與寬限 task 被取消，最後一次提交的快照留著等認領。每小時的清除（§2.5）刪掉 `owner_session IS NULL` 且 `started_at` 超過 24 h 的列。
+
+**負載**：每次戰鬥轉移多一條 upsert（快照 ≤ 約 12 KB），存檔與證據併成一筆交易。§11.3 門檻不變；每次轉移的寫入成本由壓測量測並記錄。
+
+| 案例 | 給定 | 操作 | 必須觀察到 |
+| --- | --- | --- | --- |
+| AC-SYNC-45 | 擴充房，甲、乙在關主戰；甲已選方式並送出第一個答案 | 以同一個資料庫重建 Hub，甲登上新的擴充島 | 交易在甲收到 `RESULT` 前已提交；`boss_battles` 1 列、`owner_session` = 新場次；甲收到 `boss_restore` 的本人副本；乙沒有收到任何含甲題目或答案的訊息 |
+| AC-SYNC-46 | 同一列等待認領；甲、乙各在不同的新島 | 兩座島同時認領 | 恰好一座成功；另一座沒有還原訊息、可開新戰 |
+| AC-SYNC-47 | 認領已提交，`boss_restore` 前行程被殺 | 重新啟動、甲再登島 | 該列可再被認領並還原 |
+| AC-SYNC-48 | 列的 `started_at` 為 25 h 前，或 `pack_revision` 不同 | 甲登島 | 列被刪；沒有還原、沒有扣分或燈火 |
+| AC-SYNC-49 | 戰鬥轉移的交易注入 `StorageError` | 甲送出答案 | 甲收到 `STORAGE_RETRY`，沒有 `RESULT`；隊友沒有推送；下一次提交成功後才送出 |
+| AC-SYNC-50 | 實際的 Server 行程，在關主戰中 | 分別以 SIGTERM 與 SIGKILL 停止，再啟動 | 兩種情況該列都還在，登島後還原 |
+| AC-SYNC-51 | 戰鬥在遊戲中結束 | — | 同一筆交易刪除該列 |
 
 ## 10. AI 背景任務上限
 
