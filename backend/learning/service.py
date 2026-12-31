@@ -44,7 +44,7 @@ async def daily_items(db, pack, user: str, now: datetime, rng: random.Random) ->
     for e in await db.lessons(user):
         if len(items) >= MAX_DAILY:
             break
-        if e["pack_id"] != pack.pack_id or e["resolved_at"] is not None or e["concept_id"] not in known:
+        if e["pack_id"] != pack.pack_id or e["concept_id"] not in known:
             continue
         if lesson_due(e, now) and (e["concept_id"], e["point_id"]) not in used:
             add("lesson", e["concept_id"], e["point_id"], e["id"])

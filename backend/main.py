@@ -533,6 +533,7 @@ class ReportJob:
     xp: int = 0                            # 探險 XP：與學習紀錄同一筆交易（extra）
     expansion: bool = False
     evidence: Optional[list] = None
+    notify: bool = True                    # False：本人已主動離場，照寫但不送 LEARNING_UPDATE（#79）
     tries: int = 0
 
 
@@ -1138,7 +1139,8 @@ class Hub:
         await self.db.save_replay(room.session_id, game.replay_data())
         now = self.clock()
         for user, report in reports.items():
-            self._enqueue_report(ReportJob(user, room.pack_id, report, room.session_id, now))
+            self._enqueue_report(ReportJob(user, room.pack_id, report, room.session_id, now,
+                                           notify=user in game.active))
         self._kick_reports()
 
     async def _write_report(self, job: ReportJob) -> Optional[dict]:
@@ -1173,7 +1175,7 @@ class Hub:
                 self._reports.remove(job)
                 if job.visit_id is not None:           # W5r：這一趟結束了，放掉它的摺疊前綴（可重建）
                     self.learning_history.release(job.user)
-                if update is not None:
+                if update is not None and job.notify:
                     await self.send_to(job.user, server_message("LEARNING_UPDATE", update))
             if self._reports:
                 self._schedule_report_retry()

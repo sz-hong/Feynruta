@@ -1,6 +1,6 @@
 # ADR-0002：裝置端選用語音（G11，FR-EAI-09）
 
-> ADR-0002 · 0.1 草案 · 2026-12-23 · 狀態：**接受**（PM 決定見 `docs/plans/w4-rulings.md` §8，與本文不同時以其為準）· 對應 G11、EAI-09
+> ADR-0002 · 0.1 草案 · 2026-12-23 · 狀態：**接受**（PM 決定見 `docs/plans/w4-rulings.md` §8，與本文不同時以其為準）· §11 引擎 2026-12-26 PM 核准（W6-8）· 對應 G11、EAI-09
 >
 > 相關：[需求 FR-EAI-09](../../specs/requirements.md)・[SPEC-EXP-AI §5、AC-EAI-09](../../specs/expedition-ai.md)・[Client 契約 §7「語音選用」](../../specs/client-ui.md)・[遊戲規則 §13.3、§13.4](../../specs/game-rules.md)・[SPEC-AI §7.2 語音列、§10](../../specs/ai.md)・[交付 G11、AC-FLOW-03](../../specs/game-delivery.md)・[任務表 EAI-09](../../specs/tasks.md)
 
@@ -176,9 +176,9 @@ AC-FLOW-03 的「語音拒絕」路徑用 T1 的假裝置串進整趟流程。�
 - 真實麥克風下 `QAudioSource` 的開關延遲與 Windows 隱私設定關閉時的錯誤碼；有裝置時 QtWebEngine 的 `getUserMedia` 權限請求流程。
 - Windows／macOS 版 QtWebEngine 呼叫 `SpeechRecognition` 是否同樣終止 renderer（本機為 Linux）。
 
-## 11. 變更：改用 sherpa-onnx 執行 Whisper `base`（待 PM 確認）
+## 11. 變更：改用 sherpa-onnx 執行 Whisper `base`（已接受，PM 2026-12-26）
 
-依 w4-rulings §8（PM-14～PM-18）：PM 已核准多語 Whisper `base`；§4 允許在同一個 `Transcriber` 介面後改用 sherpa-onnx。本節提出改用，**需要 PM 確認**。
+依 w4-rulings §8（PM-14～PM-18）：PM 已核准多語 Whisper `base`；§4 允許在同一個 `Transcriber` 介面後改用 sherpa-onnx。**PM 於 2026-12-26 核准本節**（[PR #82 PM 決策](https://github.com/sz-hong/Feynruta/pull/82#issuecomment-8097935350)；`docs/plans/w6-pm-decisions.md` W6-8）：sherpa-onnx＋多語 Whisper `base` 是定案的引擎。這不改變 §11.6：PM-17 的品質與延遲門檻仍未量測，不宣稱達標。
 
 ### 11.1 比較（2026-12-24 查 PyPI 與官方 release；CD 用 Python 3.13）
 
@@ -192,12 +192,14 @@ AC-FLOW-03 的「語音拒絕」路徑用 T1 的假裝置串進整趟流程。�
 | 在本環境端到端驗證 | 可以：下載、比對雜湊、解壓、載入、轉寫官方測試音檔 | 不行（取不到模型；numpy 依賴與規格衝突） |
 | 安裝後大小（Client 增加） | 約 50 MB（onnxruntime 26 MB 為主） | 較小，但多出 numpy（約 30～40 MB） |
 
-**決定（待確認）**：用 **sherpa-onnx＋Whisper `base` int8**，`language="zh"`、`task="transcribe"`、2 執行緒，輸出經 OpenCC 1.4.2 `s2twp`。理由：兩個目標平台都有 3.13 wheel、不需要 numpy、模型可從官方 GitHub release 取得並在此端到端驗證；pywhispercpp 需要 numpy 且模型來源在本環境無法取得。
+**決定（已接受，PM 2026-12-26）**：用 **sherpa-onnx＋Whisper `base` int8**，`language="zh"`、`task="transcribe"`、2 執行緒，輸出經 OpenCC 1.4.2 `s2twp`。理由：兩個目標平台都有 3.13 wheel、不需要 numpy、模型可從官方 GitHub release 取得並在此端到端驗證；pywhispercpp 需要 numpy 且模型來源在本環境無法取得。
+
+授權說明（隨發行保留）：sherpa-onnx、sherpa-onnx-core 為 Apache-2.0；Whisper 程式與權重為 MIT（OpenAI）；OpenCC 1.4.2 為 Apache-2.0。模型由玩家或學校自行下載，不隨 Client 散布。
 
 ### 11.2 固定的來源與雜湊（`client/voice/pack.py` 的 `WHISPER_BASE`）
 
 - 來源：`https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2`（版本代號 `sherpa-onnx-whisper-base@asr-models-2024-10-02`；轉址只接受 https 且主機為 `github.com`、`release-assets.githubusercontent.com`、`objects.githubusercontent.com`）。
-- 整包：207,557,382 bytes，SHA-256 `911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de`。
+- 整包：207,557,382 bytes（語音套件畫面下載前顯示「下載量 198 MB」，即 `describe()` 的 `download_bytes`），SHA-256 `911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de`。
 - 只保留三個檔（其餘官方成員：fp32 模型、測試音檔，解壓時略過；清單外的成員一律拒絕）：
   - `base-encoder.int8.onnx` 29,120,534 bytes，`0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11`
   - `base-decoder.int8.onnx` 130,672,026 bytes，`9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d`

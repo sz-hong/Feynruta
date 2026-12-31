@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from backend.game.expedition import ExpeditionGame
 from backend.learning.service import SKILLS, learner_model, mastery_level
 from backend.tests.test_api_m3 import (VILLAGER, client, clock, enter, hdr, leave, players,  # noqa: F401
                                        settings, talk)
@@ -65,6 +66,28 @@ async def test_model_counts_log_and_points():
     assert sk["chain"] == {"qtype": "chain", "answered": 0, "rate": None}
 
 
+@pytest.mark.parametrize("n,first,score", [(250, "wrong", 249), (100, "partial", 99.5)])
+async def test_model_counts_full_visit_even_when_log_is_truncated(pack, n, first, score):
+    game = ExpeditionGame(pack, "alice")
+    game.add_player("alice")
+    player = game.players["alice"]
+    for i in range(n):
+        player.visit.append({"concept_id": "c1", "qtype": "quiz", "level": 1,
+                             "verdict": first if i == 0 else "ok", "calibration": 0})
+    if n == 100:  # 再講與反問也會把前面的正式作答擠出日誌
+        player.talks = [{"after": n, "qtype": q, "concept_id": "c1", "verdict": "wrong"}
+                        for _ in range(60) for q in ("retell", "followup")]
+    game.remove_player("alice")
+    [(_, report)] = game.take_reports()
+    assert len(report["log"]) == 200
+    assert report["expedition"]["answers"] == n
+    model = await learner_model(FakeDB([report]), "alice", NOW)
+    [concept] = model["concepts"]
+    assert (concept["answered"], concept["rate"]) == (n, round(score / n, 2))
+    quiz = next(s for s in model["skills"] if s["qtype"] == "quiz")
+    assert (quiz["answered"], quiz["rate"]) == (n, round(score / n, 2))
+
+
 async def test_model_empty():
     m = await learner_model(FakeDB([]), "u", NOW)
     assert m["concepts"] == [] and all(s["answered"] == 0 for s in m["skills"])
@@ -83,3 +106,15 @@ def test_profile_has_learner_model(client, players):  # noqa: F811
     assert c1["pack_id"] == "test-pack" and c1["answered"] == 1 and c1["rate"] == 1.0
     assert c1["next_due"] is not None
     assert next(s for s in lm["skills"] if s["qtype"] == "talk")["answered"] == 1
+
+
+async def test_model_reads_answer_summary_written_before_the_versioned_stats():
+    """#80 期間的報告沒有 summary_version，但帶整趟的 answer_summary：不可退回截斷的 log。"""
+    rep = {"session_id": 1, "ended_at": "2026-12-20T00:00:00+00:00", "mode": "expedition", "expedition": {"pack_id": "p"},
+           "log": [{"qtype": "quiz", "concept_id": "c1", "verdict": "ok"}] * 200,
+           "answer_summary": {"concepts": {"c1": {"answered": 250, "correct": 225.0}},
+                              "skills": {"quiz": {"answered": 250, "correct": 225.0}}}}
+    m = await learner_model(FakeDB([rep]), "u", NOW)
+    assert (m["concepts"][0]["answered"], m["concepts"][0]["rate"]) == (250, 0.9)
+    assert next(x for x in m["skills"] if x["qtype"] == "quiz")["answered"] == 250
+    assert not m["legacy_log_capped"]
