@@ -2,7 +2,9 @@
 
 `Proc` runs tools/loadserver (the real create_app, real Database file, real ExpeditionGame, FakeAI "fast") under
 uvicorn in a child process and stops it with SIGTERM or SIGKILL. The launcher only fixes the island map seeds
-(as flow_harness does in-process) and seeds each island's room rng, so the same script gives the same islands, questions and damage in every run:
+(as flow_harness does in-process), seeds each island's room rng and makes round 1 of a boss battle a talk round (the
+boss_phases flag redraws round types, so a seed alone does not give a mode-choice point on both flag sides), so the
+same script gives the same islands, questions and damage in every run:
 a run with a restart can be compared field by field with a reference run without one.
 
 Players are real WebSocket clients (`Player`); the answer key comes from the load-test seam (`/_loadtest/boss_state`,
@@ -39,6 +41,18 @@ _init = game_mod.ExpeditionGame.__init__
 def _seeded(self, *a, rng=None, **k):          # the room rng (question draws) seeded per island, in order
     _init(self, *a, rng=rng or random.Random(next(rngs)), **k)
 game_mod.ExpeditionGame.__init__ = _seeded
+from backend.game.expedition import coop        # round 1 of a boss battle is a talk round (mode choice) on both
+_t, _ph, _pl = coop.boss_round_type, coop.boss_phase_round, coop.boss_plain_round   # flag sides; later rounds and
+def _type(pack, cids, rn, last, rng, exclude=None, *a, **k):                       # concept and phase: the real draw
+    cid, q = _t(pack, cids, rn, last, rng, exclude, *a, **k)
+    return cid, ("talk" if rn == 0 else q)
+def _phase(pack, cids, rn, last, last_phase, rng, exclude=None, drop=()):
+    cid, q, ph = _ph(pack, cids, rn, last, last_phase, rng, exclude=exclude, drop=drop)
+    return cid, ("talk" if rn == 0 and q is not None else q), ph
+def _plain(pack, cids, rn, last, rng, exclude=None, drop=()):
+    cid, q = _pl(pack, cids, rn, last, rng, exclude=exclude, drop=drop)
+    return cid, ("talk" if rn == 0 and q is not None else q)
+coop.boss_round_type, coop.boss_phase_round, coop.boss_plain_round = _type, _phase, _plain
 from tools import loadserver
 uvicorn.run(loadserver.app(), host="127.0.0.1", port=int(sys.argv[1]), log_level="warning", ws="websockets",
             ws_max_size=65536)

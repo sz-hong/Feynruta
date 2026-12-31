@@ -94,8 +94,7 @@ def stopper(point, n, log):
     rounds = max(r for r, _u, _m in log)
     talk = min((r for r, _u, m in log if m == "offered"), default=None)
     if point == "mode":
-        if talk is None:
-            pytest.skip(f"no mode-choice round before the win for {n} players with this seed")
+        assert talk is not None, f"no mode-choice round before the win for {n} players (the launcher pins round 1)"
         return lambda rnd, i, st: rnd == talk and i == 0
     if point == "answered":
         if n == 1:
