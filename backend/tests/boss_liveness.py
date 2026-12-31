@@ -196,6 +196,12 @@ class BossFuzz:
                 self.fail(f"I1: {u} is connected but the game counts them offline")
             if u in self.g.disconnected and u not in self.hub.grace_deadline:
                 self.fail(f"I1: {u} is offline without a grace deadline")
+        if hasattr(self.g, "boss_dirty_missed"):                  # W6-P1：明確標記沒有漏掉任何改變（含 static 快取）
+            _ = self.g.boss_dirty                                 # 讀一次（同 Hub）：標記過的才算指紋
+            missed = self.g.boss_dirty_missed()
+            if missed:
+                self.fail(f"I5: boss state changed without a mark: {missed}")
+            self.run.covered.add("w6p1:marks")
         self.check_w5u()
         if not self.active:
             if BOSS in self.g.battles and self.g.battles[BOSS] is self.battle:

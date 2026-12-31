@@ -596,7 +596,16 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
   - 判定中（等 AI 結果）重啟：結果已遺失，那位玩家回到可作答（不在 `answered`、草稿不存伺服器）。
   - 快照頂層 `members` 只列**還在場**（`alive`）的成員：已離開或被擊倒的人不會被 Hub 認領這一列。認領時這位玩家已不在場或正在別的遭遇 → `BossRestoreRefused`（`LookupError`，**不是** `ValueError`）：在任何狀態改變之前拋出，Hub 放開認領、保留該列（照 §9.6 第 4 點「其他例外」）。已重建後才登島、不能接回的人：已離開或被擊倒回空清單；正在別的遭遇 → `ValueError`（Hub 只記錄，不刪列）。
   - 在島上但沒有接回這一場的成員（例如以「重新開始」登島）算**離線**（§9.4.1），不出題、不收戰鬥推送。
-  - `boss_dirty` 讀一次約 45 µs（4 人、講的回合，p50；大物件只比身分）；沒有戰鬥時是空的。
+  - **兩段快照與明確標記（W6-P1；推翻上面「純 JSON 一整份」與「每次讀取比對指紋」）**：
+    - `boss_snapshot(eid)` 回 `{v: 2, battle_id, encounter_id, pack_id, pack_revision, members, rev, over, static_rev, static, state}`。結束：`{v: 2, battle_id, encounter_id, rev, over: true}`（不變）。
+    - `static`：JSON **字串**，一回合大約變一次的部分：亂數狀態、每位成員本人的題目、答案鍵、`public`、組句卡與另一題（`free_question`、`compose_*`），內含自己的 `static_rev`。只在這些物件被換掉（出題、換題、方式回合發題）、回合或亂數物件換了時重組，`static_rev + 1`；沒變就回**同一個**字串物件。亂數存的是重組當下的狀態（還原後從這裡接著抽，跟 v1 一樣是合法的接續，不保證與沒重啟時抽到同一題）。`static_rev` 每場從 1 起，還原後接著快照的值往上加，同一個 `battle_id` 不會有兩份內容同號。
+    - `state`：小的 dict `{battle, players}`：戰鬥本體（不含亂數）與每位成員的小欄位（方式、作答、判定中等），不含任何題目或答案鍵；不經過 JSON 來回、不深拷貝大物件。
+    - `pack_revision` 每局算一次（快取）。
+    - `boss_restore(snap, user)` 收 Hub 接回的 v2（`static` 是字串或已解開的 dict），`static` 裡的 `static_rev` 必須等於列上的 `static_rev`，不等或沒有 `static` → `ValueError`（Hub 刪列）。仍收舊的 v1 一整份快照。
+    - `game.boss_active`：便宜的閘門（O(戰鬥數)，不算指紋）：有擴充房的關主戰，或結束的戰鬥還在 `boss_dirty` 裡沒回報。`False` 時 Hub 不讀 `boss_dirty`、不做任何關主的事。
+    - `boss_dirty`：會改狀態的入口（`handle`（`EXP_MOVE` 除外：身上有遭遇時移動是 no-op）、`add_player`、`remove_player`、`on_disconnect`、`on_reconnect`、`resync`、`on_grace_expired`、`on_leave`、AI 結果／失敗／重試、`on_timer_giveup`、關主戰截止時刻到了的 `on_timer`、`boss_restore`）把碰到的戰鬥記下來（使用者入口：這個人所在的戰鬥；其他：全部；回傳 LabPlan 時 `apply`／`outbound` 之後再記全部）。讀取時只替記下的戰鬥算一次指紋（變了才 `rev + 1`），另外便宜地檢查新開與消失的戰鬥。沒有人碰：不算任何指紋。
+    - 測試用 `boss_dirty_missed()`：全部重算指紋並重組 static 比對，回報漏標的戰鬥；liveness fuzz 每一步都查（I5）。
+    - 成本（`tools/bench_boss_round.py`，4 人、每回合 4 次作答＋20 次移動，同一台機器）：關主相關 CPU 每回合 2357 → 499 µs（約 21%），寫出的資料每回合約 53 KB → 17 KB（static 每回合寫一次）。
   - 提交通知遺失：由 Hub 的提交標記處理（§9.6），已提交的那一次照成功套用 flush，不會再寫同一批證據。`boss_mark_written` 不再被 Hub 呼叫。
   - **重啟前已結算回合的 XP（W6-D2；W6-R1「結算只生效一次」）**：探險 XP 只在離開時寫進這一趟的報告一次（`xp` 取 `visit_lights`），舊一趟的報告隨行程消失。所以戰鬥本體帶每位成員**這一場**累計的燈火變化 `xp: {user: n}`（和 `visit_lights` 同一個來源，跨程序累計；舊快照沒有就是 0）。重建時把它當成「之前的程序已拿到」的基數；接回時本人的 `carried_xp` **設成**（不是加上）這個基數，所以重複接回、再重啟一次（快照帶的是總和）都只算一次。本人這一趟的報告寫出時（離開房間、寬限到期移出），每一場的 `xp` 都拿掉這個人：已寫進報告的不會再被帶到下一次快照。報告的 `xp = max(0, visit_lights + carried_xp)`；接回後沒再作答就離開，參與摘要的 `xp` 也是 `carried_xp`（原本是 0）。`carried_xp` 不算這一趟的作答、燈火、回饋或學習統計（`visit.lights`、`stats` 不變）。沒有接回的人（「重新開始」、在別的島、寬限到期）不給，同 W6-R3。重啟弄丟的探索 XP 不在範圍內。
   - `boss_flush()`：緩衝中的事件包成 LabPlan（與計時器的寫入同一路徑）；只在 `apply` 清空，提交失敗時下一次回同一批（同 `event_id`）再加上新的；沒有東西 → `LabPlan.noop()`。
@@ -615,14 +624,23 @@ CREATE TABLE boss_battles (
     pack_revision TEXT NOT NULL,
     members_json  TEXT NOT NULL,             -- 開戰時的成員（JSON 陣列），認領時比對
     rev           INTEGER NOT NULL,          -- 快照的 rev
-    snapshot      TEXT NOT NULL,             -- 不透明；任何廣播、日誌、他人的 REST 都不得出現（W6-R5）
+    static_rev    INTEGER NOT NULL DEFAULT 0,-- 這一列配對的 static 版本（§9.5 v2）
+    state         TEXT NOT NULL,             -- 快照去掉 static 的部分；不透明，任何廣播、日誌、他人的 REST 都不得出現（W6-R5）
     owner_session INTEGER,                   -- 正在跑這場戰鬥的場次；NULL = 等待認領
     started_at    REAL NOT NULL,             -- 第一次寫入的時刻（注入時鐘）；24 h 期限從這裡算
     updated_at    REAL NOT NULL
-) WITHOUT ROWID
+) WITHOUT ROWID;
+CREATE TABLE boss_battle_static (            -- W6-P1：大段（約一回合變一次），static_rev 變了才寫
+    battle_id  TEXT PRIMARY KEY,
+    static_rev INTEGER NOT NULL,
+    static     TEXT NOT NULL                 -- 不透明，同上
+) WITHOUT ROWID;
+-- 觸發器：刪 boss_battles 的列時一併刪 static（over、關閉、清除、已結束場次，任何一條路徑都兩段一起刪）
 ```
 
-**寫入**（同一筆交易，W6-R2）：擴充房的一次派送（玩家動作、計時器、離島、斷線）之後 `game.boss_dirty` 非空，Hub 在送出**任何**東西（請求者的 `RESULT`、隊友的推送）之前開一筆交易，內容是：
+**兩段（W6-P1）**：`boss_snapshot` v2（§9.5）交出 `static`（快取的 JSON 字串、`static_rev`）與小的 `state`。每次轉移只 upsert `boss_battles`（不含 static）；`static_rev` 與本房間**已提交**的不同（開戰、新回合、認領後第一次寫）才在同一筆交易另寫 `boss_battle_static`，且只在本場次擁有該列時寫（`INSERT … SELECT … WHERE EXISTS(owner = 本場次)`）。「已提交」只在交易成功（或標記查到）後才前進，所以失敗重試會再帶 static。讀取以 `static_rev` 相等為條件 join；不相等就不給 static，`boss_restore` 以 `ValueError` 拒絕、Hub 刪列。認領時取回的 static 視為已寫。啟動時，今天分支建立、仍是單段（有 `snapshot` 欄）的 `boss_battles` 直接換成兩段的表（未發布，列不保留）。v1 單段快照（沒有 `static`）照寫在 `state`。
+
+**寫入**（同一筆交易，W6-R2）：擴充房的一次派送（玩家動作、計時器、離島、斷線）之後 `game.boss_dirty` 非空（W6-P1：先看 O(1) 的 `game.boss_active`，為假就不讀 `boss_dirty`、不做任何關主戰的事；每次派送最多讀一次 `boss_dirty`，讀到的集合直接交給提交），Hub 在送出**任何**東西（請求者的 `RESULT`、隊友的推送）之前開一筆交易，內容是：
 
 1. `game.boss_flush()`（LabPlan）：緩衝中的證據事件與 `lesson_attempts`；
 2. `take_saves()` 取出的全部存檔；
@@ -645,7 +663,7 @@ CREATE TABLE boss_battles (
 
 **關閉與維護**：戰鬥在遊戲中結束（贏、撤退、全員離開）時，`over: true` 的快照在同一筆交易刪除該列。遊戲已結束（最後一人離開）而最後那一筆沒寫進去：同 `_final_retry`，每 `storage_retry_s` 重試、最多 `storage_retry_max` 次，存檔與刪列不隨房間丟掉。安全網：啟動時（清成 NULL 之前）與每小時清除，刪掉擁有者場次已有 `ended_at` 的列。**正常關機（SIGTERM）不刪**：關機不經過遊戲內的結束，計時器與寬限 task 被取消，最後一次提交的快照留著等認領。每小時的清除（§2.5）刪掉 `owner_session IS NULL` 且 `started_at` 超過 24 h 的列。
 
-**負載**：每次戰鬥轉移多一條 upsert（快照 ≤ 約 12 KB），存檔與證據併成一筆交易。§11.3 門檻不變；每次轉移的寫入成本由壓測量測並記錄。
+**負載**：每次戰鬥轉移多一條小 upsert（`state`），static 約一回合一次；存檔、證據、提交標記併成同一筆交易（一次轉移一筆交易，不另開）。§11.3 門檻不變；每回合（4 人）的交易數、寫入位元組與 CPU 由壓測量測並記錄。
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |
@@ -655,7 +673,10 @@ CREATE TABLE boss_battles (
 | AC-SYNC-48 | 列的 `started_at` 為 25 h 前，或 `pack_revision` 不同 | 甲登島 | 列被刪；沒有還原、沒有扣分或燈火 |
 | AC-SYNC-49 | 戰鬥轉移的交易注入 `StorageError` | 甲送出答案 | 甲收到 `STORAGE_RETRY`，沒有 `RESULT`；隊友沒有推送；下一次提交成功後才送出 |
 | AC-SYNC-50 | 實際的 Server 行程，在關主戰中 | 分別以 SIGTERM 與 SIGKILL 停止，再啟動 | 兩種情況該列都還在，登島後還原 |
-| AC-SYNC-51 | 戰鬥在遊戲中結束 | — | 同一筆交易刪除該列 |
+| AC-SYNC-51 | 戰鬥在遊戲中結束 | — | 同一筆交易刪除該列（兩段都刪） |
+| AC-SYNC-52 | v2 快照，同一回合內數次轉移 | 甲、乙依序作答 | static 只在第一次寫；之後每次只寫小列；寫入失敗後的重試再帶 static；查到標記的那次算已寫 |
+| AC-SYNC-53 | 沒有關主戰的擴充房 | 移動、互動 | 不讀 `boss_dirty`，沒有關主戰的交易 |
+| AC-SYNC-54 | 今天分支建立的資料庫（單段 `boss_battles`） | 啟動 | `init()` 成功，換成兩段的表 |
 
 ## 10. AI 背景任務上限
 

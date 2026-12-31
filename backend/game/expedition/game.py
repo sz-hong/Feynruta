@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import logging
 import math
 import random
@@ -1799,3 +1800,65 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
 
     def replay_data(self) -> dict:
         return {"mode": self.mode}
+
+
+# ---------------------------------------------------------------------- W6-P1：關主戰的明確標記（SPEC-EXP-SYNC §9.5）
+#
+# Hub 呼叫的每個會改狀態的入口都包一層：前後碰到的關主戰記進 _boss_marked（boss_dirty 只替這些算指紋）。
+# 以使用者為主的入口標記這個人所在的戰鬥；計時器只在關主戰的截止時刻到了才標記全部；AI 結果標記全部。
+# EXP_MOVE 不標記：身上有遭遇時移動是 no-op（_on_exp_move），不會碰到戰鬥。
+
+def _install_boss_marking(cls) -> None:
+    def by_user(name):
+        orig = getattr(cls, name)
+
+        @functools.wraps(orig)
+        def wrapped(self, user, *a, **kw):
+            return self._boss_around(user, lambda: orig(self, user, *a, **kw))
+        setattr(cls, name, wrapped)
+
+    def by_all(name):
+        orig = getattr(cls, name)
+
+        @functools.wraps(orig)
+        def wrapped(self, *a, **kw):
+            return self._boss_around(None, lambda: orig(self, *a, **kw))
+        setattr(cls, name, wrapped)
+
+    for name in ("add_player", "remove_player", "on_disconnect", "on_reconnect", "resync", "on_grace_expired",
+                 "on_leave"):
+        by_user(name)
+    for name in ("on_timer_giveup", "on_ai_result", "on_ai_failed", "on_ai_retry"):
+        by_all(name)
+
+    handle = cls.handle
+
+    @functools.wraps(handle)
+    def handle_w(self, user, msg_type, payload):
+        if msg_type == "EXP_MOVE":
+            return handle(self, user, msg_type, payload)
+        return self._boss_around(user, lambda: handle(self, user, msg_type, payload))
+    cls.handle = handle_w
+
+    on_timer = cls.on_timer
+
+    @functools.wraps(on_timer)
+    def on_timer_w(self, now):
+        if self.exp_ai and self.battles:
+            ds = (self.boss_next_deadline(), self.boss_offline_next_deadline(), self.boss_absent_next_deadline())
+            if any(d is not None and d <= now for d in ds):
+                return self._boss_around(None, lambda: on_timer(self, now))
+        return on_timer(self, now)
+    cls.on_timer = on_timer_w
+
+    restore = cls.boss_restore
+
+    @functools.wraps(restore)
+    def restore_w(self, snap, user):
+        out = restore(self, snap, user)
+        self._boss_touch({snap.get("encounter_id")} if isinstance(snap, dict) else set())
+        return out
+    cls.boss_restore = restore_w
+
+
+_install_boss_marking(ExpeditionGame)
