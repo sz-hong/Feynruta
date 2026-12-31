@@ -28,7 +28,7 @@ from .boss_offline import BossOfflineMixin
 from .boss_restore import BossSnapshotMixin
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
-from .port import PortMixin
+from .port import UNKNOWN_SHOWN_KEY, PortMixin, shown_unknown
 from .lab import LabMixin, check_followup_answer, followup_from
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
@@ -355,6 +355,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
             p.hp = p.hp_max
         self.players[user] = p
         if self.exp_ai:
+            if save and shown_unknown(save):              # W6-R12：歷程不明不當成「沒出過」（存檔保留標記）
+                p.eai[UNKNOWN_SHOWN_KEY] = True
             self._lab_on_add(p)
             self._port_on_add(p)                         # G10：登島目標，同趟凍結（W5-3）
         self.humans.append(user)

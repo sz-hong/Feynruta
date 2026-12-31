@@ -19,6 +19,7 @@ import random
 from shared.protocol import ErrorCode, ProtocolError, server_message
 
 from ..base import ALL, Outbound, to_user
+from .port import UNKNOWN_SHOWN_KEY
 from .boss_phases import boss_phase_round, boss_plain_round
 from .questions import LINES, boss_round_question, boss_round_type, grade, make_question
 
@@ -387,8 +388,10 @@ class CoopMixin:
                                    None if key.get("item_id") in seen_any else key.get("context_id"))
                      for i, (_, key) in enumerate(qs)]
             # W5v：第二級要「沒出過」：把本人的已出題併進 SureWrong.items（副本，不改共用的 view）
-            merged = {u: dataclasses.replace(v, sure_wrong=tuple(dataclasses.replace(sw, items=sw.items | shown[u])
-                                                                 for sw in v.sure_wrong)) if shown[u] else v
+            unknown = {u for u in views if self.players[u].eai.get(UNKNOWN_SHOWN_KEY)}   # W6-R12
+            merged = {u: dataclasses.replace(v, sure_wrong=tuple(
+                          dataclasses.replace(sw, items=sw.items | shown[u], known=sw.known and u not in unknown)
+                          for sw in v.sure_wrong)) if shown[u] or u in unknown else v
                       for u, v in views.items()}
             picks = pick_boss_items(merged, players=list(b.get("active", b["alive"])), concept_id=cid, candidates=cands)
             for u, (slot, reason) in list(picks.items()):    # 保險：拿到的題已出過就不附原因
