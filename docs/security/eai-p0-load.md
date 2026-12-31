@@ -1631,3 +1631,62 @@ the same 600 s.
 **Rerun when W6-P1 lands.** The script is ready: `scratchpad/w5/rerun_w6p1.sh <image> <prefix>`. It runs bench, ref,
 then G50 new, G50 control (f8917ae), G50 new, G50 control, M new, M control, ref, bench. Each run takes the lock on
 its own, and the control is interleaved so host drift shows.
+
+### W6.1 Rerun on b3e08e5 (W6-P1 fix): latency, tx and correctness pass; lock wait fails on single windows (the control fails it once too)
+
+**Setup.**
+- Image `qa-b3e08e5` built from `git archive b3e08e5`: W6-P1 two-part boss storage, explicit dirty marks and a cheap
+  gate, plus the D2/Q2 fixes. Control image `qa-f8917ae`, refs `qa-6d6fdb5`, with the same commands as §W6.
+- Script `rerun_w6p1.sh qa-b3e08e5 FB`. Each run took `suite.lock` on its own, 14:36–16:38 UTC 2026-12-31. The order
+  was bench, FBR1, then G50 new / control / new / control, then M new / M control, FBR2, bench, then py-spy. The
+  coordinator's gate and my test runs interleaved between runs, never during one. The busy check saw no pytest sample
+  during any run; host load max 1.33–1.83.
+- **Host changed again** (the machine was replaced; I restarted dockerd). Bench at 0.5 CPU: 105.3 before and 101.2
+  after (12-26: 91; §W6 host: 121). Unlimited: 80.8 before and 51.1 after. The refs moved during the chain (other p95
+  91 → 58 ms, CPU per request 2.68 → 2.48), so I compare only with the interleaved control.
+
+| §11.3 row | FBG50a / FBG50b (b3e08e5) | FBCG50a / FBCG50b (control f8917ae) | FBM (b3e08e5) | FBCM (control) | FBR1 / FBR2 |
+| --- | --- | --- | --- | --- | --- |
+| other p95 < 300 ms | 146.4 / 182.5 PASS | 108.2 / 113.5 PASS | 93.9 PASS | 74.4 PASS | 91.2 / 58.1 PASS |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 171.4/284.8; 217.6/392.5 PASS | 115.6/183.9; 123.1/198.0 PASS | 96.5/145.1 PASS | 78.6/99.8 PASS | PASS |
+| tx p95 < 50 ms (max of windows) | 0.68 / 1.07 PASS | 0.59 / 0.58 PASS | 0.58 PASS | 0.55 PASS | 3.90 / 0.49 PASS |
+| room lock wait p95 < 100 ms (max of windows) | 128.5 / 186.3 **FAIL**: 3 and 7 of 60 windows over 100; median 0.002 / 0.003 | 0.003 PASS / 121.6 **FAIL**: 0 and 2 of 60 windows over 100 | 88.3 PASS | 0.001 PASS | 0.001 PASS |
+| non-injected errors = 0 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
+| duplicate / missing settlements; G08 dup / missing | 0/0 (2606, 2382); 0/0 PASS | 0/0 (2780, 2735); 0/0 PASS | 0/0 (3585) PASS | 0/0 (3561) PASS | 0/0 PASS |
+| RSS < 400 MB | 161 / 160 PASS | 165 / 165 PASS | 158 PASS | 158 PASS | 139 / 137 PASS |
+| server log ERROR / Traceback | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| core-ms per replied request; throttled | 2.32, 2.48; 0.94, 0.96 | 2.24, 2.22; 0.92, 0.92 | 2.81; 0.74 | 2.64; 0.62 | 2.68, 2.48; 0.73, 0.51 |
+| replied requests; battles | 124 306, 115 783; 1 362, 1 250 | 130 566, 129 202; 1 449, 1 426 | 98 571 | 98 783 | |
+
+**Verdict per row.**
+- **Other p95, EXP_LAB p95/p99, tx, errors, duplicate/missing, G08 rows, RSS: PASS** on every b3e08e5 run, G50 and
+  M. W6-P1 removed the §W6 failure: other p95 is 146–183 ms against 1 080–1 332 on a46dddd, and lock-wait median is
+  0.002 ms against 401–482.
+- **Room lock wait: FAIL on b3e08e5 G50**, both runs. Single windows go over 100 ms: 3/60 (max 128) and 7/60 (max
+  186). **The control fails this row too** in one of its two runs (FBCG50b: 2/60, max 122) and passes in the other.
+  On the §W6 host the control had 20/59 such windows. So this row is not met by the new image or by the previous line
+  on these hosts. The new image has more spikes than the control on this host: 10 vs 2 windows over 2 runs each.
+- **M (churn, no boss traffic): every row PASS**, including lock wait (max 88.3 ms). The same-host control also passes
+  every row. The §W6 FAM failure on other p95 (366 ms) doesn't repeat here: 93.9 against a control of 74.4.
+
+**Against the control.**
+- The new image is still slower than f8917ae: other p95 is 1.35 and 1.61× the control in G50, and 1.26× in M.
+  EXP_LAB p95 is 1.48 and 1.77× in G50, and 1.23× in M.
+- CPU per request: G50 +4 % and +12 % (2.32, 2.48 vs 2.23); M +6 % (2.81 vs 2.64). Battles done in 600 s are 6 % and
+  12 % fewer than the paired control.
+- On a46dddd, G50 used 34 % more CPU per request. Most of the regression is gone; a smaller one remains. It also
+  shows on M, which has no boss battles.
+
+**Profile (py-spy, 20 rooms G08, 30+120 s, diagnostic only).**
+- CPU per request: 2.40 vs 2.34 core-ms (+2.6 %; a46dddd was +7 %).
+- Inclusive share of all samples:
+  - `Hub.handle`: 2.8 % vs 2.2 % (a46dddd 6.0 vs 4.1).
+  - `_boss_commit`: 0.6 points (a46dddd 1.9).
+  - `boss_dirty`/scan/fingerprint and `boss_snapshot`: 0.1 each (a46dddd 0.6 and 0.8).
+- The largest new item is the marking wrapper `_install_boss_marking.handle_w` → `BossSnapshotMixin._boss_around` at
+  0.7 %. It wraps every expedition `handle`, which may explain why M, with no boss battles, is also about 6 % above
+  the control. That attribution is unconfirmed: I didn't profile M.
+
+**Open.** The lock-wait row stays unmet, by the new image (10 windows) and by the control (2 windows) on this host.
+I'm not calling it a pass. The remaining CPU and latency gap to the control is within the other thresholds. It is for
+the owners of W6-P1 to decide whether the marking wrapper should cost less.
