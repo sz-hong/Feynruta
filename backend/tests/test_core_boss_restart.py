@@ -224,7 +224,7 @@ async def test_first_answer_commits_before_result_and_teammates(w):
     r = await h.send("amy", "EXP_ANSWER", answer())
     assert r["type"] == "RESULT"
     (row,) = seen["rows"]
-    assert row["owner_session"] == room.session_id and f"{SECRET}-amy" in row["snapshot"]
+    assert row["owner_session"] == room.session_id and f"{SECRET}-amy" in row["state"]
     assert [e[0] for e in seen["events"]] == ["amy", "amy"]            # boss_started、answered 同一筆交易
     assert len(battles(h, "bob")) == bob_before + 1
     assert not room.game.boss_dirty
@@ -250,7 +250,7 @@ async def test_storage_error_holds_result_and_teammate_pushes(w):
     assert kinds.index("EXP_BATTLE") < kinds.index("ERROR")
     assert after[kinds.index("EXP_BATTLE")]["payload"] == {"my_answer": f"{SECRET}-amy"}
     (row,) = w.rows()
-    assert f"{SECRET}-amy" in row["snapshot"]
+    assert f"{SECRET}-amy" in row["state"]
     assert len(w.q("SELECT 1 FROM events WHERE type = 'BOSS_TEST'")) == 2
 
 
@@ -461,7 +461,7 @@ async def test_resync_that_changes_state_is_committed_before_it_is_sent(w):
         await real(text)
     h.conns["amy"].ws.send_text = spy
     await h.send("amy", "EXP_ANSWER", answer())
-    assert '"round_opened":true' in seen["row"]["snapshot"]
+    assert '"round_opened":true' in seen["row"]["state"]
     assert not room.game.boss_dirty
 
 

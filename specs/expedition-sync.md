@@ -615,14 +615,23 @@ CREATE TABLE boss_battles (
     pack_revision TEXT NOT NULL,
     members_json  TEXT NOT NULL,             -- 開戰時的成員（JSON 陣列），認領時比對
     rev           INTEGER NOT NULL,          -- 快照的 rev
-    snapshot      TEXT NOT NULL,             -- 不透明；任何廣播、日誌、他人的 REST 都不得出現（W6-R5）
+    static_rev    INTEGER NOT NULL DEFAULT 0,-- 這一列配對的 static 版本（§9.5 v2）
+    state         TEXT NOT NULL,             -- 快照去掉 static 的部分；不透明，任何廣播、日誌、他人的 REST 都不得出現（W6-R5）
     owner_session INTEGER,                   -- 正在跑這場戰鬥的場次；NULL = 等待認領
     started_at    REAL NOT NULL,             -- 第一次寫入的時刻（注入時鐘）；24 h 期限從這裡算
     updated_at    REAL NOT NULL
-) WITHOUT ROWID
+) WITHOUT ROWID;
+CREATE TABLE boss_battle_static (            -- W6-P1：大段（約一回合變一次），static_rev 變了才寫
+    battle_id  TEXT PRIMARY KEY,
+    static_rev INTEGER NOT NULL,
+    static     TEXT NOT NULL                 -- 不透明，同上
+) WITHOUT ROWID;
+-- 觸發器：刪 boss_battles 的列時一併刪 static（over、關閉、清除、已結束場次，任何一條路徑都兩段一起刪）
 ```
 
-**寫入**（同一筆交易，W6-R2）：擴充房的一次派送（玩家動作、計時器、離島、斷線）之後 `game.boss_dirty` 非空，Hub 在送出**任何**東西（請求者的 `RESULT`、隊友的推送）之前開一筆交易，內容是：
+**兩段（W6-P1）**：`boss_snapshot` v2（§9.5）交出 `static`（快取的 JSON 字串、`static_rev`）與小的 `state`。每次轉移只 upsert `boss_battles`（不含 static）；`static_rev` 與本房間**已提交**的不同（開戰、新回合、認領後第一次寫）才在同一筆交易另寫 `boss_battle_static`，且只在本場次擁有該列時寫（`INSERT … SELECT … WHERE EXISTS(owner = 本場次)`）。「已提交」只在交易成功（或標記查到）後才前進，所以失敗重試會再帶 static。讀取以 `static_rev` 相等為條件 join；不相等就不給 static，`boss_restore` 以 `ValueError` 拒絕、Hub 刪列。認領時取回的 static 視為已寫。啟動時，今天分支建立、仍是單段（有 `snapshot` 欄）的 `boss_battles` 直接換成兩段的表（未發布，列不保留）。v1 單段快照（沒有 `static`）照寫在 `state`。
+
+**寫入**（同一筆交易，W6-R2）：擴充房的一次派送（玩家動作、計時器、離島、斷線）之後 `game.boss_dirty` 非空（W6-P1：先看 O(1) 的 `game.boss_active`，為假就不讀 `boss_dirty`、不做任何關主戰的事；每次派送最多讀一次 `boss_dirty`，讀到的集合直接交給提交），Hub 在送出**任何**東西（請求者的 `RESULT`、隊友的推送）之前開一筆交易，內容是：
 
 1. `game.boss_flush()`（LabPlan）：緩衝中的證據事件與 `lesson_attempts`；
 2. `take_saves()` 取出的全部存檔；
@@ -645,7 +654,7 @@ CREATE TABLE boss_battles (
 
 **關閉與維護**：戰鬥在遊戲中結束（贏、撤退、全員離開）時，`over: true` 的快照在同一筆交易刪除該列。遊戲已結束（最後一人離開）而最後那一筆沒寫進去：同 `_final_retry`，每 `storage_retry_s` 重試、最多 `storage_retry_max` 次，存檔與刪列不隨房間丟掉。安全網：啟動時（清成 NULL 之前）與每小時清除，刪掉擁有者場次已有 `ended_at` 的列。**正常關機（SIGTERM）不刪**：關機不經過遊戲內的結束，計時器與寬限 task 被取消，最後一次提交的快照留著等認領。每小時的清除（§2.5）刪掉 `owner_session IS NULL` 且 `started_at` 超過 24 h 的列。
 
-**負載**：每次戰鬥轉移多一條 upsert（快照 ≤ 約 12 KB），存檔與證據併成一筆交易。§11.3 門檻不變；每次轉移的寫入成本由壓測量測並記錄。
+**負載**：每次戰鬥轉移多一條小 upsert（`state`），static 約一回合一次；存檔、證據、提交標記併成同一筆交易（一次轉移一筆交易，不另開）。§11.3 門檻不變；每回合（4 人）的交易數、寫入位元組與 CPU 由壓測量測並記錄。
 
 | 案例 | 給定 | 操作 | 必須觀察到 |
 | --- | --- | --- | --- |
@@ -655,7 +664,10 @@ CREATE TABLE boss_battles (
 | AC-SYNC-48 | 列的 `started_at` 為 25 h 前，或 `pack_revision` 不同 | 甲登島 | 列被刪；沒有還原、沒有扣分或燈火 |
 | AC-SYNC-49 | 戰鬥轉移的交易注入 `StorageError` | 甲送出答案 | 甲收到 `STORAGE_RETRY`，沒有 `RESULT`；隊友沒有推送；下一次提交成功後才送出 |
 | AC-SYNC-50 | 實際的 Server 行程，在關主戰中 | 分別以 SIGTERM 與 SIGKILL 停止，再啟動 | 兩種情況該列都還在，登島後還原 |
-| AC-SYNC-51 | 戰鬥在遊戲中結束 | — | 同一筆交易刪除該列 |
+| AC-SYNC-51 | 戰鬥在遊戲中結束 | — | 同一筆交易刪除該列（兩段都刪） |
+| AC-SYNC-52 | v2 快照，同一回合內數次轉移 | 甲、乙依序作答 | static 只在第一次寫；之後每次只寫小列；寫入失敗後的重試再帶 static；查到標記的那次算已寫 |
+| AC-SYNC-53 | 沒有關主戰的擴充房 | 移動、互動 | 不讀 `boss_dirty`，沒有關主戰的交易 |
+| AC-SYNC-54 | 今天分支建立的資料庫（單段 `boss_battles`） | 啟動 | `init()` 成功，換成兩段的表 |
 
 ## 10. AI 背景任務上限
 
