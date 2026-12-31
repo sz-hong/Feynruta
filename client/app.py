@@ -107,6 +107,7 @@ class MainWindow(QMainWindow):
         self._redeclare: Optional[str] = None   # None／armed（等登入後第一則 EXP_WORLD）／sent／drop_world／drop_rest／drop_battle
         self._redeclare_ok = 0
         self._battle_eid: Optional[str] = None  # 本人進行中的關主回合（最近一則沒結束的 EXP_BATTLE）
+        self._session_gen = 0                   # W6-Q2：場次被 Server 收掉時加一；之前送出的動作晚到的回覆一律不處理
         self._lab_inflight: dict[str, dict] = {}  # 已送出、還沒回覆的 EXP_LAB（action_id → payload；SPEC-EXP-SYNC §1）
         self.port_card: Optional[dict] = None   # W5-1：港口裡眼前的回港卡（重新載入時重送）
         self._port_done: set[str] = set()        # 已選過（接受／先不要）的 card_id：之後的補送不再出現
@@ -402,6 +403,13 @@ class MainWindow(QMainWindow):
             self.set_screen("room")
 
     def _leave_room(self) -> None:
+        self._clear_session()
+        self.ws.send("LEAVE_ROOM", {})
+        self._to_harbor()
+
+    def _clear_session(self) -> None:
+        """離開場次時的本機清理（自己離開、或 Server 已經沒有這個場次，W6-Q2）。"""
+        self._session_gen += 1
         self.voice.cancel("leave")
         self._exp_code, self._redeclare, self._battle_eid = None, None, None
         self.exp = {}
@@ -409,13 +417,28 @@ class MainWindow(QMainWindow):
         self._recap_visit = None
         self._lab_inflight = {}
         self.naval = {}
-        self.ws.send("LEAVE_ROOM", {})
+
+    def _to_harbor(self) -> None:
         user = self.state.user
         self.state.reset()
         self.state.user = user
         self.state.left_room = True
         self.set_screen("lobby")
         self._refresh_rooms()
+
+    SESSION_SCREENS = ("explore", "naval", "game", "room")
+    GONE_TEXT = "伺服器重新啟動過，或你離線太久，已經離開原本的場次。"
+    GONE_ISLE_TEXT = "進度已存檔，再出航就能繼續；如果剛才正在打關主，選「繼續上次進度」會接回那一場。"
+
+    def _session_gone(self) -> None:
+        """W6-Q2（client-ui §7.3）：重連的 AUTH 說 in_session: false，畫面卻還在場次 → 清乾淨（不送 LEAVE_ROOM）、回港口、通知一次。"""
+        isle = self.screen == "explore"
+        connected = self.state.connected
+        self._clear_session()
+        self._to_harbor()
+        self.state.connected = connected
+        self.harbor_enter()                      # 港口裡的船重新出現（status connected 時畫面還不在大廳）
+        self.notice("已離開場次", self.GONE_TEXT + (self.GONE_ISLE_TEXT if isle else ""))
 
     # ------------------------------------------------------------------ 學習歷程（M3）
 
@@ -456,7 +479,11 @@ class MainWindow(QMainWindow):
         if problem:
             return error_text(problem)
 
+        gen = self._session_gen
+
         def reply(msg: dict) -> None:
+            if gen != self._session_gen:
+                return                                   # W6-Q2：場次已經沒了，晚到的回覆不改畫面、不提示
             ok = msg["type"] == "RESULT"
             if not ok:
                 self.toast(error_text(msg["payload"]["code"]), "error")
@@ -492,7 +519,11 @@ class MainWindow(QMainWindow):
         if lab_action:
             self._lab_inflight[payload["action_id"]] = payload
 
+        gen = self._session_gen
+
         def reply(msg: dict) -> None:
+            if gen != self._session_gen:
+                return                                   # W6-Q2：場次已經沒了，晚到的回覆不改畫面、不提示、不重送
             ok = msg["type"] == "RESULT"
             p = msg.get("payload") or {}
             if lab_action and self._lab_inflight.get(payload["action_id"]) is payload:
@@ -744,7 +775,11 @@ class MainWindow(QMainWindow):
         if problem:
             return problem
 
+        gen = self._session_gen
+
         def reply(msg: dict) -> None:
+            if gen != self._session_gen:
+                return                                   # W6-Q2
             ok = msg["type"] == "RESULT"
             p = msg.get("payload") or {}
             if not ok:
@@ -800,6 +835,8 @@ class MainWindow(QMainWindow):
             # W5q：重連時人在島上、這次登入有 pos_batch_v1 → 等 Server 放回原島（第一則 EXP_WORLD）再重新宣告
             self._redeclare = ("armed" if POS_BATCH_FEATURE in self.features and self.screen == "explore"
                                and self._exp_code else None)
+            if (msg.get("payload") or {}).get("in_session") is False and self.screen in self.SESSION_SCREENS:
+                self._session_gone()                     # W6-Q2：沒有這個欄位（舊 Server、開關關）或 true 都不動
         if t in ("BOAT_UPDATE", "BOAT_BATCH", "BOAT_LEFT"):   # BOAT_BATCH：定時合併的多艘船位置
             self.bridge.emit_event("boat", type=t, **(msg.get("payload") or {}))
             return

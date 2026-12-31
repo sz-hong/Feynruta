@@ -739,10 +739,11 @@ class Hub:
         return default_registry().supports(pack)         # 每個活動的模型版本都登錄過（w4-content §5）
 
     def auth_payload(self, user: str) -> dict:
-        """AUTH 的 RESULT：開關開啟時帶 features（SPEC-EXP-SYNC §5）。"""
+        """AUTH 的 RESULT：開關開啟時帶 features（SPEC-EXP-SYNC §5）與 in_session（W6-Q2，protocol §2 AUTH）。"""
         out: dict = {"user": {"username": user}}
         if self.settings.exp_ai_enabled:
             out["features"] = [EXP_AI_FEATURE, POS_BATCH_FEATURE]     # W5m：位置合併只在開關開啟時協商
+            out["in_session"] = self.lobby.room_of(user) is not None   # W6-Q2：仍在某個房間（含寬限期內）
         return out
 
     def _set_pos_batch(self, room: Optional[Room], user: str, declared: bool) -> None:
