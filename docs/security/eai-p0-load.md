@@ -1557,3 +1557,77 @@ then keep the misconception (always the wrong choice, no variant). `check_db` re
 
 Tests on f8917ae: the W5v, W4-SEC and AC-EAI-07 files passed (228). The new leak check
 `test_flow_w5v_pick_leak.py` passed 3 + 5 times; see `eai-p0-review.md`.
+
+## W6. 50-room rerun on a46dddd (W6-1 boss commit, W6-2 offline wait): §11.3 FAIL; regression W6-P1
+
+**Setup.**
+- Image `qa-a46dddd` built from `git archive a46dddd` (W6-1 boss snapshot and commit marker, W6-D1 fix,
+  `BossRestoreRefused`). Tool: qa-w6. The container mounts `tools/loadserver.py` from qa-w6; the f8917ae image imports
+  it without error.
+- Commands as in W5.20: G50 = `--w4-traffic --g08-traffic --g08-blind --sure-wrong-share 0.25`, 50 rooms, 60+600 s,
+  G env; M = W4 traffic, G env, 60+600 s; refs = image `qa-6d6fdb5`, empty env, 30+180 s. Thresholds unchanged.
+- Each run took `suite.lock` on its own, 08:55–11:02 UTC 2026-12-31: bench, FAR1, FAG50, FAG50b, FAM, FAR2, bench,
+  then the same-host control **FCG50** (image `qa-f8917ae`, same G50 command) and two py-spy diagnostics (20 rooms).
+  The busy check saw no pytest sample during any run; host load max 1.39–2.4.
+- **The host is not the W5 host.** The machine was replaced (dockerd had to be started by hand). Bench at 0.5 CPU:
+  121.6 and 120.9 ms (12-26: 91.1 and 92.2); unlimited 69.5 and 69.2 ms (12-26: 41.0), about 1.3–1.7× slower per
+  core. On this host even the references run at 0.89–0.91 throttled (12-26: 0.20), and their p95 is 200–253 ms
+  (12-26: 9–10 ms). So absolute figures are not comparable with W5.20; only the same-host control is.
+
+| §11.3 row | FAG50 (a46dddd) | FAG50b (a46dddd) | FCG50 control (f8917ae, same host) | FAM (a46dddd, churn) | FAR1 / FAR2 (6d6fdb5) |
+| --- | --- | --- | --- | --- | --- |
+| other p95 < 300 ms | 1331.7 **FAIL** | 1079.9 **FAIL** | 270.4 PASS | 366.2 **FAIL** | 237.0 / 200.8 PASS |
+| EXP_LAB p95 / p99 < 500 / 1000 ms | 983.1 / 1192.1 **FAIL** | 900.1 / 1104.8 **FAIL** | 397.7 / 581.6 PASS | 386.6 / 590.3 PASS | 253.3 / 312.5; 207.1 / 286.7 PASS |
+| tx p95 < 50 ms (max of windows) | 211.6 **FAIL** | 132.4 **FAIL** | 0.85 PASS | 0.71 PASS | 3.27 / 0.54 PASS |
+| room lock wait p95 < 100 ms (max of windows) | 690.7 **FAIL** (median 482) | 697.9 **FAIL** (median 401) | 281.7 **FAIL** (median 0.005) | 313.4 **FAIL** (median 0.003) | 0.001 / 0.001 PASS |
+| non-injected errors = 0 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 / 0 PASS |
+| duplicate / missing settlements; G08 dup / missing | 0 / 0 (1469); 0 / 0 PASS | 0 / 0 (1551); 0 / 0 PASS | 0 / 0 (2192); 0 / 0 PASS | 0 / 0 (2929) PASS | 0 / 0 PASS |
+| RSS < 400 MB | 150 PASS | 147 PASS | 162 PASS | 156 PASS | 138 / 139 PASS |
+| server log ERROR / Traceback | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| CPU; throttled; core-ms per replied request | 49.6 %; 1.00; 3.80 | 49.4 %; 0.99; 3.62 | 49.6 %; 0.99; 2.77 | 48.7 %; 0.96; 3.31 | 47.8 %, 0.91, 3.09 / 46.6 %, 0.89, 2.99 |
+| battles; replied requests | 773; 78 261 | 814; 81 812 | 1 154; 107 269 | —; 88 245 | |
+
+**Verdict.**
+- **G50 on a46dddd: FAIL** on 4 rows (other p95, EXP_LAB p95/p99, tx, lock wait), both runs. The same-host control
+  passes the latency and tx rows. So the latency, tx and lock-wait failures are a regression, recorded as **W6-P1**
+  (owners lab-engine and backend-core, assigned by the coordinator). Correctness rows all pass: no duplicate or missing
+  settlement, no duplicate G08 row, no error.
+- The lock-wait row also fails on the control (max of windows 281.7 ms, median 0.005 ms) and on FAM (313.4 / 0.003).
+  These are single windows on a host that runs even the references at ~0.9 throttled. For a46dddd it fails in every
+  window: median 401–482 ms.
+- **FAM: FAIL** on other p95 (366.2 ms) and on lock wait (single window). There is no same-host M control, so I can't
+  attribute this to a46dddd. Its CPU per request relative to the references is 1.09 (F9M 1.08 on 12-26), which
+  suggests the host rather than W6. The rerun should add an M control.
+- The thresholds and the seams are unchanged.
+
+**CPU per request against the same-host references** (mean of FAR1/FAR2 = 3.04 core-ms):
+
+| Run | core-ms / request | relative to refs | 12-26 equivalent |
+| --- | --- | --- | --- |
+| FAG50, FAG50b (a46dddd) | 3.80, 3.62 | 1.25, 1.19 | — |
+| FCG50 (f8917ae) | 2.77 | 0.91 | F9G50 0.85 |
+| FAM (a46dddd) | 3.31 | 1.09 | F9M 1.08 |
+
+With boss traffic, a46dddd costs about 34 % more CPU per request than f8917ae on the same host (3.71 / 2.77). It
+saturates the 0.5 CPU quota, and the queue then grows. The client did 28 % fewer requests and 31 % fewer battles in
+the same 600 s.
+
+**Where the extra CPU goes (py-spy, 20 rooms G08, 30+120 s, not saturated; diagnostic only).**
+- Per-request CPU at 20 rooms is 4.07 vs 3.80 core-ms (+7 %). Latency still passes there (other p95 73.7 vs 59.4 ms).
+- Inclusive share of all samples:
+  - `Hub.handle`: 6.0 % on a46dddd vs 4.1 % on f8917ae.
+  - The new code under it: `Hub._boss_commit` 1.9 points, of which `boss_snapshot` plus `_jsonable` 0.8 (a deepcopy
+    and a JSON round trip of the battle per transition), and `boss_dirty` → `_boss_scan` → `_boss_fingerprint` 0.6.
+  - Also `_boss_due` 0.4, `put_boss_battle` 0.3, and more `json.dumps` / `loads` and `Database._write`.
+- `boss_dirty` is a property that rescans and rehashes every battle (`repr()` of the battle and of each member's
+  `current`, blake2b) on each read. In process, one read costs 33–54 µs on this host with one battle of 2–4 players.
+  A non-move request reads it 3–5 times (`EXP_BOSS_MODE` 5, `EXP_CHAT` 3; moves and idle ticks 0). These are the
+  `_boss_due` calls before and after `game.handle`, in `dispatch` and in `_boss_commit`. That is 0.1–0.27 ms per
+  request before any snapshot is written, all under the room lock.
+- The room lock is held across the boss upsert transaction. That explains lock-wait p95 ≈ 400–480 ms: the tx max
+  rises to 132–212 ms when the writer queue backs up.
+- Without a fix I can't say which part dominates at 50 rooms. The rerun will show it.
+
+**Rerun when W6-P1 lands.** The script is ready: `scratchpad/w5/rerun_w6p1.sh <image> <prefix>`. It runs bench, ref,
+then G50 new, G50 control (f8917ae), G50 new, G50 control, M new, M control, ref, bench. Each run takes the lock on
+its own, and the control is interleaved so host drift shows.
