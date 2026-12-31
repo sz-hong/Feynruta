@@ -596,7 +596,16 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
   - 判定中（等 AI 結果）重啟：結果已遺失，那位玩家回到可作答（不在 `answered`、草稿不存伺服器）。
   - 快照頂層 `members` 只列**還在場**（`alive`）的成員：已離開或被擊倒的人不會被 Hub 認領這一列。認領時這位玩家已不在場或正在別的遭遇 → `BossRestoreRefused`（`LookupError`，**不是** `ValueError`）：在任何狀態改變之前拋出，Hub 放開認領、保留該列（照 §9.6 第 4 點「其他例外」）。已重建後才登島、不能接回的人：已離開或被擊倒回空清單；正在別的遭遇 → `ValueError`（Hub 只記錄，不刪列）。
   - 在島上但沒有接回這一場的成員（例如以「重新開始」登島）算**離線**（§9.4.1），不出題、不收戰鬥推送。
-  - `boss_dirty` 讀一次約 45 µs（4 人、講的回合，p50；大物件只比身分）；沒有戰鬥時是空的。
+  - **兩段快照與明確標記（W6-P1；推翻上面「純 JSON 一整份」與「每次讀取比對指紋」）**：
+    - `boss_snapshot(eid)` 回 `{v: 2, battle_id, encounter_id, pack_id, pack_revision, members, rev, over, static_rev, static, state}`。結束：`{v: 2, battle_id, encounter_id, rev, over: true}`（不變）。
+    - `static`：JSON **字串**，一回合大約變一次的部分：亂數狀態、每位成員本人的題目、答案鍵、`public`、組句卡與另一題（`free_question`、`compose_*`），內含自己的 `static_rev`。只在這些物件被換掉（出題、換題、方式回合發題）、回合或亂數物件換了時重組，`static_rev + 1`；沒變就回**同一個**字串物件。亂數存的是重組當下的狀態（還原後從這裡接著抽，跟 v1 一樣是合法的接續，不保證與沒重啟時抽到同一題）。`static_rev` 每場從 1 起，還原後接著快照的值往上加，同一個 `battle_id` 不會有兩份內容同號。
+    - `state`：小的 dict `{battle, players}`：戰鬥本體（不含亂數）與每位成員的小欄位（方式、作答、判定中等），不含任何題目或答案鍵；不經過 JSON 來回、不深拷貝大物件。
+    - `pack_revision` 每局算一次（快取）。
+    - `boss_restore(snap, user)` 收 Hub 接回的 v2（`static` 是字串或已解開的 dict），`static` 裡的 `static_rev` 必須等於列上的 `static_rev`，不等或沒有 `static` → `ValueError`（Hub 刪列）。仍收舊的 v1 一整份快照。
+    - `game.boss_active`：便宜的閘門（O(戰鬥數)，不算指紋）：有擴充房的關主戰，或結束的戰鬥還在 `boss_dirty` 裡沒回報。`False` 時 Hub 不讀 `boss_dirty`、不做任何關主的事。
+    - `boss_dirty`：會改狀態的入口（`handle`（`EXP_MOVE` 除外：身上有遭遇時移動是 no-op）、`add_player`、`remove_player`、`on_disconnect`、`on_reconnect`、`resync`、`on_grace_expired`、`on_leave`、AI 結果／失敗／重試、`on_timer_giveup`、關主戰截止時刻到了的 `on_timer`、`boss_restore`）把碰到的戰鬥記下來（使用者入口：這個人所在的戰鬥；其他：全部；回傳 LabPlan 時 `apply`／`outbound` 之後再記全部）。讀取時只替記下的戰鬥算一次指紋（變了才 `rev + 1`），另外便宜地檢查新開與消失的戰鬥。沒有人碰：不算任何指紋。
+    - 測試用 `boss_dirty_missed()`：全部重算指紋並重組 static 比對，回報漏標的戰鬥；liveness fuzz 每一步都查（I5）。
+    - 成本（`tools/bench_boss_round.py`，4 人、每回合 4 次作答＋20 次移動，同一台機器）：關主相關 CPU 每回合 2357 → 499 µs（約 21%），寫出的資料每回合約 53 KB → 17 KB（static 每回合寫一次）。
   - 提交通知遺失：由 Hub 的提交標記處理（§9.6），已提交的那一次照成功套用 flush，不會再寫同一批證據。`boss_mark_written` 不再被 Hub 呼叫。
   - **重啟前已結算回合的 XP（W6-D2；W6-R1「結算只生效一次」）**：探險 XP 只在離開時寫進這一趟的報告一次（`xp` 取 `visit_lights`），舊一趟的報告隨行程消失。所以戰鬥本體帶每位成員**這一場**累計的燈火變化 `xp: {user: n}`（和 `visit_lights` 同一個來源，跨程序累計；舊快照沒有就是 0）。重建時把它當成「之前的程序已拿到」的基數；接回時本人的 `carried_xp` **設成**（不是加上）這個基數，所以重複接回、再重啟一次（快照帶的是總和）都只算一次。本人這一趟的報告寫出時（離開房間、寬限到期移出），每一場的 `xp` 都拿掉這個人：已寫進報告的不會再被帶到下一次快照。報告的 `xp = max(0, visit_lights + carried_xp)`；接回後沒再作答就離開，參與摘要的 `xp` 也是 `carried_xp`（原本是 0）。`carried_xp` 不算這一趟的作答、燈火、回饋或學習統計（`visit.lights`、`stats` 不變）。沒有接回的人（「重新開始」、在別的島、寬限到期）不給，同 W6-R3。重啟弄丟的探索 XP 不在範圍內。
   - `boss_flush()`：緩衝中的事件包成 LabPlan（與計時器的寫入同一路徑）；只在 `apply` 清空，提交失敗時下一次回同一批（同 `event_id`）再加上新的；沒有東西 → `LabPlan.noop()`。

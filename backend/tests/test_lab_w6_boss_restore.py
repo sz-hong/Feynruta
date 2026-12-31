@@ -81,7 +81,8 @@ def test_ac_w6_1_1_snapshot_is_pure_json_and_small(quiz):
     raw = json.dumps(s1)
     assert json.loads(raw) == s1 and len(raw.encode()) < 16_000
     assert {"v", "battle_id", "encounter_id", "pack_id", "pack_revision", "members", "rev", "over"} <= set(s1)
-    assert s1["v"] == 1 and s1["over"] is False and s1["members"] == ["amy", "ben", "cal"]
+    assert s1["v"] == 2 and s1["over"] is False and s1["members"] == ["amy", "ben", "cal"]
+    assert isinstance(s1["static"], str) and s1["static_rev"] >= 1 and {"battle", "players"} == set(s1["state"])
 
 
 def test_ac_w6_1_2_dirty_tracks_changes_and_ends_with_over(quiz):
@@ -95,7 +96,7 @@ def test_ac_w6_1_2_dirty_tracks_changes_and_ends_with_over(quiz):
     b.g.boss_dirty.clear()
     bid = bt["battle_id"]
     for u in ("amy", "ben"):
-        b.deliver(b.g._battle_leave(u, bt))
+        b.leave(u)                                       # an entry point (the Hub never calls _battle_leave)
     assert b.g.boss_dirty == {BOSS}
     s = b.g.boss_snapshot(BOSS)
     assert s["over"] is True and s["battle_id"] == bid
@@ -242,13 +243,13 @@ def test_ac_w6_1_12_refused_restore_raises_value_error(quiz, case):
     nb.add("amy", b.p("amy").save())
     user = "amy"
     if case == "v":
-        snap["v"] = 2
+        snap["v"] = 3
     elif case == "revision":
         snap["pack_revision"] = "x" * 8
     elif case == "member":
         user = "zed"
     elif case == "concepts":
-        snap["battle"]["concept_ids"] = ["other"]
+        snap["state"]["battle"]["concept_ids"] = ["other"]
     elif case == "opened":
         nb.g.opened.add(BOSS)
     elif case == "busy":
@@ -322,7 +323,7 @@ def test_ac_w6_1_15_departed_or_knocked_out_member_is_never_offered_or_restored(
     late["members"] = ["amy", "cal"]                      # even if a stale copy lists him
     for snap in (early, late):
         if snap is early:
-            snap["battle"]["alive"] = ["cal"]
+            snap["state"]["battle"]["alive"] = ["cal"]
         with pytest.raises(BossRestoreRefused):           # not ValueError: the Hub releases the claim, keeps the row
             nb.g.boss_restore(snap, "amy")
         assert BOSS not in nb.g.battles and BOSS not in nb.g.busy and nb.p("amy").current is None
@@ -444,14 +445,14 @@ def test_ac_w6_d2_3_a_report_already_written_is_not_carried(quiz):
     cal = b.p("cal").visit_lights
     assert _report(b, "cal")["xp"] == cal                 # normal leave: written in the old process
     s = _snap(b)
-    assert "cal" not in s["members"] and "cal" not in (s["battle"].get("xp") or {})
+    assert "cal" not in s["members"] and "cal" not in (s["state"]["battle"].get("xp") or {})
 
 
 def test_ac_w6_d2_4_old_snapshot_without_the_field_restores_with_zero(quiz):
     b, _ = _quiz_box(2)
     _round1(b)
     s = _snap(b)
-    s["battle"].pop("xp", None)
+    s["state"]["battle"].pop("xp", None)
     nb, _ = _restart(b, ("amy",), snap=s)
     assert nb.p("amy").carried_xp == 0 and _report(nb, "amy")["xp"] == 0
 
@@ -464,4 +465,84 @@ def test_ac_w6_d2_5_a_member_not_attached_gets_nothing(quiz):
     nb = Box(("zed",), seed=11)
     nb.add("amy", saves["amy"])                           # "start over" / another island: no restore call
     assert nb.p("amy").carried_xp == 0
-    assert "carried_xp" not in nb.p("amy").save() and "xp" in s["battle"]
+    assert "carried_xp" not in nb.p("amy").save() and "xp" in s["state"]["battle"]
+
+
+# ---------------------------------------------------------------- W6-P1: two-part snapshot, explicit marks
+
+def test_ac_w6_p1_1_static_is_cached_within_a_round_and_bumps_with_new_questions(quiz):
+    b, _bt = _quiz_box(2)
+    s1, s2 = b.g.boss_snapshot(BOSS), b.g.boss_snapshot(BOSS)
+    assert s1["static"] is s2["static"] and s1["static_rev"] == s2["static_rev"]
+    _answer(b, "amy")                                     # same round: only the state changes
+    s3 = b.g.boss_snapshot(BOSS)
+    assert s3["static"] is s1["static"] and s3["state"] != s1["state"]
+    _answer(b, "ben")                                     # round settled, new questions
+    s4 = b.g.boss_snapshot(BOSS)
+    assert s4["static_rev"] == s1["static_rev"] + 1 and s4["static"] != s1["static"]
+    assert len(json.dumps(s4["state"])) < 3000 < len(s4["static"])
+    assert json.loads(json.dumps(s4["state"])) == s4["state"]           # JSON-safe without a round trip
+    for u in ("amy", "ben"):                              # private material only in static, never in state
+        assert "key" not in s4["state"]["players"][u] and "question" not in s4["state"]["players"][u]
+
+
+def test_ac_w6_p1_2_restore_takes_the_joined_form_old_v1_and_refuses_mismatched_parts(quiz):
+    from backend.game.expedition.boss_restore import BossSnapshotMixin
+    b, _ = _quiz_box(2)
+    keep = {k: b.p("amy").current.get(k) for k in ("key", "question")}
+    v2 = _snap(b)
+    v1 = {**BossSnapshotMixin._boss_join(v2), "v": 1}
+    for snap in (v2, v1):
+        nb, _ = _restart(b, ("amy",), snap=json.loads(json.dumps(snap)))
+        assert {k: nb.p("amy").current.get(k) for k in keep} == keep
+    for bad in ({**v2, "static_rev": v2["static_rev"] + 1}, {**v2, "static": None}):
+        nb = Box(("zed",), seed=11)
+        nb.add("amy", b.p("amy").save())
+        with pytest.raises(ValueError):
+            nb.g.boss_restore(bad, "amy")
+        assert BOSS not in nb.g.battles
+
+
+def test_ac_w6_p1_3_a_restored_battle_continues_static_rev(quiz):
+    b, _ = _quiz_box(2)
+    _answer(b, "amy")
+    _answer(b, "ben")
+    s = _snap(b)
+    nb, _ = _restart(b, ("amy", "ben"), snap=s)
+    assert nb.g.boss_snapshot(BOSS)["static_rev"] > s["static_rev"]
+
+
+def test_ac_w6_p1_4_boss_active_and_dirty_cost_nothing_when_untouched(quiz, monkeypatch):
+    nb = Box(("zed",), seed=11)
+    nb.g.exp_ai = 1
+    assert nb.g.boss_active is False and nb.g.boss_dirty == set()
+    b, _bt = _quiz_box(2)
+    assert b.g.boss_active is True
+    d = b.g.boss_dirty
+    d.difference_update(set(d))
+    calls = []
+    real = type(b.g)._boss_fingerprint
+    monkeypatch.setattr(type(b.g), "_boss_fingerprint", lambda self, bb: calls.append(1) or real(self, bb))
+    for _ in range(50):
+        assert b.g.boss_dirty == set()                    # nobody touched the battle: no fingerprint at all
+    assert calls == []
+    _answer(b, "amy")
+    assert b.g.boss_dirty == {BOSS} and len(calls) == 1
+    _ = b.g.boss_dirty
+    assert len(calls) == 1                                # once per touch, not per read
+    b.g.boss_dirty.clear()
+    for u in ("amy", "ben"):
+        b.leave(u)
+    assert b.g.boss_dirty == {BOSS} and b.g.boss_snapshot(BOSS)["over"] is True and b.g.boss_active is True
+    b.g.boss_dirty.difference_update({BOSS})
+    assert b.g.boss_active is False
+
+
+def test_ac_w6_p1_5_marks_never_miss_a_change(quiz):
+    b, _bt = _quiz_box(3)
+    for step in (lambda: _answer(b, "amy"), lambda: b.deliver(b.g.on_disconnect("ben")), lambda: b.tick(3),
+                 lambda: b.deliver(b.g.on_reconnect("ben")), lambda: _answer(b, "ben"), lambda: _answer(b, "cal"),
+                 lambda: b.leave("cal"), lambda: b.tick(60)):
+        step()
+        _ = b.g.boss_dirty
+        assert b.g.boss_dirty_missed() == []
