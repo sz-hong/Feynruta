@@ -100,6 +100,8 @@ class Gunner:
     answers: list[dict] = field(default_factory=list)
     # AC-SYNC-06d：每一筆已判定作答 (concept_id, point_id, success, 作答時刻)；只給 learning_report 的 lesson_checks
     checks: list[tuple] = field(default_factory=list)
+    # W6-4：本人已收到更正與出處的 (concept_id, point_id)（自己的結果或逾時）；之後同重點的作答是看過答案的練習
+    shown: set = field(default_factory=set)
 
     @property
     def score(self) -> int:
@@ -268,6 +270,8 @@ class NavalGame(BaseGame):
     def _dud(self, g: Gunner, verdict: str, now: float) -> list[Outbound]:
         q = g.current
         g.current = None
+        if q is not None and verdict != "closed":         # 逾時也送出更正（W6-4：之後同重點不是獨立作答）
+            g.shown.add((q.key.get("concept_id"), q.key.get("point_id")))
         g.ready_at = now + RELOAD
         out = [Outbound(to_user(g.user), server_message("SEA_RESULT", {
             "qid": q.qid if q else None, "action": q.action if q else None, "verdict": verdict, "effect": "dud",
@@ -468,8 +472,13 @@ class NavalGame(BaseGame):
                  "effect": effect, "amount": amount, "correction": key.get("correction"),
                  "source": key.get("source", ""), "calibration": calibration_points(level, verdict == "ok")}
         g.answers.append(entry)
-        if key.get("concept_id") and key.get("point_id") and key.get("origin") != "ai":
-            g.checks.append((key["concept_id"], key["point_id"], verdict == "ok", now))
+        # W6-4（PM 2026-12-26）：只列本人有效、獨立的作答——ok 或 wrong；部分正確不是答錯也不是答對；
+        # 本人已看過這個重點的更正（自己的結果、逾時）之後的作答是練習。隊友的結果只送隊友，不影響本人。
+        pt = (key.get("concept_id"), key.get("point_id"))
+        if (pt[0] and pt[1] and key.get("origin") != "ai" and verdict in ("ok", "wrong")
+                and pt not in g.shown):
+            g.checks.append((pt[0], pt[1], verdict == "ok", now))
+        g.shown.add(pt)
         out = [Outbound(to_user(user), server_message("SEA_RESULT", {
             "qid": q.qid, "action": q.action, "verdict": verdict, "effect": effect, "amount": amount, "level": level,
             "detail": detail, "correction": key.get("correction"), "source": key.get("source", ""),

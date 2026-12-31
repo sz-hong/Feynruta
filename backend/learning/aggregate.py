@@ -304,7 +304,7 @@ class _Partition:
         sw, sup, has_first, part, oks, has_tr, its = self.point(pid)
         verb = e["verb"]
         iid = e.get("item_id")
-        if verb in SETTLE_VERBS and iid is not None and iid not in its:
+        if verb in SETTLE_VERBS and iid not in its:   # None＝有不知道是哪一題的舊列（W6-R12：歷程不明）
             its = its | {iid}                          # 寫入時複製：上一層的集合不動
         first = (verb in SETTLE_VERBS and verb in FIRST_VERBS and f["is_first"]
                  and e.get("qtype") not in NON_FIRST_QTYPES and f["independent"])
@@ -328,7 +328,7 @@ class _Partition:
             pt = self.point(pid)
             if pt[0]:
                 ctx = frozenset(self.flags._get("point_ctx", pid) or ()) - {None}
-                sw.append(SureWrong(pid, tuple(pt[0]), ctx, pt[6]))
+                sw.append(SureWrong(pid, tuple(pt[0]), ctx, pt[6] - {None}, None not in pt[6]))
         return DirectorView(pack_id, concept_id, tuple(sw), self._attr("firsts"), self._attr("fups"),
                             self.next_step(pts, due_points))
 

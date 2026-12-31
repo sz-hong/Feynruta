@@ -534,6 +534,9 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
     # 給複習光點（xp_ledger，reason "review"）；更新章節階段（probe 通過：probe 場且所有 sampled 都 success → probe_passed=True）；
     # 計算獎章並存新得到的；存 replay。回傳 user -> LEARNING_UPDATE payload。
 async def history(db, user) -> list[dict]       # [{session_id, pack_id, mode, stars, xp, ended_at}]，新到舊
+async def learner_model(db, user, now) -> dict
+    # 探險報告讀不截斷的 stats（summary_version），較早的報告讀 answer_summary（SPEC-EXP-LEARN §5.1）。
+    # 兩者都沒有時才讀 log，舊報告遭截斷的作答無法回補。吹牛大會讀 log，其餘模式讀 concepts[].points。
 async def profile(db, user, now) -> dict        # {total_xp, xp_by_reason, calibration_curve:[{session_id, ended_at, average}],
                                                 #  badges: progress(), stages:[{pack_id, chapter_id, stage, probe_passed}], due_reviews: int,
                                                 #  learner_model: {concepts:[...], skills:[...]}（expedition.md §9.2）}
@@ -664,7 +667,7 @@ DailyGame(pack, player: str, items: list[dict], judge="manual"|"ai", rng=None, g
 
 - `stages.next_stage(stage, recent) -> str`（移除 `probe_passed` 參數）：不足 3 筆 → 不變（`transition` 視為 `novice`）；`rate < 0.5` → `novice`；`rate ≥ 0.7` → `expert`；其他不變。`STAGES = ["novice", "expert"]`。
 - `review.lesson_candidates(report)`：`bet ≥ 2` 且 `success=False` 的重點（欄位 `bet_level` 取 `bet`）。`next_mastery`、`challenge` 不變。
-- `service.daily_items(db, pack, user, now, rng) -> list[dict]`：依序取（最多 5 題）錯題本中該主題包未解決且到期（`due_d1 ≤ now` 且未做第 1 天，或 `due_d7 ≤ now`）的錯題（`kind="lesson"`、`lesson_id`）→ 到期概念（`next_due ≤ now`，每個概念從其重點中以 `rng` 抽 1 條，`kind="concept"`）→ 不足 3 題時，從使用者玩過的該主題包概念（沒有則全部概念）隨機補 `kind="practice"`。`item_id` 依序為 `d1`、`d2`…。
+- `service.daily_items(db, pack, user, now, rng) -> list[dict]`：依序取（最多 5 題）錯題本中該主題包到期（§5.4 `lesson_due` 為真）的錯題（`kind="lesson"`、`lesson_id`）→ 到期概念（`next_due ≤ now`，每個概念從其重點中以 `rng` 抽 1 條，`kind="concept"`）→ 不足 3 題時，從使用者玩過的該主題包概念（沒有則全部概念）隨機補 `kind="practice"`。`item_id` 依序為 `d1`、`d2`…。
 - `service.record_session`：依 `report["mode"]`：
   - `bridge`／`solo`：同 §5.6（概念紀錄、間隔複習、錯題再挑戰與新增、複習加給、階段）。
   - `hunt`：只存結果與獎章。
@@ -713,6 +716,7 @@ too_close(fake: str, truth: str) -> bool        # 模組層級函式
 - `FIB_RESULT.options[].votes` 為票數；不揭露作者與投票者。
 - `ADVANCE`（建立者）：`FIB_WRITE` 中強制進入投票（沒寫的人該輪沒有選項）；`FIB_VOTE` 中強制公布（沒投的人該輪 0 分）。
 - 斷線、暫停、寬限逾時同 §6.2；放棄的玩家不再被等待。
+- 場上有至少兩位真人時，任一真人主動離開（`LEAVE_ROOM`）即結算。只計已公布的輪次，未完成的輪次不計分、不進重播。保留每位真人已取得的分數和學習紀錄，只有留場者收到結算和學習更新。只剩一位真人時離開則以 `ABANDONED` 結束，AI 船長不計入人數。
 - `learning_report()`：`{"mode": "fib", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "lesson_checks", "counts": {"fog_hits": truth_hits, "fib_fooled": fooled}, "fib": {"rounds", "truth_hits", "fooled"}}`。`lesson_checks`（AC-SYNC-06d）：本人每一輪的投票 `{concept_id, point_id, success, ago_s}`，`success`＝押中真話；該輪除了真話之外沒有別人的說法可選（只剩真話）、或沒投票，不列。`replay_data()`：`{"mode": "fib", "rounds": [{round, point_id, prompt, correction, options(含 is_truth、votes)}]}`（不含作者與投票者）。
 
 ### 7.3 大廳、Hub、學習紀錄
@@ -743,7 +747,7 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - 動作：`SEA_STEER`、`SEA_HELM`、`SEA_DRAW`、`SEA_ANSWER`、`SEA_CANCEL`（naval.md §5、§7）。
 - 斷線不暫停（船長放開舵、作答中的題目作廢）；`on_reconnect` 重送 `SEA_START`（或 `SEA_END`）；`on_grace_expired`／`on_leave` 移除玩家；一隊沒人時另一隊以 `forfeit` 獲勝；沒人時 `finished=True` 且 `score_public=None`（不寫紀錄）。
 - `learning_report()`：`{"mode": "naval", "stars": 0, "xp", "concepts"（信心 2–3 卻沒答對的題目）, "calibration", "flags": [], "lesson_checks", "counts": {"naval_damage", "naval_answers", "naval_wins"}, "naval": {team, winner, reason, won, score, damage, healed, self_damage, answers, correct, feedback}}`。`replay_data()`：`{"mode": "naval", "winner", "reason", "ships", "leaderboard", "events": [{kind, team, user, amount, volley?}]}`。
-- `lesson_checks`（砲戰與吹牛大會，AC-SYNC-06d、PM Q12）：本人每一筆已判定的作答，依作答順序 `[{concept_id, point_id, success: bool, ago_s: float}]`。砲戰：`ok`／`partial`／`wrong` 都列（`success` 只有 `ok`；逾時、取消不列；`origin = ai` 的題目不列），`point_id` 是題目 key 的重點（同錯題本的對應）。`ago_s`＝作答到產生報告（對局結束）的秒數，以遊戲時鐘計；`record_report` 以 `now − ago_s` 作為作答時刻（`occurred_at`）判定窗口。**只給 `challenge()` 用**：不進 `concepts`，掌握度、錯題本、校準、雷達、XP 與現行相同；有這個欄位的報告，錯題再挑戰只看它（`concepts` 不再挑戰），沒有這個欄位的舊報告照舊。不含題目、答案或他人資料，不送給 Client、不進重播。
+- `lesson_checks`（砲戰與吹牛大會，AC-SYNC-06d、PM Q12）：本人每一筆已判定的作答，依作答順序 `[{concept_id, point_id, success: bool, ago_s: float}]`。砲戰：只列本人有效、獨立的作答（W6-4，PM 2026-12-26）——`ok`（`success: true`）與 `wrong`（`false`）；`partial` 不是答錯也不是答對，不列；逾時、取消、斷線作廢的題目不列；`origin = ai` 的題目不列；本人在這一場已收到同一重點的更正（自己任一筆作答的結果，或逾時）之後，同重點的作答是看過答案的練習，不列（取消不送更正，不算看過）。隊友的結果只送隊友本人，不影響本人。`point_id` 是題目 key 的重點（同錯題本的對應）。`ago_s`＝作答到產生報告（對局結束）的秒數，以遊戲時鐘計；`record_report` 以 `now − ago_s` 作為作答時刻（`occurred_at`）判定窗口。**只給 `challenge()` 用**：不進 `concepts`，掌握度、錯題本、校準、雷達、XP 與現行相同；有這個欄位的報告，錯題再挑戰只看它（`concepts` 不再挑戰），沒有這個欄位的舊報告照舊。不含題目、答案或他人資料，不送給 Client、不進重播。
 - 經驗值：`("naval", max(0, 傷害＋修船−炸膛))`；獲勝隊伍中沒離開的人另加 `("naval_win", 3)`。
 
 ### 8.2 大廳與 Hub

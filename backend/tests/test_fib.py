@@ -734,6 +734,44 @@ def test_snapshot_is_json_and_hides_authors():
     assert not contains_key(snap, {"author", "authors", "voters"})
 
 
+def test_member_leaves_mid_vote_settles_only_revealed_rounds():
+    g = Fib()
+    g.start()
+    g.play_round()
+    g.write_all()
+    for u in ("a1", "a2"):
+        g.vote(u, g.truth_id(u))
+    before = len(g.inbox["b1"])
+    g.deliver(g.m.on_leave("b1"))
+    assert g.m.finished and g.step == "SUMMARY" and "b1" not in g.m.active
+    assert len(g.inbox["b1"]) == before
+    assert g.m.score_public["rounds"] == 1
+    assert len(g.m.replay_data()["rounds"]) == 1
+    for u in ("a1", "a2"):
+        assert g.score(u)["rounds"] == 1 and g.score(u)["xp"] == 2
+    for report in g.m.learning_report().values():
+        assert report["fib"]["rounds"] == 1 and report["xp"] == 2
+    assert g.m.on_leave("a2") == []
+
+
+def test_member_leaves_while_another_is_disconnected_clears_pause_before_summary():
+    g = Fib()
+    g.start()
+    g.deliver(g.m.on_disconnect("a2"))
+    g.deliver(g.m.on_leave("b1"))
+    assert g.m.finished and not g.m.paused
+    assert [m["type"] for m in g.inbox["a1"]][-3:] == ["SESSION_RESUMED", "STEP", "SCORE_REPORT"]
+    assert g.m.on_grace_expired("a2") == []
+
+
+def test_solo_leave_with_bots_is_still_abandoned():
+    g = Fib(teams={"A": ["a1"], "B": []}, ai_seats=3)
+    g.start()
+    g.deliver(g.m.on_leave("a1"))
+    assert g.m.finished and g.m.score_public is None
+    assert g.sent("SESSION_END")[-1][0].message["payload"]["reason"] == "ABANDONED"
+
+
 def test_grace_expired_player_not_awaited_in_write():
     g = Fib(rounds=1)
     g.start()
