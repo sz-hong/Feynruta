@@ -220,6 +220,8 @@ class CoopMixin:
         b = {"encounter_id": enc.encounter_id, "hp": hp, "hp_max": hp, "round": 0, "last_type": None,
              "concept_ids": enc.ref.get("concept_ids") or [enc.concept_id], "members": list(members),
              "alive": list(members), "left": [], "answered": {}, "last": [], "over": False}
+        if self.exp_ai:                                  # W6-1：整場不變的識別碼（快照、還原用）
+            b["battle_id"], b["rev"] = self._new_id("boss"), 0
         self.battles[enc.encounter_id] = b
         self.busy[enc.encounter_id] = members[0]
         name = self._boss_name(enc)
@@ -272,7 +274,9 @@ class CoopMixin:
         log.warning("boss_material_shortage %s", row)
         sent = self.__dict__.setdefault("_shortage_sent", set())
         for u in b["alive"]:                             # SPEC-EVENT boss_material_shortage（每人每趟每關主一筆；不評量）
-            p = self.players[u]
+            p = self.players.get(u)
+            if p is None:
+                continue
             if (u, p.visit_id, b["encounter_id"]) in sent:
                 continue
             sent.add((u, p.visit_id, b["encounter_id"]))
@@ -280,6 +284,16 @@ class CoopMixin:
                                round=min(99, b["round"]))
 
     def _battle_questions(self, b: dict) -> bool:
+        r = b.get("rng")                                 # W6-1：還原的戰鬥照快照的亂數接著抽
+        if r is None:
+            return self._battle_questions_draw(b)
+        saved, self.rng = self.rng, r
+        try:
+            return self._battle_questions_draw(b)
+        finally:
+            self.rng = saved
+
+    def _battle_questions_draw(self, b: dict) -> bool:
         """這一回合：每位在場的人各一題（同一種題型、不同題目）。
         G.3（旗標 boss_phases）：依階段定題型；沒有合法輪替 → 記教材不足、回 False（呼叫端以撤退結束）。"""
         exclude = self.world.excluded or None              # SPEC-PACK §1.9：擴充房的洩答排除（一般房為空）
@@ -487,7 +501,8 @@ class CoopMixin:
         pub = {**self._battle_public(b), **{k: True for k in ("won", "retreat") if k in end},
                **({"reason": end["reason"]} if "reason" in end else {})}
         # 結束時通知所有還在島上、沒有自己離開的參戰者（含被擊倒的人）；還沒結束時通知還在場的人
-        notify = [u for u in b["members"] if u not in b["left"] and u in self.players] if end else list(b["alive"])
+        notify = ([u for u in b["members"] if u not in b["left"] and u in self.players] if end
+                  else [u for u in b["alive"] if u in self.players])    # W6-1：還原後還沒回來的人不在島上
         out: list[Outbound] = []
         for u in notify:
             msg: dict = {"battle": pub}

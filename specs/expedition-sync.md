@@ -586,6 +586,14 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 - `game.boss_dirty: set[str]`：狀態變了的關主戰 `encounter_id`（開戰、出題、選方式、作答鎖定、回合結算、成員離開或離線、結束）。backend-core 在 `take_saves()` 之後讀，與同一次 dispatch 的存檔同一筆交易寫入，提交後自行清空；交易失敗就留著，下次再寫。
 - `game.boss_snapshot(encounter_id) -> dict`：純 JSON。頂層可讀欄位 `v`（1）、`battle_id`（整場不變，還原後沿用）、`encounter_id`、`pack_id`、`pack_revision`、`members`、`rev`（每次變動 +1）、`over`。其餘不透明：回合狀態（體力、回合、階段、上一題型、`answered`、`modes`、`out`、額度剩餘秒數）、每位成員本人的題目、答案鍵、首答、方式、`pick_reason`、組句卡與遊戲亂數狀態。所有時間存**剩餘秒數**，停機時間不計入。`over: true`（已結束或不認得）→ 刪除該列。
 - `game.boss_restore(snapshot, user) -> list[Outbound]`：在認領的島 `add_player` 之後呼叫。第一次重建戰鬥，之後每位進島的成員各呼叫一次。回傳本人的副本（重連副本加 `restored: true`）。`v` 不認得、`pack_revision` 不同、不是成員、這座島的同一關主已開或忙碌 → `ValueError`（backend-core 刪除該列，不扣不給）。計時從那位玩家載入完成（這次呼叫）起繼續；還沒回來的成員視為離線（§9.4.1），從認領起算 `grace_sec` 沒回來就退出。
+- 實作細節（W6-1，lab-engine）：
+  - `boss_dirty` 每次讀取時比對每一場的狀態指紋（回合狀態與成員本人的題目、方式、作答；不含亂數與剩餘秒數），變了就 `rev + 1`、加入集合；結束的戰鬥加入一次，之後 `boss_snapshot` 回 `{v, battle_id, encounter_id, rev, over: true}`。`boss_snapshot` 不改任何狀態，同一狀態呼叫兩次結果相同（剩餘秒數依呼叫當下計算）。
+  - 遊戲亂數：快照存這一場當下的亂數狀態；還原的戰鬥之後抽題用自己的亂數（照快照接著抽），不用新島的房間亂數。進行中的戰鬥照舊用房間亂數。
+  - 計時：額度在扣時存剩下的秒數（停表）；選方式的 `sent_at`／`ready_at` 存成相對秒數。還原時（第一位登島的人載入完成）接著算。
+  - 還沒回來的成員：視為離線（§9.4.1），從認領起算 `grace_sec` 還沒登這座島就退出（不扣不給）。他的題目留在伺服器，回來時原樣接回。
+  - 判定中（等 AI 結果）重啟：結果已遺失，那位玩家回到可作答（不在 `answered`、草稿不存伺服器）。
+  - 已離開或被擊倒的成員：`boss_restore` 不拋錯、不接回、回空清單（第一位是他時仍重建戰鬥給其他人）。
+  - `boss_flush()`：緩衝中的事件包成 LabPlan（與計時器的寫入同一路徑）；只在 `apply` 清空，提交失敗時下一次回同一批（同 `event_id`）再加上新的；沒有東西 → `LabPlan.noop()`。
 - 結算只生效一次：已作答的燈火與體力已隨當時的存檔寫入，還原不重算；`answered` 原樣還原，回合只結算一次。草稿不存在伺服器，只還原已鎖定的作答。快照內容只送本人，不進任何廣播、log 或別人的 REST（W6-R5）。
 
 ## 10. AI 背景任務上限

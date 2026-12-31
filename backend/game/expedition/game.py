@@ -25,6 +25,7 @@ from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .boss_modes import BossModeMixin
 from .boss_offline import BossOfflineMixin
+from .boss_restore import BossSnapshotMixin
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
 from .port import PortMixin
@@ -285,7 +286,7 @@ def _ai_verdict(result, key: str) -> Optional[str]:
     return v if v in ("ok", "partial") else "wrong"
 
 
-class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOfflineMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOfflineMixin, BossSnapshotMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
@@ -1089,7 +1090,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
         ds = [self.move_deadline()]
         if self.exp_ai:
             ds += [self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline(),
-                   self.boss_offline_next_deadline()]
+                   self.boss_offline_next_deadline(), self.boss_absent_next_deadline()]
         ds = [d for d in ds if d is not None]
         return min(ds) if ds else None
 
@@ -1097,7 +1098,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
         moves = self.flush_moves(now) + self.flush_batch(now)
         if not self.exp_ai:
             return moves
-        return (moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.boss_offline_on_timer(now)
+        return (moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.boss_offline_on_timer(now) + self.boss_absent_on_timer(now)
                 + self.lab_on_timer(now))
 
     def on_timer_giveup(self, now: float) -> list[Outbound]:
