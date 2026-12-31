@@ -574,7 +574,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 - **本回合**：W（還在場、本回合有題、還沒定的人）裡只剩離線者，且至少一位參戰者在線時，起算全隊這一回合的**合計**額度 `boss_offline_wait_s`（`lab_cfg`，預設 10 秒，試玩值）。有人回來就停表（剩餘額度凍結），再離線接著扣，不重置。額度用完時，W 上每位離線者記 `unanswered {unanswered_reason: disconnected}`（任何題型；`answered` 裡 `damage 0`），不呼叫 `_apply`：不算答錯、不扣血、不扣燈火、不進日誌、錯題與到期複習，不算個人學習機會。然後照常結算。原有較早的截止（選方式倒數）照原樣，先到先算。截止含等號：`now ≥ 截止` 即用完；回來的請求與計時器同一時刻到，先記用完再處理回來。
 - **後續回合**：出題時仍離線的參戰者這一回合**不出題、不等他**（`b["out"]`；本人副本 `sitting_out: true`），回來之後從下一回合起照常出題。已作答後才離線：已在 `answered`，不拖延，回合照常結算，他的作答照常計入。
 - **全員離線（含單人）**：沒有在線的參戰者時額度不走、選方式倒數不記逾時、回合不推進；保留到寬限期滿，各自退出，最後一人退出時撤退。出題時沒有任何在線的參戰者 → 這一回合暫停出題（`held`），第一位回來的人回來時才出題。
-- **畫面**：`battle.members[].offline: true`（離線的參戰者）；有離線的參戰者時 `battle.offline_wait = {users, left_s, running}`（`users`：本回合有題、還沒定的離線者；`left_s`：剩餘額度，無條件進位；`running`：是否在扣）。狀態切換（開始扣、停表、用完）時送一則 `EXP_BATTLE` 給在線的參戰者。共用快照，不含任何人的題目或作答。
+- **畫面**：`battle.members[].offline: true`（離線的參戰者）；有本回合有題、還沒定的離線者時才有 `battle.offline_wait = {users, left_s, running}`（`users`：這些人，不會是空的；`left_s`：剩餘額度，無條件進位；`running`：是否在扣）。狀態切換（開始扣、停表、用完）時送一則 `EXP_BATTLE` 給在線的參戰者。共用快照，不含任何人的題目或作答。
 - **事件**：額度用掉 > 0 的回合結算時，替每位在線、在等的參戰者寫一筆 `boss_waited {round, offline_wait_ms}`（不評量；欄位見 SPEC-EVENT，learning W6-5 的 p90 用）。離線者本人寫 `unanswered`。
 - **上限**：每回合在線者最多多等 `boss_offline_wait_s`；8 回合合計 ≤ 80 秒（預設）。
 - **不出題的人**（`out`）：出題時清掉本人上一回合的題目（`current.key`、`question` 為空）；這一回合他的 `EXP_ANSWER`、提示卷、`EXP_BOSS_MODE`（含 `ready`）一律 `WRONG_STEP`，不扣卷、不改任何狀態。

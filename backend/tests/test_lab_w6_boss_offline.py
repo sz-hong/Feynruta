@@ -25,6 +25,9 @@ WAIT = 10.0
 @pytest.fixture
 def quiz(monkeypatch):
     monkeypatch.setattr(coop_mod, "boss_round_type", lambda pack, cids, r, last, rng, exclude=None: (cids[0], "quiz"))
+    # flag boss_phases takes this path instead: pin it too, so the rule is tested on both flag sides
+    monkeypatch.setattr(coop_mod, "boss_phase_round",
+                        lambda pack, cids, r, last, phase, rng, exclude=None, drop=(): (cids[0], "quiz", phase))
 
 
 def _box(n, exp_ai=1):
@@ -81,7 +84,9 @@ def test_ac_w6_2_1_team_waits_at_most_the_budget_then_offline_is_unanswered(quiz
     row = next(r for r in bt["unanswered_log"] if r["user"] == "amy")
     assert row["reason"] == "disconnected" and row["round"] == 1
     assert "amy" in bt["alive"] and "amy" in bt["out"]            # still in, sitting out round 2
-    assert "amy" not in b.g._battle_public(bt)["waiting"]
+    pub = b.g._battle_public(bt)
+    assert "amy" not in pub["waiting"] and "offline_wait" not in pub   # nobody to wait for (W6-Q1)
+    assert next(m for m in pub["members"] if m["user"] == "amy")["offline"] is True
     for u in NAMES[1:n]:
         _answer(b, u)
     assert bt["round"] == 2                                       # round 2 did not wait for amy at all
