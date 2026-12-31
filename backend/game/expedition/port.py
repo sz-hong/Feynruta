@@ -127,7 +127,20 @@ def mark_history(st: dict, eai: Mapping, current_pkey: Optional[str], prior: Seq
 
 
 SEEN_KEYS = ("seen_ids", "seen_variants", "exposed_items", "seen_v", "seen_unknown", "seen_trimmed", "last_context")
-CARRY_EAI = ("solutions_seen", "probes_seen", "items_shown")   # 也是本人「看過什麼」：組句的遺跡解法、試玩探針、被出過的題（W5v）
+UNKNOWN_SHOWN_KEY = "items_shown_unknown"   # W6-R12：有進度、沒有 items_shown 的舊存檔 → 被出過的題不明（永久）
+CARRY_EAI = ("solutions_seen", "probes_seen", "items_shown", UNKNOWN_SHOWN_KEY)   # 也是本人「看過什麼」：組句的遺跡解法、試玩探針、被出過的題（W5v）
+
+
+def shown_unknown(save: Optional[Mapping]) -> bool:
+    """W6-R12：存檔有遊戲進度、卻沒有 eai_v1.items_shown（W5v 以前玩的）→ 被出過的題不明；已標記的照舊不明。"""
+    if not isinstance(save, Mapping):
+        return False
+    eai = save.get("eai_v1") if isinstance(save.get("eai_v1"), Mapping) else {}
+    if eai.get(UNKNOWN_SHOWN_KEY):
+        return True
+    played = bool(save.get("log") or save.get("lights") or save.get("bosses") or save.get("done")
+                  or save.get("mistakes") or save.get("peak"))
+    return played and "items_shown" not in eai
 
 
 def fresh_carry(save: Optional[Mapping]) -> Optional[dict]:
@@ -136,7 +149,7 @@ def fresh_carry(save: Optional[Mapping]) -> Optional[dict]:
     沒有版本的舊存檔：玩過（有任何舊紀錄）就是歷程不明，帶著 seen_unknown 寫回，不會變成「已知且空白」。"""
     eai = save.get("eai_v1") if isinstance(save, Mapping) else None
     if not isinstance(eai, Mapping):
-        return None
+        return {"eai_v1": {"v": 1, UNKNOWN_SHOWN_KEY: True}} if shown_unknown(save) else None
     raw = eai.get(PORT_KEY) if isinstance(eai.get(PORT_KEY), Mapping) else {}
     st = {k: copy.deepcopy(raw[k]) for k in SEEN_KEYS if k in raw}
     if st.get("seen_v") != SEEN_VERSION:
@@ -145,6 +158,8 @@ def fresh_carry(save: Optional[Mapping]) -> Optional[dict]:
         if not st["seen_unknown"]:                      # 全新、沒有任何紀錄：不寫版本，登島時再用證據表判斷
             st = {k: v for k, v in st.items() if k not in ("seen_v", "seen_unknown")}
     out = {k: copy.deepcopy(eai[k]) for k in CARRY_EAI if eai.get(k)}
+    if shown_unknown(save):
+        out[UNKNOWN_SHOWN_KEY] = True                    # W6-R12：重新開始也還是不明
     if any(st.get(k) for k in SEEN_KEYS) or st.get("seen_v") == SEEN_VERSION:
         out[PORT_KEY] = st
     if not out:

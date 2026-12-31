@@ -22,12 +22,17 @@ def _save(port_extra=None, **eai):
 
 def test_w5h_a5_carry_keeps_only_the_personal_seen_history():
     out = port.fresh_carry(_save(SEEN, solutions_seen=["d1"], probes_seen=["pr1"]))
-    assert out == {"eai_v1": {"v": 1, "port": dict(SEEN), "solutions_seen": ["d1"], "probes_seen": ["pr1"]}}
+    # W6-R12：played (lights, bosses) with no items_shown → the shown history is unknown, and the marker is carried
+    assert out == {"eai_v1": {"v": 1, "port": dict(SEEN), "solutions_seen": ["d1"], "probes_seen": ["pr1"],
+                              "items_shown_unknown": True}}
 
 
 def test_w5h_a5_no_history_means_no_carry():
     assert port.fresh_carry(None) is None
-    assert port.fresh_carry({"lights": 3}) is None
+    assert port.fresh_carry({"lights": 0}) is None
+    # W6-R12：a played save with no items_shown is unknown history, not "no history"
+    assert port.fresh_carry({"lights": 3}) == {"eai_v1": {"v": 1, "items_shown_unknown": True}}
+    assert port.fresh_carry({"lights": 3, "eai_v1": {"v": 1, "items_shown": []}}) is None
 
 
 def test_w5h_a5_old_save_without_seen_version_stays_unknown():
@@ -55,7 +60,7 @@ def test_w5h_a5_reset_replaces_the_save_in_one_statement(tmp_path):
         await db.reset_expedition_save("amy", "pk", port.fresh_carry(await db.get_expedition_save("amy", "pk")))
         return await db.get_expedition_save("amy", "pk")
     got = _run(tmp_path, go)
-    assert got == {"eai_v1": {"v": 1, "port": dict(SEEN)}}
+    assert got == {"eai_v1": {"v": 1, "port": dict(SEEN), "items_shown_unknown": True}}   # W6-R12
 
 
 def test_w5h_a5_reset_without_carry_deletes_as_before(tmp_path):

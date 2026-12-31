@@ -60,6 +60,7 @@ class Settings:
     boss_invite_timeout_s: float = 30    # §9.3 關主邀請逾時
     boss_mode_timeout_s: float = 30      # W5 G08：多人房選擇作答方式的時限（每人各自；單人不限時）
     boss_mode_ready_grace_s: float = 5   # W5 G08：送出 mode_offer 後沒收到 ready 多久由 Server 起算
+    boss_offline_wait_s: float = 10      # W6-2（SYNC §9.4.1）：每回合隊友合計最多再等離線者幾秒（>= 0）
     storage_retry_s: float = 1           # ADR-0001 §5.4：伺服器端轉移交易失敗後多久重試
     storage_retry_max: int = 30          # 最多重試次數；超過記 CRITICAL
     storage_min_free_mb: float = 100     # §2.5：低於此可用空間拒絕建立新組
@@ -113,11 +114,13 @@ def get_settings() -> Settings:
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, int(os.environ["FEYNRUTA_" + name.upper()]))
     for name in ("grace_sec", "lab_predict_window_s", "lab_control_idle_s", "lab_start_open_s", "lab_departed_hold_s",
-                 "lab_noon_any_s", "boss_invite_timeout_s", "boss_mode_timeout_s", "boss_mode_ready_grace_s", "storage_retry_s", "storage_min_free_mb",
+                 "lab_noon_any_s", "boss_invite_timeout_s", "boss_mode_timeout_s", "boss_mode_ready_grace_s", "boss_offline_wait_s", "storage_retry_s", "storage_min_free_mb",
                  "action_ledger_keep_h", "evidence_keep_days", "session_event_keep_days", "maintenance_interval_s",
                  "ai_queue_wait_s", "lab_move_coalesce_ms"):
         if os.environ.get("FEYNRUTA_" + name.upper()):
             setattr(s, name, float(os.environ["FEYNRUTA_" + name.upper()]))
+    if not s.boss_offline_wait_s >= 0:                   # W6-2：負數或 NaN 不接受
+        raise ValueError("FEYNRUTA_BOSS_OFFLINE_WAIT_S must be >= 0")
     if os.environ.get("FEYNRUTA_TRIAL_TEAMS_PATH"):
         s.trial_teams_path = os.environ["FEYNRUTA_TRIAL_TEAMS_PATH"]
     for name in ("exp_ai_enabled", "cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",

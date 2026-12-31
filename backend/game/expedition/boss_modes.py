@@ -141,7 +141,7 @@ class BossModeMixin:
         """回合題目已放進每人的 cur：改成先選方式（題面收起來）。"""
         now = self.clock()
         b["modes"] = {}
-        for u in b["alive"]:
+        for u in b.get("active", b["alive"]):
             p = self.players[u]
             cur = p.current
             pt = next(x for x in self.pack.concept(cid).points if x.point_id == cur["key"]["point_id"])
@@ -214,6 +214,11 @@ class BossModeMixin:
         """本人 EXP_BATTLE 副本／RESULT 的 G08 欄位；不是方式回合 → 現行 next_question。"""
         cur = self.players[user].current or {}
         m = (b.get("modes") or {}).get(user)
+        if self._boss_w6() and user in (b.get("out") or ()):          # W6-2：這一回合不出題給他
+            return {"sitting_out": True}
+        done = b["answered"].get(user) or {}
+        if m is None and done.get("unanswered"):                        # W6-2：離線未答（非方式回合）
+            return {"unanswered": {"round": b["round"] + 1, "reason": done["unanswered"]}}
         if m is None:
             return {"next_question": cur.get("question")} if cur.get("question") is not None else {}
         st = m["state"]
@@ -237,6 +242,7 @@ class BossModeMixin:
         b = cur.get("battle") if cur else None
         if not b or b["encounter_id"] != pl.encounter_id or b["over"] or pl.round != b["round"] + 1:
             raise ProtocolError(ErrorCode.WRONG_STEP, "not this boss round")
+        self.boss_sitting_out(p, cur)                    # W6-2：這一回合不出題給他
         m = (b.get("modes") or {}).get(user)
         if m is None:
             raise ProtocolError(ErrorCode.WRONG_STEP, "this round has no answer mode choice")
@@ -276,10 +282,12 @@ class BossModeMixin:
 
     def _boss_unanswered(self, user: str, b: dict, state: str, to_me: bool = False) -> list[Outbound]:
         """本人本回合未作答：不算錯、不扣血、不給燈火；所有在場的人都定了就結算。"""
-        m = b["modes"][user]
-        started = self._boss_multi(b) and self._boss_start_at(b, m) is not None
-        row = {"user": user, "round": b["round"] + 1, "reason": REASON[state], "mode_open_ms": self._boss_open_ms(b, m)}
-        m["state"] = state
+        m = (b.get("modes") or {}).get(user)            # W6-2：不是方式回合的離線未答也走這裡（m 為 None）
+        started = m is not None and self._boss_multi(b) and self._boss_start_at(b, m) is not None
+        row = {"user": user, "round": b["round"] + 1, "reason": REASON[state],
+               "mode_open_ms": self._boss_open_ms(b, m) if m is not None else None}
+        if m is not None:
+            m["state"] = state
         b.setdefault("unanswered_log", []).append(row)
         p = self.players.get(user)
         if p is not None:                                # SPEC-EVENT：unanswered（每人每回合一筆；不評量）
@@ -292,8 +300,9 @@ class BossModeMixin:
         if to_me and user in self.players:
             out.append(Outbound(to_user(user), server_message("EXP_BATTLE", {
                 "encounter_id": b["encounter_id"], "battle": self._battle_public(b), **self.boss_owner_fields(user, b)})))
-        if all(u in b["answered"] for u in b["alive"]):
+        if not self._boss_waiting(b):
             return out + self._battle_resolve(b)
+        self._boss_wait_sync(b)
         return out + self._battle_push(b, [u for u in b["alive"] if u != user])
 
     def boss_answered_event(self, p, cur: dict, verdict: str, detail: dict) -> None:
@@ -362,6 +371,7 @@ class BossModeMixin:
         if not self._boss_modes_on():
             return None
         ds = [self._boss_deadline(b, m) for b in self.battles.values() if not b["over"]
+              and (not self._boss_w6() or self._boss_anyone_online(b))      # W6-R8：沒有人在線不記逾時
               for u, m in (b.get("modes") or {}).items() if u in b["alive"] and u not in b["answered"]]
         ds = [d for d in ds if d is not None]
         return min(ds) if ds else None
@@ -373,6 +383,8 @@ class BossModeMixin:
         for b in list(self.battles.values()):
             for u in list((b.get("modes") or {})):
                 if b["over"] or b.get("modes") is None or u not in b["modes"]:
+                    continue
+                if self._boss_w6() and not self._boss_anyone_online(b):    # W6-R8：全員離線不推進
                     continue
                 m = b["modes"][u]
                 dl = self._boss_deadline(b, m)
@@ -390,6 +402,8 @@ class BossModeMixin:
         SPEC-PROTO G08「已作答者照現行等待結算」）。不是「講」的回合、還沒作答 → 不留（立即退出，§6.1）。"""
         cur = p.current
         b = cur.get("battle") if cur else None
+        if self._boss_w6():                              # W6-2：擴充房任何題型都留到寬限期滿（§9.4.1）
+            return bool(b and not b["over"] and p.user in b["alive"])
         if not (self._boss_modes_on() and b and not b["over"] and p.user in b["alive"]):
             return False
         return p.user in b["answered"] or p.user in (b.get("modes") or {})
@@ -406,8 +420,11 @@ class BossModeMixin:
     def boss_on_reconnect(self, p) -> list[Outbound]:
         cur = p.current
         b = cur.get("battle") if cur else None
-        if not (self._boss_modes_on() and b and not b["over"]):
+        if not ((self._boss_modes_on() or self._boss_w6()) and b and not b["over"]):
             return []
-        return [Outbound(to_user(p.user), server_message("EXP_BATTLE", {
+        pre = self.boss_back(p)                          # W6-2：停表、必要時出題（給其他人）
+        if b["over"] or p.user not in b["alive"]:
+            return pre
+        return pre + [Outbound(to_user(p.user), server_message("EXP_BATTLE", {
             "encounter_id": b["encounter_id"], "encounter": cur["public"], "battle": self._battle_public(b),
             **self.boss_owner_fields(p.user, b)}))]
