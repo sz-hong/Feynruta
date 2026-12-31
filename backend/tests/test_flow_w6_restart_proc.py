@@ -180,8 +180,8 @@ def test_restart_restores_and_counts_everything_once(tmp_path, tmp_path_factory,
     assert _no_xp(got) == _no_xp(ref), json.dumps({"got": got, "ref": ref}, ensure_ascii=False)
     for u, d in got.items():                             # at most one waited row per round the first lander waited
         assert sum(1 for e in d["evidence"] if e[0] == "boss_waited") <= 1, d["evidence"]
-    if point == "mode":                                  # nothing earned before the stop: XP must match as well
-        assert {u: d["xp"] for u, d in got.items()} == {u: d["xp"] for u, d in ref.items()}
+    # XP by reason at every point, exactly once (W6-R1; W6-D2 fixed in 02283ea)
+    assert {u: d["xp"] for u, d in got.items()} == {u: d["xp"] for u, d in ref.items()}, (got, ref)
 
 
 def _no_xp(s):
@@ -191,13 +191,12 @@ def _no_xp(s):
                 "evidence": [e for e in d["evidence"] if e[0] != "boss_waited"]} for u, d in s.items()}
 
 
-@pytest.mark.xfail(strict=True, reason="W6-D2 (backend-core): XP of boss answers settled before a restart is never "
-                   "written (the visit's XP is written by the visit report at room end; the old session never ends)")
 @pytest.mark.parametrize("sig", list(SIGS), ids=list(SIGS))
 def test_restart_keeps_the_xp_of_rounds_settled_before_it(tmp_path, tmp_path_factory, packs, sig):
     """W6-R1 ("結算只生效一次") and §9.6 寫入 step 3 (the session's unwritten xp_items go into the boss transaction):
-    XP by reason over all sessions equals the run without a restart. Today the lanterns of round 1 are in the save
-    (equal), but their XP is missing: reference 6 per player, after a restart at 'settled' 4."""
+    XP by reason over all sessions equals the run without a restart. Found as W6-D2 (reference 6 per player, after a
+    restart at 'settled' 4); fixed in 02283ea (the snapshot carries the XP of settled rounds; the restored visit's
+    report adds it)."""
     ref, log = reference(tmp_path_factory, packs, 2)
     srv = w.Proc(tmp_path, packs)
     srv.start()

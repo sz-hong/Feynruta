@@ -200,6 +200,10 @@ def two(tmp_path, monkeypatch, qtbot):
         srv.close()
 
 
+def _notices(b):
+    return [e for e in b.win.bridge.sent if e["kind"] == "notice"]
+
+
 def _toasts(b):
     return [e["text"] for e in b.win.bridge.sent if e["kind"] == "toast"]
 
@@ -258,8 +262,8 @@ def test_storage_retry_three_times_shows_the_message_and_keeps_the_question(two)
 
 def test_restored_battle_reaches_the_page_after_a_restart(tmp_path, monkeypatch, qtbot):
     """§9.5/§9.6 + client-ui §7.3「伺服器重啟後還原」through the real Client: amy chose free and answered, ben had
-    not chosen; the Server restarts; the same windows reconnect, the players leave the dead island and land on a new
-    one (not "start over"): amy's page gets her copy with `restored: true` and my_mode free, ben's gets his
+    not chosen; the Server restarts; the same windows reconnect and return to the harbor by themselves with one notice (W6-Q2),
+    then land on a new island with 「繼續上次進度」 (not "start over"): amy's page gets her copy with `restored: true` and my_mode free, ben's gets his
     mode_offer with `restored: true`; neither copy carries the other one's answer; nothing is dropped."""
     from backend.tests.flow_w6_bridge import rebind
     g.compose_packs(tmp_path, monkeypatch)
@@ -281,20 +285,23 @@ def test_restored_battle_reaches_the_page_after_a_restart(tmp_path, monkeypatch,
         srv.close()
     srv2 = g.g08_server(tmp_path, 2)
     try:
+        notes0 = {b: len(_notices(b)) for b in (amy, ben)}
+        for b in (amy, ben):
+            b.sent_types.clear()
+        n0 = {b: len(b.page_battles()) for b in (amy, ben)}
         for b in (amy, ben):
             rebind(b, srv2.user(b.fu.name))
-            # W6-Q2 (reported, not decided): after a restart the Server sends only the AUTH reply; the window stays on
-            # the dead island and an action there gets WRONG_STEP (「現在還不能做這件事。」). Nothing tells the player to
-            # land again, which is how the battle comes back (W6-R3). The player leaves by hand here.
-            assert b.win.screen == "explore"
-        n0 = {b: len(b.page_battles()) for b in (amy, ben)}
-        amy.win._leave_room()
-        amy.pump()
+            # W6-Q2 (fixed): AUTH carries in_session: false → the window cleans up without LEAVE_ROOM, returns to the
+            # harbor by itself and shows one notice that points to 「繼續上次進度」 (client-ui §7.3, protocol §2 AUTH)
+            assert b.win.screen == "lobby", b.win.screen
+            notes = _notices(b)[notes0[b]:]
+            assert len(notes) == 1 and notes[0]["text"] == b.win.GONE_TEXT + b.win.GONE_ISLE_TEXT, notes
+        for b in (amy, ben):
+            assert "LEAVE_ROOM" not in b.sent_types, b.sent_types
+            assert "現在還不能做這件事。" not in _toasts(b)
         amy.win.start_expedition({"pack_id": g.fh.PACK, "team_size": 4, "fresh": False})
         _pump([amy, ben])
         code = amy.win._exp_code
-        ben.win._leave_room()
-        ben.pump()
         ben.win.start_expedition({"code": code, "fresh": False})
         _pump([amy, ben])
         o2 = Oracle(srv2)

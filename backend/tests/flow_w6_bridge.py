@@ -33,6 +33,7 @@ class Bridge:
         self.cbs: dict[int, Any] = {}
         self.auth: set[int] = {1}                      # FlowServer.user() connected with req_id 1
         self.seen = 0
+        self.sent_types: list[str] = []                # every message type the Client sent, in order
         self.win._on_status("connected")
         self.pump()
 
@@ -40,6 +41,7 @@ class Bridge:
     def send(self, t: str, payload: Optional[dict] = None, cb=None) -> int:
         payload = payload or {}
         client_message(t, payload)                     # the shared protocol must accept what the Client sends
+        self.sent_types.append(t)
         rid = self._rid()
         if cb is not None:
             self.cbs[rid] = cb
@@ -50,6 +52,7 @@ class Bridge:
         return rid
 
     def fire(self, t: str, payload: Optional[dict] = None) -> bool:
+        self.sent_types.append(t)
         self.fu.send_raw({"type": t, "payload": payload or {}})
         return True
 
