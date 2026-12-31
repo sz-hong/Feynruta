@@ -67,6 +67,8 @@ AI_FOG_TEXT_MAX = 80        # AI 迷霧講法每句的字數上限（提示詞�
 LOG_MAX = 200               # 航海日誌最多保留的題數
 TALK_BONUS = 1              # 村民反問答對的燈火加成（§4.2）；答錯不扣分
 TALK_QTYPES = ("retell", "followup")   # 再講一次、反問：只進日誌，不算探索度、校準、星等與回饋句
+EXPLAINED_KEY = "explained"   # W6-3：本人收過更正或說明的 {島種子}:{遭遇}:{重點}（反問加成用；隨存檔）
+EXPLAINED_MAX = 200
 SHOWN_KEY = "items_shown"   # W5v：eai_v1 裡本人被出過的主題包題目 item_id（SPEC-EXP-AI §3.4；跨趟、fresh 保留）
 HINT_FALLBACK = "先想想題目問的是哪個條件在改變，再比較改變前後的差別。"   # w4-rulings X-3：題目沒有 hint 時的通用提示（不含正解）
 
@@ -973,6 +975,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
             return []
         for ev in res.events:
             self._buffer_event(p, ev.verb, encounter_id=cur.get("encounter_id"), **ev.fields)
+        self._explained_mark(p, cur.get("encounter_id"), pid)       # W6-3：學徒示範也是說明
         line = self._demo_line("apprentice_demo", res.demo.text, (res.demo.source or None) and res.demo.source[:120])
         return [Outbound(to_user(p.user), server_message("EXP_GUIDE", self._guide_msg(p, p.eai, line)))]
 
@@ -1329,6 +1332,19 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
             pub["followup"] = followup_from(t["followup"]).public()
         return pub
 
+    def _explained_mark(self, p: Player, enc_id: str, point_id) -> None:
+        """W6-3（W6-R9）：伺服器送給本人這次遭遇這個重點的更正或說明 → 記在 eai_v1.explained（隨存檔，最多 200 筆）。
+        一般房不記（存檔與舊版相同）。"""
+        if not (self.exp_ai and point_id):
+            return
+        k = f"{self.world.seed}:{enc_id}:{point_id}"
+        seen = [x for x in (p.eai.get(EXPLAINED_KEY) or []) if x != k]
+        p.eai[EXPLAINED_KEY] = (seen + [k])[-EXPLAINED_MAX:]
+
+    def _explained(self, p: Player, enc_id: str, point_id) -> bool:
+        return bool(self.exp_ai and point_id) and \
+            f"{self.world.seed}:{enc_id}:{point_id}" in (p.eai.get(EXPLAINED_KEY) or [])
+
     def _close_talk_followup(self, p: Player, t: dict, outcome: str) -> None:
         """I-12／H-6：村民反問關閉 → 學徒文字略過計數、followup_offered（只本人；舊路徑，事件併入下一筆交易）。"""
         if not t.get("followup"):
@@ -1410,7 +1426,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
         # 反問加成：每位村民每次登島最多一次；不算進區域燈火，所以不影響關主的開門條件（§4.2、§5）
         bkey = villagers.bonus_key(self, t["encounter_id"])     # w4-rulings G-6：有 npc_id 的村民以 npc_id 計
         monster = t.get("asker") == "monster"
-        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus and not monster:   # G08：怪物追問不給燈火
+        explained = (stage == "followup" and verdict == "ok" and not monster
+                     and self._explained(p, t["encounter_id"], key.get("point_id")))   # W6-3（W6-R9）
+        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus and not monster and not explained:
             p.talk_bonus.add(bkey)
             gained, leveled, out = self._award(p, TALK_BONUS, None)
             out = list(out)
@@ -1427,6 +1445,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
                   "repaired": repaired}
         if leveled:
             result["level_up"] = p.level
+        if explained:
+            result["followed_explanation"] = True        # W6-3：看過說明之後答對（只本人；lights 0、沒有加成）
+        if stage == "retell" and result["correction"]:
+            self._explained_mark(p, t["encounter_id"], key.get("point_id"))
         if stage == "followup" and t.get("followup"):   # I-12：答錯才帶更正物件；關閉時寫 followup_offered
             result["correction"] = (self._talk_correction(t) if monster
                                     else followup_from(t["followup"]).correction() if verdict != "ok" else None)
@@ -1498,6 +1520,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
             result["origin"] = origin
         if leveled:
             result["level_up"] = p.level
+        if result["correction"] and enc.kind == "villager" and "battle" not in cur:
+            self._explained_mark(p, enc.encounter_id, key.get("point_id"))   # W6-3：這張結果卡送出了更正（村民才有反問）
         # 錯題（押 2–3 答錯）
         if verdict == "wrong" and level >= 2 and cur.get("mistake") is None and origin != "ai":   # §1.1 第 2 條
             add_mistake(p, {"concept_id": key["concept_id"], "point_id": key["point_id"],
