@@ -197,7 +197,8 @@ def test_offline_at_the_deadline_is_disconnected_and_the_round_still_settles(tab
     assert answer(amy, g)["type"] == "RESULT"
     srv.advance(GRACE + TIMEOUT + 0.5)
     assert [(r["user"], r["reason"]) for r in b["unanswered_log"]] == [("ben", "skipped"), ("cat", "disconnected")]
-    assert b["round"] == 1 and cat.name not in b["alive"]                           # 離線者回合結束後退出
+    # W6-2（SPEC-EXP-SYNC §9.4.1）：離線者留到島上的寬限期滿，下一回合不出題給他（取代 W5u 的「結算時退出」）
+    assert b["round"] == 1 and cat.name in b["alive"] and cat.name in b["out"]
     assert owner(amy)["mode_offer"]["round"] == 2
     no_leaks([amy, ben])
 

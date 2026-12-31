@@ -24,9 +24,11 @@ from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .boss_modes import BossModeMixin
+from .boss_offline import BossOfflineMixin
+from .boss_restore import BossSnapshotMixin
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
-from .port import PortMixin
+from .port import UNKNOWN_SHOWN_KEY, PortMixin, shown_unknown
 from .lab import LabMixin, check_followup_answer, followup_from
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
@@ -65,6 +67,8 @@ AI_FOG_TEXT_MAX = 80        # AI 迷霧講法每句的字數上限（提示詞�
 LOG_MAX = 200               # 航海日誌最多保留的題數
 TALK_BONUS = 1              # 村民反問答對的燈火加成（§4.2）；答錯不扣分
 TALK_QTYPES = ("retell", "followup")   # 再講一次、反問：只進日誌，不算探索度、校準、星等與回饋句
+EXPLAINED_KEY = "explained"   # W6-3：本人收過更正或說明的 {島種子}:{遭遇}:{重點}（反問加成用；隨存檔）
+EXPLAINED_MAX = 200
 SHOWN_KEY = "items_shown"   # W5v：eai_v1 裡本人被出過的主題包題目 item_id（SPEC-EXP-AI §3.4；跨趟、fresh 保留）
 HINT_FALLBACK = "先想想題目問的是哪個條件在改變，再比較改變前後的差別。"   # w4-rulings X-3：題目沒有 hint 時的通用提示（不含正解）
 
@@ -284,7 +288,7 @@ def _ai_verdict(result, key: str) -> Optional[str]:
     return v if v in ("ok", "partial") else "wrong"
 
 
-class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOfflineMixin, BossSnapshotMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
@@ -351,6 +355,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             p.hp = p.hp_max
         self.players[user] = p
         if self.exp_ai:
+            if save and shown_unknown(save):              # W6-R12：歷程不明不當成「沒出過」（存檔保留標記）
+                p.eai[UNKNOWN_SHOWN_KEY] = True
             self._lab_on_add(p)
             self._port_on_add(p)                         # G10：登島目標，同趟凍結（W5-3）
         self.humans.append(user)
@@ -406,7 +412,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         if self.exp_ai and p.current and p.current.get("lab"):
             rel = self.lab_on_disconnect(p)            # P08、P10、L07：留在組內（離線），不釋放實驗占用
         elif self.exp_ai and self.boss_keep_on_disconnect(p):
-            rel = []                                   # G08 A.5／G.1：方式回合中斷線，倒數照走，寬限內可回來
+            rel = self.boss_on_disconnect(p)             # W6-2：留在戰鬥裡，更新額度並通知在線的參戰者
         else:
             rel = self._release(p)
         self._saves.append((user, p.save()))
@@ -416,10 +422,11 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     def on_reconnect(self, user: str) -> list[Outbound]:
         if user not in self.players:
             return []
+        pre = self.boss_before_back(user)               # W6-2：截止含等號，先記用完再處理回來
         self.disconnected.discard(user)
         extra = (self.lab_on_reconnect(self.players[user]) + self.boss_on_reconnect(self.players[user])
                  if self.exp_ai else [])
-        return (self._welcome(user) + extra + [self._broadcast_pos(self.players[user], joined=True)]
+        return (self._welcome(user) + pre + extra + [self._broadcast_pos(self.players[user], joined=True)]
                 + self._coop_recheck() + self._states_others(user))
 
     def resync(self, user: str) -> list[Outbound]:
@@ -793,6 +800,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             raise ProtocolError(ErrorCode.WRONG_STEP, "nothing to answer here")
         if "battle" in cur and user in cur["battle"]["answered"]:
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for teammates")
+        if "battle" in cur:
+            self.boss_sitting_out(p, cur)                    # W6-2：這一回合不出題給他（不能答上一回合的題）
         if pl.use_charm and p.items["charm"] <= 0:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
         composed = self.boss_check_answer(p, cur, pl.answer) if self.exp_ai and "battle" in cur else None
@@ -968,6 +977,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             return []
         for ev in res.events:
             self._buffer_event(p, ev.verb, encounter_id=cur.get("encounter_id"), **ev.fields)
+        self._explained_mark(p, cur.get("encounter_id"), pid)       # W6-3：學徒示範也是說明
         line = self._demo_line("apprentice_demo", res.demo.text, (res.demo.source or None) and res.demo.source[:120])
         return [Outbound(to_user(p.user), server_message("EXP_GUIDE", self._guide_msg(p, p.eai, line)))]
 
@@ -1065,6 +1075,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         elif item == "hint":
             cur = p.current
             if self.exp_ai and cur and "battle" in cur:
+                self.boss_sitting_out(p, cur)
                 self.boss_hint_allowed(p, cur)               # G08 G.2：選方式之前不給提示（不扣卷）
             if cur is None or "key" not in cur or cur.get("hint_used"):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint inside an encounter, once")
@@ -1083,7 +1094,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     def next_deadline(self) -> Optional[float]:
         ds = [self.move_deadline()]
         if self.exp_ai:
-            ds += [self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline()]
+            ds += [self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline(),
+                   self.boss_offline_next_deadline(), self.boss_absent_next_deadline()]
         ds = [d for d in ds if d is not None]
         return min(ds) if ds else None
 
@@ -1091,7 +1103,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         moves = self.flush_moves(now) + self.flush_batch(now)
         if not self.exp_ai:
             return moves
-        return moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.lab_on_timer(now)
+        return (moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.boss_offline_on_timer(now) + self.boss_absent_on_timer(now)
+                + self.lab_on_timer(now))
 
     def on_timer_giveup(self, now: float) -> list[Outbound]:
         return self.lab_timer_giveup(now) if self.exp_ai else []
@@ -1321,6 +1334,19 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             pub["followup"] = followup_from(t["followup"]).public()
         return pub
 
+    def _explained_mark(self, p: Player, enc_id: str, point_id) -> None:
+        """W6-3（W6-R9）：伺服器送給本人這次遭遇這個重點的更正或說明 → 記在 eai_v1.explained（隨存檔，最多 200 筆）。
+        一般房不記（存檔與舊版相同）。"""
+        if not (self.exp_ai and point_id):
+            return
+        k = f"{self.world.seed}:{enc_id}:{point_id}"
+        seen = [x for x in (p.eai.get(EXPLAINED_KEY) or []) if x != k]
+        p.eai[EXPLAINED_KEY] = (seen + [k])[-EXPLAINED_MAX:]
+
+    def _explained(self, p: Player, enc_id: str, point_id) -> bool:
+        return bool(self.exp_ai and point_id) and \
+            f"{self.world.seed}:{enc_id}:{point_id}" in (p.eai.get(EXPLAINED_KEY) or [])
+
     def _close_talk_followup(self, p: Player, t: dict, outcome: str) -> None:
         """I-12／H-6：村民反問關閉 → 學徒文字略過計數、followup_offered（只本人；舊路徑，事件併入下一筆交易）。"""
         if not t.get("followup"):
@@ -1402,7 +1428,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         # 反問加成：每位村民每次登島最多一次；不算進區域燈火，所以不影響關主的開門條件（§4.2、§5）
         bkey = villagers.bonus_key(self, t["encounter_id"])     # w4-rulings G-6：有 npc_id 的村民以 npc_id 計
         monster = t.get("asker") == "monster"
-        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus and not monster:   # G08：怪物追問不給燈火
+        explained = (stage == "followup" and verdict == "ok" and not monster
+                     and self._explained(p, t["encounter_id"], key.get("point_id")))   # W6-3（W6-R9）
+        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus and not monster and not explained:
             p.talk_bonus.add(bkey)
             gained, leveled, out = self._award(p, TALK_BONUS, None)
             out = list(out)
@@ -1419,6 +1447,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
                   "repaired": repaired}
         if leveled:
             result["level_up"] = p.level
+        if explained:
+            result["followed_explanation"] = True        # W6-3：看過說明之後答對（只本人；lights 0、沒有加成）
+        if stage == "retell" and result["correction"]:
+            self._explained_mark(p, t["encounter_id"], key.get("point_id"))
         if stage == "followup" and t.get("followup"):   # I-12：答錯才帶更正物件；關閉時寫 followup_offered
             result["correction"] = (self._talk_correction(t) if monster
                                     else followup_from(t["followup"]).correction() if verdict != "ok" else None)
@@ -1490,6 +1522,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             result["origin"] = origin
         if leveled:
             result["level_up"] = p.level
+        if result["correction"] and enc.kind == "villager" and "battle" not in cur:
+            self._explained_mark(p, enc.encounter_id, key.get("point_id"))   # W6-3：這張結果卡送出了更正（村民才有反問）
         # 錯題（押 2–3 答錯）
         if verdict == "wrong" and level >= 2 and cur.get("mistake") is None and origin != "ai":   # §1.1 第 2 條
             add_mistake(p, {"concept_id": key["concept_id"], "point_id": key["point_id"],
