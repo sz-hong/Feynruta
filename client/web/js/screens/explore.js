@@ -2666,7 +2666,7 @@
       if (isleCheck) { isleCheck.destroy(); isleCheck = null; }
       dismissDirector(); directorHeld = null; directorLog = []; guide = null; guidePending = null; guideLineHidden = null; idleHint = null;
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
-      peer = null; peerDraft = {}; peerShown = null;
+      peer = null; peerDraft = {}; peerShown = null; bossDraft = null;   // W6-Q2：離開場次，草稿不留
       rallies = new Map();
       hud = {};
       focusMode(false);
