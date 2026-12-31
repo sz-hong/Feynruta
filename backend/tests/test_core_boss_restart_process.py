@@ -120,7 +120,7 @@ ANSWER = {"encounter_id": "boss_1", "level": 1, "answer": 0}
 
 def rows(path):
     c = sqlite3.connect(path)
-    return c.execute("SELECT owner_session, snapshot FROM boss_battles").fetchall()
+    return c.execute("SELECT owner_session, state FROM boss_battles").fetchall()
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL], ids=["sigterm", "sigkill"])
