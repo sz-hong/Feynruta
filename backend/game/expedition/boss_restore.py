@@ -150,6 +150,7 @@ class BossSnapshotMixin:
         seen: dict = self.__dict__.setdefault("_boss_seen", {})
         over: dict = self.__dict__.setdefault("_boss_over", {})
         d = self.__dict__.setdefault("_boss_dirty", set())
+        refs: dict = self.__dict__.setdefault("_boss_refs", {})
         for eid in eids:
             b = self.battles.get(eid)
             old = seen.get(eid)
@@ -157,10 +158,12 @@ class BossSnapshotMixin:
                 over[eid] = (old[0], old[2] + 1)
                 d.add(eid)
                 del seen[eid]
+                refs.pop(eid, None)
                 old = None
             if b is None or not b.get("battle_id"):
                 continue
             fp = self._boss_fingerprint(b)
+            refs[eid] = self._boss_refs_of(b)
             if old is None or old[1] != fp:
                 b["rev"] = b.get("rev", 0) + (0 if old is None else 1)
                 seen[eid] = (b["battle_id"], fp, b["rev"])
@@ -229,6 +232,16 @@ class BossSnapshotMixin:
                 out[u] = _split(held[u])[1]
         return out
 
+    def _boss_refs_of(self, b: dict) -> list:
+        """指紋與 static 照身分（id）比的物件：留著參照到下一次比對，id 才不會被新物件重用而誤判成沒變。"""
+        out = [b.get("rng") or self.rng]
+        for big in self._boss_bigs(b).values():
+            out.extend(big.values())
+            pub = big.get("public")
+            if isinstance(pub, dict):
+                out.extend(pub.get(k) for k in _PUB_SUB)
+        return out
+
     def _boss_static_key(self, b: dict) -> tuple:
         rng = b.get("rng") or self.rng
         key = [b["round"], id(rng), id(b.get("rng"))]
@@ -251,7 +264,7 @@ class BossSnapshotMixin:
         if c is None or c[2] != key:
             srev = (c[0] if c is not None else b.get("static_rev", 0)) + 1
             st = (b.get("rng") or self.rng).getstate()
-            b["_static"] = c = (srev, self._boss_static_json(b, srev, st), key, st)
+            b["_static"] = c = (srev, self._boss_static_json(b, srev, st), key, st, self._boss_refs_of(b))
             b["static_rev"] = srev
         return c[0], c[1]
 

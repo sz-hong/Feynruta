@@ -546,3 +546,19 @@ def test_ac_w6_p1_5_marks_never_miss_a_change(quiz):
         step()
         _ = b.g.boss_dirty
         assert b.g.boss_dirty_missed() == []
+
+
+def test_ac_w6_p1_6_compared_objects_stay_alive_so_an_id_is_never_reused(quiz):
+    """The change checks compare large objects by identity: each compared object must be kept alive until the next
+    check, or a new question could get the old one's id and be taken for unchanged."""
+    b, bt = _quiz_box(2)
+    assert BOSS in b.g.boss_dirty
+    _snap(b)
+    held = {id(o) for o in b.g.__dict__["_boss_refs"][BOSS]}
+    kept = {id(o) for o in bt["_static"][4]}
+    for u in ("amy", "ben"):
+        cur = b.p(u).current
+        want = {id(cur["question"]), id(cur["key"]), id(cur["public"]), id(cur["public"]["question"])}
+        assert want <= held and want <= kept
+    b.g.battles.clear()
+    assert BOSS in b.g.boss_dirty and BOSS not in b.g.__dict__["_boss_refs"]
