@@ -200,6 +200,8 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
             if p is None:
                 raise HTTPException(status_code=409, detail="user is not on an extension island")
             p.zone_lights[zone] = max(p.zone_lights.get(zone, 0), 6)
+            if body.get("persist"):                      # W6-10 重啟驗收：隨下一筆交易寫進存檔（SIGKILL 後也在）
+                room.game._saves.append((user, p.save()))
             opened = any(e.zone == zone and e.kind == "boss" and e.encounter_id in room.game.opened
                          for e in room.game.world.encounters.values())
         return {"zone": zone, "opened": opened}            # 沿用存檔的島：這一區的關主可能已經打倒
@@ -220,6 +222,40 @@ def build_app(env: Optional[Mapping[str, str]] = None) -> FastAPI:
             return {"in_battle": True, "round": b["round"] + 1, "mode": m["state"] if m else None,
                     "answered": user in b["answered"], "alive": user in b["alive"],
                     "waiting": len([u for u in b["alive"] if u not in b["answered"]]), "answer": _answer(cur)}
+
+    @app.post("/_loadtest/boss_peek")
+    async def boss_peek(body: dict, authorization: Optional[str] = Header(default=None)):
+        """W6-10 重啟驗收（只讀）：本人的體力、燈火，與他所在（或還原後）的關主戰公開狀態；不含題目與答案。"""
+        check(authorization)
+        user = str(body.get("user", ""))
+        room = hub.lobby.room_of(user)
+        g = getattr(room, "game", None) if room is not None else None
+        p = (getattr(g, "players", None) or {}).get(user) if g is not None else None
+        if p is None:
+            return {"on_island": False}
+        async with hub._room_lock(room):
+            b = (getattr(g, "battles", None) or {}).get(str(body.get("encounter_id", "")))
+            out = {"on_island": True, "room": room.code, "hp": p.hp, "lights": p.lights,
+                   "current": (p.current or {}).get("encounter_id"), "online": user not in g.disconnected}
+            if b is not None:
+                out["battle"] = {"battle_id": b.get("battle_id"), "round": b["round"], "hp": b["hp"],
+                                 "over": bool(b["over"]), "alive": sorted(b["alive"]), "answered": sorted(b["answered"]),
+                                 "out": sorted(b.get("out") or ())}
+            return out
+
+    @app.post("/_loadtest/set_hp")
+    async def set_hp(body: dict, authorization: Optional[str] = Header(default=None)):
+        """W6-10 重啟驗收：把本人的體力設成 body.hp（1 以上），隨下一筆交易寫進存檔（只為了讓「被擊倒」快一點發生）。"""
+        check(authorization)
+        user = str(body.get("user", ""))
+        room = _island(user)
+        async with hub._room_lock(room):
+            p = room.game.players.get(user)
+            if p is None:
+                raise HTTPException(status_code=409, detail="user is not on an extension island")
+            p.hp = max(1, min(int(body.get("hp", p.hp)), p.hp_max))
+            room.game._saves.append((user, p.save()))
+        return {"hp": p.hp}
 
     @app.post("/_loadtest/room_of")
     async def room_of(body: dict, authorization: Optional[str] = Header(default=None)):

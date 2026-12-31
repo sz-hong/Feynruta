@@ -127,3 +127,49 @@ rates a real class will show.
    the same for an open encounter card (`client/web/js/screens/explore.js`). One test of another agent was
    adjusted: `backend/tests/test_lab_director.py::test_ac_eai_08_lab_completion_is_an_encounter_done_trigger`
    now marks the probe as seen and skips the apprentice follow-up before expecting the card.
+## W6 (W6-10 independent acceptance, branch qa-w6)
+
+> Base: `393cfd3`, then merged `8320a7a` (W6-Q1) and `a46dddd` (commit marker against the double XP, W6-D1 fix,
+> `BossRestoreRefused`). Plan and rulings: `docs/plans/w6-pm-decisions.md`. Specs: SPEC-EXP-SYNC §9.4.1, §9.5, §9.6;
+> SPEC-UI (`specs/client-ui.md`) §7.3. The 29/35 evidence above is unchanged: W6 adds no AC-FLOW/EAI/JNY row. The
+> same rule as above applies here: a row is "passed by test" only when the listed tests cover every clause.
+>
+> Rechecked after merging `claude/eloquent-knuth-p5rjii` at 6bef34f (W6-D2 fix 02283ea, W6-Q2 fix f15922d). The
+> qa-security W6 files (`test_flow_w6_client_bridge.py`, `test_flow_w6_defects.py`, `test_flow_w6_disconnect.py`,
+> `test_flow_w6_restart_proc.py`) ran 3 times on each flag side under `suite.lock`; see "W6 runs" below.
+
+### W6 items, their ACs and tests
+
+| W6 item | ACs / rules | Tests | Status |
+| --- | --- | --- | --- |
+| W6-10.1 real Server → real Client (W6-8 screens) | SPEC-UI §7.3 (offline wait running / paused, `members[].offline`, `unanswered {disconnected}`, `sitting_out`, `restored`, `followed_explanation`, STORAGE_RETRY → ALREADY_SUBMITTED); SYNC §9.4.1 "畫面"; W6-Q1 | `backend/tests/test_flow_w6_client_bridge.py::test_offline_wait_paused_running_unanswered_and_sitting_out_reach_the_page`, `::test_storage_retry_then_already_submitted_is_taken_as_accepted`, `::test_storage_retry_three_times_shows_the_message_and_keeps_the_question`, `::test_restored_battle_reaches_the_page_after_a_restart`, `::test_followed_explanation_reaches_the_page_and_gives_no_lantern` (real `MainWindow` on a real Server socket, `backend/tests/flow_w6_bridge.py`); owner side: `client/tests/test_w6_boss_display.py` (agreed names) | passed by test | Every boss payload the Server sent went through `client/rules/boss.py`, and nothing was dropped beyond the documented removals. W6-Q1 (the Server sent `offline_wait {users: []}`, which the Client dropped) was fixed on the Server in 8320a7a; the test also asserts that no empty `offline_wait` is sent. W6-Q2 was fixed in f15922d. After the restart the window returns to the harbor by itself, shows exactly one notice (`GONE_TEXT` + `GONE_ISLE_TEXT`), sends no `LEAVE_ROOM` and gets no WRONG_STEP toast. 「繼續上次進度」 then brings the battle back. The manual leave step has been removed from the test. |
+| W6-1 boss battle across a restart | AC-SYNC-45–51; W6-R1–R5; AC-W6-1-1…19, AC-W6-1-E2E-1…3 | qa: `backend/tests/test_flow_w6_restart_proc.py::test_restart_restores_and_counts_everything_once[n-point-sig]` (real process, SIGTERM/SIGKILL × 1–4 players × first mode choice / after the first answer / after settlement / before the winning answer; compared field by field with a run without a restart), `::test_knocked_out_member_lands_first_and_does_not_claim`, `::test_members_return_at_different_times_and_one_to_another_island`, `::test_start_over_does_not_claim_and_the_member_is_offline`, `::test_restart_keeps_the_xp_of_rounds_settled_before_it[sigterm|sigkill]` (strict xfail, W6-D2); owners: `backend/tests/test_core_boss_restart.py`, `test_core_boss_restart_process.py`, `test_core_boss_store.py`, `test_core_boss_lost_notice.py`, `test_lab_w6_boss_restore.py`, `test_lab_w6_boss_restart_e2e.py` | passed by test | Lanterns, HP, zone lanterns, boss evidence and XP by reason are counted exactly once at every point and with both signals. The matrix now checks XP at every point, not only before the first answer. Nobody receives another player's restored copy or answer key. W6-D2 (XP of rounds settled before the restart was lost) was fixed in 02283ea, and its former strict xfail now passes. n = 1 has no separate "after the first answer" point, because that answer settles the round. |
+| W6-2 disconnects in the boss battle | AC-W6-2-1…17; SYNC §9.4.1 (keep until grace; one shared per-round budget; pause on return, no reset; sitting out; whole team offline) | qa: `backend/tests/test_flow_w6_disconnect.py::test_back_just_inside_grace_is_kept_and_at_grace_end_is_out[59.9-True|60.0-False]`, `::test_back_before_the_budget_ends_answers_normally_and_counts`, `::test_two_leave_in_turns_share_one_budget_without_reset`, `::test_whole_team_offline_in_turns_nothing_advances_until_grace`, and the bridge test above; owners: `backend/tests/test_lab_w6_boss_offline.py`, `test_learning_boss_waited_w6.py` | passed by test | W6-D1 (a timer transition wrote its events twice, ERROR log) was fixed in 5e51070; `backend/tests/test_flow_w6_defects.py` now passes without xfail. |
+| W6-3 no bonus after the explanation | AC-W6-3-1…8; W6-R9 (closes W4-SEC-6) | qa: `test_flow_w6_client_bridge.py::test_followed_explanation_reaches_the_page_and_gives_no_lantern` (the W4-SEC-6 probe again); owners: `backend/tests/test_lab_w6_followed_explanation.py` | passed by test | Pasting the shown correction: `followed_explanation: true`, `lights: 0`, lanterns unchanged. |
+| W6-10.3 duplicates and storage failures | SYNC §9.4 (ALREADY_SUBMITTED for a settled step), §9.6 (STORAGE_RETRY, commit marker, "房間收尾等未核對與未寫入的那一筆"), AC-SYNC-49 | qa: `test_flow_w6_disconnect.py::test_duplicate_answer_back_to_back_counts_once`, `::test_resend_after_reconnect_is_already_submitted`, `::test_duplicate_mode_choice_is_already_submitted`, `::test_failed_or_lost_write_on_the_final_win_when_everyone_leaves[failed-once|failed-3x|lost-notice]`; the two bridge STORAGE_RETRY tests | passed by test | A failed or lost write on the final win, with everyone leaving at once, ends with the same lanterns, HP, XP rows and evidence as a run without a fault. The session ends once and the row is deleted. |
+| W6-10.4 load (§11.3) with boss battles | AC-SYNC-40 / §11.3 (thresholds unchanged) | `tools/loadtest.py` runs FAG50, FAG50b, FAM, refs FAR1/FAR2 and the same-host control FCG50 (f8917ae); `docs/security/eai-p0-load.md` §W6 | **fail** | G50 on a46dddd fails other p95 (1332 / 1080 ms), EXP_LAB p95/p99 (983/1192; 900/1105), tx (212 / 132 ms) and lock wait. The same-host control passes the latency and tx rows (270; 398/582; 0.85). Correctness rows pass (0 errors, 0 duplicate or missing). The host is slower than on 12-26 (0.5 CPU bench 122 vs 91 ms). **W6-P1**, rerun pending. |
+
+### W6 open items and the ACs they affect
+
+| Item | Owner | Affected AC / rule | Repro / status |
+| --- | --- | --- | --- |
+| **W6-P1** §11.3 fails at 50 rooms with boss traffic on a46dddd: about 34 % more CPU per request than f8917ae on the same host. The cost is the boss snapshot and commit per transition, plus `boss_dirty`, which rescans and hashes every battle on each of its 3–5 reads per request, all under the room lock. | lab-engine, backend-core (assigned) | AC-SYNC-40 / §11.3; §9.6 "負載" (§11.3 門檻不變) | `docs/security/eai-p0-load.md` §W6 (FAG50, FAG50b against FCG50; py-spy difference). Rerun script ready. **Open.** |
+| W6-D2 XP of boss rounds settled before a restart was never written (SIGTERM and SIGKILL) | lab-engine | W6-R1; AC-SYNC-50 | fixed in 02283ea; `test_restart_keeps_the_xp_of_rounds_settled_before_it[sigterm|sigkill]` passes without xfail, and the matrix checks XP at every point |
+| W6-Q2 after a restart the window stayed on the dead island (WRONG_STEP, no hint) | client (+ backend-core `in_session`) | SPEC-UI §7.3「重連時已不在場次」; protocol §2 AUTH | fixed in f15922d; the bridge restart test asserts the harbor, one notice and no `LEAVE_ROOM` |
+| W6-D1 timer transition wrote its events twice | backend-core | §9.5, §9.6 | fixed in 5e51070; `test_flow_w6_defects.py` passes |
+| W6-Q1 `offline_wait {users: []}` | lab-engine | §9.4.1 "畫面" | fixed in 8320a7a; asserted in the bridge test |
+| Ruling recorded: the island-wide final `EXP_BATTLE {won, gate_opened}` also reaches members who are on the island but not attached (knocked out, "start over") | — | §9.5 (exception added on qa-w6) | `test_knocked_out_member_lands_first_and_does_not_claim` allows only that push |
+| Moved to the next batch (`w6-pm-decisions.md` §3): W6-6 account deletion, W6-7 identifiers, W6-5 material summary and teacher page, W6-9 elite condition and two teaching tools | backend-core, learning, content-model | W6-R10, W6-R11, W6-R13 | not accepted here. W6-6 and W6-7 are required before collecting real student data. |
+
+### W6 runs (on 5771693 = qa-w6 merged with 6bef34f, plus 081ce63)
+
+- qa-security W6 files (bridge, defects, disconnect, real-process restart), 3 runs per flag side under `suite.lock`:
+  53 passed and 2 skipped every time, with flags off and with `-p backend.tests.flow_flags`. The 2 skips are n = 1
+  "after the first answer", which is the same point as "settled". No xfail remains.
+- Owners' W6 files (`test_core_w6_q2_in_session.py`, `client/tests/test_w6_q2_session_gone.py`,
+  `test_lab_w6_boss_restore.py`, `client/tests/test_w6_boss_display.py`, `test_lab_w6_boss_offline.py`,
+  `test_core_boss_restart.py`, `test_core_boss_lost_notice.py`): 111 passed.
+- Before the merge, on a46dddd: the same qa files gave 51 passed, 2 skipped and 2 xfailed (W6-D2), 3 times. The
+  loadtest, loadseam and W6 owner set gave 155 passed.
+- Load (§11.3) was measured on a46dddd only. The D2 and Q2 fixes are not in that image; the coordinator ruled that they
+  don't touch the hot path beyond one dict update per boss settlement.

@@ -595,7 +595,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
   - 還沒回來的成員：視為離線（§9.4.1），從認領起算 `grace_sec` 還沒登這座島就退出（不扣不給）。他的題目留在伺服器，回來時原樣接回。
   - 判定中（等 AI 結果）重啟：結果已遺失，那位玩家回到可作答（不在 `answered`、草稿不存伺服器）。
   - 快照頂層 `members` 只列**還在場**（`alive`）的成員：已離開或被擊倒的人不會被 Hub 認領這一列。認領時這位玩家已不在場或正在別的遭遇 → `BossRestoreRefused`（`LookupError`，**不是** `ValueError`）：在任何狀態改變之前拋出，Hub 放開認領、保留該列（照 §9.6 第 4 點「其他例外」）。已重建後才登島、不能接回的人：已離開或被擊倒回空清單；正在別的遭遇 → `ValueError`（Hub 只記錄，不刪列）。
-  - 在島上但沒有接回這一場的成員（例如以「重新開始」登島）算**離線**（§9.4.1），不出題、不收戰鬥推送。
+  - 在島上但沒有接回這一場的成員（例如以「重新開始」登島）算**離線**（§9.4.1），不出題、不收戰鬥推送。例外：戰鬥結束時全島都收到的那一則 `EXP_BATTLE {encounter_id, battle: {won: true, …}, gate_opened}`（同沒有重啟時被擊倒的成員；W6-10 驗收，協調者裁定）照常收到。
   - **兩段快照與明確標記（W6-P1；推翻上面「純 JSON 一整份」與「每次讀取比對指紋」）**：
     - `boss_snapshot(eid)` 回 `{v: 2, battle_id, encounter_id, pack_id, pack_revision, members, rev, over, static_rev, static, state}`。結束：`{v: 2, battle_id, encounter_id, rev, over: true}`（不變）。
     - `static`：JSON **字串**，一回合大約變一次的部分：亂數狀態、每位成員本人的題目、答案鍵、`public`、組句卡與另一題（`free_question`、`compose_*`），內含自己的 `static_rev`。只在這些物件被換掉（出題、換題、方式回合發題）、回合或亂數物件換了時重組，`static_rev + 1`；沒變就回**同一個**字串物件。亂數存的是重組當下的狀態（還原後從這裡接著抽，跟 v1 一樣是合法的接續，不保證與沒重啟時抽到同一題）。`static_rev` 每場從 1 起，還原後接著快照的值往上加，同一個 `battle_id` 不會有兩份內容同號。
