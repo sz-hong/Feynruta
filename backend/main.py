@@ -354,6 +354,20 @@ def pack_control_ids(packs, registry) -> set:
     return ids
 
 
+@dataclass(eq=False)
+class BossAttempt:
+    """§9.6 一次關主戰寫入的嘗試：提交標記、flush、這次寫了幾份存檔／幾筆 XP、dirty。"""
+    token: str
+    plan: Any
+    n_saves: int
+    xp: dict
+    dirty: list
+    rec: Any = None
+
+
+BOSS_MARK_USER = ""        # §9.6 提交標記在 exp_lab_actions 的 username（不會是真的帳號）；隨場次清除
+
+
 @dataclass(frozen=True)
 class LedgerKey:
     """一筆 EXP_LAB 已處理動作的鍵與雜湊（SYNC §4.2「提交後通知遺失」）。"""
@@ -870,7 +884,8 @@ class Hub:
             await self._ai_admit(room, game, req)
         if game.finished:
             self._cancel_room_ai(room)
-        if game.finished and room.session_id is not None and not getattr(room, "_persisted", False):
+        if (game.finished and room.session_id is not None and not getattr(room, "_persisted", False)
+                and not self._boss_due(room)):    # §9.6：關主戰那一筆沒寫進去（或未核對）→ 收尾等它寫進去再做
             room._persisted = True
             totals = game.final_xp()   # 只含真人
             done = _boss_xp_done(room)
@@ -900,16 +915,28 @@ class Hub:
         game = room.game
         if not isinstance(game, ExpeditionGame) or room.session_id is None or not self.exp_ai_of(room):
             return False
-        return bool(getattr(game, "boss_dirty", None)) or bool(getattr(room, "_boss_held", None))
+        return (bool(getattr(game, "boss_dirty", None)) or bool(getattr(room, "_boss_held", None))
+                or getattr(room, "_boss_unrec", None) is not None)
 
     async def _boss_commit(self, room: Room, pending: Optional[tuple] = None) -> bool:
-        """§9.6 寫入：boss_flush（證據）＋全部待寫存檔＋還沒寫的 XP＋dirty 的快照，同一筆交易；成功後才清 dirty、
-        才送出暫存的推送。失敗：存檔與 dirty 留著，pending（這次的推送）排進暫存，回 False。快照不記日誌。"""
+        """§9.6 寫入：boss_flush（證據）＋全部待寫存檔＋還沒寫的 XP＋dirty 的快照＋提交標記，同一筆交易；成功後才清
+        dirty、才送出暫存的推送。失敗：存檔與 dirty 留著，pending（這次的推送）排進暫存，回 False。快照不記日誌。
+
+        提交標記（exp_lab_actions，每次嘗試一個 action_id）：StorageError 時查標記，有 → 其實已提交，照成功處理；
+        沒有 → 之後重試；查詢失敗 → 記為未核對，下一次寫入前先再查（查到才繼續，絕不盲寫）。"""
         game, sid = room.game, room.session_id
         held: list = getattr(room, "_boss_held", None) or []
         if pending is not None:
             held.append(pending)
         room._boss_held = held
+        unrec = getattr(room, "_boss_unrec", None)
+        if unrec is not None:                         # 上一次嘗試的結果還不知道：先查，不盲寫
+            found = await self._boss_lookup(room, unrec)
+            if found is None:
+                return self._boss_failed(room)
+            room._boss_unrec = None
+            if found:
+                self._boss_settle(room, unrec, apply=True, clear_dirty=False)   # 期間狀態可能又變：dirty 留著重寫
         saves = (getattr(room, "_boss_saves", None) or []) + game.take_saves()
         room._boss_saves = saves
         dirty = sorted(getattr(game, "boss_dirty", None) or ())
@@ -917,9 +944,12 @@ class Hub:
         done = _boss_xp_done(room)
         xp = {u: items[done.get(u, 0):] for u, items in game.xp_items.items() if len(items) > done.get(u, 0)}
         flush = game.boss_flush() if hasattr(game, "boss_flush") else LabPlan.noop()
+        room._boss_seq = getattr(room, "_boss_seq", 0) + 1
+        att = BossAttempt(f"boss-{room._boss_seq}", flush, len(saves), {u: len(v) for u, v in xp.items()}, dirty)
         pack_id = room.pack_id
 
         def extra(tx) -> None:
+            att.rec = tx
             for user, state in saves:
                 tx.save_expedition(user, pack_id, state)
             for user, items in xp.items():
@@ -931,24 +961,26 @@ class Hub:
                         tx.add_xp(user, sid, amount, reason)
             for sn in snaps:
                 tx.put_boss_battle(sn, sid)
+            tx.record_lab_action(sid, BOSS_MARK_USER, att.token, "boss", "boss_commit", att.token, {})
 
         try:
             ok = await self._commit_plan(room, flush, extra=extra)
-        except (Conflict, Duplicate) as exc:          # 錯題快取過期等：下一次派送重新規劃、再寫
+        except (Conflict, Duplicate) as exc:          # 錯題快取過期等（已 ROLLBACK）：下一次派送重新規劃、再寫
             log.warning("room %s: boss transition not written: %s", room.code, type(exc).__name__)
             for u in (flush.users or ()):
                 await self._reload_learning(room, u)
-            if isinstance(exc, Duplicate):            # W6-1（G04）：上一次其實已提交（通知遺失）→ 已寫的事件不再寫
-                await self._boss_drop_written(room, flush)
-            ok = False
-        if not ok:
-            room._boss_retry_at = self.mono_clock() + self.settings.storage_retry_s   # 沒人動作也會再試
-            return False
+            return self._boss_failed(room)
+        if not ok:                                    # StorageError：可能其實已提交（通知遺失）→ 查標記
+            found = await self._boss_lookup(room, att)
+            if not found:
+                if found is None:
+                    room._boss_unrec = att
+                return self._boss_failed(room)
+            log.warning("room %s: boss commit notice lost but its marker is in the ledger; applying", room.code)
+            self._boss_settle(room, att, apply=True, clear_dirty=True)
+        else:
+            self._boss_settle(room, att, apply=False, clear_dirty=True)
         room._boss_retry_at = None
-        room._boss_saves = []
-        game.boss_dirty.difference_update(dirty)
-        for u, items in xp.items():
-            done[u] = done.get(u, 0) + len(items)
         room._boss_held = []
         for item in held:
             if item is not pending:                   # 這一批（pending）由呼叫端照原本的路徑送
@@ -958,6 +990,30 @@ class Hub:
             await self.dispatch(room, self._boss_resync(room, u))
         return True
 
+    def _boss_failed(self, room: Room) -> bool:
+        room._boss_retry_at = self.mono_clock() + self.settings.storage_retry_s   # 沒人動作也會再試
+        return False
+
+    async def _boss_lookup(self, room: Room, att: "BossAttempt") -> Optional[bool]:
+        """查提交標記：True 已提交、False 沒有、None 查詢失敗（未核對）。"""
+        try:
+            return await self.db.get_lab_action(room.session_id, BOSS_MARK_USER, att.token) is not None
+        except Exception as exc:                      # noqa: BLE001
+            log.error("room %s: boss commit marker lookup failed (%s); unreconciled", room.code,
+                      type(exc).__name__)
+            return None
+
+    def _boss_settle(self, room: Room, att: "BossAttempt", apply: bool, clear_dirty: bool) -> None:
+        """這次嘗試已提交：存檔與 XP 指標前進；apply（通知遺失時）才套用 flush；clear_dirty 才清 dirty。"""
+        if apply:
+            self._apply_committed(room, att.plan, att.rec)
+        room._boss_saves = (getattr(room, "_boss_saves", None) or [])[att.n_saves:]
+        done = _boss_xp_done(room)
+        for u, n in att.xp.items():
+            done[u] = done.get(u, 0) + n
+        if clear_dirty:
+            room.game.boss_dirty.difference_update(att.dirty)
+
     async def _boss_final_retry(self, room: Room) -> None:
         """遊戲已結束（最後一人離開）而關主戰的最後一筆（存檔、over 刪列）沒寫進去：storage_retry_s 後重試。"""
         _actor.set(None)
@@ -965,6 +1021,7 @@ class Hub:
             await self.sleep_until(self.mono_clock() + self.settings.storage_retry_s)
             async with self._room_lock(room):
                 if not self._boss_due(room) or await self._boss_commit(room):
+                    await self._after_dispatch(room)          # 收尾（XP、結束場次）等到這一筆寫進去才做
                     return
         log.critical("room %s: final boss battle write lost after %s retries", room.code,
                      self.settings.storage_retry_max)
@@ -2062,24 +2119,6 @@ class Hub:
             log.error("room %s: %s committed but its pushes failed (%s at %s); pushes skipped, resyncing members",
                       room.code, msg.type, type(exc).__name__, _where(exc))
             await self._resync_members(room, sorted(room.members()))
-
-    async def _boss_drop_written(self, room: Room, plan: LabPlan) -> None:
-        """§9.6：boss_flush 撞到已存在的證據 → 那些 event_id 交給 lab-engine 從緩衝拿掉（不記內容）。"""
-        cap = _EvidenceCapture()
-        try:
-            plan.writes(cap)
-        except Exception:                                   # noqa: BLE001
-            log.exception("room %s: could not inspect the boss flush", room.code)
-            return
-        mark = getattr(room.game, "boss_mark_written", None)
-        by_user: dict[str, list[str]] = {}
-        for row in cap.rows:
-            if row.get("username") and row.get("event_id"):
-                by_user.setdefault(row["username"], []).append(row["event_id"])
-        for u, ids in by_user.items():
-            found = await self.db.existing_evidence_ids(u, ids)
-            if found and mark is not None:
-                mark(u, sorted(found))
 
     async def _mark_settled(self, room: Room, plan: LabPlan) -> bool:
         """plan 想寫、但本人證據表已經有的結算 event_id → 交給 lab-engine 記成已結算（之後重新規劃會跳過）。"""

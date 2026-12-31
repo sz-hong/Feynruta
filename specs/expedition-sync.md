@@ -597,7 +597,7 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
   - 快照頂層 `members` 只列**還在場**（`alive`）的成員：已離開或被擊倒的人不會被 Hub 認領這一列。認領時這位玩家已不在場或正在別的遭遇 → `BossRestoreRefused`（`LookupError`，**不是** `ValueError`）：在任何狀態改變之前拋出，Hub 放開認領、保留該列（照 §9.6 第 4 點「其他例外」）。已重建後才登島、不能接回的人：已離開或被擊倒回空清單；正在別的遭遇 → `ValueError`（Hub 只記錄，不刪列）。
   - 在島上但沒有接回這一場的成員（例如以「重新開始」登島）算**離線**（§9.4.1），不出題、不收戰鬥推送。
   - `boss_dirty` 讀一次約 45 µs（4 人、講的回合，p50；大物件只比身分）；沒有戰鬥時是空的。
-  - 提交通知遺失後再寫撞到已存在的證據（`Duplicate`）：Hub 查出已寫的 `event_id`，交給 `boss_mark_written(user, ids)` 從緩衝拿掉，下一次 `boss_flush` 不再給。
+  - 提交通知遺失：由 Hub 的提交標記處理（§9.6），已提交的那一次照成功套用 flush，不會再寫同一批證據。`boss_mark_written` 不再被 Hub 呼叫。
   - `boss_flush()`：緩衝中的事件包成 LabPlan（與計時器的寫入同一路徑）；只在 `apply` 清空，提交失敗時下一次回同一批（同 `event_id`）再加上新的；沒有東西 → `LabPlan.noop()`。
 - 結算只生效一次：已作答的燈火與體力已隨當時的存檔寫入，還原不重算；`answered` 原樣還原，回合只結算一次。草稿不存在伺服器，只還原已鎖定的作答。快照內容只送本人，不進任何廣播、log 或別人的 REST（W6-R5）。
 
@@ -629,6 +629,8 @@ CREATE TABLE boss_battles (
 4. 每個 dirty 的 `encounter_id`：`over: true` → `DELETE … WHERE battle_id = ? AND owner_session = 本場次`；否則 upsert，`ON CONFLICT (battle_id) DO UPDATE … WHERE owner_session = 本場次`（別的場次已認領的列，舊島不會再蓋掉）。
 
 提交成功後才清 `boss_dirty`、套用 LabPlan、送出 `RESULT` 與推送。失敗（`StorageError`）：記憶體的戰鬥狀態不回滾。存檔、XP 指標、`boss_dirty` 留著，下一次派送（計時器或任何動作）再寫。請求者收到 `STORAGE_RETRY`；這次的推送暫存在房間，下一次提交成功後依序先送。重送時，Hub 先重試這筆提交；成功後送出暫存的推送，並給請求者 `boss_on_reconnect` 的本人戰鬥副本（畫面回到已作答），再交給狀態機（重送的答案得 `ALREADY_SUBMITTED`，表示已收下，不是錯誤）。`boss_flush` 與 `boss_snapshot` 在提交失敗後的下一次呼叫必須交出同樣的內容（緩衝只在 apply 清除、快照是純函式）。所以玩家在作答寫入資料庫之前看不到判定，崩潰後也不能看過判定再答一次。`boss_dirty` 為空的派送與一般房照舊。
+
+**提交標記（通知遺失，同 §4.2 的帳本）**：每次嘗試在同一筆交易寫一列 `exp_lab_actions (session_id, username = '', action_id = 'boss-<序號>', lab_id = 'boss', action = 'boss_commit')`，序號每次嘗試加一，所以重試不會撞鍵。`StorageError` 時 Hub 查這一列：有 → 其實已提交，照成功處理（XP 與存檔指標前進、套用 flush、清 dirty、送出暫存）；沒有 → 照失敗處理、之後重試；查詢本身失敗 → 未核對：下一次寫入（任何動作、計時器、收尾重試）前先再查，查到結果才繼續，**不盲寫**。`over` 那一筆也一樣（標記與戰鬥列無關）。房間收尾（XP、結束場次）等未核對與未寫入的那一筆處理完才做。標記隨 `exp_lab_actions` 的保留規則清除（§2.5）。
 
 **啟動**：`init()` 之後執行 `UPDATE boss_battles SET owner_session = NULL`。上一個行程的戰鬥全部變成可認領，包含「認領後、還原前」當掉的那一場。
 
