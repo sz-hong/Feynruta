@@ -171,15 +171,17 @@ async function walkPhases(page, mode, seed) {
   }), [mode, seed]);
 }
 
+async function startStopRestart(page, mode) {
+  await island(page);
+  const runs = [];
+  for (const seed of [7, 11]) { const p = walkPhases(page, mode, seed); await page.clock.runFor(8000); runs.push(await p); }
+  return [runs.every(x => x.back === 0 && x.over === 0 && x.endErr < 0.05 && x.frames > 300), { mode, runs }];
+}
+
 const CASES = {
-  async w5m_batched_positions_start_stop_and_restart_without_jumps(page) {
-    await island(page);
-    const run = async (mode, seed) => { const p = walkPhases(page, mode, seed); await page.clock.runFor(8000); return p; };
-    const legacy = [await run("legacy", 7), await run("legacy", 11)];
-    const batch = [await run("batch", 7), await run("batch", 11)];
-    const good = x => x.back === 0 && x.over === 0 && x.endErr < 0.05 && x.frames > 300;
-    return [legacy.every(good) && batch.every(good), { legacy, batch }];
-  },
+  // 新舊兩種送法各一案（同樣的種子、同樣的門檻）：合成一案時閒置就要約 20 秒，機器忙一點就超過每案上限
+  async w5m_batched_positions_start_stop_and_restart_without_jumps(page) { return startStopRestart(page, "batch"); },
+  async w5m_per_move_positions_start_stop_and_restart_without_jumps(page) { return startStopRestart(page, "legacy"); },
   async w5m_batched_positions_move_as_smoothly_as_per_move_frames(page) {
     await island(page);
     const meBefore = await me(page);
