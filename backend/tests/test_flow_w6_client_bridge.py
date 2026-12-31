@@ -268,3 +268,95 @@ def test_storage_retry_three_times_shows_the_message_and_keeps_the_question(two)
     _answer(amy, o, [amy, ben])
     rep = amy.replies("EXP_ANSWER")[-1]
     assert rep["payload"].get("accepted") is True or rep["ok"] is True, rep
+
+
+def test_restored_battle_reaches_the_page_after_a_restart(tmp_path, monkeypatch, qtbot):
+    """§9.5/§9.6 + client-ui §7.3「伺服器重啟後還原」through the real Client: amy chose free and answered, ben had
+    not chosen; the Server restarts; the same windows reconnect, the players leave the dead island and land on a new
+    one (not "start over"): amy's page gets her copy with `restored: true` and my_mode free, ben's gets his
+    mode_offer with `restored: true`; neither copy carries the other one's answer; nothing is dropped."""
+    from backend.tests.flow_w6_bridge import rebind
+    g.compose_packs(tmp_path, monkeypatch)
+    pin_rounds(monkeypatch, "talk")
+    seen = record_sanitizer(monkeypatch)
+    srv = g.g08_server(tmp_path, 2)
+    try:
+        amy, ben = (Bridge(qtbot, srv.user(n)) for n in g.NAMES[:2])
+        _land(srv, [amy, ben])
+        o = _at_boss(srv, [amy, ben])
+        _mode(amy, "free", 1, [amy, ben])
+        secret = o.answer_for(amy.fu.name)
+        assert isinstance(secret, str) and len(secret) > 8
+        _answer(amy, o, [amy, ben])
+        srv.settle()
+        _pump([amy, ben])
+        bid = g.battle(o, amy.fu.name)["battle_id"]
+    finally:
+        srv.close()
+    srv2 = g.g08_server(tmp_path, 2)
+    try:
+        for b in (amy, ben):
+            rebind(b, srv2.user(b.fu.name))
+            # W6-Q2 (reported, not decided): after a restart the Server sends only the AUTH reply; the window stays on
+            # the dead island and an action there gets WRONG_STEP (「現在還不能做這件事。」). Nothing tells the player to
+            # land again, which is how the battle comes back (W6-R3). The player leaves by hand here.
+            assert b.win.screen == "explore"
+        n0 = {b: len(b.page_battles()) for b in (amy, ben)}
+        amy.win._leave_room()
+        amy.pump()
+        amy.win.start_expedition({"pack_id": g.fh.PACK, "team_size": 4, "fresh": False})
+        _pump([amy, ben])
+        code = amy.win._exp_code
+        ben.win._leave_room()
+        ben.pump()
+        ben.win.start_expedition({"code": code, "fresh": False})
+        _pump([amy, ben])
+        o2 = Oracle(srv2)
+        b2 = g.battle(o2, amy.fu.name)
+        assert b2 is not None and b2["battle_id"] == bid
+        mine = [p for p in amy.page_battles()[n0[amy]:] if p.get("restored")]
+        his = [p for p in ben.page_battles()[n0[ben]:] if p.get("restored")]
+        assert mine and mine[-1]["my_mode"] == "free" and "mode_offer" not in mine[-1], amy.page_battles()[-2:]
+        assert his and "mode_offer" in his[-1], ben.page_battles()[-2:]
+        assert amy.win.boss and amy.win.boss["owner"]["my_mode"] == "free"
+        assert ben.win.boss and ben.win.boss["owner"]["mode_offer"]["round"] == 1
+        import json
+        assert secret not in json.dumps(ben.fu.frames, ensure_ascii=False)          # W6-R5
+        assert secret not in json.dumps(ben.win.bridge.sent, ensure_ascii=False)
+        assert _dropped_fields(seen) == []
+    finally:
+        srv2.close()
+
+
+def test_followed_explanation_reaches_the_page_and_gives_no_lantern(tmp_path, qtbot):
+    """W6-3 (W6-R9; SPEC-EXP-AI; client-ui §7.3「跟著說明完成」), and the W4-SEC-6 probe again: the villager's answer
+    shown in amy's wrong-answer correction is pasted as the follow-up answer. Through the real Client the follow-up
+    result carries `followed_explanation: true` and `lights: 0`; amy's lanterns do not change."""
+    import json
+
+    from backend.tests.flow_harness import FlowServer
+    from backend.tests.test_flow_w4_security import ON, _villager_followup
+    srv = FlowServer(tmp_path / "fe.db", **ON)
+    try:
+        amy = Bridge(qtbot, srv.user("amy01"))
+        _land(srv, [amy])
+        o = Oracle(srv)
+        enc, t, m = _villager_followup(srv, o, amy.fu)
+        amy.pump()
+        shown = t["key"]["answer_card"]["content"]
+        res = [f for f in amy.fu.frames[m:] if f["type"] == "EXP_RESULT"][-1]
+        assert shown in json.dumps(res, ensure_ascii=False)        # the explanation was sent to amy
+        lights0 = o.player("amy01").lights
+        n0 = len(amy.win.bridge.sent)
+        assert amy.win.send("EXP_TALK", {"encounter_id": enc, "stage": "followup", "text": shown}) is None
+        srv.settle()
+        amy.pump()
+        got = [e for e in amy.win.bridge.sent[n0:] if (e["kind"] == "reply" and e.get("action") == "EXP_TALK")
+               or (e["kind"] == "exp" and e.get("type") == "EXP_TALK")]
+        results = [(e.get("payload") or {}).get("talk_result", e.get("payload")) for e in got]
+        final = [r for r in results if isinstance(r, dict) and r.get("verdict")]
+        assert final, got
+        assert final[-1]["verdict"] == "ok" and final[-1].get("followed_explanation") is True, final[-1]
+        assert final[-1]["lights"] == 0 and o.player("amy01").lights == lights0
+    finally:
+        srv.close()

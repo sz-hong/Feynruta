@@ -148,3 +148,12 @@ def dropped(raw: Any, kept: Any, path: str = "") -> list[str]:
             out += dropped(a, b, f"{path}[{i}]")
         return out
     return [] if raw == kept else [path]
+
+
+def rebind(bridge: Bridge, fu) -> None:
+    """Server restarted: the same window, a new socket on the new Server (fu connected with req_id 1)."""
+    bridge.fu = fu
+    bridge.cbs, bridge.auth, bridge.seen = {}, {1}, 0
+    bridge.win._on_status("disconnected")
+    bridge.win._on_status("connected")
+    bridge.pump()
