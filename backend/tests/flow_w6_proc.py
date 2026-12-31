@@ -263,9 +263,9 @@ def wrong(ans):
     if isinstance(ans, int):
         return (ans + 1) % 3
     if isinstance(ans, list):
-        return list(reversed(ans)) if len(ans) > 1 else ans
-    if isinstance(ans, dict):
-        return {**ans, "choice": (ans.get("choice", 0) + 1) % 3 if isinstance(ans.get("choice"), int) else "x"}
+        return ans[1:] + ans[:1]        # rotate: no card stays in place (reversing 3 keeps the middle one = partial, no HP loss)
+    if isinstance(ans, dict):                        # fog: the wrong sentence too (right sentence, wrong fix = partial)
+        return {"sentence_id": "s1" if ans["sentence_id"] != "s1" else "s2", "choice": (ans["choice"] + 1) % 3}
     return "我不知道"
 
 
