@@ -385,3 +385,83 @@ def test_ac_w6_1_19_rows_already_written_are_dropped_from_the_next_flush(quiz):
     assert b.g.boss_mark_written("amy", [first]) is True
     assert [e["event_id"] for e in b.p("amy").event_buf] == [second]
     assert b.g.boss_mark_written("amy", [first]) is False
+
+
+# ---------------------------------------------------------------- W6-D2: XP of rounds settled before a restart
+
+def _report(b, u) -> dict:
+    b.deliver(b.g.remove_player(u))
+    reps = [r for user, r in b.g.take_reports() if user == u]
+    assert len(reps) == 1
+    return reps[0]
+
+
+def _round1(b):
+    for u in ("amy", "ben"):
+        _answer(b, u)
+    return {u: b.p(u).visit_lights for u in ("amy", "ben")}
+
+
+def test_ac_w6_d2_1_rounds_settled_before_the_restart_count_once(quiz):
+    b, _bt = _quiz_box(2)
+    gained = _round1(b)
+    assert all(v > 0 for v in gained.values())
+    nb, _ = _restart(b, ("amy", "ben"))
+    nb.deliver(nb.g.boss_restore(_snap(b), "amy"))       # a second attach call: still set, not added
+    assert nb.p("amy").visit_lights == 0 and nb.p("amy").carried_xp == gained["amy"]
+    rep = _report(nb, "amy")                              # leaves without answering again
+    assert rep["xp"] == gained["amy"]
+    _answer(nb, "ben")
+    ben = nb.p("ben")
+    new = ben.visit_lights
+    state = nb.g._on_exp_log("ben", None)[0]["visit"]
+    assert state == {"answers": 1, "lights": new}         # carried XP is not this visit's answers or lights
+    with_carry = nb.g._visit_report(ben)
+    ben.carried_xp, keep = 0, ben.carried_xp
+    without = nb.g._visit_report(ben)
+    ben.carried_xp = keep
+    assert {k: v for k, v in with_carry.items() if k != "xp"} == {k: v for k, v in without.items() if k != "xp"}
+    rep = _report(nb, "ben")
+    assert rep["xp"] == gained["ben"] + new
+
+
+def test_ac_w6_d2_2_a_second_restart_carries_the_total(quiz):
+    b, _ = _quiz_box(2)
+    gained = _round1(b)
+    nb, _ = _restart(b, ("amy", "ben"))
+    for u in ("amy", "ben"):
+        _answer(nb, u)
+    total = {u: gained[u] + nb.p(u).visit_lights for u in ("amy", "ben")}
+    nb2, _ = _restart(nb, ("amy", "ben"))
+    assert {u: nb2.p(u).carried_xp for u in ("amy", "ben")} == total
+    assert _report(nb2, "amy")["xp"] == total["amy"]
+
+
+def test_ac_w6_d2_3_a_report_already_written_is_not_carried(quiz):
+    b, _bt = _quiz_box(3)
+    for u in ("amy", "ben", "cal"):
+        _answer(b, u)
+    cal = b.p("cal").visit_lights
+    assert _report(b, "cal")["xp"] == cal                 # normal leave: written in the old process
+    s = _snap(b)
+    assert "cal" not in s["members"] and "cal" not in (s["battle"].get("xp") or {})
+
+
+def test_ac_w6_d2_4_old_snapshot_without_the_field_restores_with_zero(quiz):
+    b, _ = _quiz_box(2)
+    _round1(b)
+    s = _snap(b)
+    s["battle"].pop("xp", None)
+    nb, _ = _restart(b, ("amy",), snap=s)
+    assert nb.p("amy").carried_xp == 0 and _report(nb, "amy")["xp"] == 0
+
+
+def test_ac_w6_d2_5_a_member_not_attached_gets_nothing(quiz):
+    b, _ = _quiz_box(2)
+    _round1(b)
+    s = _snap(b)
+    saves = {u: b.p(u).save() for u in b.g.players}
+    nb = Box(("zed",), seed=11)
+    nb.add("amy", saves["amy"])                           # "start over" / another island: no restore call
+    assert nb.p("amy").carried_xp == 0
+    assert "carried_xp" not in nb.p("amy").save() and "xp" in s["battle"]

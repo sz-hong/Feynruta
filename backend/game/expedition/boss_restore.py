@@ -23,7 +23,7 @@ from ..plan import LabPlan
 
 SNAP_V = 1
 _CUR_SKIP = ("battle",)
-_B_SKIP = ("rng",)
+_B_SKIP = ("rng", "xp_base")
 _BIG = frozenset({"public", "question", "key", "free_question", "compose_question", "compose_answers", "compose_meta"})
 
 
@@ -179,6 +179,8 @@ class BossSnapshotMixin:
         b["rng"] = r                                         # 這一場之後的抽題用自己的亂數（照快照接著抽）
         b["wait_since"] = None
         b["rev"] = snap.get("rev", 0)
+        b["xp"] = {u: int(n) for u, n in (b.get("xp") or {}).items() if isinstance(n, (int, float))}   # 舊快照：0
+        b["xp_base"] = dict(b["xp"])                         # W6-D2：之前的程序已拿到、還沒寫進報告的部分
         grace = float(self.grace_sec)
         b["absent"] = {u: now + grace for u in b["alive"]}   # 還沒回來的成員：從認領起算寬限（§9.4.1 視為離線）
         self.battles[b["encounter_id"]] = b
@@ -206,6 +208,7 @@ class BossSnapshotMixin:
                 cur.pop("rid", None)
             p.current = cur
             b["absent"].pop(user, None)
+            p.carried_xp = (b.get("xp_base") or {}).get(user, 0)   # W6-D2：設成，不是加上（重複接回只算一次）
         out = self.boss_back(p)
         if b["over"] or user not in b["alive"]:
             return out

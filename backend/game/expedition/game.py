@@ -176,6 +176,7 @@ class Player:
     # 這一趟（加入後到離開）的學習紀錄
     visit: list = field(default_factory=list)
     visit_lights: int = 0
+    carried_xp: int = 0                                 # W6-D2：重啟前這一場已結算回合的燈火（只進報告的 xp，不算這一趟的燈火）
     counts: dict = field(default_factory=dict)
     peer_done: dict = field(default_factory=dict)       # 區域 → 這一區互問過的玩家（同一對每區一次）
     talks: list = field(default_factory=list)           # 這一趟的再講一次與反問（§4.2；和 visit 分開，不影響校準與星等）
@@ -387,8 +388,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
             self._port_on_remove(p)                      # G10：回港卡存進本人存檔，Hub 投遞（W5-1）
         rel = self._release(p)
         self._saves.append((user, p.save()))
-        if p.visit or (self.exp_ai and p.visit_id):   # 沒有作答的一趟不寫學習紀錄；擴充房寫參與紀錄（kind participation）
+        if p.visit or (self.exp_ai and (p.visit_id or p.carried_xp)):   # 沒有作答的一趟不寫學習紀錄；擴充房寫參與紀錄
             self._reports.append((user, self._visit_report(p)))
+        for b in self.battles.values():                  # W6-D2：已寫進報告的這一場 XP 不再帶到之後的快照
+            (b.get("xp") or {}).pop(user, None)
         for coll in (self.humans, self.members, self.teams["A"]):
             if user in coll:
                 coll.remove(user)
@@ -896,7 +899,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
 
     GUIDE_MODES = ("follow", "hidden", "muted")
     # 對帳重建時保留的暫態（不在存檔裡；I-5）
-    RUNTIME_FIELDS = ("x", "z", "heading", "current", "talk", "last_move", "visit", "visit_lights", "counts", "talks",
+    RUNTIME_FIELDS = ("x", "z", "heading", "current", "talk", "last_move", "visit", "visit_lights", "carried_xp",
+                      "counts", "talks",
                       "visit_id", "visit_t0", "event_seq", "event_buf", "events_mem", "first_action_done")
 
     def _guide_msg(self, p: Player, eai: dict, line: Optional[dict] = None) -> dict:
@@ -1577,6 +1581,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
         if leveled:
             p.hp = min(p.hp_max, p.hp + 1)
         cur = p.current
+        if self.exp_ai and actual and cur and isinstance(cur.get("battle"), dict) and cur["battle"].get("battle_id"):
+            gained = cur["battle"].setdefault("xp", {})  # W6-D2：這一場的燈火變化（跨重啟累計，隨快照）
+            gained[p.user] = gained.get(p.user, 0) + actual
         if self.exp_ai and actual > 0 and cur and isinstance(cur.get("battle"), dict):
             cur["battle"]["shared_pending"] = cur["battle"].get("shared_pending", 0) + actual   # SYNC §9.2
             return actual, leveled, []
@@ -1716,7 +1723,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
                 for i, v in enumerate(p.visit)]
         rows += [(t["after"] - 1, 1, {k: t.get(k) for k in keep + ("original", "repaired")}) for t in p.talks]
         log = [r for _, _, r in sorted(rows, key=lambda x: (x[0], x[1]))][-LOG_MAX:]
-        report = {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": max(0, p.visit_lights),
+        xp = max(0, p.visit_lights + p.carried_xp)      # W6-D2：加上重啟前這一場已結算回合的燈火（只算一次）
+        report = {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": xp,
                   "concepts": concepts,
                   # SPEC-AI §1.1 第 2 條：AI 段落的作答不進校準（一般房也適用；徽章用這份清單）
                   "calibration": [v["calibration"] for v in p.visit if v.get("origin") != "ai"],
@@ -1730,7 +1738,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
             report["visit_id"] = p.visit_id
             report["events"] = self._visit_events(p)
             if not p.visit:                              # §5.2：有事件、沒有作答 → 參與摘要
-                report.update(kind="participation", xp=0, stars=0, concepts=[])
+                report.update(kind="participation", xp=max(0, p.carried_xp), stars=0, concepts=[])
         return report
 
     def _point_extra(self, v: dict) -> dict:
