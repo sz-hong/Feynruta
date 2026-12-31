@@ -573,8 +573,11 @@ CREATE INDEX IF NOT EXISTS ix_evidence_time  ON expedition_evidence (occurred_at
 - **後續回合**：出題時仍離線的參戰者這一回合**不出題、不等他**（`b["out"]`；本人副本 `sitting_out: true`），回來之後從下一回合起照常出題。已作答後才離線：已在 `answered`，不拖延，回合照常結算，他的作答照常計入。
 - **全員離線（含單人）**：沒有在線的參戰者時額度不走、選方式倒數不記逾時、回合不推進；保留到寬限期滿，各自退出，最後一人退出時撤退。出題時沒有任何在線的參戰者 → 這一回合暫停出題（`held`），第一位回來的人回來時才出題。
 - **畫面**：`battle.members[].offline: true`（離線的參戰者）；有離線的參戰者時 `battle.offline_wait = {users, left_s, running}`（`users`：本回合有題、還沒定的離線者；`left_s`：剩餘額度，無條件進位；`running`：是否在扣）。狀態切換（開始扣、停表、用完）時送一則 `EXP_BATTLE` 給在線的參戰者。共用快照，不含任何人的題目或作答。
-- **事件**：額度用掉 > 0 的回合結算時，替每位在線、在等的參戰者寫一筆 `boss_waited {round, offline_wait_ms}`（不評量；欄位待 learning 定稿，learning W6-5 的 p90 用）。離線者本人寫 `unanswered`。
+- **事件**：額度用掉 > 0 的回合結算時，替每位在線、在等的參戰者寫一筆 `boss_waited {round, offline_wait_ms}`（不評量；欄位見 SPEC-EVENT，learning W6-5 的 p90 用）。離線者本人寫 `unanswered`。
 - **上限**：每回合在線者最多多等 `boss_offline_wait_s`；8 回合合計 ≤ 80 秒（預設）。
+- **不出題的人**（`out`）：出題時清掉本人上一回合的題目（`current.key`、`question` 為空）；這一回合他的 `EXP_ANSWER`、提示卷、`EXP_BOSS_MODE`（含 `ready`）一律 `WRONG_STEP`，不扣卷、不改任何狀態。
+- **沒有人有題（重新出題）**：任何變化（離開、體力歸零、寬限期滿、被踢、回來）之後，若 W 是空的、這一回合沒有人作答過、而且有在線的參戰者 → 立刻替在線的參戰者重出這一回合（回合數不變，照這一回合原本的題型輪替起點）；教材不足 → 跟結算時一樣撤退（`reason: material_shortage`）。只有「在場的人全離線」時 W 才可以是空的（不變式）。
+- **額度已是 0**（設定為 0，或用完時沒有人在線來不及記）：一旦該開始扣就立刻記用完。斷線時先記已經到期的，再停表。`boss_offline_wait_s` 設定必須 `>= 0`（`FEYNRUTA_BOSS_OFFLINE_WAIT_S`，否則啟動失敗）。
 
 ### 9.5 關主戰快照與還原（W6-1，裁定 W6-R1～R6）
 

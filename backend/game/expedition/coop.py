@@ -283,6 +283,11 @@ class CoopMixin:
         """這一回合：每位在場的人各一題（同一種題型、不同題目）。
         G.3（旗標 boss_phases）：依階段定題型；沒有合法輪替 → 記教材不足、回 False（呼叫端以撤退結束）。"""
         exclude = self.world.excluded or None              # SPEC-PACK §1.9：擴充房的洩答排除（一般房為空）
+        base = b.get("round_base")
+        if self._boss_w6() and base is not None and base[0] == b["round"]:   # W6-2：同一回合重新出題，照原本的輪替
+            b["last_type"], b["phase"] = base[1], base[2]
+        elif self._boss_w6():
+            b["round_base"] = (b["round"], b["last_type"], b.get("phase"))
         b["modes"] = None
         legacy = bool(b.get("legacy"))                   # G08 G.3：這一場照原規則
         drop = set() if legacy else self._boss_mode_drop(b["concept_ids"][b["round"] % len(b["concept_ids"])])
@@ -450,8 +455,10 @@ class CoopMixin:
         if p.hp <= 0 and p.user in b["alive"]:          # 體力歸零：退出這場戰鬥（_apply 之後會送回入口）
             b["alive"].remove(p.user)
         if self._boss_waiting(b):
-            self._boss_wait_sync(b)                      # W6-2：只剩離線者 → 開始扣額度
+            due = self._boss_wait_now(b)                 # W6-2：只剩離線者 → 開始扣額度（額度 0 → 立刻記未作答）
             result["battle"] = self._battle_public(b)
+            if due:
+                return due
             return self._battle_push(b, [u for u in b["alive"] if u != p.user])
         return self._battle_resolve(b, me=p.user, result=result)
 
@@ -543,6 +550,8 @@ class CoopMixin:
             return self._battle_end(b)
         if b["answered"] and not self._boss_waiting(b):
             return self._battle_resolve(b)
+        if self._boss_w6() and self._boss_stalled(b):    # W6-2：剩下的人都沒有題目 → 現在出題
+            return self._boss_reissue(b)
         self._boss_wait_sync(b)
         return self._battle_push(b, b["alive"])
 

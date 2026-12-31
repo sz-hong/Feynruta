@@ -208,10 +208,12 @@ class BossFuzz:
         if b.get("modes"):
             self.talk_rounds.add(b["round"])
         w = self.waiting()
-        if not w and not (not b["answered"] and all(u in self.g.disconnected for u in b["alive"])):
-            self.fail("I1: active battle with nobody to wait for")      # 例外：出題時沒有人在線（held，W6-2）
+        if not w and (b["answered"] or any(not self.g._boss_is_offline(u) for u in b["alive"])):
+            self.fail("I1: active battle with nobody to wait for")      # 唯一例外：沒有人答過、在場的人全離線（held，W6-2）
         if not w:
             self.run.covered.add("w6:held")
+        if b.get("out"):
+            self.run.covered.add("w6:sitting_out")
         rt = self.hub._timer(self.room)
         rd = self.hub._room_deadline(self.room)
         if rd is not None and not rt.busy and self.hub.room_timer_task(self.room) is None:
@@ -439,7 +441,9 @@ class BossFuzz:
             await self.disconnect(u)
         elif x < 0.15:
             await self.kick(u)
-        elif x < 0.16:
+        elif x < 0.16 or (x < 0.20 and self.active and (self.battle.get("out") or ()) and u in self.battle["alive"]):
+            if self.active and u in self.battle["alive"] and set(self.battle.get("out") or ()) - {u}:
+                self.run.covered.add("w6:leave_while_out")              # W6-2：別人坐在場邊時離開
             await self.send(u, "LEAVE_ROOM", {})
             self.run.covered.add("fault:leave")
         elif x < 0.26:

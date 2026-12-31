@@ -11,11 +11,18 @@ from __future__ import annotations
 
 import math
 
-from shared.protocol import server_message
+from shared.protocol import ErrorCode, ProtocolError, server_message
 
 from ..base import Outbound, to_user
 
 WAIT_DEFAULT = 10.0
+
+
+class _None:
+    current = None
+
+
+_NONE = _None()
 
 
 class BossOfflineMixin:
@@ -37,16 +44,49 @@ class BossOfflineMixin:
         return any(not self._boss_is_offline(u) for u in b["alive"])
 
     def _boss_round_reset(self, b: dict, active: list[str]) -> None:
-        """出題時：本回合的出題名單與額度。"""
+        """出題時：本回合的出題名單與額度。不出題的人清掉上一回合的題目（不能再答、不能用提示）。"""
         b["out"] = [u for u in b["alive"] if u not in active]
         b["wait_left"] = self._boss_wait_cfg()
         b["wait_since"] = None
         b["waiters"] = []
+        for u in b["out"]:
+            cur = (self.players.get(u) or _NONE).current
+            if not cur or cur.get("battle") is not b:
+                continue
+            for k in ("key", "pick_reason", "free_question", "compose_question", "compose_answers", "boss_mode",
+                      "answer_kind", "answered_at", "input_mode", "compose_meta", "compose_exposed", "compose_reveal",
+                      "compose_ids", "compose_flags"):
+                cur.pop(k, None)
+            cur.update(question=None, awaiting=None, hint_used=False)
+            cur["public"]["question"] = None
+
+    def boss_sitting_out(self, p, cur: dict) -> None:
+        """這一回合不出題給他：作答、提示、選方式都拒絕。"""
+        b = cur.get("battle") if cur else None
+        if b is not None and self._boss_w6() and p.user in (b.get("out") or ()):
+            raise ProtocolError(ErrorCode.WRONG_STEP, "sitting out this round")
+
+    def _boss_stalled(self, b: dict) -> bool:
+        """這一回合沒有人能作答、也沒有人答過，但有在場的人在線 → 該現在出題。"""
+        return (not b["over"] and bool(b["alive"]) and not self._boss_waiting(b) and not b["answered"]
+                and self._boss_anyone_online(b))
+
+    def _boss_reissue(self, b: dict) -> list[Outbound]:
+        """同一回合重新出題給在線的人（held、只剩不出題的人）；教材不足 → 跟結算時一樣撤退。"""
+        if not self._battle_questions(b):
+            pub = {**self._battle_public(b), "retreat": True, "reason": "material_shortage"}
+            out = [Outbound(to_user(u), server_message("EXP_BATTLE", {"encounter_id": b["encounter_id"], "battle": pub}))
+                   for u in b["members"] if u not in b["left"] and u in self.players]
+            return out + self._battle_end(b)
+        pub = self._battle_public(b)
+        return [Outbound(to_user(u), server_message("EXP_BATTLE", {
+            "encounter_id": b["encounter_id"], "battle": pub, **self.boss_owner_fields(u, b)}))
+            for u in b["alive"] if not self._boss_is_offline(u)]
 
     def _boss_wait_should_run(self, b: dict) -> bool:
         w = self._boss_waiting(b)
         return (not b["over"] and bool(w) and all(self._boss_is_offline(u) for u in w)
-                and self._boss_anyone_online(b) and b.get("wait_left", 0) > 0)
+                and self._boss_anyone_online(b))                     # 額度已用完（0）也照跑：截止就是現在
 
     def _boss_wait_sync(self, b: dict) -> bool:
         """依目前狀態開始或停止扣額度；回傳是否切換。"""
@@ -90,6 +130,12 @@ class BossOfflineMixin:
             pub["offline_wait"] = {"users": [u for u in self._boss_waiting(b) if u in off],
                                    "left_s": self._boss_wait_left_s(b), "running": b.get("wait_since") is not None}
 
+    def _boss_wait_now(self, b: dict) -> list[Outbound]:
+        """同步額度；已到期（額度用完或設定為 0）就立刻記未作答。"""
+        out = self._boss_wait_expire(b, self.clock())          # 先記已經到期的（截止早於這次變化）
+        self._boss_wait_sync(b)
+        return out + self._boss_wait_expire(b, self.clock())
+
     def _boss_wait_expire(self, b: dict, now: float) -> list[Outbound]:
         dl = self._boss_wait_deadline(b)
         if dl is None or now < dl:
@@ -122,9 +168,6 @@ class BossOfflineMixin:
         if not self._boss_w6() or "wait_left" not in b:
             return
         self._boss_wait_sync(b)
-        from ...learning.events import VERB_FIELDS
-        if "boss_waited" not in VERB_FIELDS:              # learning 的事件模型（g03-w6）合併前不寫，不占每趟序號
-            return
         spent = self._boss_wait_spent_ms(b)
         if spent <= 0:
             return
@@ -144,7 +187,9 @@ class BossOfflineMixin:
         b = cur.get("battle") if cur else None
         if b is None or b["over"]:
             return []
-        self._boss_wait_sync(b)
+        out = self._boss_wait_now(b)
+        if b["over"] or out:
+            return out
         return self._battle_push(b, [u for u in b["alive"] if not self._boss_is_offline(u)])
 
     def boss_before_back(self, user: str) -> list[Outbound]:
@@ -162,11 +207,12 @@ class BossOfflineMixin:
         out: list[Outbound] = []
         if b is None or b["over"] or p.user not in b["alive"]:
             return out
-        if not self._boss_waiting(b) and not b["answered"]:     # 出題時沒有人在線（held）：現在出題
-            self._battle_questions(b)
-            out += [Outbound(to_user(u), server_message("EXP_BATTLE", {
-                "encounter_id": b["encounter_id"], "battle": self._battle_public(b), **self.boss_owner_fields(u, b)}))
-                for u in b["alive"] if u != p.user and not self._boss_is_offline(u)]
+        if self._boss_stalled(b):                                # held／只剩不出題的人：現在出題
+            out = [o for o in self._boss_reissue(b) if o.audience != to_user(p.user)]
+            if b["over"]:
+                return out
         if self._boss_wait_sync(b):
             out += self._battle_push(b, [u for u in b["alive"] if u != p.user and not self._boss_is_offline(u)])
+        if self._boss_wait_deadline(b) is not None and self.clock() >= self._boss_wait_deadline(b):
+            out += self._boss_wait_expire(b, self.clock())
         return out

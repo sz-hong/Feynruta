@@ -407,7 +407,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
         if self.exp_ai and p.current and p.current.get("lab"):
             rel = self.lab_on_disconnect(p)            # P08、P10、L07：留在組內（離線），不釋放實驗占用
         elif self.exp_ai and self.boss_keep_on_disconnect(p):
-            rel = self.boss_on_disconnect(p)             # W6-2：留在戰鬥裡，更新額度並通知在線的參戰者                                   # G08 A.5／G.1：方式回合中斷線，倒數照走，寬限內可回來
+            rel = self.boss_on_disconnect(p)             # W6-2：留在戰鬥裡，更新額度並通知在線的參戰者
         else:
             rel = self._release(p)
         self._saves.append((user, p.save()))
@@ -795,6 +795,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
             raise ProtocolError(ErrorCode.WRONG_STEP, "nothing to answer here")
         if "battle" in cur and user in cur["battle"]["answered"]:
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for teammates")
+        if "battle" in cur:
+            self.boss_sitting_out(p, cur)                    # W6-2：這一回合不出題給他（不能答上一回合的題）
         if pl.use_charm and p.items["charm"] <= 0:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
         composed = self.boss_check_answer(p, cur, pl.answer) if self.exp_ai and "battle" in cur else None
@@ -1067,6 +1069,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOffl
         elif item == "hint":
             cur = p.current
             if self.exp_ai and cur and "battle" in cur:
+                self.boss_sitting_out(p, cur)
                 self.boss_hint_allowed(p, cur)               # G08 G.2：選方式之前不給提示（不扣卷）
             if cur is None or "key" not in cur or cur.get("hint_used"):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint inside an encounter, once")

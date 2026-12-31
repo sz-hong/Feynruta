@@ -242,6 +242,7 @@ class BossModeMixin:
         b = cur.get("battle") if cur else None
         if not b or b["encounter_id"] != pl.encounter_id or b["over"] or pl.round != b["round"] + 1:
             raise ProtocolError(ErrorCode.WRONG_STEP, "not this boss round")
+        self.boss_sitting_out(p, cur)                    # W6-2：這一回合不出題給他
         m = (b.get("modes") or {}).get(user)
         if m is None:
             raise ProtocolError(ErrorCode.WRONG_STEP, "this round has no answer mode choice")

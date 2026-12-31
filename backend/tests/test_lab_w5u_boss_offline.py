@@ -7,6 +7,9 @@ the battle copy; still offline at settlement → leaves then (boss_drop_disconne
 are already in `answered`). Unchanged: undecided / chosen-but-unanswered talk rounds (kept), an unanswered
 non-talk participant (leaves at once), an explicit leave, boss modes off (leaves at once).
 
+W6-2 (SPEC-EXP-SYNC §9.4.1) supersedes the "leaves at settlement / at once" parts in every exp_ai room: the
+participant stays until grace and sits out later rounds; those assertions are updated below.
+
 Deterministic: FakeAI, the FlowServer FakeClock, fixed map seeds, round 1 pinned to a talk round.
 """
 from __future__ import annotations
@@ -94,9 +97,9 @@ def test_ac_w5u_1_settled_talk_player_offline_stays_until_settlement_and_counts(
         assert g.mode(cal, "skip", 1)["type"] == "RESULT"
         assert b["round"] == 1                                         # settled; amy did not hold it up
         assert b["hp"] == hp0 - dmg                                    # her answer counted in the settlement
-        assert amy.name not in b["alive"] and amy.name in b["left"]   # still offline at settlement → out now
-        assert o.player(amy.name).current is None
-        assert b["alive"] == [ben.name, cal.name]
+        # W6-2（SYNC §9.4.1）：still offline at settlement → stays until grace, sits out the next round
+        assert amy.name in b["alive"] and amy.name in b["out"] and amy.name not in b["left"]
+        assert o.player(amy.name).current["battle"] is b
     finally:
         srv.close()
 
@@ -136,7 +139,7 @@ def test_ac_w5u_3_settled_offline_player_never_delays_the_mode_timer(tmp_path, m
         assert game.boss_next_deadline() == ben_dl                     # amy adds no deadline
         srv.advance(g.TIMEOUT_S + g.READY_GRACE_S + 1)
         assert b["round"] == 1 and srv.clock() - t0 < GRACE
-        assert amy.name in b["left"] and b["alive"] == [ben.name]
+        assert amy.name in b["alive"] and b["out"] == [amy.name]      # W6-2：stays until grace, sits out
         assert amy.name in game.players                                # still on the island (grace running)
     finally:
         srv.close()
@@ -154,10 +157,13 @@ def test_ac_w5u_4_non_talk_answered_offline_kept_unanswered_offline_leaves_at_on
         amy.disconnect()
         assert amy.name in b["alive"] and amy.name in b["answered"]   # settled: kept
         ben.disconnect()
-        assert ben.name not in b["alive"] and ben.name in b["left"]   # unanswered non-talk: out at once (§6.1)
+        assert ben.name in b["alive"] and ben.name not in b["left"]   # W6-2：unanswered and offline: kept too
         _answer(o, cal, correct=False, level=1)
+        assert b["round"] == 1                                         # the team waits for ben (≤ 10 s)
+        srv.advance(10)
         assert b["round"] == 2 and b["hp"] == hp0 - dmg
-        assert amy.name in b["left"] and b["alive"] == [cal.name]
+        assert [r["reason"] for r in b["unanswered_log"] if r["user"] == ben.name and r["round"] == 2] == ["disconnected"]
+        assert set(b["alive"]) == {amy.name, ben.name, cal.name} and set(b["out"]) == {amy.name, ben.name}
     finally:
         srv.close()
 
@@ -178,6 +184,12 @@ def test_ac_w5u_5_last_unanswered_goes_while_the_rest_are_answered_and_offline(t
             cal.ok("EXP_LEAVE_ENCOUNTER", {})
         else:
             cal.disconnect()
+        # W6-2：the round settles; nobody online → the next round is held until someone is back or grace ends
+        # W6-2：leave → the round settles and the next one is held (nobody online); disconnect → the whole team is
+        # offline, nothing advances. Either way grace ends the battle.
+        assert not b["over"] and b["round"] == (2 if last == "leave" else 1)
+        assert game.boss_offline_next_deadline() is None
+        srv.advance(GRACE + 1)
         assert b["over"] and g.BOSS not in game.battles and g.BOSS not in game.busy
         assert all(not (p.current or {}).get("battle") for p in game.players.values())
         assert game.boss_next_deadline() is None
@@ -329,15 +341,13 @@ async def _reload(game, user):
 
 # --------------------------------------------------------------------------- boss modes off: unchanged
 
-def test_ac_w5u_11_modes_off_answered_player_still_leaves_at_once(tmp_path, monkeypatch):
-    srv, o, (amy, ben, cal) = _srv(tmp_path, monkeypatch, g08=False)
+def test_ac_w5u_11_modes_off_answered_player_stays_until_grace_too(tmp_path, monkeypatch):
+    srv, o, (amy, _ben, _cal) = _srv(tmp_path, monkeypatch, g08=False)
     try:
         b = _b(o, [amy])
-        game = o.game(amy.name)
         _answer(o, amy, correct=False)
         amy.disconnect()
-        assert amy.name not in b["alive"] and amy.name in b["left"] and amy.name not in b["answered"]
-        out = srv.call(_reload, game, ben.name)
-        assert not any(x.message["type"] == "EXP_BATTLE" for x in out)  # modes off: no copy, as on_reconnect
+        # W6-2：every exp_ai room, flags off too: an offline participant stays until grace, his answer kept
+        assert amy.name in b["alive"] and amy.name not in b["left"] and amy.name in b["answered"]
     finally:
         srv.close()

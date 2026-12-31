@@ -198,9 +198,6 @@ def test_ac_w6_2_10_waited_time_is_written_for_each_waiting_member(quiz, monkeyp
         return real(self, p, verb, **f)
 
     monkeypatch.setattr(type(b.g), "_buffer_event", spy)
-    from backend.learning import events as ev  # until g03-w6 (boss_waited) is merged
-    if "boss_waited" not in ev.VERB_FIELDS:
-        monkeypatch.setitem(ev.VERB_FIELDS, "boss_waited", {"round": True, "offline_wait_ms": True})
     _off(b, "amy")
     _answer(b, "ben")
     _answer(b, "cal")
@@ -224,3 +221,87 @@ def test_ac_w6_2_12_general_room_unchanged_offline_leaves_at_once(quiz):
     _off(b, "amy")
     assert "amy" not in bt["alive"] and "amy" in bt["left"]
     assert "offline_wait" not in b.g._battle_public(bt)
+
+
+# ---------------------------------------------------------------- review of 65b7f23 (coordinator probe)
+
+def _sit_out(b, bt):
+    """amy offline through round 1's budget → round 2 is issued while she is offline; she comes back sitting out."""
+    _off(b, "amy")
+    for u in [x for x in bt["alive"] if x != "amy"]:
+        _answer(b, u)
+    _tick(b, WAIT)
+    _on(b, "amy")
+    assert bt["round"] == 1 and "amy" in bt["out"]
+
+
+def test_ac_w6_2_13_sitting_out_player_cannot_answer_hint_or_choose(quiz):
+    from shared.protocol import (
+        ErrorCode,
+        ExpBossModePayload,
+        ExpUseItemPayload,
+        ProtocolError,
+    )
+    b, bt = _box(2)
+    _sit_out(b, bt)
+    b.p("amy").items["hint"] = 1
+    cur, before = b.p("amy").current, _state(b, "amy")
+    assert "key" not in cur and cur["question"] is None and cur["public"]["question"] is None
+    for kind, pl in (("EXP_ANSWER", ExpAnswerPayload(encounter_id=BOSS, level=1, answer=0)),
+                     ("EXP_USE_ITEM", ExpUseItemPayload(item="hint")),
+                     ("EXP_BOSS_MODE", ExpBossModePayload(encounter_id=BOSS, round=2, mode="free"))):
+        with pytest.raises(ProtocolError) as e:
+            b.g.handle("amy", kind, pl)
+        assert e.value.code == ErrorCode.WRONG_STEP, kind
+    assert _state(b, "amy") == before and "amy" not in bt["answered"] and bt["hp"] == bt["hp_max"] - 1
+
+
+def test_ac_w6_2_14_only_sitting_out_players_left_get_questions_now(quiz):
+    b, bt = _box(2)
+    _sit_out(b, bt)
+    b.deliver(b.g._battle_leave("ben", bt))
+    assert not bt["over"] and bt["round"] == 1 and b.g._boss_waiting(bt) == ["amy"] and not bt["out"]
+    assert b.p("amy").current["key"] and _answer(b, "amy") is not None
+    assert bt["round"] == 2
+
+
+def test_ac_w6_2_15_budget_used_up_while_nobody_was_online_expires_on_return(quiz):
+    b, bt = _box(2)
+    _off(b, "amy")
+    _answer(b, "ben")
+    b.clock.advance(WAIT + 0.5)                     # the budget timer has not run yet
+    _off(b, "ben")                                  # the expiry already due is recorded first, then the budget pauses
+    assert bt["round"] == 1 and [r["user"] for r in bt["unanswered_log"]] == ["amy"]
+    _tick(b, 1)
+    _on(b, "ben")
+    assert bt["round"] == 1 and len(bt["unanswered_log"]) == 1
+
+
+def test_ac_w6_2_15b_budget_left_at_zero_starts_and_expires_at_once(quiz):
+    b, bt = _box(2)
+    _off(b, "amy")
+    _answer(b, "ben")
+    bt["wait_left"], bt["wait_since"] = 0.0, None   # the state the probe reached: spent, never recorded
+    _off(b, "ben")
+    _on(b, "ben")
+    assert bt["round"] == 1 and [r["user"] for r in bt["unanswered_log"]] == ["amy"]
+
+
+def test_ac_w6_2_16_zero_budget_settles_at_once(quiz):
+    b, bt = _box(2)
+    b.g.lab_cfg["boss_offline_wait_s"] = 0
+    _answer(b, "amy")
+    _answer(b, "ben")                               # round 2 is issued with a zero budget
+    _off(b, "amy")
+    _answer(b, "ben")
+    assert bt["round"] == 2 and [r["reason"] for r in bt["unanswered_log"]] == ["disconnected"]
+
+
+def test_ac_w6_2_17_held_round_with_material_shortage_retreats(quiz, monkeypatch):
+    b, bt = _box(2)
+    _off(b, "amy")
+    _off(b, "ben")
+    bt["out"] = ["amy", "ben"]                      # a round issued with nobody online (held)
+    monkeypatch.setattr(type(b.g), "_battle_questions", lambda self, bb: False)
+    _on(b, "ben")
+    assert bt["over"] and BOSS not in b.g.battles and b.p("ben").current is None

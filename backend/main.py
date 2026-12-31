@@ -327,7 +327,7 @@ class Connection:
 
 W4_FLAGS = ("cross_pack_recall", "lab_roles", "lab_continue_solo", "strategy_registry_enabled",
             "port_cards", "boss_explain_modes", "boss_phases", "fog_followups")                      # SYNC §12（W5：port_cards、G08）
-BOSS_MODE_CFG = ("boss_mode_timeout_s", "boss_mode_ready_grace_s")                                   # SYNC §12（W5 G08）→ game.lab_cfg
+BOSS_MODE_CFG = ("boss_mode_timeout_s", "boss_mode_ready_grace_s", "boss_offline_wait_s")                                   # SYNC §12（W5 G08）→ game.lab_cfg
 
 
 def _active_travels(packs, settings) -> dict:
