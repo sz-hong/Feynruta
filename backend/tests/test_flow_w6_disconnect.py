@@ -9,6 +9,7 @@ commit marker, room end waits for the unwritten / unreconciled write).
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -250,6 +251,12 @@ def _final_win(tmp_path, monkeypatch, fault: str, times: int):
         for _ in range(times + 3):
             srv.advance(srv.settings.storage_retry_s + 0.1)
         srv.settle()
+        # Two writers finish on their own after the last one leaves: the close-out (end_session) in the retry task, and
+        # the visit report (which carries the 'expedition' XP, SYNC §11.5) in the background. Read after both.
+        give_up = time.monotonic() + 10
+        while srv.rows("SELECT COUNT(*) FROM sessions WHERE ended_at IS NULL")[0][0] and time.monotonic() < give_up:
+            srv.tick()
+        srv.call(srv.hub.flush_reports)
         return r, _outcome(srv, names)
     finally:
         srv.close()

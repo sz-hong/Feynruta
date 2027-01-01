@@ -2,9 +2,12 @@
 （specs/protocol.md「EAI 草案」、specs/expedition-sync.md §4、§5）。"""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from shared.protocol import (
+    _LAB_FIELDS,
     ErrorCode,
     ProtocolError,
     client_message,
@@ -257,3 +260,36 @@ def test_w2d_strictness_does_not_change_hashes_of_valid_payloads(fields, digest)
     from backend.game.plan import payload_hash
     m = parse_client_message({"type": "EXP_LAB", "req_id": 1, "payload": {"lab_id": "lab_1", "action_id": "a1", **fields}})
     assert payload_hash(m.payload) == digest
+
+
+# ---------------------------------------------------------------- Client 實際送出的內容（client_message → parse）
+
+_LAB_VALUES = {"choice_id": "outside", "level": 2, "use_charm": True, "control_id": "sun", "value_id": "a45", "rev": 0,
+               "item_id": "sa-p2-ev", "choice_ids": ["a", "b"], "text": "上午<中午", "user": "ben"}
+
+
+@pytest.mark.parametrize("with_optional", [False, True])
+@pytest.mark.parametrize("action", sorted(_LAB_FIELDS))
+def test_what_the_client_sends_for_every_exp_lab_action_is_accepted(action, with_optional):
+    """PR #72 驗收：client_message 曾把沒填的欄位寫成 null 送出，14 種動作全部被 Server 拒絕。"""
+    required, optional = _LAB_FIELDS[action]
+    fields = {k: _LAB_VALUES[k] for k in (required | optional if with_optional else required)}
+    payload = {"lab_id": "lab_1", "action_id": "a1", "action": action, **fields}
+    wire = json.loads(json.dumps(client_message("EXP_LAB", payload, req_id=7)))
+    assert None not in wire["payload"].values()
+    got = parse_client_message(wire)
+    assert got.payload == parse_client_message({"type": "EXP_LAB", "req_id": 7, "payload": payload}).payload
+
+
+@pytest.mark.parametrize("t,payload", [
+    ("EXP_INTERACT", {"encounter_id": "e"}),
+    ("EXP_INTERACT", {"encounter_id": "e", "path": "solo_lab"}),
+    ("EXP_TALK", {"encounter_id": "e", "stage": "followup", "choice_id": "c1"}),
+    ("EXP_TALK", {"encounter_id": "e", "stage": "retell", "text": "因為地軸傾斜"}),
+    ("EXP_ANSWER", {"encounter_id": "e", "level": 2, "answer": {"sentence_id": "s1", "choice": 0}}),
+    ("EXP_ANSWER", {"encounter_id": "e", "level": 2, "answer": 0}),
+])
+def test_what_the_client_sends_is_what_was_filled_in(t, payload):
+    wire = client_message(t, payload)
+    assert wire["payload"] == payload
+    assert parse_client_message(wire).payload == parse_client_message({"type": t, "payload": payload}).payload

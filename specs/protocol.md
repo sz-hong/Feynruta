@@ -63,6 +63,7 @@
   ```
 
 - **請求與回應**：Client 送出的每則訊息帶遞增的 `req_id`；Server 以 `RESULT`（成功）或 `ERROR`（失敗）回覆並帶相同 `req_id`。Server 主動推送的訊息 `req_id` 為 `null`。
+- **只送有填的欄位**：Client 送出的 payload 不帶沒填的選填欄位，也不把它寫成 `null`（`client_message()` 負責）。`EXP_LAB` 把 `null` 視為帶了該欄位，會回 `INVALID_MESSAGE`（SPEC-EXP-SYNC §4.2）。
 - **認證**：連線後第一則必須是 `AUTH`；5 秒內未認證或失敗則關閉連線（關閉碼 1008）。token 不放在 URL。同帳號在別處登入時，舊連線收到 `KICKED` 後以關閉碼 4000 關閉。
 - **連線偵測**：Server 採 uvicorn 的 WebSocket ping（20 秒間隔、20 秒逾時）；Client 每 15 秒送 ping，30 秒未收到 pong 視為斷線。
 - **重連**：Client 以同一 token 重新連線並 `AUTH`；token 失效（例如 Server 重啟）則先 `POST /auth/login`。若仍在場次中，Server 認證成功後推送 `SESSION_SYNC`。

@@ -143,13 +143,13 @@ def test_connection_status_is_pushed(win):
 # ======================================================================
 
 def test_ui71_exp_lab_round_trip_through_send_slot(win):
-    from shared.protocol import client_message, result
+    from shared.protocol import client_message, parse_client_message, result
 
     class Ws:
         sent = []
 
         def send(self, t, p=None, cb=None):
-            client_message(t, p or {})
+            parse_client_message(client_message(t, p or {}))
             self.sent.append((t, p, cb))
 
     win.ws = Ws()

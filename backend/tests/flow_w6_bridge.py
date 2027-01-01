@@ -40,20 +40,19 @@ class Bridge:
     # ------------------------------------------------------------ client ws API
     def send(self, t: str, payload: Optional[dict] = None, cb=None) -> int:
         payload = payload or {}
-        client_message(t, payload)                     # the shared protocol must accept what the Client sends
         self.sent_types.append(t)
         rid = self._rid()
         if cb is not None:
             self.cbs[rid] = cb
         start = len(self.fu.frames)
-        self.fu.send_raw({"type": t, "req_id": rid, "payload": payload})
+        self.fu.send_raw(client_message(t, payload, req_id=rid))     # exactly what client/net/ws.py puts on the wire
         self.fu.reply(rid, since=start)
         self.pump()
         return rid
 
     def fire(self, t: str, payload: Optional[dict] = None) -> bool:
         self.sent_types.append(t)
-        self.fu.send_raw({"type": t, "payload": payload or {}})
+        self.fu.send_raw(client_message(t, payload or {}))
         return True
 
     def close(self) -> None:

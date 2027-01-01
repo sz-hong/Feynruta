@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from shared.protocol import client_message, error, ErrorCode, result, server_message
+from shared.protocol import client_message, error, ErrorCode, parse_client_message, result, server_message
 
 pytest.importorskip("PySide6")
 
@@ -23,7 +23,7 @@ class FakeWs:
         self.sent, self.fired = [], []
 
     def send(self, t, payload=None, cb=None):
-        client_message(t, payload or {})          # 協定也要接受
+        parse_client_message(client_message(t, payload or {}))     # 實際送出的內容，Server 也要接受
         self.sent.append((t, payload, cb))
         return len(self.sent)
 
