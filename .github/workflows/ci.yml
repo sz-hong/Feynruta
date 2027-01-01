@@ -53,3 +53,16 @@ jobs:
           FEYNRUTA_W4_FLAGS_ON: ${{ matrix.flags == 'w4-flags-on' && '1' || '' }}
         # python -m 讓 repo 根目錄在 sys.path，-p 才載得到 backend.tests.flow_flags
         run: python -m pytest -q -p backend.tests.flow_flags
+
+  # main 的分支規則要求名為 `pytest` 的檢查；矩陣的兩個工作名稱都帶旗標，由這裡彙總：兩組都成功才通過
+  gate:
+    name: pytest
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Both flag sides must succeed
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: test "$RESULT" = success
