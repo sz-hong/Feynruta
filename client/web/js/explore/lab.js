@@ -230,8 +230,9 @@
           s.holder && s.holder === u && lab.phase === "operate" ? (viewSpec() ? "・📜 翻卡片" : "・☀ 操作太陽") : "",
           other ? "・📝 有草稿" : "", ex ? " " : "", ex]);           // 只標示「有草稿」，內容只經展開取得（protocol §3）
       });
+      const alone = L().phase !== "forming" && (lab.members || []).every(m => m.user === me);       // 只有自己：名字與狀態不用再說一次（SPEC-UI §7.1 資訊層次 4）
       const drafts = Object.values(local.viewed).map(d => el("div.lab-draft", `${d.author}的草稿：${d.text}`));
-      return el("div", [el("div.lab-members", { role: "list", "aria-label": "實驗成員" }, rows), ...drafts]);
+      return el("div", [alone ? null : el("div.lab-members", { role: "list", "aria-label": "實驗成員" }, rows), ...drafts]);
     }
     function dial() {
       const it = item(), lab = L(), s = sunOf();
@@ -251,13 +252,10 @@
       svg.appendChild(mk("circle", { cx, cy, r: g.R * scale, class: "lab-morning", fill: "none", stroke: "#e8c547", "stroke-dasharray": "5 4" }));
       shadows.forEach((x, i) => {
         const y = cy + i * 14;
-        const bar = mk("line", { x1: cx, y1: y, x2: cx + x.length * scale, y2: y, class: "lab-shadow", stroke: i ? "#6b4b8c" : "#3a2410", "stroke-width": 6 });
+        const bar = mk("line", { x1: cx, y1: y, x2: cx + x.length * scale, y2: y, class: i ? "lab-shadow alt" : "lab-shadow", stroke: i ? "#6b4b8c" : "#3a2410", "stroke-width": 6 });
         bar.dataset.pole = x.pole_id; bar.dataset.length = String(x.length);
         svg.appendChild(bar);
         svg.appendChild(mk("circle", { cx: cx + x.length * scale, cy: y, r: 4, fill: "#c0392b", class: "lab-tip" }));
-        const t = mk("text", { x: 6, y: 16 + i * 16, "font-size": 12, fill: "#3a2410" });
-        t.textContent = `${g.pole(x.pole_id).label}影長 ${fmt(x.length)}`;
-        svg.appendChild(t);
       });
       svg.appendChild(mk("circle", { cx, cy, r: 3, fill: "#000" }));
       if (!reduced()) svg.classList.add("animated");
@@ -270,14 +268,18 @@
         b.disabled = lab.phase !== "operate";
         return b;
       }));
-      return el("div.lab-dialbox", [svg, ticks]);
+      const lengths = el("div.lab-lengths", shadows.map((x, i) => {       // 放在圖外：圖縮小時字不跟著變小
+        const key = el("i"); key.style.background = i ? "#6b4b8c" : "#2a3550";
+        return el("span", [key, `${g.pole(x.pole_id).label}影長 `, el("b", fmt(x.length))]);
+      }));
+      return el("div.lab-dialbox", [svg, el("div.lab-side", [lengths, ticks])]);
     }
     function lineBox() {
       const r = P().result, ln = r && r.line;
       if (!ln || !ln.text) return null;
       const key = `${P().stage}|${ln.template_id}|${JSON.stringify(r).length}`;
       if (local.lineHidden === key) return null;
-      return el("div.lab-line", [el("span", ln.text), " ", el("button.btn.small.ghost", { type: "button", onclick: () => { local.lineHidden = key; render(); } }, "略過")]);
+      return el("div.lab-line", [el("span", `「${ln.text}」`), " ", el("button.btn.small.ghost.lab-skip", { type: "button", onclick: () => { local.lineHidden = key; render(); } }, "略過")]);
     }
 
     function render() {
@@ -291,7 +293,11 @@
       const p30 = cont && lab.phase === "revealed";
       const nt = noticeOf();                                          // PM-3：進場、卡片、回顧都標「虛構練習」
       if (nt) parts.push(el("div.lab-notice", { role: "note" }, [el("span.tag.lab-fiction", nt.label), nt.text ? ` ${nt.text}` : ""]));
-      if (it && it.prompt) parts.push(el("div.lab-prompt", it.prompt));
+      // 一次一題（SPEC-UI §7.1 資訊層次）：進到證據、變式題或完成後，原題是淡色的前情；打開探針後只留探針
+      const probing = (pv.stage === "done" || pv.stage === "retry_later") && !!pv.probe && Array.isArray(pv.probe.choices);
+      const focus = probing && local.probeOpen;
+      const answered = ["evidence", "variant", "retry_later", "done"].includes(pv.stage) || lab.phase === "revealed";
+      if (it && it.prompt && !focus) parts.push(el(answered ? "div.lab-context" : "div.lab-prompt", it.prompt));
       parts.push(memberBar());
       if (cont && lab.phase !== "revealed") parts.push(el("div.lab-note", "原組還沒揭曉，你可以自己轉到正午看結果"));    // P24
       const nav = [];
@@ -316,14 +322,14 @@
         parts.push(dial() || cardsView());
         const flags = el("div.lab-group", { role: "radiogroup", "aria-label": "旗位" }, it.predict_choices.map((c, i) =>
           radio("flag", c.choice_id, c.text, local.choice === c.choice_id, () => { local.choice = c.choice_id; render(); }, { choice: c.choice_id })));
-        const levels = el("div.lab-group", { role: "radiogroup", "aria-label": "信心" }, LEVELS.map(l =>
+        const levels = el("div.lab-group.lab-levels", { role: "radiogroup", "aria-label": "信心" }, LEVELS.map(l =>
           radio("level", l.level, l.text, local.level === l.level, () => { local.level = l.level; render(); }, { level: String(l.level) })));
         rove(flags); rove(levels);
-        parts.push(flags, levels);
+        parts.push(step_("你的答案"), flags, step_("你有多確定？"), levels);
         if (snap.items && snap.items.charm > 0) {
           const c = button(`🧿 護符${local.charm ? "：用" : "：不用"}`, "charm", () => { local.charm = !local.charm; render(); }, { ghost: !local.charm });
           c.setAttribute("aria-pressed", local.charm ? "true" : "false");
-          parts.push(c);
+          nav.push(c);                                                  // 和「放旗」同一列：答題區不多佔一行
         }
         const left = predictLeft();
         if (left !== null && multi()) parts.push(el("div.lab-count", `倒數 ${left} 秒`));
@@ -342,27 +348,27 @@
       } else if (lab.phase === "operate") {                           // L08–L14
         parts.push(dial() || cardsView());
         parts.push(el("div.lab-note", announceControl(s, me, canTake(), actText())));
-        if (local.note) parts.push(el("div.lab-note", local.note));
+        if (local.note) parts.push(el("div.lab-note.lab-warn", local.note));
         if (s.holder === me) nav.push(button("讓出", "yield", () => send("yield", {}), { ghost: true }));
         else nav.push(button("接手", "take", () => send("take", { control_id: ctlId(), rev: s.rev }), { disabled: !canTake() }));
         if (canRoleYield()) nav.push(button("讓出角色", "role_yield", () => send("role_yield", {}), { ghost: true }));
         if (s.noon_any) nav.push(button("直接看正午", "noon", goNoon));
         nav.push(leaveBtn());
       } else if (lab.phase === "revealed" || pv.stage === "evidence" || pv.stage === "variant" || pv.stage === "retry_later" || pv.stage === "done") {
-        resultCard(parts);
-        if (viewSpec()) parts.push(cardsView());
-        const ln = lineBox();
+        if (!focus) resultCard(parts);
+        if (viewSpec() && !focus) parts.push(cardsView());
+        const ln = focus ? null : lineBox();
         if (ln) parts.push(ln);
         if (pv.stage === "evidence") evidence(parts, nav, !p30);
         else if (pv.stage === "variant" && variantItem()) variant(parts, nav, !p30);
+        else if (focus) { /* 只留探針，答完再顯示 */ }
         else if (pv.stage === "retry_later") {
           const r = pv.result || {};
           if (r.correction) parts.push(el("div.lab-correction", [r.correction, r.source ? el("small", `（${r.source}）`) : null]));
           parts.push(el("div.lab-note", pv.variant_left === 0 ? "換一座島再試" : "先回島上探索，之後再回來試另一題"));
-        } else if (pv.stage === "done") parts.push(el("div.lab-note", "委託完成！"));
-        const probing = (pv.stage === "done" || pv.stage === "retry_later") && pv.probe && Array.isArray(pv.probe.choices);
+        } else if (pv.stage === "done") parts.push(el("div.lab-note.lab-done", "委託完成！"));
         if (local.probeResult) probeResult(parts);
-        if (probing && local.probeOpen) probeView(parts, nav);
+        if (focus) probeView(parts, nav);
         else if (probing) nav.push(button("換個情境試試", "probe", () => { local.probeOpen = true; render(); }, { ghost: true }));   // 原回饋卡上一次可選
         else if (lab.phase === "revealed" && !pv.locked) parts.push(dial(), el("div.lab-note", "正午的影子在這裡，下次換你先放旗。"));
         if (p30) {                                                      // P30、§2.5 收尾點 ②
@@ -374,7 +380,7 @@
           }
           parts.push(el("div.lab-note", "離開後你的證據進度會保留，可以之後回到這位村民接著做；你的貢獻會在離開且隊友完成預測後公布。"));
           nav.push(button(snap.hp === 0 ? "回到入口，繼續探索" : "離開，繼續探索", "finish", () => send("leave", {}), { primary: true }));
-        } else nav.push(button("離開", "leave", () => send("leave", {}), { ghost: true, primary: !(probing && local.probeOpen) && (pv.stage === "done" || pv.stage === "retry_later") }));
+        } else nav.push(button("離開", "leave", () => send("leave", {}), { ghost: true, primary: !focus && (pv.stage === "done" || pv.stage === "retry_later") }));
       } else {
         parts.push(el("div.lab-note", "實驗準備中……"));
         nav.push(leaveBtn());
@@ -389,14 +395,16 @@
       const on = opts2.find(b => b.getAttribute("aria-checked") === "true") || opts2[0];
       opts2.forEach(b => { b.tabIndex = b === on ? 0 : -1; });
     }
+    const step_ = text => el("div.lab-step", text);                   // 一組選項上方的小標題
     function resultCard(parts) {
       const pv = P(), r = pv.result, it = item();
       if (!r || !r.verdict || !pv.locked || !choiceItem(it)) return;
       const c = (it.predict_choices.find(x => x.choice_id === pv.locked.choice_id) || {}).text || "";
-      const bits = [`你的旗：${c}，${r.verdict === "ok" ? "答對" : "答錯"}`];
-      if (typeof r.lights === "number") bits.push(`燈火 ${r.lights > 0 ? "+" : ""}${r.lights}`);
-      if (r.hp_loss) bits.push(`體力 −${r.hp_loss}`);
-      parts.push(el("div.lab-result", bits.join("　")));
+      const ok = r.verdict === "ok", n = r.lights;
+      const delta = (text, good) => el("span.lab-delta" + (good ? ".up" : ".down"), text);
+      parts.push(el("div.lab-result", [el("span.lab-verdict" + (ok ? ".ok" : ".wrong"), ok ? "✓ 答對" : "✕ 答錯"), el("span", `你的旗：${c}`),
+        typeof n === "number" && n !== 0 ? delta(`燈火 ${n > 0 ? "+" : "−"}${Math.abs(n)}`, n > 0) : null,
+        r.hp_loss ? delta(`體力 −${r.hp_loss}`, false) : null]));
     }
     function evidence(parts, nav, primary) {
       const pv = P(), it = item(), lab = L();
@@ -420,7 +428,7 @@
       const btn = (kind, id, text) => {
         const list = kind === "obs" ? local.ev : local.cards;
         const n = list.indexOf(id);
-        const b = el("button.btn.small" + (n >= 0 ? "" : ".ghost") + (demo && demo.includes(id) ? ".lab-demo-pick" : ""),
+        const b = el("button.btn.small.lab-pick" + (n >= 0 ? ".on" : ".ghost") + (demo && demo.includes(id) ? ".lab-demo-pick" : ""),
           { type: "button", onclick: () => pick(kind, id) }, (n >= 0 ? `${"①②"[n]} ` : "") + text);
         b.dataset.ev = id; b.dataset.k = "ev:" + id;
         b.setAttribute("aria-pressed", n >= 0 ? "true" : "false");
@@ -428,9 +436,9 @@
         return b;
       };
       const obs = (lab.observations || []).map(o => btn("obs", o.obs_id, `${label(o.obs_id)}：影長 ${fmt(o.length)}`));
-      parts.push(el("div.lab-group.lab-obs", { role: "group", "aria-label": "觀察卡" }, obs));
+      parts.push(step_("選兩次觀察"), el("div.lab-group.lab-obs", { role: "group", "aria-label": "觀察卡" }, obs));
       const cards = (it.evidence.cards || []).map(c => btn("card", c.card_id, c.text));
-      parts.push(el("div.lab-group.lab-cards", { role: "group", "aria-label": "原因 → 結果" }, cards));
+      parts.push(step_("選原因和結果"), el("div.lab-group.lab-cards", { role: "group", "aria-label": "原因 → 結果" }, cards));
       nav.push(button("送出", "submit", () => send("evidence", { item_id: it.evidence.item_id, choice_ids: [...local.ev, ...local.cards] }),
         { primary, disabled: local.ev.length !== 2 || local.cards.length !== 2 }));
     }
@@ -455,7 +463,7 @@
       const marks = "①②③④⑤⑥";
       const btns = ids.map(id => {
         const n = local.cards.indexOf(id);
-        const b = el("button.btn.small" + (n >= 0 ? "" : ".ghost") + (demo && demo.includes(id) ? ".lab-demo-pick" : ""), { type: "button", onclick: () => {
+        const b = el("button.btn.small.lab-pick" + (n >= 0 ? ".on" : ".ghost") + (demo && demo.includes(id) ? ".lab-demo-pick" : ""), { type: "button", onclick: () => {
           const i = local.cards.indexOf(id);
           if (i >= 0) local.cards.splice(i, 1); else if (local.cards.length < ids.length) local.cards.push(id);
           render();
@@ -518,19 +526,21 @@
     }
     function probeView(parts, nav) {          // 三選一＋信心，不能用護符、不給提示、不計分（SPEC-PACK §1.10）
       const pr = P().probe;
-      parts.push(el("div.lab-prompt", pr.prompt || ""));
+      parts.push(el("div.lab-note", [el("span.tag.lab-free", "不計分"), " 換個情境看看"]), el("div.lab-prompt", pr.prompt || ""));
       const g = el("div.lab-group", { role: "radiogroup", "aria-label": "探針選項" }, pr.choices.map(c =>
         radio("probe_choice", c.choice_id, c.text, local.probeChoice === c.choice_id, () => { local.probeChoice = c.choice_id; render(); }, { probe: c.choice_id })));
-      const levels = el("div.lab-group", { role: "radiogroup", "aria-label": "信心" }, LEVELS.map(l =>
+      const levels = el("div.lab-group.lab-levels", { role: "radiogroup", "aria-label": "信心" }, LEVELS.map(l =>
         radio("level", l.level, l.text, local.probeLevel === l.level, () => { local.probeLevel = l.level; render(); }, { level: String(l.level) })));
       rove(g); rove(levels);
-      parts.push(g, levels, el("div.lab-note", "換個情境看看，不計分，答錯也不扣體力。"));
+      parts.push(step_("你的答案"), g, step_("你有多確定？"), levels);
       nav.push(button("送出", "probe_submit", () => send("predict", { choice_id: local.probeChoice, level: local.probeLevel }),
         { primary: true, disabled: !(local.probeChoice && local.probeLevel) }));
     }
     function probeResult(parts) {
       const r = local.probeResult;
-      parts.push(el("div.lab-result", r.verdict === "ok" ? "換個情境也想得通！" : "這個情境不太一樣，看看重點："));
+      const ok = r.verdict === "ok";
+      parts.push(el("div.lab-result", [el("span.lab-verdict" + (ok ? ".ok" : ".wrong"), ok ? "✓ 答對" : "✕ 答錯"),
+        el("span", ok ? "換個情境也想得通！" : "這個情境不太一樣，看看重點：")]));
       if (r.correction) parts.push(el("div.lab-correction", [r.correction, r.source ? el("small", `（${r.source}）`) : null]));
       parts.push(el("div.lab-note", "探針不計分，只是看看換個情境還想得通嗎。"));
     }
@@ -540,7 +550,7 @@
       const g = el("div.lab-group", { role: "radiogroup", "aria-label": "選項" }, it.choices.map(c =>
         radio("variant", c.choice_id, c.text, local.variant === c.choice_id, () => { local.variant = c.choice_id; render(); }, { variant: c.choice_id })));
       rove(g);
-      parts.push(g);
+      parts.push(step_("你的答案"), g);
       nav.push(button("送出", "submit", () => send("transfer", { item_id: it.item_id, choice_ids: [local.variant] }), { primary, disabled: !local.variant }));
     }
 

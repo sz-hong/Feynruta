@@ -505,6 +505,25 @@ const CASES = {
   },
 
   // ---------------------------------------------------------------- 探針（SPEC-EXP-LAB §2.4 探針、探針文字版入口；SPEC-PACK §1.10）
+  // ---------------------------------------------------------------- 資訊層次（SPEC-UI §7.1「盤面的資訊層次」，#72 驗收回饋）
+  async layers_one_question_at_a_time(page) {
+    const probe = { item_id: "pr1", prompt: "船桅的新題目？", choices: [{ choice_id: "m_a", text: "變短" }, { choice_id: "m_b", text: "變長" }] };
+    const result = { verdict: "wrong", lights: -1, hp_loss: 1, line: { template_id: "t1", text: "換成竹竿你也看得出來！" } };
+    const choice = ITEM.predict_choices[0];
+    await setup(page, { lab: lab({ phase: "revealed", path: "solo_lab", members: [{ user: "alice", status: "working", online: true }] }),
+      priv: priv({ stage: "done", item: ITEM_REVEALED, locked: { choice_id: choice.choice_id, level: 2 }, result, probe }), hp: 9, items: {} });
+    const see = () => page.evaluate(() => ({ text: document.getElementById("root").textContent, prompts: document.querySelectorAll("#root .lab-prompt").length,
+      context: document.querySelectorAll("#root .lab-context").length, members: document.querySelectorAll("#root .lab-member").length,
+      verdict: (document.querySelector("#root .lab-verdict") || {}).className || "", vt: (document.querySelector("#root .lab-verdict") || {}).textContent || "",
+      labels: [...document.querySelectorAll("#root .lab-step")].map(n => n.textContent) }));
+    const a = await see();
+    await page.click("#root [data-tab=probe]");
+    const b = await see();
+    const okA = a.prompts === 0 && a.context === 1 && a.members === 0 && a.verdict.includes("wrong") && a.vt.includes("✕") && a.text.includes("委託完成");
+    const okB = b.prompts === 1 && b.context === 0 && b.text.includes("船桅的新題目") && !b.text.includes(ITEM_REVEALED.prompt) && !b.text.includes("答錯，")
+      && !b.vt && !b.text.includes("竹竿") && !b.text.includes("委託完成") && b.text.includes("不計分") && b.labels.join("|") === "你的答案|你有多確定？";
+    return [okA && okB, { a, b }];
+  },
   async probe_offer_on_feedback_card(page) {
     const probe = { item_id: "sa-p2-probe-mast", prompt: "<i>桅杆</i>的影子正午在哪？", choices: [{ choice_id: "m_a", text: "變短" }, { choice_id: "m_b", text: "變長" }] };
     await setup(page, { lab: lab({ phase: "revealed", path: "solo_lab" }), priv: priv({ stage: "done", item: ITEM_REVEALED, probe }), hp: 10, items: { charm: 2 } });
