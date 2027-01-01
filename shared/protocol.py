@@ -1195,11 +1195,12 @@ def parse_client_message(raw: Any) -> ClientMessage:
 
 
 def client_message(msg_type: str, payload: Optional[dict] = None, req_id: Optional[int] = None) -> dict:
-    """建立 Client 送出的訊息（同時驗證 payload）。"""
+    """建立 Client 送出的訊息（同時驗證 payload）。只送有填的欄位：寫成 null 也算帶了該欄位（SPEC-EXP-SYNC §4.2），
+    EXP_LAB 會被 Server 拒絕。"""
     if msg_type not in CLIENT_PAYLOADS:
         raise ValueError(f"unknown client message type: {msg_type}")
     model = CLIENT_PAYLOADS[msg_type].model_validate(payload or {})
-    return {"type": msg_type, "req_id": req_id, "payload": model.model_dump(mode="json")}
+    return {"type": msg_type, "req_id": req_id, "payload": model.model_dump(mode="json", exclude_unset=True)}
 
 
 def server_message(msg_type: str, payload: Optional[dict] = None, req_id: Optional[int] = None) -> dict:

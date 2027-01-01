@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.tests.fake_clock import FakeClock
+from shared.protocol import client_message
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKS = ROOT / "content" / "packs"
@@ -178,6 +179,17 @@ class FlowServer:
             _seed_pop(self)
 
 
+def wire(msg_type: str, payload: Optional[dict]) -> dict:
+    """The payload the real Client puts on the wire (client_message). A payload the builder refuses, or would change
+    by dropping a key, is a deliberately invalid one: sent as written."""
+    payload = payload or {}
+    try:
+        built = client_message(msg_type, payload)["payload"]
+    except ValueError:
+        return payload
+    return built if set(payload) <= set(built) else payload
+
+
 class FlowUser:
     """一位玩家：一條（可重連的）WebSocket；`frames` 是這位玩家收過的全部訊框。"""
 
@@ -303,7 +315,7 @@ class FlowUser:
     def req(self, msg_type: str, payload: Optional[dict] = None, barrier: bool = True) -> dict:
         rid = next(self._req)
         start = len(self.frames)
-        self.ws.send_json({"type": msg_type, "req_id": rid, "payload": payload or {}})
+        self.ws.send_json({"type": msg_type, "req_id": rid, "payload": wire(msg_type, payload)})
         r = self.reply(rid, since=start)
         if barrier:
             self.barrier()

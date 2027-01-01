@@ -25,6 +25,8 @@ from typing import Optional
 
 import httpx
 
+from backend.tests.flow_harness import wire
+
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "w6-restart-seam-token-0123456789"
 BOSS, ZONE = "z2-boss", 2
@@ -164,7 +166,7 @@ class Player:
 
     def req(self, t: str, payload: Optional[dict] = None) -> dict:
         self.n += 1
-        self.ws.send(json.dumps({"type": t, "req_id": self.n, "payload": payload or {}}))
+        self.ws.send(json.dumps({"type": t, "req_id": self.n, "payload": wire(t, payload)}))
         give_up = time.monotonic() + 15
         while time.monotonic() < give_up:
             m = self._recv(1.0)
