@@ -56,6 +56,7 @@
   let unframe = null, lastT = 0, lastSent = 0, sentAt = null, active = false, cutscene = false;
   let near = null, prompt = null, hud = {}, labels = new Map(), revealed = new Set(), enc = null, mapAt = 0;
   let pendingOps = [];
+  let bossDraft = null;       // W6-8：關主自由講解寫到一半的字 {key, text}；頁面沒重新載入時，重連、重啟還原回到同一題就放回框裡
   let shared = null;          // 全島共同燈火（expedition §7.1）：{total, goals, reached, next}
   let peer = null, peerDraft = {}, peerShown = null;     // 互問（expedition §7）：最近一次的 EXP_PEER 與本機草稿
   let labCtl = null, labSnap = { lab: null, priv: null }, sceneLabs = [], rallyChip = null;   // 日影盤（SPEC-UI §7.1）
@@ -812,7 +813,8 @@
   }
 
   // ================================================================== W5 G08 關主作答方式（contract §G；Python 已白名單）
-  const hasOwner = p => !!(p && (p.mode_offer || p.my_mode || p.unanswered));
+  const hasOwner = p => !!(p && (p.mode_offer || p.my_mode || p.unanswered || p.sitting_out));   // W6-2：sitting_out
+  const draftKey = () => (enc && enc.q ? `${enc.id}|${enc.myMode || ""}|${enc.q.concept_id || ""}|${enc.q.prompt || ""}` : null);
   function resetAnswer() { enc.answer = null; enc.hint = null; enc.result = null; enc.level = 0; enc.charm = false; enc.next = null; enc.pend = null; enc.passed = null; }
   /* 審查第 1 項：下一回合的方式選擇在結果卡（或未作答卡）上收到時先收著（enc.pend）。多人回合 Server 送出 5 秒後就自己開始倒數：
    * 5 秒內還沒打開選方式就送一次 ready，用回覆的 left_s 在「下一回合」旁顯示倒數；打開選方式沿用同一個倒數。
@@ -858,7 +860,17 @@
     } else if (p.my_mode && p.next_question) {
       resetAnswer();
       enc.myMode = p.my_mode; enc.modeOffer = null; enc.unanswered = null; enc.q = p.next_question; enc.phase = "question";
+      if (bossDraft && bossDraft.key === draftKey() && enc.q.mode !== "compose") enc.answer = bossDraft.text;   // W6-8：同一題，草稿放回去
+    } else if (p.sitting_out) {                           // W6-2：開回合時不在線上：這回合看隊友答，下一回合輪到自己
+      resetAnswer();
+      enc.myMode = null; enc.modeOffer = null; enc.unanswered = null; enc.q = null; enc.phase = "sitout";
     }
+  }
+  function renderSitOut(card, head, nav, leave) {
+    card.classList.add("x");
+    card.append(head("關主戰・你回來了", "這一回合開始時你不在線上，先看隊友作答，下一回合就輪到你。"),
+      ui.el("div.cardhint", "不扣分，也不用作答。"));
+    card.append(nav(leave(), ui.el("span.count", "等待下一回合……")));
   }
   function sendMode(mode, held) {
     const offer = held || (enc && enc.modeOffer);
@@ -1086,6 +1098,8 @@
     syncLantern(panel);
     panel.appendChild(el("div.decktitle", [el("span", e.icon), e.name, qt ? el("span.tag.v-pending", `${qt.name}・${qt.desc}`) : null]));
     if (enc.battle) panel.appendChild(hud.bossbar = bossBar(enc.battle));
+    if (enc.battle && enc.restored) panel.appendChild(el("div.exp-restored", { role: "status" },     // W6-1：伺服器重啟後還原
+      "伺服器重新啟動過，這場關主戰接著打：題目、作答方式和剩下的時間都和剛才一樣。"));
     if (enc.battle && enc.pickReason && enc.phase !== "mode") panel.appendChild(pickReasonNode());   // G08：選方式時不給選題原因
     const card = cardFor(panel, `${vid(enc)}|${enc.phase}|${vid(enc.q)}`);
     panel.appendChild(card);
@@ -1107,6 +1121,12 @@
     }
     if (enc.phase === "mode") return renderMode(card, head, nav, leave);
     if (enc.phase === "unanswered") { card.classList.add("exp-stickynav"); return renderUnanswered(card, head, nav, leave); }
+    if (enc.phase === "sitout") return renderSitOut(card, head, nav, leave);
+    if (enc.phase === "submitted") {                       // W6-1：答案已經在 Server（重送時才知道），等這一回合結算
+      card.append(head("關主戰・答案已經交出", "答案已經交出，等這一回合結算。"), ui.el("div.cardhint", "結果出來會直接顯示在這裡。"));
+      card.append(nav(leave(), ui.el("span.count", "等待結算……")));
+      return;
+    }
     if (enc.phase === "question") { renderQuestion(card, head, nav, leave); if (enc.q && (enc.q.mode === "compose" || enc.q.type === "fog")) moreCue(card); return; }
     if (enc.phase === "wait") {
       const villager = e.data.kind === "villager";       // 村民題：聽眾的反應，不出現老學者（M1）
@@ -1307,7 +1327,7 @@
     else APP.sound.play(v === "wrong" ? "wrong" : "click");
     results++;
     renderPanel();
-    if (r.lights > 0) later(260, () => { APP.sound.play("lantern"); APP.fx.fly(".exp-panel .exp-gain", ".exp-lv", "🏮", r.lights); });
+    if (r.lights > 0 && r.followed_explanation !== true) later(260, () => { APP.sound.play("lantern"); APP.fx.fly(".exp-panel .exp-gain", ".exp-lv", "🏮", r.lights); });
     if (r.repaired && !visitRepaired.includes(r.point_name)) visitRepaired.push(r.point_name);   // 「講對了」寫在卡片上方的橫幅，不再蓋住內容（R12）
     lastVillager = r.encounter_id;
     if (r.level_up) later(900, () => APP.fx.celebrate("🎉", `升到 Lv ${r.level_up}`, "體力上限 +1", "levelup"));
@@ -1328,7 +1348,8 @@
     card.append(head(retell ? "修・再講一次" : monster ? "被問・迷霧怪追問" : "被問・村民反問",
       monster ? (r.verdict === "ok" ? "🌫️ 霧又散開了一些。" : "🌫️ 霧還在，看看下面是哪條證據推翻了錯的說法。") : villagerLine(r.verdict, corr && corr.correction)));
     if (r.repaired) card.append(el("div.exp-fixbanner", `✨ 你把〈${r.point_name}〉講對了・記進探險紀錄（已修正）`));
-    if (r.lights > 0) card.append(el("div.exp-minor", [el("span.exp-gain.pop", `${signed(r.lights)} 🏮`), " 回答得好"]));
+    if (r.followed_explanation === true) card.append(el("div.exp-minor.exp-followed", "已跟著說明完成"));   // W6-3：不加燈火
+    else if (r.lights > 0) card.append(el("div.exp-minor", [el("span.exp-gain.pop", `${signed(r.lights)} 🏮`), " 回答得好"]));
     if (retell) {
       card.append(el("div.exp-compare", [
         el("div", [el("label", "你原本說的"), el("div.cracked", r.original || "（沒有寫）")]),
@@ -1357,8 +1378,26 @@
     const ms = b.members || [];
     if (ms.length < 2 || b.won || b.retreat) return bar;
     // 合作關主戰：每位隊友這一回合答了沒（✅ 答完、⏳ 還在想、💫 退出）
-    return el("div", [bar, el("div.exp-mates", ms.map(m => el("span.exp-mate" + (!m.alive ? ".down" : m.answered ? ".ok" : ""),
-      `${!m.alive ? "💫" : m.answered ? "✅" : "⏳"} ${m.user}${m.user === myName() ? "（你）" : ""}`)))]);
+    // W6-2：離線的隊友（📴）、等他回來的秒數（Server 給；兩則訊息之間本機倒數，到 0 停住，不自己結算）
+    const mates = el("div.exp-mates", ms.map(m => el("span.exp-mate" + (!m.alive ? ".down" : m.offline ? ".off" : m.answered ? ".ok" : ""),
+      `${!m.alive ? "💫" : m.offline ? "📴" : m.answered ? "✅" : "⏳"} ${m.user}${m.user === myName() ? "（你）" : m.offline ? "（離線）" : ""}`)));
+    return el("div", [bar, mates, offlineWait(b.offline_wait)]);
+  }
+  let offWaitSeen = null;                 // {sig, at}：同一份 offline_wait 重畫時倒數接著走
+  function offlineWait(w) {
+    if (!w || !Array.isArray(w.users) || !w.users.length) { offWaitSeen = null; return null; }
+    const sig = JSON.stringify(w);
+    if (!offWaitSeen || offWaitSeen.sig !== sig) offWaitSeen = { sig, at: performance.now() };
+    const at = offWaitSeen.at, who = w.users.join("、");
+    const text = () => {
+      const left = w.running ? Math.max(0, w.left_s - Math.floor((performance.now() - at) / 1000)) : w.left_s;
+      return w.running ? `📴 等 ${who} 回來：最多再 ${left} 秒` : `📴 ${who} 暫時離線，大家答完後最多再等 ${left} 秒`;
+    };
+    const n = ui.el("div.exp-offwait", { role: "status" }, text());
+    if (w.running) {
+      const t = setInterval(() => { if (!n.isConnected) { clearInterval(t); return; } n.textContent = text(); }, 250);
+    }
+    return n;
   }
   /** 關主為你挑這一題的原因（AC-EAI-07）：只讀本人 EXP_BATTLE 頂層的 pick_reason，從不讀公開的 battle 快照。 */
   function pickReasonNode() {
@@ -1421,7 +1460,7 @@
       });
     } else if (kind === "talk") {
       const ta = el("textarea", { rows: 3, maxLength: 160, placeholder: "用 1–2 句、自己的話說說看……", value: enc.answer || "",
-        oninput: ev => { enc.answer = ev.target.value; meter(); } });
+        oninput: ev => { enc.answer = ev.target.value; meter(); if (enc.e.data.kind === "boss") bossDraft = { key: draftKey(), text: enc.answer }; } });
       const bar = el("div.meterbar", [el("i")]), m = el("div.meter", [bar, el("span")]);
       const meter = () => {
         const n = (enc.answer || "").trim().length;
@@ -1516,6 +1555,7 @@
     if (why) { problem.textContent = why; return Promise.resolve(why); }
     const a = enc.q.type === "talk" ? enc.answer.trim() : enc.answer;
     const payload = { encounter_id: enc.id, level: enc.level, answer: a, use_charm: !!enc.charm };
+    bossDraft = null;                           // 交出去了：以 Server 的 answered 為準
     flag("bet");                                // 信心的提示只說一次（C4）
     enc.phase = "wait";
     renderPanel();
@@ -1712,9 +1752,10 @@
     // G08：重連、重新載入：本人欄位帶著遭遇回來，回到原本那一步（倒數不重來）
     if (hasOwner(p) && p.encounter && (!enc || enc.id !== p.encounter_id || enc.phase === "rally")) {
       openEncounter(p.encounter, p);
-      if (enc && enc.id === p.encounter_id && p.battle) { enc.battle = p.battle; renderPanel(); }
+      if (enc && enc.id === p.encounter_id) { if (p.restored) enc.restored = true; if (p.battle) enc.battle = p.battle; renderPanel(); }
       return;
     }
+    if (enc && enc.id === p.encounter_id && p.restored && !enc.restored) enc.restored = true;   // 同一場已經開著：不另開卡
     if (enc && enc.id === p.encounter_id && "pick_reason" in p) enc.pickReason = p.pick_reason || null;
     if (!enc || enc.id !== p.encounter_id || !enc.battle) {
       if (p.battle && p.battle.won) ui.toast("🏆 隊友打倒了關主！", "info", 4000);    // 被擊倒、已經回到入口的人
@@ -1724,6 +1765,7 @@
       }
       return;
     }
+    const wasSubmitted = enc.phase === "submitted";
     if (hasOwner(p)) {                                      // G08：本人這一回合的方式、未作答，或下一回合的選擇
       const sameRound = enc.modeOffer && p.mode_offer && p.mode_offer.round === enc.modeOffer.round;
       if (p.unanswered && enc.pend && p.unanswered.round === enc.pend.mode_offer.round) roundPassed(p.unanswered);   // 收著的那一回合過了
@@ -1732,7 +1774,9 @@
       else if (p.mode_offer && (enc.phase === "unanswered" || enc.result)) holdOffer(p.mode_offer);
       else if (p.mode_offer && enc.phase !== "mode") applyRound(p);
       else if (p.my_mode && p.next_question && enc.phase === "mode") applyRound(p);              // 選定的回覆沒收到（重連）
+      else if (p.sitting_out && enc.phase !== "sitout") applyRound(p);                           // W6-2
     } else if (p.next_question && enc.phase === "unanswered") enc.next = { next_question: p.next_question };
+    else if (p.next_question && enc.phase === "submitted") { resetAnswer(); enc.q = p.next_question; enc.phase = "question"; }   // 結算了：下一題
     const before = enc.battle.hp;
     enc.battle = p.battle;
     if (p.battle.hp < before) { enc.e.hit(); burstAt(enc.e.data.x, enc.e.data.z, VERDICT.ok.color); }
@@ -1744,8 +1788,10 @@
     } else if (p.battle.won || p.battle.retreat) {
       enc.result = { encounter_id: enc.id, verdict: "ok", lights: 0, battle: p.battle, gate_opened: p.gate_opened };
     }
-    if (enc.phase === "question" || enc.phase === "mode") paintBossBar();
-    else if (enc.phase === "result" || enc.phase === "intro" || enc.phase === "unanswered") renderPanel();
+    if (enc.phase === "submitted" && enc.result && (p.battle.won || p.battle.retreat)) enc.phase = "result";
+    if (wasSubmitted && enc.phase !== "submitted") renderPanel();                    // W6-1：結算了，換成下一題或結果
+    else if (enc.phase === "question" || enc.phase === "mode") paintBossBar();
+    else if (enc.phase === "result" || enc.phase === "intro" || enc.phase === "unanswered" || enc.phase === "sitout" || enc.phase === "submitted") renderPanel();
     paintPickReason();
   }
 
@@ -2550,6 +2596,7 @@
       onJigsaw(p.jigsaw);
     } else if (ev.action === "EXP_ANSWER") {
       if (!enc) return;
+      if (!ev.ok && p.accepted === true) { if (enc.phase === "wait") { enc.phase = "submitted"; renderPanel(); } return; }   // W6-1：已收下
       if (!ev.ok) { enc.phase = "question"; renderPanel(); return; }
       if (p.pending) { enc.phase = "wait"; renderPanel(); }
       else if (p.result) showResult(p.result);
@@ -2619,7 +2666,7 @@
       if (isleCheck) { isleCheck.destroy(); isleCheck = null; }
       dismissDirector(); directorHeld = null; directorLog = []; guide = null; guidePending = null; guideLineHidden = null; idleHint = null;
       enc = null; near = null; prompt = null; cutscene = false; sentAt = null;
-      peer = null; peerDraft = {}; peerShown = null;
+      peer = null; peerDraft = {}; peerShown = null; bossDraft = null;   // W6-Q2：離開場次，草稿不留
       rallies = new Map();
       hud = {};
       focusMode(false);

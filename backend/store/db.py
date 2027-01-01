@@ -186,11 +186,35 @@ CREATE INDEX IF NOT EXISTS ix_xp_ledger_user ON xp_ledger (username);
 CREATE INDEX IF NOT EXISTS ix_lesson_book_user ON lesson_book (username, resolved_at);
 CREATE INDEX IF NOT EXISTS ix_concept_results_recent ON concept_results (username, pack_id, chapter_id, played_at);
 CREATE INDEX IF NOT EXISTS ix_session_results_user_session ON session_results (username, session_id);
+-- SPEC-EXP-SYNC §9.6（W6-1、W6-P1）：跨重啟的關主戰，兩段。只新增表，不改版本；內容不透明，不得進日誌或廣播。
+-- boss_battles：每次轉移寫的小列（標頭＋state）；boss_battle_static：static_rev 變了才寫的大段（約一回合一次）
+CREATE TABLE IF NOT EXISTS boss_battles (
+    battle_id     TEXT PRIMARY KEY,
+    pack_id       TEXT NOT NULL,
+    pack_revision TEXT NOT NULL,
+    members_json  TEXT NOT NULL,
+    rev           INTEGER NOT NULL,
+    static_rev    INTEGER NOT NULL DEFAULT 0,
+    state         TEXT NOT NULL,
+    owner_session INTEGER,
+    started_at    REAL NOT NULL,
+    updated_at    REAL NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS boss_battle_static (
+    battle_id  TEXT PRIMARY KEY,
+    static_rev INTEGER NOT NULL,
+    static     TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS tr_boss_battles_delete AFTER DELETE ON boss_battles
+BEGIN DELETE FROM boss_battle_static WHERE battle_id = OLD.battle_id; END;
 """
 
 # ---------------------------------------------------------------------- 遷移（SPEC-EXP-SYNC §2.4）
 
 SCHEMA_VERSION = 1
+BOSS_KEEP_S = 24 * 3600          # §9.6、W6-R3：等待認領的關主戰保留 24 h
+_DROP_ENDED_BOSS = ("DELETE FROM boss_battles WHERE owner_session IN "    # 安全網：擁有的場次已結束
+                    "(SELECT id FROM sessions WHERE ended_at IS NOT NULL)")
 BACKUP_KEEP_S = 7 * 86400        # 備份檔在下一次成功啟動且已過 7 天時刪除（§2.4 第 7 點）
 D1_SPAN = timedelta(days=7)      # d1_end = created_at + 7 天（data-model §2.1）
 
@@ -479,6 +503,34 @@ class UnitOfWork:
 
     def delete_expedition_save(self, username: str, pack_id: str) -> None:
         self.execute("DELETE FROM expedition_saves WHERE username=? AND pack_id=?", (username, pack_id))
+
+    def put_boss_battle(self, snapshot: dict, session_id: int, write_static: bool = False) -> None:
+        """§9.6：關主戰快照（不透明）。over → 刪除本場次擁有的列（觸發器一併刪 static）；否則 upsert 小列
+        （快照去掉 static），只蓋本場次擁有的列；write_static 時另寫 static（同樣只在本場次擁有時）。"""
+        bid = str(snapshot["battle_id"])
+        if snapshot.get("over"):
+            self.execute("DELETE FROM boss_battles WHERE battle_id = ? AND owner_session = ?", (bid, session_id))
+            return
+        now = self._db.clock()
+        static = snapshot.get("static")
+        head = {k: v for k, v in snapshot.items() if k != "static"}
+        srev = int(snapshot.get("static_rev") or 0)
+        self.execute(
+            "INSERT INTO boss_battles (battle_id, pack_id, pack_revision, members_json, rev, static_rev, state, "
+            "owner_session, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (battle_id) DO UPDATE SET "
+            "pack_id = excluded.pack_id, pack_revision = excluded.pack_revision, members_json = excluded.members_json, "
+            "rev = excluded.rev, static_rev = excluded.static_rev, state = excluded.state, "
+            "updated_at = excluded.updated_at WHERE boss_battles.owner_session = excluded.owner_session",
+            (bid, str(snapshot.get("pack_id") or ""), str(snapshot.get("pack_revision") or ""),
+             json.dumps(list(snapshot.get("members") or []), ensure_ascii=False), int(snapshot.get("rev") or 0),
+             srev, json.dumps(head, ensure_ascii=False, separators=(",", ":")), session_id, now, now))
+        if write_static and static is not None:
+            text = static if isinstance(static, str) else json.dumps(static, ensure_ascii=False, separators=(",", ":"))
+            self.execute(
+                "INSERT INTO boss_battle_static (battle_id, static_rev, static) SELECT ?, ?, ? "
+                "WHERE EXISTS (SELECT 1 FROM boss_battles WHERE battle_id = ? AND owner_session = ?) "
+                "ON CONFLICT (battle_id) DO UPDATE SET static_rev = excluded.static_rev, static = excluded.static",
+                (bid, srev, text, bid, session_id))
 
     def add_xp(self, username: str, session_id: int | None, amount: int, reason_code: str) -> None:
         self.execute("INSERT INTO xp_ledger (username, session_id, amount, reason_code, ts) VALUES (?, ?, ?, ?, ?)",
@@ -1113,6 +1165,9 @@ class Database:
                 self._truncate_quiet(c)                            # 上次當掉留下的 WAL：還沒有寫入，截成 0（W5.10）
             if fresh:
                 c.execute("PRAGMA auto_vacuum = INCREMENTAL")      # 新建資料庫才設（§2.5）
+            cols = [r[1] for r in c.execute("PRAGMA table_info(boss_battles)")]
+            if "snapshot" in cols:                                 # W6-P1：未發布的單段表 → 換成兩段（列不保留）
+                c.execute("DROP TABLE boss_battles")
             c.executescript(_SCHEMA)                               # 版本 0 的表
             current = c.execute("PRAGMA user_version").fetchone()[0]
             if current > SCHEMA_VERSION:
@@ -1130,6 +1185,8 @@ class Database:
                 except BaseException:
                     c.execute("ROLLBACK")
                     raise
+            c.execute(_DROP_ENDED_BOSS)                                    # §9.6：已結束場次的列不復活
+            c.execute("UPDATE boss_battles SET owner_session = NULL WHERE owner_session IS NOT NULL")   # §9.6 啟動
             self._expire_backups()
 
     def _backup(self, c: sqlite3.Connection, target: int) -> None:
@@ -1228,6 +1285,9 @@ class Database:
                                             "julianday(occurred_at) < julianday(?)", (iso(now - 180 * 86400),))
             rows = await self._run(count, threaded=True)
         stats["evidence_deleted"] = n
+        stats["boss_battles_deleted"] = await self._run(lambda c: c.execute(     # §9.6：等待認領超過 24 h
+            "DELETE FROM boss_battles WHERE owner_session IS NULL AND started_at < ?",
+            (now - BOSS_KEEP_S,)).rowcount + c.execute(_DROP_ENDED_BOSS).rowcount)
         stats["evidence_rows"] = rows
         self.evidence_capped = stats["evidence_rows"] > evidence_max_rows
         if self.evidence_capped:
@@ -1662,6 +1722,39 @@ class Database:
             "SELECT reason_code, SUM(amount) AS total FROM xp_ledger WHERE username=? GROUP BY reason_code",
             (username,)).fetchall())
         return {r["reason_code"]: r["total"] for r in rows}
+
+    # ------------------------------------------------------------------ 跨重啟的關主戰（SPEC-EXP-SYNC §9.6）
+
+    async def find_boss_battle(self, username: str, pack_id: str) -> Optional[dict]:
+        """等待認領（owner_session IS NULL）、本人是成員、同主題包的那一場（最新的一列）。"""
+        row = await self._read(lambda c: c.execute(
+            "SELECT b.battle_id, b.pack_revision, b.state, b.started_at, s.static FROM boss_battles b "
+            "LEFT JOIN boss_battle_static s ON s.battle_id = b.battle_id AND s.static_rev = b.static_rev "
+            "WHERE b.owner_session IS NULL AND b.pack_id = ? "
+            "AND EXISTS (SELECT 1 FROM json_each(b.members_json) WHERE value = ?) "
+            "ORDER BY b.updated_at DESC LIMIT 1", (pack_id, username)).fetchone())
+        if row is None:
+            return None
+        snap = json.loads(row["state"])
+        if row["static"] is not None:
+            snap["static"] = row["static"]                 # static_rev 不符的 static 不給（狀態機會拒絕、Hub 關閉）
+        return {"battle_id": row["battle_id"], "pack_revision": row["pack_revision"],
+                "snapshot": snap, "started_at": row["started_at"]}
+
+    async def claim_boss_battle(self, battle_id: str, session_id: int) -> bool:
+        """條件式 UPDATE：只有一個場次會影響到 1 列（寫入是序列的）。"""
+        return bool(await self._run(lambda c: c.execute(
+            "UPDATE boss_battles SET owner_session = ? WHERE battle_id = ? AND owner_session IS NULL",
+            (session_id, battle_id)).rowcount))
+
+    async def release_boss_battle(self, battle_id: str, session_id: int) -> None:
+        await self._run(lambda c: c.execute(
+            "UPDATE boss_battles SET owner_session = NULL WHERE battle_id = ? AND owner_session = ?",
+            (battle_id, session_id)))
+
+    async def drop_boss_battle(self, battle_id: str) -> None:
+        """關閉、不扣不給（過期、版本不同、還原被拒）。"""
+        await self._run(lambda c: c.execute("DELETE FROM boss_battles WHERE battle_id = ?", (battle_id,)))
 
     # ------------------------------------------------------------------ 島嶼探險存檔（specs/expedition.md §10）
 

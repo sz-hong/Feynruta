@@ -97,9 +97,10 @@ P1 的啟用前置條件：P0 的事件與五項指標已上線並通過 AC-EAI-
 | 級 | 條件 | `reason_key` | 本人日誌的文字 |
 | --- | --- | --- | --- |
 | 1 | 候選有 `context_id`，且本人在此重點沒有結算過這個情境（`SureWrong.contexts`；沒有 `context_id` 不判新） | `boss.sure_wrong_new_context` | 這一回合給你換了新情境，驗證你上次很有把握的那個想法。 |
-| 2 | 第一級挑完之後仍沒有題的人：候選的 `item_id` 不在 `SureWrong.items` 裡（learning 給的是本人結算過的題；lab-engine 呼叫前再併入本人在這個主題包被出過的題，所以實際口徑是「沒被出過」，SPEC-EXP-AI §3.4） | `boss.sure_wrong_new_item` | 這一回合換一題新的，再檢查一次你上次很有把握的那個想法。（待 PM 核可；不得稱為新情境） |
+| 2 | 第一級挑完之後仍沒有題的人：候選的 `item_id` 不在 `SureWrong.items` 裡（learning 給的是本人結算過的題；lab-engine 呼叫前再併入本人在這個主題包被出過的題，所以實際口徑是「沒被出過」，SPEC-EXP-AI §3.4） | `boss.sure_wrong_new_item` | 換個例子，看看上次的想法還適用嗎？（W6-8：PM 2026-12-26 核可；不得稱為新情境；只在本人的副本、Server 有送原因時顯示） |
 
-- **`SureWrong.items`**：本人在這個重點、全部紀錄（含本趟工作副本）中，結算動詞（`predicted`、`answered`、`revised`、`provided_evidence`）的 `item_id`；排除 AI 段落，與 `contexts` 相同口徑。沒有 `item_id` 的舊列略過。全量（`build_director_view`）與增量（`UserHistory.director_view`）相同；增量狀態在舊趟折進彙總後保留，大小以本人在這個重點碰過的題數為上限。
+- **`SureWrong.items`**：本人在這個重點、全部紀錄（含本趟工作副本）中，結算動詞（`predicted`、`answered`、`revised`、`provided_evidence`）的 `item_id`；排除 AI 段落，與 `contexts` 相同口徑。沒有 `item_id` 的舊列不進集合，但讓 `SureWrong.known = False`（W6-R12，下一條）。全量（`build_director_view`）與增量（`UserHistory.director_view`）相同；增量狀態在舊趟折進彙總後保留，大小以本人在這個重點碰過的題數為上限。
+- **歷程不明不是未見（W6-R12）**：本人在這個重點有已結算、卻沒有 `item_id` 的舊列（不知道答過哪一題、在哪個情境）→ `SureWrong.known = False`，第一級、第二級都不宣稱「新」（這個人回到原出題、不附原因）。預設 `known = True`（舊的建構方式不變）。全量與增量相同。已知的缺口（不在 learning 能判斷的範圍）：`purge` 刪掉 365 天（超限時 180 天）以前的結算證據後沒有本人標記，learning 看不出歷程被截過；要補需要儲存層的本人標記（例如 `evidence_trimmed_before`），learning 收到後同樣設 `known = False`、`is_transfer` 也不宣稱。lab-engine 的 `items_shown` 上限與 `port.history_known()` 由 lab-engine 檢查。
 - **沒被出過（W5v 裁定）**：結算紀錄看不到「出過但沒結算」的題（花、寶箱、迷霧怪、非講的關主回合都不寫結算證據）。所以呼叫端在副本上把本人的已出題（`eai_v1.items_shown`）併進 `SureWrong.items` 再呼叫；本函式不變。第一級的候選由呼叫端保證沒出過（出過的候選不帶 `context_id`）。
 - **公平**：先依在場順序（`players`）替所有人挑第一級，再依同一順序挑第二級，所以一個人的第二級不會搶走別人的第一級。每人依 `sure_wrong` 的重點順序，取第一個符合且還沒被取走的候選（`slot` 小的先）。
 - **其餘的人**依在場順序取最小、還沒被取走的「原出題」`slot`，原因為空。候選可以比人數多：`slot` 小於人數的是原出題（每人一個），`slot` ≥ 人數的只給個人化選題，不給沒有個人化的人。沒有任何人個人化時，結果等於原出題順序。
@@ -253,6 +254,7 @@ PM 在開啟 `lab_roles`、`lab_continue_solo`、`strategy_registry_enabled`（�
 | `explain.text`、`explain.voice` | 講解的結算筆數與 `ok`／`partial`／`wrong`：`modality = text` 的 `answered`（排除 `retell`、`followup`、`origin = ai`），依 `input_mode` 分列，缺欄讀 `text` | `answered` |
 | `compose` | 組句作答（`answer_kind = compose`）的筆數與判定；與講解分開，算操作推理 | `answered` |
 | `unanswered.skipped`、`.timeout`、`.disconnected` | 各原因的筆數，與 `mode_open_ms` 的中位數、p90（有值者），供看出還在讀就被跳過的人 | `unanswered` |
+| `offline_wait` | 隊友等離線者的額外時間：`boss_waited` 筆數 `n` 與 `offline_wait_ms` 的中位數、p90（`ms: {n, median, p90}`）；一筆＝一位等待的隊友的一個回合，所以 p90 是「每位等待隊友每回合」的額外等待（W6-5 b） | `boss_waited` |
 | `monster_followups` | 迷霧怪追問（`followup_offered {asker: monster}`）依 `followup_outcome` 分列的次數；只是次數，不歸到任何重點 | `followup_offered` |
 | `material_shortage` | `boss_material_shortage` 筆數與涉及的 `encounter_id` | `boss_material_shortage` |
 | `typing_free` | 原樣帶入開局檢查 `{ok, gaps: [{zone（-1 = 山頂關主）, reason, scope ∈ {seed, pack}}], teacher_notes?: [str]}`；形狀不符就拒收；沒有提供為 `null`（未知，不當作支援）。只給教材報告與老師頁，不送玩家 | `sessions.settings_json["typing_free"]`（backend-core，開局時寫一次） |

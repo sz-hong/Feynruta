@@ -9,7 +9,7 @@ from pathlib import Path
 
 ASSIST = Path(__file__).resolve().parents[1] / "web" / "js" / "explore" / "assist.js"
 NEW_ITEM = "boss.sure_wrong_new_item"
-NEW_ITEM_TEXT = "這一回合換一題新的，再檢查一次你上次很有把握的那個想法。"
+NEW_ITEM_TEXT = "換個例子，看看上次的想法還適用嗎？"              # W6-8：PM 2026-12-26 核可的文字
 
 
 def _client_texts() -> dict[str, str]:
@@ -19,7 +19,7 @@ def _client_texts() -> dict[str, str]:
     return {k: json.loads(f'"{v}"') for k, v in re.findall(r'"([a-z_.]+)":\s*"([^"]*)"', body)}
 
 
-def test_ac_w5v_client_has_the_new_item_reason_text():
+def test_ac_w6_8_client_has_the_pm_approved_tier_2_text():
     t = _client_texts()
     assert t.get(NEW_ITEM) == NEW_ITEM_TEXT
     assert "新情境" not in t[NEW_ITEM]                                 # W4-SEC-8: tier 2 is not a new context

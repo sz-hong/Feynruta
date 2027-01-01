@@ -57,11 +57,11 @@
 - 選方式之前不洩題（§G.2）：提示卷 → `WRONG_STEP`、不扣卷（選 free／compose 後可用；skip／逾時後拒絕）；`pick_reason`
   （本人副本帶 `point_id`）不與 `mode_offer` 同送，選定後以本人 `EXP_BATTLE` 補送；重連副本的題面仍收起來。
   互問（`EXP_PEER_*`）在遭遇中不能開始、學徒求助只對實驗、`EXP_STATE` 不帶題目，都碰不到藏起來的題。
-- 已選未答就斷線：不再有方式倒數，隊友等到他重連或離線寬限期滿；期滿即退出戰鬥、該回合照剩下的人結算（不寫未作答）。
+- 已選未答就斷線：~~隊友等到他重連或離線寬限期滿~~（W6-R7 取代）：擴充房改照 SPEC-EXP-SYNC §9.4.1，隊友每回合合計最多再等 `boss_offline_wait_s`。
 - 全員每回合跳過到第 8 回合：一般撤退（不帶 `reason`），不扣血、不給燈火、不進日誌與錯題，可再挑戰。
 - 選方式階段離開或被擊倒：移出 `modes`，不留倒數，之後不補未作答。
-- 重啟（技術主管裁定）：關主戰只在記憶體，伺服器重啟即結束，和現行關主戰相同，不扣不給、不補事件，玩家可重新開戰；
-  不還原戰鬥。本批 `EXP_BOSS_MODE` 回 `(reply, outs)`，不回 LabPlan。事件 `unanswered_reason`／`mode_open_ms`／`answer_kind: compose`
+- 重啟：~~關主戰只在記憶體，伺服器重啟即結束~~（W6-R1 推翻）。改照 contract §A.5 與 SPEC-EXP-SYNC §9.5：選前、選後、已交未結算、結算後重啟都還原原題、方式、首答與剩餘時間，結算只生效一次。
+  本批 `EXP_BOSS_MODE` 回 `(reply, outs)`，不回 LabPlan。事件 `unanswered_reason`／`mode_open_ms`／`answer_kind: compose`
 待 learning（G03）的事件模型；目前只在回合狀態。
 
 ## 4. 迷霧追問（§C、§G.4，旗標 `fog_followups`）
@@ -89,7 +89,7 @@
 - `followup_offered {asker: monster, point_id: ""}`：companion 的 `close_followup`。
 - 本趟紀錄：組句的作答列 `qtype: talk`＋`answer_kind: compose`（build_stats 只進 by_concept；`_visit_report` 不當講解重點，
   押 2–3 答錯進錯題本）。未作答**不**寫本趟作答列（技術主管已採納）（不影響校準、作答數、星等、回饋句）；事件已足以報告。
-- 重啟：關主戰在記憶體，重啟即結束，不補寫事件（backend-core 裁定）。
+- 重啟：~~關主戰在記憶體，重啟即結束，不補寫事件~~（W6-R1 推翻）。還原見 SPEC-EXP-SYNC §9.5；還原後的事件照常寫，結算只寫一次。
 
 ## 6. 關主組句的揭曉、洩答與指標（W5h，PM PR #82 補充：關主組句 §5.1、§5.3、§5.4）
 

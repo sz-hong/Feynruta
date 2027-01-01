@@ -69,3 +69,15 @@ def test_g08_flags_default_off_and_env_override(monkeypatch):
     assert Settings().boss_mode_timeout_s == 30 and Settings().boss_mode_ready_grace_s == 5
     monkeypatch.setenv("FEYNRUTA_BOSS_MODE_TIMEOUT_S", "12.5")
     assert get_settings().boss_mode_timeout_s == 12.5
+
+
+def test_w6_2_boss_offline_wait_default_env_and_validation(monkeypatch):
+    """W6-2（SYNC §9.4.1）：隊友多等上限預設 10 秒，可用環境變數調整；0 可以，負數拒絕。"""
+    import pytest
+    assert Settings().boss_offline_wait_s == 10
+    monkeypatch.setenv("FEYNRUTA_BOSS_OFFLINE_WAIT_S", "0")
+    assert get_settings().boss_offline_wait_s == 0
+    for bad in ("-1", "nan"):
+        monkeypatch.setenv("FEYNRUTA_BOSS_OFFLINE_WAIT_S", bad)
+        with pytest.raises(ValueError):
+            get_settings()

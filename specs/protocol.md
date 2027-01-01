@@ -77,6 +77,8 @@
 
 **真假大考驗（`fib`）**：`FIB_WRITE`（每位真人送 `FIB_WRITE` → 全員送出；AI 船長在這一步開始時就寫好，不用等）→ `FIB_VOTE`（每位真人送 `FIB_VOTE` → 全員投完，送 `FIB_RESULT`）→ 下一輪 `FIB_WRITE`；最後一輪後 `SUMMARY`。
 
+有兩位以上真人在場時，任一真人主動送出 `LEAVE_ROOM`，其餘玩家收到 `PEER_DISCONNECTED`（若暫停中則接著收到 `SESSION_RESUMED`），直接進入 `SUMMARY`。`SCORE_REPORT.rounds` 為已公布結果的輪數，可能為 0。離場者只收到請求回覆。
+
 **海上砲戰（`naval`）**：`NAVAL`（船長開船、所有人同時拿題作答；Server 每秒推進時間並自動開火，打沉一艘船或 8 分鐘到 → `SUMMARY`）。不送 `STEP`，Client 收到 `SEA_START` 就切換畫面。
 
 **每日一橋（`daily`）**：`DAILY`（玩家送 `RECALL`；AI 判定，沒有 AI 時自動比對；全部題目有結果 → `SUMMARY`）。
@@ -87,7 +89,7 @@
 
 | 類型 | 用途 | payload | 成功時 `RESULT` |
 | --- | --- | --- | --- |
-| `AUTH` | 認證（含重連） | `token` | `{user}`；若在場次中另推送 `SESSION_SYNC` |
+| `AUTH` | 認證（含重連） | `token` | `{user}`；開關 `exp_ai_enabled` 開啟時另帶 `features` 與 `in_session`（布林，W6-Q2：這時是否仍在某個房間，即寬限期內也算）；若在場次中另推送 `SESSION_SYNC` |
 | `LIST_ROOMS` | 場次清單 | — | `{rooms:[{code, pack_title, mode, members, capacity, status, current_step}]}` |
 | `CREATE_ROOM` | 建立場次 | `mode`（必填：`expedition`／`daily`／`fib`／`naval`）、`pack_id`、`concept_ids`（`fib` 1–3 個；`naval` 0–3 個；`daily`、`expedition` 可省略）、`team_size`（`fib`、`naval` 1–3，容量為 2 倍；`expedition` 1–4）、`fresh`（`expedition`，預設 `false`：`true` 時先清除本人這個主題包的探險存檔，開新的一局；學習紀錄與錯題本不受影響）、`ai_fill`（`fib`，預設 `true`：開始時空位由 AI 船長補上，1 人就能開始；`false` 時要 2 人以上，v11）。v10 移除 `difficulty`（只給抓冒牌句用） | `{code}`；`expedition`／`daily` 建立後立即開始 |
 | `JOIN_ROOM` | 加入（`fib` 選隊；`naval` 選船、只能在開始前加入；`expedition` 不分隊、隨時可加入） | `code`、`team`（`A`／`B`）、`fresh`（`expedition`，預設 `false`：登上別人的探險島時開新的一局，只清除本人的存檔） | `{room}`（含 `mode`）。已經在同一房（例如重連後重送）：不回 `ALREADY_IN_ROOM`，回同樣的 `{room}`，只對本人再推目前的快照（順序同重連：探險 `EXP_WORLD → EXP_LAB → EXP_STATE`，不另寫學習事件、不通知組員；其他模式 `SESSION_SYNC`，還在大廳則 `LOBBY_STATUS`）；不清存檔（`fresh` 不作用）、名單不變。版本檢查（`CLIENT_OUTDATED`）仍在前。在別的房才回 `ALREADY_IN_ROOM` |
@@ -326,7 +328,7 @@ sequenceDiagram
 
 ### 啟用與版本協商
 
-- Server 開啟 `exp_ai_enabled` 時，`AUTH` 的 `RESULT` 帶 `features: ["exp_ai_v1"]`。Client 看到後，探險的 `CREATE_ROOM`、`JOIN_ROOM` 才帶 `exp_ai_v1: true`（舊版 Server 會因多餘欄位拒絕）。
+- Server 開啟 `exp_ai_enabled` 時，`AUTH` 的 `RESULT` 帶 `features: ["exp_ai_v1"]`，以及 `in_session`（W6-Q2，新增的布林：認證當下仍在某個房間 → `true`；伺服器重啟過或寬限期已過 → `false`）。開關關閉時兩者都不帶，回覆與現在相同。Client 看到後，探險的 `CREATE_ROOM`、`JOIN_ROOM` 才帶 `exp_ai_v1: true`（舊版 Server 會因多餘欄位拒絕）。
 - 房間版本 `exp_ai`（0 或 1）在建立時決定，之後不變。主題包沒有 P0 活動時降為 0，`CREATE_ROOM` 的 `RESULT` 為 `{code, exp_ai}`。
 - `LIST_ROOMS.rooms[]` 增加 `exp_ai: int`；`EXP_WORLD` 增加 `exp_ai: int`。
 - （技術主管補，W2）擴充房的 `EXP_WORLD.encounters[]` 中掛上活動的村民多一個 `lab: true`（只有布林，不帶 `activity_id`、題目或答案）；一般房與沒掛活動的遭遇不帶此欄。Client 據此顯示「講解／實驗」選擇。

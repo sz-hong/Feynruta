@@ -213,6 +213,7 @@ async def test_later_visit_of_same_user_waits_for_the_failed_one(isl):
 class EndGame:
     def __init__(self, reports):
         self._r = reports
+        self.active = set(reports)
 
     def learning_report(self):
         return self._r

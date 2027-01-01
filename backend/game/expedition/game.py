@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import logging
 import math
 import random
@@ -24,9 +25,11 @@ from ...packs.schema import FogSegment, FogSentence, Pack
 from ..base import ALL, BaseGame, Outbound, to_user
 from ..scoring import calibration_points
 from .boss_modes import BossModeMixin
+from .boss_offline import BossOfflineMixin
+from .boss_restore import BossSnapshotMixin
 from .coop import BOSS_MAX_ROUNDS, CoopMixin  # noqa: F401（測試用）
 from .directing import DirectorMixin
-from .port import PortMixin
+from .port import UNKNOWN_SHOWN_KEY, PortMixin, shown_unknown
 from .lab import LabMixin, check_followup_answer, followup_from
 from ..judge import judge_followup, judge_talk
 from .peer import PeerMixin
@@ -65,6 +68,8 @@ AI_FOG_TEXT_MAX = 80        # AI 迷霧講法每句的字數上限（提示詞�
 LOG_MAX = 200               # 航海日誌最多保留的題數
 TALK_BONUS = 1              # 村民反問答對的燈火加成（§4.2）；答錯不扣分
 TALK_QTYPES = ("retell", "followup")   # 再講一次、反問：只進日誌，不算探索度、校準、星等與回饋句
+EXPLAINED_KEY = "explained"   # W6-3：本人收過更正或說明的 {島種子}:{遭遇}:{重點}（反問加成用；隨存檔）
+EXPLAINED_MAX = 200
 SHOWN_KEY = "items_shown"   # W5v：eai_v1 裡本人被出過的主題包題目 item_id（SPEC-EXP-AI §3.4；跨趟、fresh 保留）
 HINT_FALLBACK = "先想想題目問的是哪個條件在改變，再比較改變前後的差別。"   # w4-rulings X-3：題目沒有 hint 時的通用提示（不含正解）
 
@@ -172,6 +177,7 @@ class Player:
     # 這一趟（加入後到離開）的學習紀錄
     visit: list = field(default_factory=list)
     visit_lights: int = 0
+    carried_xp: int = 0                                 # W6-D2：重啟前這一場已結算回合的燈火（只進報告的 xp，不算這一趟的燈火）
     counts: dict = field(default_factory=dict)
     peer_done: dict = field(default_factory=dict)       # 區域 → 這一區互問過的玩家（同一對每區一次）
     talks: list = field(default_factory=list)           # 這一趟的再講一次與反問（§4.2；和 visit 分開，不影響校準與星等）
@@ -284,7 +290,7 @@ def _ai_verdict(result, key: str) -> Optional[str]:
     return v if v in ("ok", "partial") else "wrong"
 
 
-class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixin, PeerMixin, BaseGame):
+class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, BossOfflineMixin, BossSnapshotMixin, CoopMixin, PeerMixin, BaseGame):
     mode = "expedition"
     ALLOWED = {Step.EXPLORE: {"EXP_MOVE", "EXP_INTERACT", "EXP_ANSWER", "EXP_TALK", "EXP_LEAVE_ENCOUNTER", "EXP_USE_ITEM",
                               "EXP_PEER_INVITE", "EXP_PEER_REPLY", "EXP_PEER_ASK", "EXP_PEER_ANSWER", "EXP_PEER_GRADE",
@@ -351,6 +357,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             p.hp = p.hp_max
         self.players[user] = p
         if self.exp_ai:
+            if save and shown_unknown(save):              # W6-R12：歷程不明不當成「沒出過」（存檔保留標記）
+                p.eai[UNKNOWN_SHOWN_KEY] = True
             self._lab_on_add(p)
             self._port_on_add(p)                         # G10：登島目標，同趟凍結（W5-3）
         self.humans.append(user)
@@ -381,8 +389,10 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             self._port_on_remove(p)                      # G10：回港卡存進本人存檔，Hub 投遞（W5-1）
         rel = self._release(p)
         self._saves.append((user, p.save()))
-        if p.visit or (self.exp_ai and p.visit_id):   # 沒有作答的一趟不寫學習紀錄；擴充房寫參與紀錄（kind participation）
+        if p.visit or (self.exp_ai and (p.visit_id or p.carried_xp)):   # 沒有作答的一趟不寫學習紀錄；擴充房寫參與紀錄
             self._reports.append((user, self._visit_report(p)))
+        for b in self.battles.values():                  # W6-D2：已寫進報告的這一場 XP 不再帶到之後的快照
+            (b.get("xp") or {}).pop(user, None)
         for coll in (self.humans, self.members, self.teams["A"]):
             if user in coll:
                 coll.remove(user)
@@ -406,7 +416,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         if self.exp_ai and p.current and p.current.get("lab"):
             rel = self.lab_on_disconnect(p)            # P08、P10、L07：留在組內（離線），不釋放實驗占用
         elif self.exp_ai and self.boss_keep_on_disconnect(p):
-            rel = []                                   # G08 A.5／G.1：方式回合中斷線，倒數照走，寬限內可回來
+            rel = self.boss_on_disconnect(p)             # W6-2：留在戰鬥裡，更新額度並通知在線的參戰者
         else:
             rel = self._release(p)
         self._saves.append((user, p.save()))
@@ -416,10 +426,11 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     def on_reconnect(self, user: str) -> list[Outbound]:
         if user not in self.players:
             return []
+        pre = self.boss_before_back(user)               # W6-2：截止含等號，先記用完再處理回來
         self.disconnected.discard(user)
         extra = (self.lab_on_reconnect(self.players[user]) + self.boss_on_reconnect(self.players[user])
                  if self.exp_ai else [])
-        return (self._welcome(user) + extra + [self._broadcast_pos(self.players[user], joined=True)]
+        return (self._welcome(user) + pre + extra + [self._broadcast_pos(self.players[user], joined=True)]
                 + self._coop_recheck() + self._states_others(user))
 
     def resync(self, user: str) -> list[Outbound]:
@@ -793,6 +804,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             raise ProtocolError(ErrorCode.WRONG_STEP, "nothing to answer here")
         if "battle" in cur and user in cur["battle"]["answered"]:
             raise ProtocolError(ErrorCode.ALREADY_SUBMITTED, "waiting for teammates")
+        if "battle" in cur:
+            self.boss_sitting_out(p, cur)                    # W6-2：這一回合不出題給他（不能答上一回合的題）
         if pl.use_charm and p.items["charm"] <= 0:
             raise ProtocolError(ErrorCode.INVALID_MESSAGE, "no charm left")
         composed = self.boss_check_answer(p, cur, pl.answer) if self.exp_ai and "battle" in cur else None
@@ -887,7 +900,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
 
     GUIDE_MODES = ("follow", "hidden", "muted")
     # 對帳重建時保留的暫態（不在存檔裡；I-5）
-    RUNTIME_FIELDS = ("x", "z", "heading", "current", "talk", "last_move", "visit", "visit_lights", "counts", "talks",
+    RUNTIME_FIELDS = ("x", "z", "heading", "current", "talk", "last_move", "visit", "visit_lights", "carried_xp",
+                      "counts", "talks",
                       "visit_id", "visit_t0", "event_seq", "event_buf", "events_mem", "first_action_done")
 
     def _guide_msg(self, p: Player, eai: dict, line: Optional[dict] = None) -> dict:
@@ -968,6 +982,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             return []
         for ev in res.events:
             self._buffer_event(p, ev.verb, encounter_id=cur.get("encounter_id"), **ev.fields)
+        self._explained_mark(p, cur.get("encounter_id"), pid)       # W6-3：學徒示範也是說明
         line = self._demo_line("apprentice_demo", res.demo.text, (res.demo.source or None) and res.demo.source[:120])
         return [Outbound(to_user(p.user), server_message("EXP_GUIDE", self._guide_msg(p, p.eai, line)))]
 
@@ -1065,6 +1080,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         elif item == "hint":
             cur = p.current
             if self.exp_ai and cur and "battle" in cur:
+                self.boss_sitting_out(p, cur)
                 self.boss_hint_allowed(p, cur)               # G08 G.2：選方式之前不給提示（不扣卷）
             if cur is None or "key" not in cur or cur.get("hint_used"):
                 raise ProtocolError(ErrorCode.WRONG_STEP, "use the hint inside an encounter, once")
@@ -1083,7 +1099,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
     def next_deadline(self) -> Optional[float]:
         ds = [self.move_deadline()]
         if self.exp_ai:
-            ds += [self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline()]
+            ds += [self.lab_next_deadline(), self.rally_next_deadline(), self.boss_next_deadline(),
+                   self.boss_offline_next_deadline(), self.boss_absent_next_deadline()]
         ds = [d for d in ds if d is not None]
         return min(ds) if ds else None
 
@@ -1091,7 +1108,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         moves = self.flush_moves(now) + self.flush_batch(now)
         if not self.exp_ai:
             return moves
-        return moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.lab_on_timer(now)
+        return (moves + self.rally_on_timer(now) + self.boss_on_timer(now) + self.boss_offline_on_timer(now) + self.boss_absent_on_timer(now)
+                + self.lab_on_timer(now))
 
     def on_timer_giveup(self, now: float) -> list[Outbound]:
         return self.lab_timer_giveup(now) if self.exp_ai else []
@@ -1321,12 +1339,26 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             pub["followup"] = followup_from(t["followup"]).public()
         return pub
 
-    def _close_talk_followup(self, p: Player, t: dict, outcome: str) -> None:
+    def _explained_mark(self, p: Player, enc_id: str, point_id) -> None:
+        """W6-3（W6-R9）：伺服器送給本人這次遭遇這個重點的更正或說明 → 記在 eai_v1.explained（隨存檔，最多 200 筆）。
+        一般房不記（存檔與舊版相同）。"""
+        if not (self.exp_ai and point_id):
+            return
+        k = f"{self.world.seed}:{enc_id}:{point_id}"
+        seen = [x for x in (p.eai.get(EXPLAINED_KEY) or []) if x != k]
+        p.eai[EXPLAINED_KEY] = (seen + [k])[-EXPLAINED_MAX:]
+
+    def _explained(self, p: Player, enc_id: str, point_id) -> bool:
+        return bool(self.exp_ai and point_id) and \
+            f"{self.world.seed}:{enc_id}:{point_id}" in (p.eai.get(EXPLAINED_KEY) or [])
+
+    def _close_talk_followup(self, p: Player, t: dict, outcome: str, followed_explanation: bool = False) -> None:
         """I-12／H-6：村民反問關閉 → 學徒文字略過計數、followup_offered（只本人；舊路徑，事件併入下一筆交易）。"""
         if not t.get("followup"):
             return
         ev = apprentice.close_followup(p.eai, followup_from(t["followup"]), outcome)
-        self._buffer_event(p, ev.verb, encounter_id=t["encounter_id"], **ev.fields)
+        extra = {"followed_explanation": True} if followed_explanation else {}   # W6-3：只在 true 時寫（練習、不評量）
+        self._buffer_event(p, ev.verb, encounter_id=t["encounter_id"], **ev.fields, **extra)
 
     def _on_exp_talk(self, user, pl) -> tuple[dict, list[Outbound]]:
         p = self._player(user)
@@ -1402,7 +1434,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         # 反問加成：每位村民每次登島最多一次；不算進區域燈火，所以不影響關主的開門條件（§4.2、§5）
         bkey = villagers.bonus_key(self, t["encounter_id"])     # w4-rulings G-6：有 npc_id 的村民以 npc_id 計
         monster = t.get("asker") == "monster"
-        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus and not monster:   # G08：怪物追問不給燈火
+        explained = (stage == "followup" and verdict == "ok" and not monster
+                     and self._explained(p, t["encounter_id"], key.get("point_id")))   # W6-3（W6-R9）
+        if stage == "followup" and verdict == "ok" and bkey not in p.talk_bonus and not monster and not explained:
             p.talk_bonus.add(bkey)
             gained, leveled, out = self._award(p, TALK_BONUS, None)
             out = list(out)
@@ -1419,10 +1453,14 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
                   "repaired": repaired}
         if leveled:
             result["level_up"] = p.level
+        if explained:
+            result["followed_explanation"] = True        # W6-3：看過說明之後答對（只本人；lights 0、沒有加成）
+        if stage == "retell" and result["correction"]:
+            self._explained_mark(p, t["encounter_id"], key.get("point_id"))
         if stage == "followup" and t.get("followup"):   # I-12：答錯才帶更正物件；關閉時寫 followup_offered
             result["correction"] = (self._talk_correction(t) if monster
                                     else followup_from(t["followup"]).correction() if verdict != "ok" else None)
-            self._close_talk_followup(p, t, "answered")
+            self._close_talk_followup(p, t, "answered", followed_explanation=explained)
         if stage == "retell":
             enc = self.world.encounters[t["encounter_id"]]
             self._talk_start(p, enc, key, t["text"], retell=False)
@@ -1490,6 +1528,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             result["origin"] = origin
         if leveled:
             result["level_up"] = p.level
+        if result["correction"] and enc.kind == "villager" and "battle" not in cur:
+            self._explained_mark(p, enc.encounter_id, key.get("point_id"))   # W6-3：這張結果卡送出了更正（村民才有反問）
         # 錯題（押 2–3 答錯）
         if verdict == "wrong" and level >= 2 and cur.get("mistake") is None and origin != "ai":   # §1.1 第 2 條
             add_mistake(p, {"concept_id": key["concept_id"], "point_id": key["point_id"],
@@ -1542,6 +1582,9 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
         if leveled:
             p.hp = min(p.hp_max, p.hp + 1)
         cur = p.current
+        if self.exp_ai and actual and cur and isinstance(cur.get("battle"), dict) and cur["battle"].get("battle_id"):
+            gained = cur["battle"].setdefault("xp", {})  # W6-D2：這一場的燈火變化（跨重啟累計，隨快照）
+            gained[p.user] = gained.get(p.user, 0) + actual
         if self.exp_ai and actual > 0 and cur and isinstance(cur.get("battle"), dict):
             cur["battle"]["shared_pending"] = cur["battle"].get("shared_pending", 0) + actual   # SYNC §9.2
             return actual, leveled, []
@@ -1681,7 +1724,8 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
                 for i, v in enumerate(p.visit)]
         rows += [(t["after"] - 1, 1, {k: t.get(k) for k in keep + ("original", "repaired")}) for t in p.talks]
         log = [r for _, _, r in sorted(rows, key=lambda x: (x[0], x[1]))][-LOG_MAX:]
-        report = {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": max(0, p.visit_lights),
+        xp = max(0, p.visit_lights + p.carried_xp)      # W6-D2：加上重啟前這一場已結算回合的燈火（只算一次）
+        report = {"mode": self.mode, "stars": p.counts.get("stars", 0) if p.cleared else 0, "xp": xp,
                   "concepts": concepts,
                   # SPEC-AI §1.1 第 2 條：AI 段落的作答不進校準（一般房也適用；徽章用這份清單）
                   "calibration": [v["calibration"] for v in p.visit if v.get("origin") != "ai"],
@@ -1695,7 +1739,7 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
             report["visit_id"] = p.visit_id
             report["events"] = self._visit_events(p)
             if not p.visit:                              # §5.2：有事件、沒有作答 → 參與摘要
-                report.update(kind="participation", xp=0, stars=0, concepts=[])
+                report.update(kind="participation", xp=max(0, p.carried_xp), stars=0, concepts=[])
         return report
 
     def _point_extra(self, v: dict) -> dict:
@@ -1756,3 +1800,65 @@ class ExpeditionGame(PortMixin, DirectorMixin, LabMixin, BossModeMixin, CoopMixi
 
     def replay_data(self) -> dict:
         return {"mode": self.mode}
+
+
+# ---------------------------------------------------------------------- W6-P1：關主戰的明確標記（SPEC-EXP-SYNC §9.5）
+#
+# Hub 呼叫的每個會改狀態的入口都包一層：前後碰到的關主戰記進 _boss_marked（boss_dirty 只替這些算指紋）。
+# 以使用者為主的入口標記這個人所在的戰鬥；計時器只在關主戰的截止時刻到了才標記全部；AI 結果標記全部。
+# EXP_MOVE 不標記：身上有遭遇時移動是 no-op（_on_exp_move），不會碰到戰鬥。
+
+def _install_boss_marking(cls) -> None:
+    def by_user(name):
+        orig = getattr(cls, name)
+
+        @functools.wraps(orig)
+        def wrapped(self, user, *a, **kw):
+            return self._boss_around(user, lambda: orig(self, user, *a, **kw))
+        setattr(cls, name, wrapped)
+
+    def by_all(name):
+        orig = getattr(cls, name)
+
+        @functools.wraps(orig)
+        def wrapped(self, *a, **kw):
+            return self._boss_around(None, lambda: orig(self, *a, **kw))
+        setattr(cls, name, wrapped)
+
+    for name in ("add_player", "remove_player", "on_disconnect", "on_reconnect", "resync", "on_grace_expired",
+                 "on_leave"):
+        by_user(name)
+    for name in ("on_timer_giveup", "on_ai_result", "on_ai_failed", "on_ai_retry"):
+        by_all(name)
+
+    handle = cls.handle
+
+    @functools.wraps(handle)
+    def handle_w(self, user, msg_type, payload):
+        if msg_type == "EXP_MOVE":
+            return handle(self, user, msg_type, payload)
+        return self._boss_around(user, lambda: handle(self, user, msg_type, payload))
+    cls.handle = handle_w
+
+    on_timer = cls.on_timer
+
+    @functools.wraps(on_timer)
+    def on_timer_w(self, now):
+        if self.exp_ai and self.battles:
+            ds = (self.boss_next_deadline(), self.boss_offline_next_deadline(), self.boss_absent_next_deadline())
+            if any(d is not None and d <= now for d in ds):
+                return self._boss_around(None, lambda: on_timer(self, now))
+        return on_timer(self, now)
+    cls.on_timer = on_timer_w
+
+    restore = cls.boss_restore
+
+    @functools.wraps(restore)
+    def restore_w(self, snap, user):
+        out = restore(self, snap, user)
+        self._boss_touch({snap.get("encounter_id")} if isinstance(snap, dict) else set())
+        return out
+    cls.boss_restore = restore_w
+
+
+_install_boss_marking(ExpeditionGame)

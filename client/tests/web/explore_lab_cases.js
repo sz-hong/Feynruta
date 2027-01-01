@@ -171,15 +171,17 @@ async function walkPhases(page, mode, seed) {
   }), [mode, seed]);
 }
 
+async function startStopRestart(page, mode) {
+  await island(page);
+  const runs = [];
+  for (const seed of [7, 11]) { const p = walkPhases(page, mode, seed); await page.clock.runFor(8000); runs.push(await p); }
+  return [runs.every(x => x.back === 0 && x.over === 0 && x.endErr < 0.05 && x.frames > 300), { mode, runs }];
+}
+
 const CASES = {
-  async w5m_batched_positions_start_stop_and_restart_without_jumps(page) {
-    await island(page);
-    const run = async (mode, seed) => { const p = walkPhases(page, mode, seed); await page.clock.runFor(8000); return p; };
-    const legacy = [await run("legacy", 7), await run("legacy", 11)];
-    const batch = [await run("batch", 7), await run("batch", 11)];
-    const good = x => x.back === 0 && x.over === 0 && x.endErr < 0.05 && x.frames > 300;
-    return [legacy.every(good) && batch.every(good), { legacy, batch }];
-  },
+  // 新舊兩種送法各一案（同樣的種子、同樣的門檻）：合成一案時閒置就要約 20 秒，機器忙一點就超過每案上限
+  async w5m_batched_positions_start_stop_and_restart_without_jumps(page) { return startStopRestart(page, "batch"); },
+  async w5m_per_move_positions_start_stop_and_restart_without_jumps(page) { return startStopRestart(page, "legacy"); },
   async w5m_batched_positions_move_as_smoothly_as_per_move_frames(page) {
     await island(page);
     const meBefore = await me(page);
@@ -637,13 +639,15 @@ const CASES = {
       encounter: { ...base.e, line: "來吧", boss_name: "霧王", question: base.q, battle: base.battle } };
     await inject(page, "EXP_BATTLE", start);
     await page.waitForSelector(".exp-panel");
+    const none = await page.evaluate(() => !document.querySelector(".exp-pickreason"));   // W6-8：Server 沒送原因就不顯示
     await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: base.battle,
       pick_reason: { reason_key: "boss.sure_wrong_new_item", point_id: "p2" } });
     const own = await page.evaluate(() => (document.querySelector(".exp-pickreason") || {}).textContent || "");
     await inject(page, "EXP_BATTLE", { encounter_id: base.e.encounter_id, battle: { ...base.battle, round: 2 }, pick_reason: null });
     const cleared = await page.evaluate(() => !document.querySelector(".exp-pickreason"));
-    return [own.includes("這一回合換一題新的，再檢查一次你上次很有把握的那個想法。") && !own.includes("新情境") && cleared,
-      { own, cleared }];
+    const text = await page.evaluate(() => APP.expAssist.reasonText("boss.sure_wrong_new_item"));
+    return [none && own.includes("換個例子，看看上次的想法還適用嗎？") && text === "換個例子，看看上次的想法還適用嗎？"
+      && !own.includes("新情境") && !own.includes("換一題新的") && cleared, { none, own, cleared, text }];
   },
 
   async w4b_followup_choice_by_type(page) {                       // I-12：追問卡依類型、選擇題送 choice_id（不帶 text）
@@ -984,6 +988,22 @@ const CASES = {
     await inject(page, "EXP_GUIDE", { turn_id: 3, mode: "follow", memory: [], line: { intent_id: "demo", template_id: "d2", text: "再看一次。", source: "ai", cite: null } });
     const n = await page.evaluate(() => document.querySelector(".exp-guide").textContent);
     return [r && r.tag && r.t.includes("示範") && r.t.includes("出處：<i>國中自然 第三冊</i>") && !r.i && !n.includes("出處"), { r, n }];
+  },
+  async w6_followup_followed_explanation_says_done_without_lights(page) {   // W6-3：已收到說明後的追問：「已跟著說明完成」，不加燈火
+    await toFollowup(page);
+    const out = {};
+    for (const fe of [true, undefined]) {
+      if (fe === undefined) { await page.keyboard.press("Escape"); await page.waitForTimeout(50); await toFollowup(page); }
+      await page.evaluate(fe => { const d = APP.screens.explore.debug();
+        const r = { encounter_id: d.enc.id, stage: "followup", verdict: "ok", lights: fe ? 0 : 1, text: "影子最短", correction: { correction: "正午太陽最高。", source: "課本" } };
+        if (fe) r.followed_explanation = true;
+        APP.mockEmit({ kind: "exp", type: "EXP_TALK", payload: r }); }, fe);
+      await page.waitForFunction(() => APP.screens.explore.debug().enc.phase === "talkresult");
+      out[String(fe)] = await page.evaluate(() => ({ t: document.querySelector(".exp-panel").textContent,
+        done: (document.querySelector(".exp-followed") || {}).textContent || null, gain: !!document.querySelector(".exp-panel .exp-gain") }));
+    }
+    const a = out["true"], b = out["undefined"];
+    return [a.done === "已跟著說明完成" && !a.gain && a.t.includes("正午太陽最高") && b.done === null && b.gain, out];
   },
 };
 
