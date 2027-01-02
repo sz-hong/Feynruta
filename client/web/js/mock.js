@@ -6,7 +6,7 @@
  *   &user=小明                 自動登入
  *   &mode=daily|fib           直接開始每日一橋或真假大考驗（海盜酒館吹牛大會）
  *   &mode=naval               直接開始海上砲戰（&duration=60：比賽縮短成 60 秒）
- *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者；&preset=shared：全島燈火快到第一個里程碑）
+ *   &mode=explore             直接登上探險島（&preset=boss：第一區已可挑戰關主；&preset=summit：只剩守塔者；&preset=shared：全島燈火快到第一個里程碑；&preset=lab：擴充房日影盤，第一區第一位村民可「自己試」）
  *   &screen=lobby|room|learning
  *   &judge=manual             模擬沒有 AI（講給村民聽、每日一橋改用自動比對），預設為 AI 判定
  */
@@ -41,9 +41,11 @@
   }
 
   APP.createMock = function (emit, params) {
+    APP.mockEmit = ev => emit(ev);                     // 測試用：模擬 Server 推來的事件（例如重連時的 EXP_BATTLE）
     let screen = "login", conn = "disconnected", st = blank(), fast = false, exp = null, naval = null;
     const opp = "小華", judge = params.get("judge") === "manual" ? "manual" : "ai";
     const later = (ms, fn) => (fast ? fn() : setTimeout(fn, ms));
+    const port = APP.createMockPort ? APP.createMockPort(emit, { later, kind: params.get("port") }) : null;   // W5：回港卡（&port=…）
     const clone = o => JSON.parse(JSON.stringify(o));
     const push = changed => {
       st.my_team = Object.keys(st.teams || {}).find(t => (st.teams[t] || []).includes(st.user)) || null;
@@ -186,6 +188,10 @@
       later(300, () => naval && naval.start(st.user));
     }
     function send(action, json) {
+      if (port && APP.expPort && action === APP.expPort.NAMES.CHOICE) {           // W5-2：只在港口
+        if (exp) return "回到港口才能選回港卡。";
+        return port.send(action, json);
+      }
       if (action.startsWith("EXP_")) return exp ? exp.send(action, json) : "你不在探險島上。";
       if (action.startsWith("SEA_")) return naval ? naval.send(action, JSON.parse(json || "{}")) : "砲戰沒有在進行。";
       const p = JSON.parse(json || "{}");
@@ -254,10 +260,111 @@
         score: { brightness: 17, max: 24, stars: 2 } };
     }
 
+    // ------------------------------------------------------------------ 語音（G11）：?voice=fake 才有「轉寫器」與 zh-TW 朗讀
+    // 與 client/voice/controller.py 同樣的狀態；轉寫結果可用 &voicetext= 指定（測試純文字顯示）
+    const voice = (() => {
+      const fake = params.get("voice") === "fake";
+      const caps = { stt: fake && params.get("stt") !== "none", tts: fake && params.get("tts") !== "none" };
+      const v = { on: false, read: false, state: "idle", text: "", error: null, sent: 0, said: [], presses: 0 };
+      const ERR = { unclear: "沒聽清楚，請改用打字或再試一次。" };
+      const out = () => emit({ kind: "voice", caps, on: v.on, read_aloud: v.read, state: v.state, text: v.state === "preview" ? v.text : "",
+        error: v.error, error_text: ERR[v.error] || "" });
+      const TARGET = { EXP_TALK: "text", EXP_ANSWER: "answer" };
+      return {
+        v, out,
+        voiceEnable(on) { v.on = !!on && caps.stt; if (!v.on && v.state !== "idle") { v.state = "cancelled"; v.text = ""; } out(); },
+        voicePress() { if (!v.on || v.state === "listening" || v.state === "transcribing") return; v.presses++; v.state = "listening"; v.error = null; out(); },
+        voiceRelease() {
+          if (v.state !== "listening") return;
+          v.state = "transcribing"; out();
+          later(300, () => {
+            if (v.state !== "transcribing") return;
+            const t = params.get("voicetext");
+            v.text = t === null ? "影子在中午最短，因為太陽最高。" : t;
+            if (!v.text) { v.state = "idle"; v.error = "unclear"; } else v.state = "preview";
+            out();
+          });
+        },
+        voiceTurn(key) {                                  // 換題：進行中的語音作廢（PM-17，同 controller.set_turn）
+          if (v.turn !== undefined && key !== v.turn) this.voiceCancel("question");
+          v.turn = key; v.turns = (v.turns || 0) + 1;
+        },
+        voiceCancel(reason) {
+          if (v.state === "preview" && reason === "blur") return;
+          if (["listening", "transcribing", "preview"].includes(v.state)) { v.state = "cancelled"; v.text = ""; out(); }
+        },
+        voiceConfirm(action, json) {
+          if (v.state !== "preview" || !TARGET[action]) return "沒有可以送出的語音，請再按住說一次或改用打字。";
+          const err = send(action, json);
+          if (err) return err;
+          v.sent++; v.last = { action, payload: JSON.parse(json || "{}") }; v.state = "sent"; v.text = ""; out();
+          return "";
+        },
+        readAloud(on) { v.read = !!on && caps.tts; out(); },
+        say(text) { if (v.read && v.state !== "listening") v.said.push(String(text)); },   // 收音中不念（PM-18）
+      };
+    })();
+    APP.mockVoice = voice.v;
+
+    // ------------------------------------------------------------------ 語音套件（PM-15）：?voicepack=1 才有（同 client/voice/pack_ctl.py 的事件）
+    // &vpfail=1：第一次下載到 40% 斷線（看「繼續下載」）；&vpfree=MB：這台電腦可用空間；&vpschool=1：學校預先部署
+    // &vpinst=1：已經裝好；&vpleft=1：第一次移除有檔刪不掉（Windows 上開著的檔）
+    const vpack = (() => {
+      const on = params.get("voicepack") === "1";
+      const MB = 1048576, DL = 207557382, INST = 160609290, NEED = DL + INST + 16 * MB;
+      const p = { installed: params.get("vpschool") === "1" || params.get("vpinst") === "1", leftover: false,
+                  removeFail: params.get("vpleft") === "1", school: params.get("vpschool") === "1", partial: 0, phase: "idle",
+                  done: 0, total: 0, error: null, failOnce: params.get("vpfail") === "1", cancel: false, installs: 0, removes: 0, timer: 0 };
+      const ERR = { network: "下載中斷了，可以按「繼續下載」接著下載。", cancelled: "已取消，沒有留下任何檔案。",
+                    remove: "有些檔案刪不掉（可能正在使用），請關閉遊戲後再開，再按一次「移除」。" };
+      const free = () => (params.get("vpfree") ? Number(params.get("vpfree")) * MB : 12 * 1024 * MB);
+      const out = () => on && emit({ kind: "voicepack", installed: p.installed, school: p.school, download_bytes: DL, install_bytes: INST,
+        need_bytes: NEED, free_bytes: free(), partial_bytes: p.partial, phase: p.phase, done: p.done, total: p.total, error: p.error,
+        error_text: ERR[p.error] || "", env: "FEYNRUTA_VOICE_PACK_DIR", leftover: p.leftover,
+        machine_dir: "/Library/Application Support/Feynruta/voice/sherpa-onnx-whisper-base", version: "sherpa-onnx-whisper-base@asr-models-2024-10-02",
+        source: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
+        files: ["base-encoder.int8.onnx", "base-decoder.int8.onnx", "base-tokens.txt"] });
+      function step() {
+        if (p.cancel) { p.cancel = false; p.partial = 0; p.phase = "cancelled"; p.error = "cancelled"; p.done = 0; out(); return; }
+        if (p.phase === "download") {
+          p.done = Math.min(DL, p.done + DL / 20);
+          if (p.failOnce && p.done >= DL * 0.4) { p.failOnce = false; p.partial = p.done; p.phase = "failed"; p.error = "network"; out(); return; }
+          if (p.done >= DL) { p.phase = "verify"; p.done = 0; }
+        } else if (p.phase === "verify") { p.phase = "extract"; p.done = 0; p.total = INST; }
+        else if (p.phase === "extract") {
+          p.done = Math.min(INST, p.done + INST / 4);
+          if (p.done >= INST) { p.phase = "done"; p.installed = true; p.partial = 0; out(); return; }
+        }
+        out();
+        later(250, step);
+      }
+      return {
+        p, out,
+        info() { out(); },
+        install() {
+          if (!on || p.installed || ["starting", "download", "verify", "extract"].includes(p.phase)) return;
+          p.installs++; p.error = null; p.phase = "download"; p.done = p.partial; p.total = DL; out(); later(250, step);
+        },
+        cancel() { if (["download", "verify", "extract"].includes(p.phase)) p.cancel = true; },
+        remove() {
+          if (!on || p.school || ["starting", "download", "verify", "extract", "removing"].includes(p.phase)) return;
+          p.removes++; p.installed = false; p.partial = 0; p.phase = "removing"; p.error = null; p.done = 0; out();
+          later(250, () => {
+            if (p.removeFail) { p.removeFail = false; p.leftover = true; p.phase = "failed"; p.error = "remove"; }
+            else { p.leftover = false; p.phase = "idle"; }
+            out();
+          });
+        },
+      };
+    })();
+    APP.mockVoicePack = vpack.p;
+
     // ------------------------------------------------------------------ 介面（與 GameBridge 同名）
     const api = {
       ready() {
         push(["screen", "all"]);
+        voice.out();
+        vpack.out();
         if (st.user) emit({ kind: "packs", packs: PACKS });
         const user = params.get("user") || (params.get("screen") || params.get("mode") ? "小明" : null);
         if (user && !st.user) autoplay(user);
@@ -298,7 +405,7 @@
       expedition(json) {
         const p = JSON.parse(json || "{}");
         screen = "explore"; push(["screen"]);
-        exp = APP.createMockExpedition(emit, { judge, later, preset: params.get("preset") });
+        exp = APP.createMockExpedition(emit, { judge, later, preset: params.get("preset"), g08: params.get("g08"), g08left: params.get("g08left"), g08slots: params.get("g08slots"), solo: params.has("solo") });
         later(300, () => exp && exp.start(st.user, p.pack_id));
       },
       expMove(x, z, h) { if (exp) exp.move(x, z, h); },
@@ -321,8 +428,11 @@
         later(600, () => startDaily());
       },
       startGame() { if (st.lobby && st.lobby.mode === "naval") startNaval(); else startFib(st.lobby); },
-      leaveRoom() { if (exp) { exp.leave(); exp = null; } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
+      leaveRoom() { if (exp) { exp.leave(); exp = null; if (port) port.leave(); } if (naval) { naval.leave(); naval = null; } const u = st.user; st = blank(u); screen = "lobby"; push(["screen"]); emit({ kind: "rooms", rooms: rooms() }); },
       send,
+      voiceEnable: voice.voiceEnable, voicePress: voice.voicePress, voiceRelease: voice.voiceRelease, voiceTurn: k => voice.voiceTurn(k), voiceCancel: voice.voiceCancel,
+      voiceConfirm: voice.voiceConfirm, readAloud: voice.readAloud, say: voice.say,
+      voicePackInfo: vpack.info, voicePackInstall: vpack.install, voicePackCancel: vpack.cancel, voicePackRemove: vpack.remove,
       showScreen(name) { screen = name; push(["screen"]); if (name === "learning") learning(); },
       loadLearning: learning,
       replay(id) { emit({ kind: "replay", data: replayData(id) }); },
@@ -334,6 +444,7 @@
         let h = 7; for (const ch of st.user || "") h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
         const me = { user: st.user, x: -14 + (h % 15) * 2, z: 15 + (Math.floor(h / 15) % 3) * 1.5, heading: Math.PI / 2 };
         later(300, () => emit({ kind: "harbor", me, boats: [me, ...npc] }));
+        if (port) port.harborEnter();                       // W5-1：offered 的卡在 HARBOR_ENTER 之後補送
         clearInterval(st._harborTimer);
         let t = 0;
         st._harborTimer = setInterval(() => {

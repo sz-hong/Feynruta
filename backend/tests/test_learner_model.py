@@ -106,3 +106,15 @@ def test_profile_has_learner_model(client, players):  # noqa: F811
     assert c1["pack_id"] == "test-pack" and c1["answered"] == 1 and c1["rate"] == 1.0
     assert c1["next_due"] is not None
     assert next(s for s in lm["skills"] if s["qtype"] == "talk")["answered"] == 1
+
+
+async def test_model_reads_answer_summary_written_before_the_versioned_stats():
+    """#80 期間的報告沒有 summary_version，但帶整趟的 answer_summary：不可退回截斷的 log。"""
+    rep = {"session_id": 1, "ended_at": "2026-12-20T00:00:00+00:00", "mode": "expedition", "expedition": {"pack_id": "p"},
+           "log": [{"qtype": "quiz", "concept_id": "c1", "verdict": "ok"}] * 200,
+           "answer_summary": {"concepts": {"c1": {"answered": 250, "correct": 225.0}},
+                              "skills": {"quiz": {"answered": 250, "correct": 225.0}}}}
+    m = await learner_model(FakeDB([rep]), "u", NOW)
+    assert (m["concepts"][0]["answered"], m["concepts"][0]["rate"]) == (250, 0.9)
+    assert next(x for x in m["skills"] if x["qtype"] == "quiz")["answered"] == 250
+    assert not m["legacy_log_capped"]

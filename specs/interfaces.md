@@ -1,6 +1,7 @@
 # 規格：模組介面（M0–M3）
 
 > 規格編號：SPEC-IFACE · 版本：1.3（2026-12-13，§1–§4 改成目前的程式；新增 §14 開島迷霧講法）· 狀態：**已核可**
+> 文件修訂 1.5（2026-12-14）· [島嶼探險 AI](expedition-ai.md) 與[擴展性設計](activity-system.md)為待實作規格，原有版本與核可範圍不變。
 > 本文件定義 M0／M1 各模組的 Python 介面，**測試與實作都以本文件為準**（TDD：測試依本文件與驗收條件撰寫）。
 > 協定細節見 [protocol.md](protocol.md)，規則見 [game-rules.md](game-rules.md)，需求見 [requirements.md](requirements.md)。
 > **v9（2026-12-02）**：築橋對戰與速橋移除（expedition.md §15）。`backend/game/machine.py`（`GameMachine`）、AI 學徒、申訴、`ai_fill` 已刪除；各模式的狀態機改繼承 `backend/game/base.py` 的 `BaseGame`（`Outbound`、`AIRequest`、`Audience` 也從這裡匯入）。`scoring.py` 只剩 `calibration_points`。`client/rules/validate.py` 的 `ValidationContext` 只剩 `me`、`step`、`actors`、`paused`、`connected`；`GameState` 不再有石頭、提問、聊天、揭曉、修復、指派等欄位。島嶼探險的介面見 expedition.md。以下標題中標為「築橋類」的章節（§2.6–§2.7、§4.3–§4.7、§4.9、§5.2、§6.3–§6.4）只保留作為歷史紀錄。
@@ -474,15 +475,18 @@ def next_mastery(level: int | None, success: bool, now: datetime) -> tuple[int, 
     # 第一次（level None）：成功 → 0，失敗 → 0；之後成功 → min(level+1, 4)，失敗 → 0；next_due = now + INTERVALS[新 level] 天
 def lesson_candidates(report: dict) -> list[dict]
     # bet_pre ≥ 2 且 success=False 的重點：{concept_id, point_id, quote: wrong_text, correction, bet_level: bet_pre}
-def lesson_due(entry: dict, now: datetime) -> str
-    # 已解決或未到 due_d1 → waiting。未解決且 now ≥ due_d7 → d7。
-    # 否則只有未做過第 1 天且 now < created_at + 7 天才是 d1，其餘為 waiting。
-    # review、daily_items、challenge 共用此判定。結算時的 now 沿用報告寫入時間。
-def challenge(entry: dict, success: bool, now: datetime) -> dict
-    # entry 有 created_at、due_d1、due_d7、d1_done、resolved_at。回傳要更新的欄位與 {"xp": int, "flipped": bool}：
-    # waiting → 不變、xp 0。d1 → d1_done=True，成功 xp 4，失敗 xp 0。
-    # d7 成功 → resolved_at=now、xp 4、flipped=True。失敗只更新 due_d7 = now + 7 天、xp 0，
-    # 不會重開第 1 天的複習窗口，也不補記 d1_done。
+def challenge(entry: dict, attempts: list[dict], success: bool, occurred_at: datetime) -> dict | None
+    # 〔EAI 草案，取代原契約；data-model §2.1、SPEC-EXP-SYNC §2.6〕
+    # entry：lesson_book 列（created_at、due_d1、due_d7、d1_end、d1_done、resolved_at）；d1_end 為 None 時視同 created_at + 7 天；due_d7 是本輪 D7 到期（舊語意）
+    # attempts：該錯題已有的 lesson_attempts 列 [{round_no, window, success}]；窗口一律以 occurred_at 判定，不用 now
+    # 回傳 None＝不寫嘗試、不發 XP：已結案；occurred_at < due_d1；D1 窗口內已有 (1,'d1') 或 d1_done；d1_end ≤ t < due_d7
+    # 否則 {"attempt": {"round_no", "window", "success", "xp"}, "fields": {要更新的 lesson_book 快取}, "flipped": bool}：
+    #   due_d1 ≤ t < d1_end 且沒有 (1,'d1') 且 d1_done = 0 → (1,'d1')；xp = 4 if success else 0；fields {d1_done: 1}
+    #   t ≥ due_d7 → k = 1 + attempts 中 window='d7' 且 success=0 的筆數；(k,'d7')
+    #     成功：xp 4、fields {resolved_at: t}、flipped True；失敗：xp 0、fields {due_d7: t + 7 天, d1_done: 1}（退版保護）
+    # 呼叫端：attempt 以 tx.require 寫入（主鍵衝突 → Conflict → 重讀重做一次），fields 與 XP 同一交易
+    # 呼叫者：探險合格結算事件、每日一橋的錯題題目，以及海上砲戰、吹牛大會（PM Q12 保留現行錯題挑戰行為）
+    # 四者共用 lesson_attempts 主鍵，同一到期輪次只計一次，不重複發 XP；source = daily | expedition | naval | bluff
 
 # stages.py
 STAGES = ["novice", "transition", "expert"]
@@ -531,8 +535,8 @@ async def record_session(db, pack, game, session_id: int, now: datetime) -> dict
     # 計算獎章並存新得到的；存 replay。回傳 user -> LEARNING_UPDATE payload。
 async def history(db, user) -> list[dict]       # [{session_id, pack_id, mode, stars, xp, ended_at}]，新到舊
 async def learner_model(db, user, now) -> dict
-    # 探險報告的 answer_summary 依概念與題型保存整趟的 answered、correct（部分正確計 0.5）。
-    # 僅缺少摘要時才讀 log，舊報告遭截斷的作答無法回補。吹牛大會讀 log，其餘模式讀 concepts[].points。
+    # 探險報告讀不截斷的 stats（summary_version），較早的報告讀 answer_summary（SPEC-EXP-LEARN §5.1）。
+    # 兩者都沒有時才讀 log，舊報告遭截斷的作答無法回補。吹牛大會讀 log，其餘模式讀 concepts[].points。
 async def profile(db, user, now) -> dict        # {total_xp, xp_by_reason, calibration_curve:[{session_id, ended_at, average}],
                                                 #  badges: progress(), stages:[{pack_id, chapter_id, stage, probe_passed}], due_reviews: int,
                                                 #  learner_model: {concepts:[...], skills:[...]}（expedition.md §9.2）}
@@ -663,7 +667,7 @@ DailyGame(pack, player: str, items: list[dict], judge="manual"|"ai", rng=None, g
 
 - `stages.next_stage(stage, recent) -> str`（移除 `probe_passed` 參數）：不足 3 筆 → 不變（`transition` 視為 `novice`）；`rate < 0.5` → `novice`；`rate ≥ 0.7` → `expert`；其他不變。`STAGES = ["novice", "expert"]`。
 - `review.lesson_candidates(report)`：`bet ≥ 2` 且 `success=False` 的重點（欄位 `bet_level` 取 `bet`）。`next_mastery`、`challenge` 不變。
-- `service.daily_items(db, pack, user, now, rng) -> list[dict]`：依序取（最多 5 題）錯題本中該主題包到期（§5.4 `lesson_due` 為 `d1` 或 `d7`）的錯題（`kind="lesson"`、`lesson_id`）→ 到期概念（`next_due ≤ now`，每個概念從其重點中以 `rng` 抽 1 條，`kind="concept"`）→ 不足 3 題時，從使用者玩過的該主題包概念（沒有則全部概念）隨機補 `kind="practice"`。`item_id` 依序為 `d1`、`d2`…。
+- `service.daily_items(db, pack, user, now, rng) -> list[dict]`：依序取（最多 5 題）錯題本中該主題包到期（§5.4 `lesson_due` 為真）的錯題（`kind="lesson"`、`lesson_id`）→ 到期概念（`next_due ≤ now`，每個概念從其重點中以 `rng` 抽 1 條，`kind="concept"`）→ 不足 3 題時，從使用者玩過的該主題包概念（沒有則全部概念）隨機補 `kind="practice"`。`item_id` 依序為 `d1`、`d2`…。
 - `service.record_session`：依 `report["mode"]`：
   - `bridge`／`solo`：同 §5.6（概念紀錄、間隔複習、錯題再挑戰與新增、複習加給、階段）。
   - `hunt`：只存結果與獎章。
@@ -713,7 +717,7 @@ too_close(fake: str, truth: str) -> bool        # 模組層級函式
 - `ADVANCE`（建立者）：`FIB_WRITE` 中強制進入投票（沒寫的人該輪沒有選項）；`FIB_VOTE` 中強制公布（沒投的人該輪 0 分）。
 - 斷線、暫停、寬限逾時同 §6.2；放棄的玩家不再被等待。
 - 場上有至少兩位真人時，任一真人主動離開（`LEAVE_ROOM`）即結算。只計已公布的輪次，未完成的輪次不計分、不進重播。保留每位真人已取得的分數和學習紀錄，只有留場者收到結算和學習更新。只剩一位真人時離開則以 `ABANDONED` 結束，AI 船長不計入人數。
-- `learning_report()`：`{"mode": "fib", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "counts": {"fog_hits": truth_hits, "fib_fooled": fooled}, "fib": {"rounds", "truth_hits", "fooled"}}`。`replay_data()`：`{"mode": "fib", "rounds": [{round, point_id, prompt, correction, options(含 is_truth、votes)}]}`（不含作者與投票者）。
+- `learning_report()`：`{"mode": "fib", "stars": 0, "xp", "concepts": [], "calibration": [], "flags": [], "lesson_checks", "counts": {"fog_hits": truth_hits, "fib_fooled": fooled}, "fib": {"rounds", "truth_hits", "fooled"}}`。`lesson_checks`（AC-SYNC-06d）：本人每一輪的投票 `{concept_id, point_id, success, ago_s}`，`success`＝押中真話；該輪除了真話之外沒有別人的說法可選（只剩真話）、或沒投票，不列。`replay_data()`：`{"mode": "fib", "rounds": [{round, point_id, prompt, correction, options(含 is_truth、votes)}]}`（不含作者與投票者）。
 
 ### 7.3 大廳、Hub、學習紀錄
 
@@ -742,7 +746,8 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `remaining()`：剩餘秒數；`leaderboard()`：兩隊戰績（naval.md §6）；模組函式 `in_arc(x, z, heading, tx, tz)`：側舷射界與射程。
 - 動作：`SEA_STEER`、`SEA_HELM`、`SEA_DRAW`、`SEA_ANSWER`、`SEA_CANCEL`（naval.md §5、§7）。
 - 斷線不暫停（船長放開舵、作答中的題目作廢）；`on_reconnect` 重送 `SEA_START`（或 `SEA_END`）；`on_grace_expired`／`on_leave` 移除玩家；一隊沒人時另一隊以 `forfeit` 獲勝；沒人時 `finished=True` 且 `score_public=None`（不寫紀錄）。
-- `learning_report()`：`{"mode": "naval", "stars": 0, "xp", "concepts"（信心 2–3 卻沒答對的題目）, "calibration", "flags": [], "counts": {"naval_damage", "naval_answers", "naval_wins"}, "naval": {team, winner, reason, won, score, damage, healed, self_damage, answers, correct, feedback}}`。`replay_data()`：`{"mode": "naval", "winner", "reason", "ships", "leaderboard", "events": [{kind, team, user, amount, volley?}]}`。
+- `learning_report()`：`{"mode": "naval", "stars": 0, "xp", "concepts"（信心 2–3 卻沒答對的題目）, "calibration", "flags": [], "lesson_checks", "counts": {"naval_damage", "naval_answers", "naval_wins"}, "naval": {team, winner, reason, won, score, damage, healed, self_damage, answers, correct, feedback}}`。`replay_data()`：`{"mode": "naval", "winner", "reason", "ships", "leaderboard", "events": [{kind, team, user, amount, volley?}]}`。
+- `lesson_checks`（砲戰與吹牛大會，AC-SYNC-06d、PM Q12）：本人每一筆已判定的作答，依作答順序 `[{concept_id, point_id, success: bool, ago_s: float}]`。砲戰：只列本人有效、獨立的作答（W6-4，PM 2026-12-26）——`ok`（`success: true`）與 `wrong`（`false`）；`partial` 不是答錯也不是答對，不列；逾時、取消、斷線作廢的題目不列；`origin = ai` 的題目不列；本人在這一場已收到同一重點的更正（自己任一筆作答的結果，或逾時）之後，同重點的作答是看過答案的練習，不列（取消不送更正，不算看過）。隊友的結果只送隊友本人，不影響本人。`point_id` 是題目 key 的重點（同錯題本的對應）。`ago_s`＝作答到產生報告（對局結束）的秒數，以遊戲時鐘計；`record_report` 以 `now − ago_s` 作為作答時刻（`occurred_at`）判定窗口。**只給 `challenge()` 用**：不進 `concepts`，掌握度、錯題本、校準、雷達、XP 與現行相同；有這個欄位的報告，錯題再挑戰只看它（`concepts` 不再挑戰），沒有這個欄位的舊報告照舊。不含題目、答案或他人資料，不送給 Client、不進重播。
 - 經驗值：`("naval", max(0, 傷害＋修船−炸膛))`；獲勝隊伍中沒離開的人另加 `("naval_win", 3)`。
 
 ### 8.2 大廳與 Hub
@@ -769,7 +774,7 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 
 ### 9.2 島嶼探險：繼續或新的一局（expedition §10）
 
-- `CreateRoomPayload.fresh: bool = False`、`JoinRoomPayload.fresh: bool = False`：只對 `expedition` 有效；`true` 時 Hub 在登島前呼叫 `db.delete_expedition_save(user, pack_id)`。
+- `CreateRoomPayload.fresh: bool = False`、`JoinRoomPayload.fresh: bool = False`：只對 `expedition` 有效；`true` 時 Hub 在登島前呼叫 `db.reset_expedition_save(user, pack_id, port.fresh_carry(save))`：清掉遊戲進度、保留本人的已見歷程（SPEC-EXP-SYNC fresh 列；沒有歷程就等於刪除）。
 - `Database.list_expedition_saves(username) -> list[{pack_id, state, updated_at}]`（新到舊）、`delete_expedition_save(username, pack_id)`。
 - `GET /me/profile` 新增 `expedition_saves: [{pack_id, updated_at, lights, peak, bosses, cleared}]`。
 - 網頁：出航與加入探險島的對話框依 `expedition_saves` 顯示「▶ 繼續上次進度／🆕 開新的一局」；新的一局先確認。
@@ -908,3 +913,49 @@ NavalGame(pack, concept_ids: list[str], teams: dict[str, list[str]], creator: st
 - `make_question(..., ai_fogs: Sequence[FogSegment] = ())`：`qtype == "fog"` 時，段落清單是 `_interleave(ref 的 fog_ids, AI 段落的 fog_id)`（主題包、AI、主題包、AI……），以 `attempt` 輪流取。第一次遇到迷霧怪仍是主題包的段落，答錯重試時換成 AI 的新段落。
 - `boss_round_question(..., ai_fogs=())` 轉給 `make_question`；合作關主戰（`coop.py`）傳入 `self.ai_fogs.get(cid, ())`。
 - 海上砲戰不呼叫 AI，迷霧題只用主題包。
+
+## 15. EAI 草案　P0 具體介面（先寫失敗測試）
+
+依 PM 回覆，P0 只做 `solar_shadow` 的具體模組與薄介面。行為規則見 [SPEC-EXP-LAB](expedition-lab.md)（狀態機）與 [SPEC-EXP-SYNC](expedition-sync.md)（鍵、重送、延後結算）；交易見 [ADR-0001](../docs/adr/0001-expedition-unit-of-work.md)。現有 §14 的 `generate_fog` 不改名。錯誤碼見 [通訊 §7](protocol.md)。
+
+| 模組及介面 | 可觀察結果 |
+| --- | --- |
+| `backend/game/expedition/lab.py · project_shadow(height, altitude_deg) -> float` | 高度須正，角度範圍 (0, 90]。90° 回 0，超界拋 `ValueError`。判定用原值，呈現才四捨五入。 |
+| `ExpeditionGame._on_exp_lab(user, pl) -> LabPlan` | 依 SPEC-EXP-SYNC §4.1 的順序驗證；失敗拋 `ProtocolError`（含選填 `detail`）。成功回 `LabPlan`，**呼叫後正式狀態不變**（AC-SYNC-00a）。組員推送逐一 `to_user`，不可用 ALL。 |
+| `LabPlan {reply, writes(tx), apply(), outbound()}` | ADR-0001 §5.2。`apply` 只做指派、不拋例外；`outbound` 在 `apply` 之後才組裝。 |
+| `ExpeditionGame.plan_settlement(lab, now) -> LabPlan` | 揭曉或全組關閉時一次結算全部已鎖首答（SPEC-EXP-SYNC §7.3），跳過已提前揭曉的 `attempt_id`；已結算時回空的 plan。 |
+| `ExpeditionGame.plan_early_reveal(solo, now) -> LabPlan`、`plan_departed_release(lab, user, now) -> LabPlan` | 離組者個人提前揭曉（SPEC-EXP-LAB P30）只結算本人；收尾（P31）依 §2.5 的發布閘門推送暫緩的共享變化、補送位置，體力歸零時在離開實例的同一筆交易執行 `_knock_out`。皆以 `attempt_id` 與 `effect_id` 冪等。 |
+| `ExpeditionGame.next_deadline() -> float \| None`、`on_timer(now) -> list[LabPlan \| Outbound]` | 預測窗口（含發布離組者暫緩的共享變化）、直接看正午、離組續做掛機上限、關主邀請、斷線寬限、交易重試的截止時間（SPEC-EXP-SYNC §8）；控制閒置與開放開始不設截止時間。用注入的 `clock`。 |
+| `Hub.kick(user)`（探險房） | REST 重新登入踢掉舊連線後，比照斷線呼叫 `game.on_disconnect(user)` 並啟動寬限計時；WebSocket 直接取代舊連線時維持現行（SPEC-EXP-SYNC §6.2）。 |
+| `Database.transaction()`（async context manager，`UnitOfWork`） | 緩衝語句，離開時一次 `BEGIN IMMEDIATE … COMMIT`；失敗拋 `StorageError`，guard 命中拋 `Duplicate`；區塊內不能讀（ADR-0001 §5.1）。既有公開方法簽名不變。 |
+| 去重：`game.action_ledger` 與 `exp_lab_actions` | 鍵 `(session_id, username, action_id)`；雜湊為 JCS 正規化後 payload 的 SHA-256（SPEC-EXP-SYNC §4）。只記成功動作。 |
+| `Player.extra`、`Player.save()`、`Player.load()` | 未知頂層鍵與 `eai_v1` 未知子鍵原樣寫回；`eai_v1.pending` 以 `"{session_id}:{island_seed}:{pack_revision}"` 為鍵（SPEC-EXP-SYNC §3）。 |
+| `backend/learning/service.py · record_report` | 所有寫入合成單一交易，第一條為 `session_results` 的 guard，以 `visit_id` 去重（SPEC-EXP-SYNC §2.3）。錯題挑戰改用新 `challenge()`（§5.4）並寫 `lesson_attempts`（SPEC-EXP-SYNC §2.6）。 |
+| 報告新欄位（探險） | **所有探險房**的新報告帶 `summary_version: 1` 與 `stats: {by_concept: {concept_id: {answered, ok, partial, wrong}}, by_qtype: {qtype: {…同上}}, ai_practice}`，不截斷，只彙總原六種題型、排除 `origin = ai`（SPEC-EXP-LEARN §5.1，一般房也藉此修正 #74）。**擴充房**另有 `kind: "report" \| "participation"`。`participation`：本趟有事件但沒有作答，XP 0、星 0、沒有 `concepts`，`record_report` 只寫 `session_results`（guard 照常），略過概念、間隔、錯題、XP 與獎章。舊報告沒有 `kind`，視為 `report` |
+| `Hub(clock, sleep_until)` | 注入時鐘；`ExpeditionGame.clock` 用同一個。斷線寬限改以截止時間觸發，擴充房併入 `next_deadline()`（SPEC-EXP-SYNC §8）。測試用 `FakeClock.advance(s)` |
+| `backend/learning/service.py · expedition_analysis(events, now) -> dict` | 純函式；契約與摘要欄位由 [SPEC-EXP-LEARN](expedition-learning.md) 定義，本表只保留名稱。 |
+| `client/rules/validate.py · validate_expedition` 與 `GameBridge` | 保留現有入口；`EXP_ACTIONS` 白名單加入 `EXP_LAB`、`EXP_RALLY_SKIP`。新動作先做格式及在島檢查，狀態與權限以 Server 為準。佇列重送沿用原 `action_id`。 |
+
+`expedition_analysis` 的摘要欄位（PR 72 原稿，SPEC-EXP-LEARN 定案後以該文件為準）：每筆帶 `schema_version: 1, concepts: [{pack_id, concept_id, first, supported, repair, transfer, d1, d7, sure_wrong, partial_count, by_level, by_modality, next_action}], cooperation`。比率物件為 `{numerator, denominator, rate}`，到期欄另有 `pending`，修正欄另有 `unattempted`。`by_level` 按 1–3 回題數、全對數及平均校準；`by_modality` 按操作、組句、自由說明回題數與答對數。`next_action` 帶原因、重點與可進入任務 ID，無候選可為 null。
+
+**P1（不在 P0 實作）**
+
+| 介面 | 啟用前置條件 |
+| --- | --- |
+| `backend/game/expedition/director.py · recommend(history, available, now, seed)` | 導演由 PM 排入 P1；P0 試玩資料顯示「下一步提示」需要個人化；SPEC-EXP-AI §3.4 的優先序有失敗測試 |
+| `ExpeditionGame._on_exp_guide(user, pl)`、`EXP_GUIDE` | 完整學徒（PM A9）排入 P1；重連順序第 4 項（SPEC-EXP-SYNC §6.1）啟用 |
+| `backend/ai · validate_exp_output(kind, data, candidates)` | `exp_dialogue` 滿足 [AI 契約 §8](ai.md) 的全部前置條件 |
+
+## 16. EXT 草案　P1 的抽象層與啟用前置條件
+
+依 PM 回覆（A1），登錄表、策略外掛、可替換儲存等「第二個案例再抽象」。P0 只有 §15 的具體實作；下表各項在條件成立前**不建立**，§15 的程式也不得預先依賴它們。
+
+| 邊界 | P0 的替代 | 啟用前置條件 |
+| --- | --- | --- |
+| `load_packs(directory)` | **P0 保留**：既有回傳與 `PackError` 不變；版本 2 的 `activities` 正規化與驗證見 [SPEC-PACK](content-pack.md) | — |
+| 活動登錄表 `resolve(model, model_version)`、`step(state, action, parameters)` | `lab.py` 直接實作 `solar_shadow`；`_on_exp_lab` 不經登錄表 | 第二種活動模型（EXT-08）有已審核內容與失敗測試；兩個模型的共同介面經技術主管複審 |
+| 策略外掛 `select_strategy(intent, candidates, history, seed)` | 規則寫死於 SPEC-EXP-LAB | 至少兩種已核可策略，且 P0 試玩資料足以比較 |
+| `assign_roles(mode, members, controls)` | P0 只有一個可讓出的控制權 `sun` | PM 依 P0 試玩結果核可第二個公開控制項或角色分工 |
+| 可替換儲存 `commit_action(key, expected_revision, changes)` | 由 `Database.transaction()` 與 `LabPlan` 取代（ADR-0001） | 決定換 Supabase 且已排程；ADR-0001 階段 2 完成；CI 有 PostgreSQL 容器測試 |
+| `try_enqueue(request)` | Hub 以 `ai_concurrency`、`ai_queue_max`、`ai_room_pending_max` 准入與取消（SPEC-EXP-SYNC §10） | 第一個 P1 LLM kind（`exp_dialogue`）啟用，需要去重或合併相同請求 |
+| 呈現器掛載與跨版本協商 | P0 Client 只有日影盤與證據卡，版本旗標 `exp_ai_v1` | 新模型需要不同的必要操作時，另開能力旗標（不得沿用 `exp_ai_v1`） |

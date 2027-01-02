@@ -1,6 +1,6 @@
 # 文獻整理：可用於「押講問拆修回」學習法的研究
 
-> 版本：2026-12-03（「本系統應用」改寫為島嶼探險，v9）· 用途：期末書面報告「文獻」與「參考文獻」章節、[遊戲規則](../specs/game-rules.md) 的研究依據
+> 版本：2026-12-14（新增 AI 學徒、同島互動與學習分析，原 v9 應用保留）· 用途：期末書面報告「文獻」與「參考文獻」章節、[遊戲規則](../specs/game-rules.md) 的研究依據
 > 格式：引用採 **APA 第 7 版**。每篇記錄：研究類型、**論文提出的方法（怎麼做）**、主要發現、限制、在本系統的應用。
 
 ## 使用說明
@@ -9,6 +9,7 @@
 - **查證狀態**：
   - ✅ 已用搜尋確認出處（作者、年份、期刊、卷期或 DOI）。
   - ☑️ 依經典文獻資料整理，出處可信，但本次未逐一上網核對 DOI 與頁碼。
+  - ⏳ 本次補充的參考書目，尚待核對出版社資料及全文。
   - 效果量多取自摘要或二手整理，**寫進報告前請對照原文**。
 - **步驟代號**：押（信心評估）、講（閉卷講解）、問（深層追問）、拆（找破綻）、修（自己修正）、回（間隔再提取），另有「包裝」代表遊戲化設計依據。
 - **「本系統應用」的版本**：規則 v9 以島嶼探險取代築橋對戰與速橋，以下每篇的「本系統應用」都已改寫為探險中的做法；隨築橋對戰一起移除的設計標為「已移除（v9）」或「v9 前」，保留作為報告中說明設計演變的依據。
@@ -80,6 +81,12 @@
 | 45 | Denny (2013) | 實驗 | 獎章 | ✅ |
 | 46 | Hamari (2017) | 田野實驗 | 獎章 | ✅ |
 | 47 | Sailer et al. (2017) | 實驗 | 積分、獎章、圖表 | ✅ |
+| 48 | Yang et al. (2021) | 系統性回顧與統合分析 | 講、回 | ⏳ |
+| 49 | Latimier et al. (2021) | 統合分析 | 回 | ⏳ |
+| 50 | Li et al. (2024) | 統合分析與系統性回顧 | 遊戲化與動機 | ⏳ |
+| 51 | Kasneci et al. (2023) | 觀點文章 | 問、修、AI 風險 | ⏳ |
+| 52 | Bastani et al. (2025) | 場域實驗 | 問、修、回 | ⏳ |
+| 53 | Park et al. (2023) | 會議論文、系統研究 | NPC 記憶與規劃 | ⏳ |
 
 ---
 
@@ -171,6 +178,7 @@
 - **論文提出的方法**：學生透過建立概念圖來「教」一個電腦角色（Teachable Agent，Betty's Brain），角色會依學生教的內容回答問題；對照組做相同的概念圖，但認為是為自己做。
 - **主要發現**：當學生認為自己在**教一個角色**時，會花更多心力學習、學得更多，尤其對低成就學生；學生會替角色的失敗負責，願意修正。
 - **本系統應用**：**已移除（v9）**：速橋的 AI 學徒隨速橋模式一起移除。被教者效應改由「向村民解釋」與互問（講給隊友聽）的情境承接，但這些對象不會記得被糾正的錯誤，因此不再宣稱學徒成長的設計。
+- **擴充草案**　FR-EAI-01 重新引入可教導的私人夥伴。玩家以示範與解釋教牠，在後續任務看牠運用知識。不同於舊版補位角色。該研究不能直接證明語言模型夥伴的長期成效。
 
 ---
 
@@ -325,6 +333,7 @@
   3. 再正式教學標準解法。
 - **主要發現**：高忠實度實施時，「先解題後教學」優於「先教學後解題」（g ≈ 0.37–0.58）；但對低年級（2–5 年級）學童與一般性技能，結果反而較有利於先教學。
 - **本系統應用**：「先嘗試」由閉卷作答本身實現：每一題都在看到答案前先作答，之後才揭曉答案卡與更正卡。（v9 前：延遲回饋進階選項隨築橋對戰移除。）注意：嚴格的 PF 需要特意設計的生成型問題與整合教學，本系統只取其「先嘗試、後教學」的順序。
+- **擴充草案**　FR-EAI-03、12 在揭曉前先各自預測，再一起操作及比較證據。由村民整理差異，最後以另一個情境檢驗。
 
 ### Brod (2021)：預測作為學習策略
 
@@ -684,6 +693,62 @@
 | Perez, K. E., Strauss, E. A., Downey, N., Galbraith, A., Jeanne, R., & Cooper, S. (2010). Does displaying the class results affect student discussion during peer instruction? *CBE—Life Sciences Education, 9*(2), 133–140. https://doi.org/10.1187/cbe.09-11-0080 | 同儕教學中先顯示全班作答分布，學生較傾向改選多數答案 | 插旗已移除（v9）；互問時兩人各自出題作答，不公布任何分布 |
 | Settles, B., & Meeder, B. (2016). A trainable spaced repetition model for language learning. In *Proceedings of the 54th Annual Meeting of the Association for Computational Linguistics* (pp. 1848–1858). https://doi.org/10.18653/v1/P16-1174 | 半衰期迴歸：依學習者表現預測遺忘並安排複習 | 採**固定間隔**（不稱為適性）；半衰期迴歸列為後續版本的候選，且需評估是否適用於概念解釋（其原始研究為語言詞彙） |
 
+## 九之三、AI 學徒、同島互動與學習分析
+
+2026-12-14 補充。下列應用對應 [SPEC-EXP-AI](../specs/expedition-ai.md) 與 [SPEC-EXP-LEARN](../specs/expedition-learning.md) 草案。#48–52 是期刊論文，#53 是會議論文。書目與研究摘要均待逐篇核對原文，暫不引用精確效果量。這些文獻支持設計方向，尚無本遊戲的真人成效資料。
+
+### Yang et al. (2021)　課堂提取練習
+
+**APA**　Yang, C., Luo, L., Vadillo, M. A., Yu, R., & Shanks, D. R. (2021). Testing (quizzing) boosts classroom learning: A systematic and meta-analytic review. *Psychological Bulletin, 147*(4), 399–435. https://doi.org/10.1037/bul0000309
+
+- **類型與方法**　系統性回顧與統合分析，彙整課堂中安排測驗與其他學習條件的比較，檢視練習方式、回饋及後續評量的關係。
+- **發現與限制**　課堂測驗整體有利於後續學習。題型、比較條件和評量設計不同，無法從中推得操作一次教具就等於能獨立講解。
+- **本系統應用**　FR-EAI-03、12、13。先鎖定自己的預測才共同操作。回顧時分開顯示操作成功與自行解釋，換情境再檢查能否提取。
+
+### Latimier et al. (2021)　分散多次提取
+
+**APA**　Latimier, A., Peyre, H., & Ramus, F. (2021). A meta-analytic review of the benefit of spacing out retrieval practice episodes on retention. *Educational Psychology Review, 33*, 959–987. https://doi.org/10.1007/s10648-020-09572-8
+
+- **類型與方法**　統合分析，比較分散和集中進行多次提取練習的記憶表現，也比較不同間隔安排。
+- **發現與限制**　分散提取通常有利於保持。研究未指定本遊戲的最佳複習日期，間隔擴張也不能一概視為更好。
+- **本系統應用**　FR-EAI-11、13。沿用原有第 1、7 天錯題再挑戰，將當場修正與延後無提示表現分列。回訪率另計，不能用登入推定記得。
+
+### Li et al. (2024)　遊戲化與學習動機
+
+**APA**　Li, L., Hew, K. F., & Du, J. (2024). Gamification enhances student intrinsic motivation, perceptions of autonomy and relatedness, but minimal impact on competency: A meta-analysis and systematic review. *Educational Technology Research and Development, 72*, 765–796. https://doi.org/10.1007/s11423-023-10337-7
+
+- **類型與方法**　統合分析及系統性回顧，分別考察教育遊戲化對內在動機、自主感、關係感和勝任感的影響。
+- **發現與限制**　不同面向的效果不一致，勝任感的改善較有限。感覺更有動機不能直接證明知識遷移、課後留存或 AI 功能有效。
+- **本系統應用**　FR-EAI-04、08、11、12。提供自己試、一起試、收起學徒與自由選路。比較自願接下一題、回訪與無提示應用，避免只看在線時間。
+
+### Kasneci et al. (2023)　大型語言模型與教育
+
+**APA**　Kasneci, E., Sessler, K., Küchemann, S., Bannert, M., Dementieva, D., Fischer, F., Gasser, U., Groh, G., Günnemann, S., Hüllermeier, E., Krusche, S., Kutyniok, G., Michaeli, T., Nerdel, C., Pfeffer, J., Poquet, O., Sailer, M., Schmidt, A., Seidel, T., … Kasneci, G. (2023). ChatGPT for good? On opportunities and challenges of large language models for education. *Learning and Individual Differences, 103*, Article 102274. https://doi.org/10.1016/j.lindif.2023.102274
+
+- **類型與方法**　跨領域觀點文章，整理大型語言模型在教學、回饋、評量與個人化支援的機會和風險。
+- **發現與限制**　模型可協助調整解說，也可能提供錯誤資訊或造成依賴。文章未以隨機實驗測試本專案的追問規則。
+- **本系統應用**　FR-EAI-02、05、06、09、10。以審核過的教材限定可用內容，保留出處、真人可理解的更正與無模型備案。語音權限依專案隱私規格處理。
+
+### Bastani et al. (2025)　有協助的表現與獨立學習
+
+**APA**　Bastani, H., Bastani, O., Sungu, A., Ge, H., Kabakcı, Ö., & Mariman, R. (2025). Generative AI without guardrails can harm learning: Evidence from high school mathematics. *Proceedings of the National Academy of Sciences, 122*, Article e2422633122. https://doi.org/10.1073/pnas.2422633122
+
+- **類型與方法**　高中數學場域實驗，比較一般生成式 AI、具有教學限制的 AI 輔導與無生成式 AI 的條件，分開測量練習期間與撤除工具後的表現。
+- **發現與限制**　練習時的表現提升可能伴隨工具撤除後的學習損失。教學限制能減輕部分風險。數學場域的結果不能直接外推至多人自然科遊戲。
+- **本系統應用**　FR-EAI-01、07、10、13。學徒不代答，關主以新情境檢查理解。報告分開計算提示前首答、協助後完成及延後獨立表現。
+
+### Park et al. (2023)　生成式代理人的記憶與規劃（會議論文）
+
+**APA**　Park, J. S., O’Brien, J. C., Cai, C. J., Morris, M. R., Liang, P., & Bernstein, M. S. (2023). Generative agents: Interactive simulacra of human behavior. In *Proceedings of the 36th Annual ACM Symposium on User Interface Software and Technology* (Article 2, pp. 1–22). Association for Computing Machinery. https://doi.org/10.1145/3586183.3606763
+
+- **類型與方法**　UIST 系統研究，在模擬小鎮中以記憶檢索、反思及規劃支援代理人行為，並透過評估和元件消融檢驗可信度。
+- **發現與限制**　記憶與規劃可支援連貫的角色行為。研究關注角色可信度，沒有驗證學生學習成效或多人資料權限。
+- **本系統應用**　FR-EAI-01、04、05、08、12。以已驗證事件保存角色記憶，分離全島共同成果與私人學習資訊。只保留必要欄位，毋須保存玩家完整對話。
+
+**多人設計的既有依據**　沿用第四節 Smith et al. (2009) 的先作答、討論、再用新問題檢驗，以及 Palincsar 與 Brown (1984) 的角色輪替。分工與輪替可支持討論，個人理解仍須有個人證據。角色接手秒數、反問上限及 AI 快取等是工程與試玩參數。
+
+---
+
 ## 十、六步法與文獻對照
 
 | 步驟 | 核心文獻（內文引用寫法） |
@@ -699,18 +764,20 @@
 | 3D 環境 | (Harp & Mayer, 1998; Krokos et al., 2019; Makransky et al., 2019; Merchant et al., 2014) |
 | 角色輪替 | (Palincsar & Brown, 1984) |
 | 積分、獎章、歷史紀錄 | (Abramovich et al., 2013; Bull & Kay, 2007, 2013; Denny, 2013; Hamari, 2017; Sailer et al., 2017) |
+| 擴充草案的提取、間隔與獨立分析 | (Bastani et al., 2025; Latimier et al., 2021; Yang et al., 2021) |
+| 角色、互動與動機 | (Chase et al., 2009; Kasneci et al., 2023; Li et al., 2024; Park et al., 2023) |
 
 ## 十一、待補充的方向
 
 - **哈柏露塔（Havruta）的實證研究**：目前多為質性與描述性研究（例如 Kent, 2010 的課堂觀察），可再找量化研究。
 - **費曼學習法**：「費曼學習法」是通俗名稱，學術上對應的是教學效應與自我解釋，報告中建議以這兩類文獻支撐。
-- **LLM 作為提問者或家教**：2023 年後有大量研究；AI 學徒已隨速橋移除，目前 AI 只用來判定「講」的答案，若之後加回 AI 角色可再補充。
+- **LLM 作為提問者或家教**：第九之三節已補充生成式 AI 的教學風險。仍需比較規則範本與生成式追問在相同教材、相同時間下的延後學習表現。
 - **共同目標的實證**：全島燈火目前只依 Slavin (1996) 的一般原則，可再找遊戲內共同目標（shared goal）的研究。
 - **跨場次間隔排程**：如 Leitner 系統或間隔演算法的實證比較。
 
 ## 查證來源
 
-本次以網路搜尋確認的出處：
+原版以網路搜尋確認的出處（不含本次新增的 #48–53）：
 
 - [Sailer & Homner (2020) – Springer](https://link.springer.com/article/10.1007/s10648-019-09498-w)
 - [Butterfield & Metcalfe 相關研究 – PMC](https://pmc.ncbi.nlm.nih.gov/articles/PMC3604148)

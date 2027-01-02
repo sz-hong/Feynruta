@@ -59,6 +59,23 @@ jobs:
       - name: Build
         run: pyinstaller --noconfirm packaging/feynruta-client.spec
 
+      # G11（ADR-0002 §11）：打包後的語音執行期自我檢查（不需要麥克風、模型或網路；模型不在打包裡）
+      - name: Voice runtime self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:FEYNRUTA_SELFTEST_OUT = "$PWD\voice-selftest.json"
+          $p = Start-Process -FilePath "dist\Feynruta\Feynruta.exe" -ArgumentList "--voice-selftest" -Wait -PassThru
+          Get-Content voice-selftest.json
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Voice runtime self-test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          FEYNRUTA_SELFTEST_OUT="$PWD/voice-selftest.json" dist/Feynruta.app/Contents/MacOS/Feynruta --voice-selftest
+          cat voice-selftest.json
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" dist/Feynruta.app/Contents/Info.plist
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: 7z a -tzip "Feynruta-${{ matrix.name }}.zip" ./dist/Feynruta

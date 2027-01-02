@@ -22,7 +22,7 @@ from shared.protocol import server_message
 # 海面範圍（與 client/web/js/screens/lobby.js 的 SEA 一致）
 X_MIN, X_MAX = -50.0, 50.0
 Z_MIN, Z_MAX = -50.0, 24.0
-MIN_INTERVAL = 0.05          # 每人每秒最多處理 20 次移動，多的直接略過
+MIN_INTERVAL = 0.05          # 舊的移動節流（W5k 起不再丟棄移動；廣播由 harbor_flush_sec 合併）
 FLUSH_SEC = 0.1              # 合併廣播的間隔（Client 約每 0.1 秒送一次 BOAT_MOVE）
 SPAWN_Z = 15.0
 
@@ -128,10 +128,7 @@ class Harbor:
         boat = self.boats.get(user)
         if boat is None:
             return False
-        now = self.clock()
-        if now - boat.last_move < MIN_INTERVAL:
-            return False
-        boat.last_move = now
+        boat.last_move = self.clock()                  # W5k：船位一律保留最新；廣播本來就由 flush 定時合併
         boat.x, boat.z = _clamp(x, X_MIN, X_MAX), _clamp(z, Z_MIN, Z_MAX)
         boat.heading = math.remainder(heading, 2 * math.pi)
         self.dirty.add(user)

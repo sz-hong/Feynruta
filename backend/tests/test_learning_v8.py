@@ -486,7 +486,7 @@ async def test_postponed_d7_waits_in_review_and_daily_items(db, pack):
     lid = await add_lesson(db, NOW - 8 * DAY)
     rep = daily_report([("d1", "lesson", "c1", "p1", lid, "wrong")])
     await record(db, pack, "daily", {"alice": rep})
-    assert not (await lesson_by_id(db, lid))["d1_done"]
+    assert (await lesson_by_id(db, lid))["d1_done"]              # D7 失敗同時寫 d1_done（退版保護，data-model §2.1）
     for now, due in [(NOW + 2 * DAY, "waiting"), (NOW + 7 * DAY, "d7")]:
         review = await service.review(db, "alice", now)
         assert review["lessons"][0]["due"] == due
