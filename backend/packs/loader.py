@@ -26,4 +26,5 @@ def load_packs(directory: str) -> dict[str, Pack]:
         if pack.pack_id in packs:
             raise PackError(f"duplicate pack_id: {pack.pack_id}")
         packs[pack.pack_id] = pack
-    return packs
+    # 已審核的排前面（選單的預設值），其餘維持檔名順序
+    return dict(sorted(packs.items(), key=lambda kv: kv[1].status != "reviewed"))

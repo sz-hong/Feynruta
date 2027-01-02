@@ -1,0 +1,954 @@
+{
+  "pack_id": "sh-chem-structure",
+  "title": "高中化學：物質的組成與結構",
+  "status": "draft",
+  "chapters": [
+    {
+      "chapter_id": "ch1",
+      "title": "原子、化學鍵與物質狀態",
+      "order": 1
+    }
+  ],
+  "concepts": [
+    {
+      "concept_id": "atomic-theory",
+      "chapter_id": "ch1",
+      "title": "原子說與同位素",
+      "primer": "道耳頓根據多個化學定律提出原子說。後來發現同種元素的原子質量可以不同，就是同位素。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "道耳頓原子說",
+          "content": "道耳頓主張物質由原子組成，化學反應是原子重新排列組合",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4",
+          "hint": "他怎麼解釋質量守恆？"
+        },
+        {
+          "point_id": "p2",
+          "name": "定比定律",
+          "content": "同一種化合物不論來源，組成元素的質量比固定",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4",
+          "hint": "河水和雨水純化後的水，氫氧比例一樣嗎？"
+        },
+        {
+          "point_id": "p3",
+          "name": "同位素的定義",
+          "content": "同位素是質子數相同、中子數不同的原子",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4",
+          "hint": "碳十二和碳十四差在哪裡？"
+        },
+        {
+          "point_id": "p4",
+          "name": "同位素的性質",
+          "content": "同一元素的同位素化學性質幾乎相同，物理性質可能不同",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4",
+          "hint": "化學性質主要由哪一種粒子決定？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "同一種元素的原子質量一定完全相同",
+          "correct": "同一種元素可能有質量不同的同位素",
+          "why": "質子數相同，但中子數可以不同",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+        },
+        {
+          "id": "m2",
+          "wrong": "所有的同位素都有放射性",
+          "correct": "很多同位素是穩定的，例如碳十二",
+          "why": "原子核不穩定的同位素才會放出輻射",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+        },
+        {
+          "id": "m3",
+          "wrong": "同位素的化學性質差很多，所以是不同元素",
+          "correct": "同位素的質子數和電子數相同，是同一種元素",
+          "why": "化學性質主要由電子決定",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "同一種化合物不論來源，組成元素的質量比固定。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "同位素是質子數相同、中子數不同的原子。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "同一種元素的原子質量一定完全相同。",
+              "is_error": true,
+              "misconception": "m1"
+            }
+          ],
+          "reason_choices": [
+            "同一種元素的質子數可以不同",
+            "原子都沒有質量",
+            "同一種元素可能有質量不同的同位素"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "所有的同位素都有放射性。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s2",
+              "text": "同一元素的同位素化學性質幾乎相同，物理性質可能不同。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "道耳頓主張物質由原子組成，化學反應是原子重新排列組合。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "有放射性的原子沒有中子",
+            "很多同位素是穩定的，例如碳十二",
+            "只有氫的同位素才有放射性"
+          ],
+          "correct_choice": 1
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "同一元素的同位素化學性質幾乎相同，物理性質可能不同。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "同位素的化學性質差很多，所以是不同元素。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s3",
+              "text": "道耳頓主張物質由原子組成，化學反應是原子重新排列組合。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "同位素的質子數和電子數相同，是同一種元素",
+            "同位素的質子數不同而中子數相同，是不同的元素",
+            "同位素的電子數完全不同"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "重水和普通水有什麼不同？用途是什麼？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "原子說經過哪些修正？這說明科學知識有什麼特性？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "實驗發現質量守恆與定比定律",
+          "道耳頓提出原子說",
+          "後來發現電子和原子核",
+          "發現中子與同位素",
+          "修正「同元素原子完全相同」的說法"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "碳十二和碳十四，下列何者不同？",
+          "choices": [
+            "中性原子的電子數",
+            "中子數",
+            "原子序",
+            "質子數"
+          ],
+          "answer": 1,
+          "explain": "兩者質子數都是 6，中子數分別是 6 和 8。",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "倍比定律能支持原子說，是因為它顯示？",
+          "choices": [
+            "所有化合物的性質相同",
+            "質量可以憑空產生",
+            "原子可以任意切割",
+            "元素以簡單整數比的原子數結合"
+          ],
+          "answer": 3,
+          "explain": "同樣兩種元素形成不同化合物時，質量呈簡單整數比。",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "決定一個元素在週期表位置的是？",
+          "choices": [
+            "放射性強弱",
+            "質子數",
+            "中子數",
+            "原子的大小"
+          ],
+          "answer": 1,
+          "explain": "元素依原子序（質子數）排列。",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "考古學家能用碳十四推估古代木炭的年代，是因為？",
+          "choices": [
+            "碳十四會變成碳十二",
+            "生物死後會不斷從土壤吸收碳十四，使它逐漸增加",
+            "木炭的顏色隨時間變深",
+            "生物死後碳十四不再補充，並隨時間衰變減少"
+          ],
+          "answer": 3,
+          "explain": "比較剩下的碳十四比例就能推算年代。",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "醫院用放射性碘檢查甲狀腺，能這樣做是因為放射性碘？",
+          "choices": [
+            "化學性質和一般碘完全不同，只留在血液中",
+            "比一般碘更大顆",
+            "會變成甲狀腺",
+            "化學性質和一般碘相同，會被甲狀腺吸收"
+          ],
+          "answer": 3,
+          "explain": "同位素的化學性質幾乎相同，又可由輻射追蹤位置。",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+        }
+      ]
+    },
+    {
+      "concept_id": "chemical-bond",
+      "chapter_id": "ch1",
+      "title": "化學鍵與物質性質",
+      "primer": "原子以離子鍵、共價鍵或金屬鍵結合。鍵結的方式會決定物質的熔點、硬度和導電性。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "離子鍵",
+          "content": "離子鍵是陽離子和陰離子之間的靜電吸引力，常見於金屬與非金屬的化合物",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3",
+          "hint": "食鹽裡的鈉和氯各帶什麼電？"
+        },
+        {
+          "point_id": "p2",
+          "name": "共價鍵",
+          "content": "共價鍵是原子之間共用電子對而形成，常見於非金屬之間",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3",
+          "hint": "水分子裡的氫和氧怎麼結合？"
+        },
+        {
+          "point_id": "p3",
+          "name": "金屬鍵",
+          "content": "金屬鍵是金屬陽離子和自由電子之間的吸引力，自由電子使金屬能導電",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3",
+          "hint": "金屬為什麼敲扁了也不會碎？"
+        },
+        {
+          "point_id": "p4",
+          "name": "離子化合物的導電性",
+          "content": "離子化合物在固態時不導電，熔化或溶於水後離子能移動才導電",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3",
+          "hint": "乾的鹽巴和鹽水，哪一個能導電？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "食鹽由一個一個的氯化鈉分子組成",
+          "correct": "食鹽由鈉離子和氯離子交錯排列而成，沒有單獨的分子",
+          "why": "離子化合物用簡式表示離子的比例",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+        },
+        {
+          "id": "m2",
+          "wrong": "固態的食鹽含有離子，所以能導電",
+          "correct": "固態食鹽的離子不能自由移動，所以不導電",
+          "why": "要有能移動的帶電粒子才能導電",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+        },
+        {
+          "id": "m3",
+          "wrong": "水沸騰時是氫和氧之間的共價鍵斷裂",
+          "correct": "水沸騰時斷開的是水分子之間的作用力",
+          "why": "水蒸氣仍然是水分子",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "共價鍵是原子之間共用電子對而形成，常見於非金屬之間。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "食鹽由一個一個的氯化鈉分子組成。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "金屬鍵是金屬陽離子和自由電子之間的吸引力，自由電子使金屬能導電。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "食鹽由鈉原子和氯氣混合而成",
+            "食鹽由鈉離子和氯離子交錯排列而成，沒有單獨的分子",
+            "食鹽由許多獨立的氯化鈉分子堆積而成，分子之間沒有吸引力"
+          ],
+          "correct_choice": 1
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "固態的食鹽含有離子，所以能導電。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s2",
+              "text": "離子化合物在固態時不導電，熔化或溶於水後離子能移動才導電。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "離子鍵是陽離子和陰離子之間的靜電吸引力，常見於金屬與非金屬的化合物。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "固態食鹽裡沒有離子，溶於水後才產生離子",
+            "固態食鹽有很多自由電子",
+            "固態食鹽的離子不能自由移動，所以不導電"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "水沸騰時是氫和氧之間的共價鍵斷裂。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s2",
+              "text": "離子化合物在固態時不導電，熔化或溶於水後離子能移動才導電。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "離子鍵是陽離子和陰離子之間的靜電吸引力，常見於金屬與非金屬的化合物。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "水沸騰時氫和氧的共價鍵斷裂，變成兩種氣體",
+            "沸騰時共價鍵變成離子鍵",
+            "水沸騰時斷開的是水分子之間的作用力"
+          ],
+          "correct_choice": 2
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "石墨和鑽石都是碳，為什麼石墨能導電？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "冰的密度為什麼比水小？和分子間的作用力有什麼關係？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "鈉原子失去一個電子",
+          "氯原子得到一個電子",
+          "形成鈉離子和氯離子",
+          "正負離子互相吸引",
+          "排列成氯化鈉晶體"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "下列何者含有離子鍵？",
+          "choices": [
+            "氯化鎂",
+            "氧氣",
+            "甲烷",
+            "二氧化碳"
+          ],
+          "answer": 0,
+          "explain": "鎂是金屬、氯是非金屬，以離子鍵結合。",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "鑽石非常堅硬，是因為碳原子之間？",
+          "choices": [
+            "以離子鍵結合",
+            "只靠很弱的分子間作用力",
+            "有很多自由電子",
+            "以共價鍵連成立體的網狀結構"
+          ],
+          "answer": 3,
+          "explain": "要破壞大量共價鍵非常困難。",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "金屬具有延展性，是因為？",
+          "choices": [
+            "金屬沒有鍵結",
+            "金屬由分子組成",
+            "金屬由分子組成，分子之間可以自由滑動",
+            "原子層滑動後，自由電子仍能維持吸引力"
+          ],
+          "answer": 3,
+          "explain": "離子晶體則會因同性離子靠近而碎裂。",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "用鐵鎚敲食鹽晶體會碎掉，而敲銅片會變扁，主要差在？",
+          "choices": [
+            "顏色不同",
+            "質量不同",
+            "溫度不同",
+            "鍵結的種類不同"
+          ],
+          "answer": 3,
+          "explain": "離子鍵晶體錯位後同性相斥而碎裂，金屬鍵則不會。",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "某白色固體不導電，溶於水後能導電，熔點又很高，它最可能是？",
+          "choices": [
+            "惰性氣體",
+            "金屬",
+            "分子化合物",
+            "離子化合物"
+          ],
+          "answer": 3,
+          "explain": "這些都是離子化合物的典型性質。",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+        }
+      ]
+    },
+    {
+      "concept_id": "phase-diagram",
+      "chapter_id": "ch1",
+      "title": "三相圖與狀態變化",
+      "primer": "物質的狀態由溫度和壓力共同決定。三相圖把固、液、氣三態存在的條件畫在同一張圖上。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "三相圖的用途",
+          "content": "三相圖表示物質在不同溫度和壓力下以哪一種狀態存在",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams",
+          "hint": "只知道溫度，就能確定是水還是水蒸氣嗎？"
+        },
+        {
+          "point_id": "p2",
+          "name": "三相點",
+          "content": "三相點是固、液、氣三態能同時共存的特定溫度和壓力",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams",
+          "hint": "三條界線相交的地方代表什麼？"
+        },
+        {
+          "point_id": "p3",
+          "name": "沸點隨壓力改變",
+          "content": "外界壓力越大，液體的沸點越高",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams",
+          "hint": "壓力鍋為什麼能更快煮熟食物？"
+        },
+        {
+          "point_id": "p4",
+          "name": "昇華",
+          "content": "壓力低於三相點時，固體受熱會直接變成氣體，稱為昇華",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams",
+          "hint": "乾冰為什麼不會留下一灘水？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "水的沸點永遠是攝氏 100 度",
+          "correct": "水在一大氣壓下的沸點才是攝氏 100 度",
+          "why": "壓力改變，沸點就跟著改變",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams"
+        },
+        {
+          "id": "m2",
+          "wrong": "乾冰冒出的白煙就是二氧化碳氣體",
+          "correct": "白煙主要是空氣中的水蒸氣遇冷凝結成的小水滴",
+          "why": "二氧化碳氣體是無色看不見的",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams"
+        },
+        {
+          "id": "m3",
+          "wrong": "三相點就是物質的沸點",
+          "correct": "三相點是三種狀態共存的條件，和一般的沸點不同",
+          "why": "沸點是液體的蒸氣壓等於外界壓力時的溫度",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "三相點是固、液、氣三態能同時共存的特定溫度和壓力。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "外界壓力越大，液體的沸點越高。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "水的沸點永遠是攝氏 100 度。",
+              "is_error": true,
+              "misconception": "m1"
+            }
+          ],
+          "reason_choices": [
+            "壓力越大水的沸點越低，所以平地的沸點比高山低",
+            "水在一大氣壓下的沸點才是攝氏 100 度",
+            "水的沸點只由鍋子的材質決定"
+          ],
+          "correct_choice": 1
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "乾冰冒出的白煙就是二氧化碳氣體。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s2",
+              "text": "壓力低於三相點時，固體受熱會直接變成氣體，稱為昇華。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "三相圖表示物質在不同溫度和壓力下以哪一種狀態存在。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "白煙是乾冰燃燒產生的灰",
+            "白煙是乾冰昇華出來的二氧化碳氣體，本身就是白色",
+            "白煙主要是空氣中的水蒸氣遇冷凝結成的小水滴"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "三相點就是物質的沸點。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s2",
+              "text": "壓力低於三相點時，固體受熱會直接變成氣體，稱為昇華。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "三相圖表示物質在不同溫度和壓力下以哪一種狀態存在。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "三相點是三種狀態共存的條件，和一般的沸點不同",
+            "三相點是液體開始沸騰的溫度，所以和沸點完全相同",
+            "三相點的溫度可以是任意值"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "超臨界二氧化碳可以用來做什麼？它和一般的氣體有什麼不同？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "溜冰時冰刀下有一層水，只用壓力就能完全解釋嗎？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "攀登高山使氣壓變低",
+          "水的沸點降低",
+          "水在較低的溫度就沸騰",
+          "食物不容易煮熟",
+          "改用壓力鍋提高壓力"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "在高山上煮飯不容易熟，是因為？",
+          "choices": [
+            "水的沸點變低",
+            "火的溫度變零",
+            "米的成分改變",
+            "水的沸點變高"
+          ],
+          "answer": 0,
+          "explain": "水在較低溫就沸騰，米受熱不足。",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "增加壓力會使冰的熔點稍微降低，這和哪一項性質有關？",
+          "choices": [
+            "冰熔化成水後體積變小",
+            "冰熔化成水後體積變大",
+            "冰沒有熔點",
+            "水不能結冰"
+          ],
+          "answer": 0,
+          "explain": "水是少數固態密度小於液態的物質。",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "二氧化碳在一大氣壓下沒有液態，是因為它的三相點壓力？",
+          "choices": [
+            "大於一大氣壓",
+            "小於一大氣壓",
+            "無法測量",
+            "等於零"
+          ],
+          "answer": 0,
+          "explain": "一大氣壓低於三相點壓力，固體直接昇華。",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "即溶咖啡用冷凍乾燥製造，先把咖啡結冰再抽真空，目的是？",
+          "choices": [
+            "讓咖啡沸騰",
+            "讓咖啡變成金屬",
+            "提高水的沸點",
+            "讓冰直接昇華，保留風味"
+          ],
+          "answer": 3,
+          "explain": "低溫低壓下冰昇華，避免高溫破壞香味。",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "液化瓦斯桶裡裝的是液體，這是利用什麼方法？",
+          "choices": [
+            "照光使氣體凝固",
+            "加水使氣體溶解",
+            "加壓使氣體液化",
+            "加熱使氣體液化"
+          ],
+          "answer": 2,
+          "explain": "增加壓力可以使丙烷、丁烷在常溫下液化。",
+          "source": "108 課綱 CAb-Vc-1；Saylor《General Chemistry》11.7 Phase Diagrams"
+        }
+      ]
+    },
+    {
+      "concept_id": "separation",
+      "chapter_id": "ch1",
+      "title": "混合物的分離與淨水",
+      "primer": "蒸餾、萃取和層析各利用不同的物理性質來分離混合物。自來水廠也是一連串的分離與消毒步驟。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "蒸餾",
+          "content": "蒸餾利用各成分沸點不同，先汽化再冷凝來分離",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1",
+          "hint": "酒精和水，哪一個先變成蒸氣？"
+        },
+        {
+          "point_id": "p2",
+          "name": "萃取",
+          "content": "萃取利用物質在不同溶劑中溶解度的差異來分離",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1",
+          "hint": "泡茶是把茶葉裡的什麼帶出來？"
+        },
+        {
+          "point_id": "p3",
+          "name": "層析",
+          "content": "層析利用各成分在固定相和移動相之間的附著力不同，使移動速率不同而分離",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1",
+          "hint": "墨水滴在濾紙上為什麼會分成幾種顏色？"
+        },
+        {
+          "point_id": "p4",
+          "name": "自來水處理",
+          "content": "自來水處理大致依序為混凝沉澱、過濾、消毒",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1",
+          "hint": "明礬加進濁水會發生什麼事？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "煮沸可以把硬水中所有的鈣鎂離子都除去",
+          "correct": "煮沸只能除去暫時硬水的部分鈣鎂離子",
+          "why": "含硫酸根或氯離子的永久硬水，要用離子交換等方法處理",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+        },
+        {
+          "id": "m2",
+          "wrong": "蒸餾酒精水溶液一次就能得到百分之百的酒精",
+          "correct": "蒸餾出的蒸氣仍含有水，單次蒸餾得不到純酒精",
+          "why": "酒精和水的沸點相近，又會一起汽化",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+        },
+        {
+          "id": "m3",
+          "wrong": "明礬能直接殺死水中的細菌",
+          "correct": "明礬使細小顆粒聚集沉澱，殺菌要靠氯或臭氧",
+          "why": "混凝和消毒是不同的步驟",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "萃取利用物質在不同溶劑中溶解度的差異來分離。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "煮沸可以把硬水中所有的鈣鎂離子都除去。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "層析利用各成分在固定相和移動相之間的附著力不同，使移動速率不同而分離。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "煮沸能把所有鈣鎂離子都變成氣體趕出去",
+            "硬水是因為含有很多冰",
+            "煮沸只能除去暫時硬水的部分鈣鎂離子"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "自來水處理大致依序為混凝沉澱、過濾、消毒。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "蒸餾利用各成分沸點不同，先汽化再冷凝來分離。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "蒸餾酒精水溶液一次就能得到百分之百的酒精。",
+              "is_error": true,
+              "misconception": "m2"
+            }
+          ],
+          "reason_choices": [
+            "酒精的沸點比水高很多",
+            "酒精會全部先變成蒸氣，水則完全留在瓶中不會汽化",
+            "蒸餾出的蒸氣仍含有水，單次蒸餾得不到純酒精"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "明礬能直接殺死水中的細菌。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s2",
+              "text": "自來水處理大致依序為混凝沉澱、過濾、消毒。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "蒸餾利用各成分沸點不同，先汽化再冷凝來分離。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "明礬能殺死所有細菌，所以加了明礬就不必再消毒",
+            "明礬是一種過濾用的濾網",
+            "明礬使細小顆粒聚集沉澱，殺菌要靠氯或臭氧"
+          ],
+          "correct_choice": 2
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "為什麼自來水廠要加氯，家裡的水還要煮沸或過濾？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "煉製香精時常用水蒸氣蒸餾，這樣做有什麼好處？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "原水加入混凝劑",
+          "細小顆粒聚集成大顆粒沉澱",
+          "經過砂層過濾",
+          "加氯消毒",
+          "送到用戶家中"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "石油分餾利用的是各成分的什麼差異？",
+          "choices": [
+            "沸點",
+            "磁性",
+            "顏色",
+            "價格"
+          ],
+          "answer": 0,
+          "explain": "在分餾塔中不同沸點範圍的成分在不同高度冷凝。",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "海水淡化常用的逆滲透法，主要是利用？",
+          "choices": [
+            "加熱使海水沸騰，再收集留下來的水",
+            "用濾紙過濾鹽分",
+            "半透膜讓水通過而擋住大部分鹽類",
+            "把海水冷凍成乾冰"
+          ],
+          "answer": 2,
+          "explain": "施加壓力讓水分子通過半透膜。",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "離子交換樹脂軟化硬水，是用什麼離子換掉鈣鎂離子？",
+          "choices": [
+            "氯離子",
+            "鐵離子",
+            "硫酸根離子",
+            "鈉離子"
+          ],
+          "answer": 3,
+          "explain": "鈉離子不會和肥皂產生沉澱。",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "用沙拉油可以把辣椒的紅色和辣味帶出來，這屬於？",
+          "choices": [
+            "電解",
+            "蒸餾",
+            "萃取",
+            "過濾"
+          ],
+          "answer": 2,
+          "explain": "色素和辣椒素容易溶在油中。",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "熱水壺用久了內壁有白色水垢，主要原因是？",
+          "choices": [
+            "水分解成粉末",
+            "熱水和空氣中的氧反應產生白色粉末",
+            "空氣中的灰塵",
+            "水中的鈣鎂化合物受熱後沉澱"
+          ],
+          "answer": 3,
+          "explain": "暫時硬水受熱會產生碳酸鈣等沉澱，可用醋清除。",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+        }
+      ]
+    }
+  ]
+}

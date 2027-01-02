@@ -172,6 +172,14 @@
 | S2 Client 互問問題卡與協定一致（加上比較、如果） | expedition §7；IFACE §3.1 | `client/tests/test_expedition_client.py`：`PEER_CARDS` 等於協定的 `card` | ✅ |
 | S3 規格對齊目前程式：architecture、data-model、requirements、interfaces §1–§3、ai、protocol、client-ui、game-rules §6、expedition、deployment | — | 每份規格描述的模組、資料表、訊息、需求都在程式中存在 | ✅ |
 
+## B：課綱題庫（2027-01-02）
+
+| 任務 | 對應 | 完成條件 | 狀態 |
+| --- | --- | --- | --- |
+| B1 國中、高中理化與社會的觀念題庫：20 包 80 個概念，不收計算題 | data-model §3.1；deployment 主題包 | `backend/tests/test_packs.py`：每包規則、沒有計算題、各模式可用、答案不能靠位置或長短猜中 | ✅ |
+| B2 主題包選單依學段科目分組，已審核的排第一 | client-ui 各模式設定；IFACE §2.5 | 三個設定框都分組 | ✅ |
+| B3 教師審核題庫內容，改為 `reviewed` | content/packs/SOURCES.md | 每包由任課教師看過 | ⬜ |
+
 ## M4
 
 依 [requirements.md](requirements.md) §5.10 展開，M3 完成後再細分任務。

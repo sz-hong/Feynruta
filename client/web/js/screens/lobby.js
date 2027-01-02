@@ -156,10 +156,23 @@
   const seatFor = r => (r && r.members >= r.capacity / 2 ? "B" : "A");
   const closeModal = () => { const m = document.getElementById("modal"); m.classList.remove("open"); m.innerHTML = ""; };
 
+  /** 主題包選單：依標題「：」前的分類（例如「國中理化」）分組，題庫變多時仍好找。 */
+  function packSelect(packs, label) {
+    const { el } = ui;
+    const groups = new Map();
+    packs.forEach(p => {
+      const at = p.title.indexOf("：");
+      const key = at > 0 ? p.title.slice(0, at) : "其他";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(el("option", { value: p.pack_id }, label ? label(p) : p.title));
+    });
+    return el("select", [...groups].map(([name, options]) => el("optgroup", { label: name }, options)));
+  }
+
   function conceptPicker(multi) {
     const { el } = ui;
     const packs = APP.store.packs || [];
-    const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, p.title)));
+    const packSel = packSelect(packs);
     const box = el("div.list");
     const fill = () => {
       box.innerHTML = "";
@@ -267,7 +280,7 @@
     const packs = APP.store.packs || [];
     if (!packs.length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
     const { el } = ui;
-    const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, `${p.title}（${p.concepts.length} 區）${saveOf(p.pack_id) ? "・有存檔" : ""}`)));
+    const packSel = packSelect(packs, p => `${p.title}（${p.concepts.length} 區）${saveOf(p.pack_id) ? "・有存檔" : ""}`);
     const size = el("select", [1, 2, 3, 4].map(n => el("option", { value: n, selected: n === 1 }, n === 1 ? "單人探險" : `最多 ${n} 人`)));
     const choice = saveChoice(packSel.value);
     // 目的句（M4、v12.2 P6）：知道要去的區域就寫出真正的概念名稱；不知道時用不帶括號的通用句，不讓佔位字出現在畫面上
@@ -306,7 +319,7 @@
     const packs = APP.store.packs || [];
     if (!packs.length) { ui.toast("尚未取得主題包，請稍候再試。", "error"); return; }
     const { el } = ui;
-    const packSel = el("select", packs.map(p => el("option", { value: p.pack_id }, p.title)));
+    const packSel = packSelect(packs);
     ui.modal("📅 每日一橋（約 3 分鐘）", el("div", [
       purpose("把快忘的重點再講一次"),
       el("p.sub", "今天到期的錯題與概念，每題不看資料寫 1–2 句。結果是一排 🟩🟨🟥，可以分享、不洩漏答案。"),
