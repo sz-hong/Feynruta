@@ -12,7 +12,7 @@
 
 ## 另外查證的概念
 
-80 個概念都上網查過主要事實。查證方式是比對搜尋結果的摘要，**沒有逐頁讀過原文**；每個概念只查最容易出錯的說法，不是每一題都有來源。
+80 個概念都上網查過主要事實。查證方式是比對搜尋結果的摘要，**大多沒有讀過原文**；只有光電效應、碳十四定年、鐵生鏽的質量變化、鋅銅電池的鹽橋這四處打開原文比對過，結果一致。每個概念只查最容易出錯的說法，不是每一題都有來源。
 
 | 概念 | 來源 |
 | --- | --- |
@@ -55,7 +55,7 @@
 | 純物質與混合物 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/109/plans/21978/reviews/reflect-N.pdf) |
 | 原子結構 | [臺灣師範大學物理系講義](https://home.phy.ntnu.edu.tw/~ccchen/phy1/ch2.pdf) |
 | 週期表、氬氣燈泡 | [臺灣大學普通化學實驗](https://teaching.ch.ntu.edu.tw/gclab/wp-content/uploads/A11-週期表.pdf)、[美國 Los Alamos 國家實驗室](https://periodic.lanl.gov/18.shtml) |
-| 質量守恆 | [臺北市教學資源（興福國中理化）](https://tmrc.tiec.tp.edu.tw/resfle/upload/RSR201003041136493HT/FLE20100304120155LIH.doc) |
+| 質量守恆 | [臺北市教學資源（興福國中理化）](https://tmrc.tiec.tp.edu.tw/resfle/upload/RSR201003041136493HT/FLE20100304120155LIH.doc)、[臺中市國中理化試題](https://ckjh.tc.edu.tw/var/file/147/1147/img/375499361.pdf) |
 | 氧化還原、鎂與二氧化碳 | [Popular Science〈Let Burning Metals Lie〉](https://www.popsci.com/diy/article/2008-06/let-burning-metals-lie/) |
 | 聲音三要素 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/114/plans/119425/reviews/課程資料.pdf) |
 | 視深 | [臺灣師範大學科學教育中心](https://www.sec.ntnu.edu.tw/uploads/asset/data/62564113381784d09345bd8b/04-03%E8%A6%96%E6%B7%B1.pdf) |
@@ -78,7 +78,7 @@
 | 法國大革命與啟蒙 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/111/plans/43963/reviews/課程資料.pdf) |
 | 工業革命 | [World History Encyclopedia](https://www.worldhistory.org/trans/zh/2-2226/)、[臺北市教學資源](https://tmrc.tiec.tp.edu.tw/resfle/upload/RSR20180409164509IIA/工業革命%28Industrial%20Revolution%29.pdf) |
 | 一戰起因、納粹掌權 | [美國大屠殺紀念博物館](https://encyclopedia.ushmm.org/content/en/article/the-nazi-rise-to-power) |
-| 鋅銅電池與鹽橋 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/113/plans/91749/reviews/課程資料.pdf) |
+| 鋅銅電池與鹽橋 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/113/plans/91749/reviews/課程資料.pdf)、[臺灣大學科學教育發展中心](https://case.ntu.edu.tw/CASTUDIO/Files/speech/Ref/CS0099S1B02_11.pdf) |
 | 純水 pH 與溫度 | [LibreTexts](https://chem.libretexts.org/Bookshelves/Physical_and_Theoretical_Chemistry_Textbook_Maps/Supplemental_Modules_%28Physical_and_Theoretical_Chemistry%29/Acids_and_Bases/Acids_and_Bases_in_Aqueous_Solutions/The_pH_Scale/Temperature_Dependence_of_the_pH_of_pure_Water) |
 | 原子說、碳十四 | [臺灣大學科學教育發展中心](https://case.ntu.edu.tw/CASTUDIO/Files/speech/Ref/CS0099S1B02_19.pdf)、[香港天文台](https://www.hko.gov.hk/tc/education/radiation/ionizing-radiation/00291-halflife.html) |
 | 固體的鍵結 | [BCcampus〈Introductory Chemistry〉](https://opentextbc.ca/introductorychemistryclone/chapter/solids/) |
