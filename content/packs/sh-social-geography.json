@@ -490,28 +490,28 @@
           "point_id": "p1",
           "name": "都市化的定義",
           "content": "都市化是指都市人口占總人口比例上升的過程",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3",
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文",
           "hint": "都市人口變多就等於都市化嗎？"
         },
         {
           "point_id": "p2",
           "name": "中地理論",
           "content": "中地理論認為，等級越高的中地提供的商品與服務種類越多，服務範圍也越大",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3",
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文",
           "hint": "便利商店和醫學中心，哪個比較少？"
         },
         {
           "point_id": "p3",
           "name": "郊區化",
           "content": "郊區化是都市人口與活動向外圍移動的現象，常和交通改善有關",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3",
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文",
           "hint": "住在市郊、到市區上班的人為什麼增加？"
         },
         {
           "point_id": "p4",
           "name": "仕紳化",
           "content": "仕紳化是老舊社區更新後，房租上漲，使原來的低收入居民被迫搬離",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3",
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文",
           "hint": "老街變漂亮後，原來的住戶還在嗎？"
         }
       ],
@@ -523,21 +523,21 @@
           "wrong": "都市化就是都市的面積變大",
           "correct": "都市化主要是指都市人口的比例上升",
           "why": "都市面積擴大只是可能的現象之一",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3"
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文"
         },
         {
           "id": "m2",
           "wrong": "發展中國家的都市化都是因為都市的工作很多",
           "correct": "鄉村貧窮、戰亂等推力，也使人口大量湧入都市",
           "why": "就業不足時，許多人住進貧民窟、從事非正式工作",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3"
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文"
         },
         {
           "id": "m3",
           "wrong": "都市更新對所有居民都有好處",
           "correct": "更新可能使房租上漲，弱勢居民被迫遷離",
           "why": "都市更新的利益和成本分配不平均",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3"
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文"
         }
       ],
       "fog": [
@@ -657,7 +657,7 @@
           ],
           "answer": 0,
           "explain": "高級商品的商閾較大，所以數量少、間隔遠。",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3"
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文"
         },
         {
           "quiz_id": "q2",
@@ -670,7 +670,7 @@
           ],
           "answer": 3,
           "explain": "全球城市看的是控制與服務的功能。",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3"
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文"
         },
         {
           "quiz_id": "q3",
@@ -683,7 +683,7 @@
           ],
           "answer": 1,
           "explain": "建築和柏油路吸熱、綠地少、人工排熱多。",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3"
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文"
         }
       ],
       "scenarios": [
@@ -698,7 +698,7 @@
           ],
           "answer": 3,
           "explain": "利用大眾運輸帶動緊密的土地使用。",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3"
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文"
         },
         {
           "scenario_id": "s2",
@@ -711,7 +711,7 @@
           ],
           "answer": 3,
           "explain": "人口減少也使小鎮達不到高級服務的商閾。",
-          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3"
+          "source": "108 課綱 地 Bd-Ⅴ-3、地 Be-Ⅴ-1、地 Be-Ⅴ-3；地理種子教師團隊講義、Frontiers 期刊論文"
         }
       ]
     },
@@ -725,28 +725,28 @@
           "point_id": "p1",
           "name": "時空壓縮",
           "content": "交通與通訊的進步使距離的阻礙減少，稱為時空壓縮",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3",
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉",
           "hint": "以前寄信到美國要多久？"
         },
         {
           "point_id": "p2",
           "name": "世界體系",
           "content": "世界體系理論把各國依國際分工的地位分為核心、半邊陲與邊陲",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3",
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉",
           "hint": "誰出設計、誰出勞力、誰出原料？"
         },
         {
           "point_id": "p3",
           "name": "國際分工",
           "content": "跨國企業把研發、生產和行銷分散到不同國家，以降低成本",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3",
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉",
           "hint": "手機的設計和組裝在同一個國家嗎？"
         },
         {
           "point_id": "p4",
           "name": "全球在地化",
           "content": "全球在地化是跨國商品或文化因應當地的需求和特色而調整",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3",
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉",
           "hint": "速食店在臺灣賣米漢堡，代表什麼？"
         }
       ],
@@ -758,21 +758,21 @@
           "wrong": "全球化對所有國家的好處都一樣",
           "correct": "全球化的利益分配不均，核心國家通常得到較多",
           "why": "設計、品牌的利潤比代工高",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3"
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉"
         },
         {
           "id": "m2",
           "wrong": "全球化一定使世界各地的文化變得一模一樣",
           "correct": "全球文化會和當地文化混合，產生新的形式",
           "why": "這就是全球在地化",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3"
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉"
         },
         {
           "id": "m3",
           "wrong": "一個國家在世界體系中的位置永遠不會改變",
           "correct": "國家的位置可能隨產業升級而改變，例如南韓與臺灣",
           "why": "它們從農業、加工出口逐步發展高科技",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3"
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉"
         }
       ],
       "fog": [
@@ -892,7 +892,7 @@
           ],
           "answer": 1,
           "explain": "曲線兩端的研發和行銷附加價值較高。",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3"
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉"
         },
         {
           "quiz_id": "q2",
@@ -905,7 +905,7 @@
           ],
           "answer": 1,
           "explain": "資訊設備和能力的差異會加深不平等。",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3"
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉"
         },
         {
           "quiz_id": "q3",
@@ -918,7 +918,7 @@
           ],
           "answer": 2,
           "explain": "里程越長，運輸的碳排放通常越多，但也要看運輸與生產方式。",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3"
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉"
         }
       ],
       "scenarios": [
@@ -933,7 +933,7 @@
           ],
           "answer": 2,
           "explain": "企業社會責任要求品牌重視代工廠的勞動條件。",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3"
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉"
         },
         {
           "scenario_id": "s2",
@@ -946,7 +946,7 @@
           ],
           "answer": 0,
           "explain": "有些企業因此分散生產地點。",
-          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3"
+          "source": "108 課綱 地 Bg-Ⅴ-3、地 Ci-Ⅴ-2、地 Ci-Ⅴ-3；SAGE〈Encyclopedia of Human Geography〉"
         }
       ]
     }

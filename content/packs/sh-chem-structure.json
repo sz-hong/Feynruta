@@ -20,28 +20,28 @@
           "point_id": "p1",
           "name": "道耳頓原子說",
           "content": "道耳頓主張物質由原子組成，化學反應是原子重新排列組合",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台",
           "hint": "他怎麼解釋質量守恆？"
         },
         {
           "point_id": "p2",
           "name": "定比定律",
           "content": "同一種化合物不論來源，組成元素的質量比固定",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台",
           "hint": "河水和雨水純化後的水，氫氧比例一樣嗎？"
         },
         {
           "point_id": "p3",
           "name": "同位素的定義",
           "content": "同位素是質子數相同、中子數不同的原子",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台",
           "hint": "碳十二和碳十四差在哪裡？"
         },
         {
           "point_id": "p4",
           "name": "同位素的性質",
           "content": "同一元素的同位素化學性質幾乎相同，物理性質可能不同",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4",
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台",
           "hint": "化學性質主要由哪一種粒子決定？"
         }
       ],
@@ -53,21 +53,21 @@
           "wrong": "同一種元素的原子質量一定完全相同",
           "correct": "同一種元素可能有質量不同的同位素",
           "why": "質子數相同，但中子數可以不同",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台"
         },
         {
           "id": "m2",
           "wrong": "所有的同位素都有放射性",
           "correct": "很多同位素是穩定的，例如碳十二",
           "why": "原子核不穩定的同位素才會放出輻射",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台"
         },
         {
           "id": "m3",
           "wrong": "同位素的化學性質差很多，所以是不同元素",
           "correct": "同位素的質子數和電子數相同，是同一種元素",
           "why": "化學性質主要由電子決定",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台"
         }
       ],
       "fog": [
@@ -187,7 +187,7 @@
           ],
           "answer": 1,
           "explain": "兩者質子數都是 6，中子數分別是 6 和 8。",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台"
         },
         {
           "quiz_id": "q2",
@@ -200,7 +200,7 @@
           ],
           "answer": 3,
           "explain": "同樣兩種元素形成不同化合物時，質量呈簡單整數比。",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台"
         },
         {
           "quiz_id": "q3",
@@ -213,7 +213,7 @@
           ],
           "answer": 1,
           "explain": "元素依原子序（質子數）排列。",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台"
         }
       ],
       "scenarios": [
@@ -228,7 +228,7 @@
           ],
           "answer": 3,
           "explain": "比較剩下的碳十四比例就能推算年代。",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台"
         },
         {
           "scenario_id": "s2",
@@ -241,7 +241,7 @@
           ],
           "answer": 3,
           "explain": "同位素的化學性質幾乎相同，又可由輻射追蹤位置。",
-          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4"
+          "source": "108 課綱 CAa-Vc-2、CAa-Vc-4；臺灣大學科學教育發展中心、香港天文台"
         }
       ]
     },
@@ -255,28 +255,28 @@
           "point_id": "p1",
           "name": "離子鍵",
           "content": "離子鍵是陽離子和陰離子之間的靜電吸引力，常見於金屬與非金屬的化合物",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉",
           "hint": "食鹽裡的鈉和氯各帶什麼電？"
         },
         {
           "point_id": "p2",
           "name": "共價鍵",
           "content": "共價鍵是原子之間共用電子對而形成，常見於非金屬之間",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉",
           "hint": "水分子裡的氫和氧怎麼結合？"
         },
         {
           "point_id": "p3",
           "name": "金屬鍵",
           "content": "金屬鍵是金屬陽離子和自由電子之間的吸引力，自由電子使金屬能導電",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉",
           "hint": "金屬為什麼敲扁了也不會碎？"
         },
         {
           "point_id": "p4",
           "name": "離子化合物的導電性",
           "content": "離子化合物在固態時不導電，熔化或溶於水後離子能移動才導電",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3",
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉",
           "hint": "乾的鹽巴和鹽水，哪一個能導電？"
         }
       ],
@@ -288,21 +288,21 @@
           "wrong": "食鹽由一個一個的氯化鈉分子組成",
           "correct": "食鹽由鈉離子和氯離子交錯排列而成，沒有單獨的分子",
           "why": "離子化合物用簡式表示離子的比例",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉"
         },
         {
           "id": "m2",
           "wrong": "固態的食鹽含有離子，所以能導電",
           "correct": "固態食鹽的離子不能自由移動，所以不導電",
           "why": "要有能移動的帶電粒子才能導電",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉"
         },
         {
           "id": "m3",
           "wrong": "水沸騰時是氫和氧之間的共價鍵斷裂",
           "correct": "水沸騰時斷開的是水分子之間的作用力",
           "why": "水蒸氣仍然是水分子",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉"
         }
       ],
       "fog": [
@@ -422,7 +422,7 @@
           ],
           "answer": 0,
           "explain": "鎂是金屬、氯是非金屬，以離子鍵結合。",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉"
         },
         {
           "quiz_id": "q2",
@@ -435,7 +435,7 @@
           ],
           "answer": 3,
           "explain": "要破壞大量共價鍵非常困難。",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉"
         },
         {
           "quiz_id": "q3",
@@ -448,7 +448,7 @@
           ],
           "answer": 3,
           "explain": "離子晶體則會因同性離子靠近而碎裂。",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉"
         }
       ],
       "scenarios": [
@@ -463,7 +463,7 @@
           ],
           "answer": 3,
           "explain": "離子鍵晶體錯位後同性相斥而碎裂，金屬鍵則不會。",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉"
         },
         {
           "scenario_id": "s2",
@@ -476,7 +476,7 @@
           ],
           "answer": 3,
           "explain": "這些都是離子化合物的典型性質。",
-          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3"
+          "source": "108 課綱 CCb-Vc-1、CCb-Vc-2、CAb-Vc-3；BCcampus〈Introductory Chemistry〉"
         }
       ]
     },
@@ -725,28 +725,28 @@
           "point_id": "p1",
           "name": "蒸餾",
           "content": "蒸餾利用各成分沸點不同，先汽化再冷凝來分離",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心",
           "hint": "酒精和水，哪一個先變成蒸氣？"
         },
         {
           "point_id": "p2",
           "name": "萃取",
           "content": "萃取利用物質在不同溶劑中溶解度的差異來分離",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心",
           "hint": "泡茶是把茶葉裡的什麼帶出來？"
         },
         {
           "point_id": "p3",
           "name": "層析",
           "content": "層析利用各成分在固定相和移動相之間的附著力不同，使移動速率不同而分離",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心",
           "hint": "墨水滴在濾紙上為什麼會分成幾種顏色？"
         },
         {
           "point_id": "p4",
           "name": "自來水處理",
           "content": "自來水處理大致依序為混凝沉澱、過濾、消毒",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1",
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心",
           "hint": "明礬加進濁水會發生什麼事？"
         }
       ],
@@ -758,21 +758,21 @@
           "wrong": "煮沸可以把硬水中所有的鈣鎂離子都除去",
           "correct": "煮沸只能除去暫時硬水的部分鈣鎂離子",
           "why": "含硫酸根或氯離子的永久硬水，要用離子交換等方法處理",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心"
         },
         {
           "id": "m2",
           "wrong": "蒸餾酒精水溶液一次就能得到百分之百的酒精",
           "correct": "蒸餾出的蒸氣仍含有水，單次蒸餾得不到純酒精",
           "why": "酒精和水的沸點相近，又會一起汽化",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心"
         },
         {
           "id": "m3",
           "wrong": "明礬能直接殺死水中的細菌",
           "correct": "明礬使細小顆粒聚集沉澱，殺菌要靠氯或臭氧",
           "why": "混凝和消毒是不同的步驟",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心"
         }
       ],
       "fog": [
@@ -892,7 +892,7 @@
           ],
           "answer": 0,
           "explain": "在分餾塔中不同沸點範圍的成分在不同高度冷凝。",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心"
         },
         {
           "quiz_id": "q2",
@@ -905,7 +905,7 @@
           ],
           "answer": 2,
           "explain": "施加壓力讓水分子通過半透膜。",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心"
         },
         {
           "quiz_id": "q3",
@@ -918,7 +918,7 @@
           ],
           "answer": 3,
           "explain": "鈉離子不會和肥皂產生沉澱。",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心"
         }
       ],
       "scenarios": [
@@ -933,7 +933,7 @@
           ],
           "answer": 2,
           "explain": "色素和辣椒素容易溶在油中。",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心"
         },
         {
           "scenario_id": "s2",
@@ -946,7 +946,7 @@
           ],
           "answer": 3,
           "explain": "暫時硬水受熱會產生碳酸鈣等沉澱，可用醋清除。",
-          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1"
+          "source": "108 課綱 CCa-Ⅴc-1、CMc-Vc-1；食力、臺灣大學環安衛中心"
         }
       ]
     }

@@ -20,28 +20,28 @@
           "point_id": "p1",
           "name": "廣義的氧化",
           "content": "氧化是物質失去電子的反應",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材",
           "hint": "鋅變成鋅離子時，電子跑去哪裡？"
         },
         {
           "point_id": "p2",
           "name": "廣義的還原",
           "content": "還原是物質得到電子的反應",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材",
           "hint": "銅離子變成銅要得到什麼？"
         },
         {
           "point_id": "p3",
           "name": "氧化劑",
           "content": "氧化劑使別的物質氧化，自己得到電子而被還原",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材",
           "hint": "漂白水讓色素褪色時，誰得到電子？"
         },
         {
           "point_id": "p4",
           "name": "還原劑",
           "content": "還原劑使別的物質還原，自己失去電子而被氧化",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材",
           "hint": "維生素 C 常當抗氧化劑，它自己會怎樣？"
         }
       ],
@@ -53,21 +53,21 @@
           "wrong": "沒有氧氣參加的反應就不是氧化還原反應",
           "correct": "只要有電子轉移就是氧化還原反應",
           "why": "鋅和銅離子的反應沒有氧，仍是氧化還原",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2"
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
         },
         {
           "id": "m2",
           "wrong": "氧化劑在反應中自己被氧化",
           "correct": "氧化劑自己被還原，讓對方被氧化",
           "why": "氧化劑得到電子",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2"
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
         },
         {
           "id": "m3",
           "wrong": "鋅銅電池中，電子從銅極經導線流向鋅極",
           "correct": "電子從較活潑的鋅極經導線流向銅極",
           "why": "鋅比較容易失去電子",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2"
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
         }
       ],
       "fog": [
@@ -186,7 +186,7 @@
           ],
           "answer": 3,
           "explain": "鋅失去電子被氧化，所以是還原劑。",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2"
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
         },
         {
           "quiz_id": "q2",
@@ -199,7 +199,7 @@
           ],
           "answer": 1,
           "explain": "中和反應沒有電子轉移。",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2"
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
         },
         {
           "quiz_id": "q3",
@@ -212,7 +212,7 @@
           ],
           "answer": 3,
           "explain": "離子移動平衡了兩杯的電荷，電池才能持續放電。",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2"
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
         }
       ],
       "scenarios": [
@@ -227,7 +227,7 @@
           ],
           "answer": 2,
           "explain": "維生素 C 是還原劑。",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2"
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
         },
         {
           "scenario_id": "s2",
@@ -240,7 +240,7 @@
           ],
           "answer": 3,
           "explain": "鐵的活性比銅大，較易失去電子。",
-          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2"
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
         }
       ]
     },
@@ -254,28 +254,28 @@
           "point_id": "p1",
           "name": "阿瑞尼斯酸鹼",
           "content": "依阿瑞尼斯的學說，在水中解離出氫離子的是酸，解離出氫氧根離子的是鹼",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts",
           "hint": "鹽酸在水中會放出哪種離子？"
         },
         {
           "point_id": "p2",
           "name": "強酸與弱酸",
           "content": "在水中幾乎完全解離的是強酸，只有部分解離的是弱酸",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts",
           "hint": "醋酸分子在水裡全部都拆開了嗎？"
         },
         {
           "point_id": "p3",
           "name": "水的自解離",
           "content": "純水會微量解離出等量的氫離子和氫氧根離子，所以呈中性",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts",
           "hint": "純水的導電性為什麼很差但不是零？"
         },
         {
           "point_id": "p4",
           "name": "pH 與濃度",
           "content": "pH 值每減少 1，氫離子濃度變成原來的 10 倍",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts",
           "hint": "pH 3 和 pH 4，氫離子濃度差多少倍？"
         }
       ],
@@ -287,21 +287,21 @@
           "wrong": "強酸就是濃度很高的酸",
           "correct": "強酸是指解離程度高，和濃度無關",
           "why": "稀鹽酸仍是強酸，濃醋酸仍是弱酸",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4"
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
         },
         {
           "id": "m2",
           "wrong": "pH 6 的酸性是 pH 3 的一半",
           "correct": "pH 3 的氫離子濃度是 pH 6 的 1000 倍",
           "why": "pH 每差 1，氫離子濃度差 10 倍",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4"
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
         },
         {
           "id": "m3",
           "wrong": "分子式裡有 OH 的物質溶於水都是鹼",
           "correct": "乙醇含有 OH，但在水中不解離出氫氧根離子，不是鹼",
           "why": "要看能不能在水中解離出氫氧根離子",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4"
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
         }
       ],
       "fog": [
@@ -421,7 +421,7 @@
           ],
           "answer": 2,
           "explain": "鹽酸幾乎完全解離，氫離子較多。",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4"
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
         },
         {
           "quiz_id": "q2",
@@ -434,7 +434,7 @@
           ],
           "answer": 3,
           "explain": "氫離子和氫氧根離子一樣多，所以仍是中性。",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4"
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
         },
         {
           "quiz_id": "q3",
@@ -447,7 +447,7 @@
           ],
           "answer": 2,
           "explain": "碳酸在水中只有少部分解離。",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4"
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
         }
       ],
       "scenarios": [
@@ -462,7 +462,7 @@
           ],
           "answer": 2,
           "explain": "氫氧化鎂溶解度小，較溫和。",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4"
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
         },
         {
           "scenario_id": "s2",
@@ -475,7 +475,7 @@
           ],
           "answer": 2,
           "explain": "反應速率和溶液中的氫離子濃度有關。",
-          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4"
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
         }
       ]
     },

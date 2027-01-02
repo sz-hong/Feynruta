@@ -20,28 +20,28 @@
           "point_id": "p1",
           "name": "微粒說與波動說",
           "content": "歷史上牛頓支持光的微粒說，惠更斯提出光的波動說",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6",
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史",
           "hint": "兩種說法怎麼解釋折射？"
         },
         {
           "point_id": "p2",
           "name": "干涉",
-          "content": "兩道光波重疊時，會因相長或相消而產生明暗相間的條紋",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6",
+          "content": "同一光源分出的兩道光波重疊時，會因相長或相消而產生明暗相間的條紋",
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史",
           "hint": "肥皂泡為什麼有彩色？"
         },
         {
           "point_id": "p3",
           "name": "繞射",
           "content": "波遇到障礙物或狹縫時會偏離直線前進，縫寬和波長越接近，現象越明顯",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6",
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史",
           "hint": "為什麼隔著牆聽得到人聲卻看不到人？"
         },
         {
           "point_id": "p4",
           "name": "折射的證據",
           "content": "波動說預測光在水中的速率比在空氣中慢，後來的測量結果支持波動說",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6",
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史",
           "hint": "微粒說的預測剛好相反，怎麼判斷誰對？"
         }
       ],
@@ -53,21 +53,21 @@
           "wrong": "光永遠走直線，不會繞過障礙物",
           "correct": "光遇到狹縫或障礙物邊緣會繞射",
           "why": "光的波長很短，平常不容易察覺",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史"
         },
         {
           "id": "m2",
           "wrong": "兩道光疊加在一起一定會更亮",
           "correct": "兩道光的波峰遇到波谷時會相消而變暗",
           "why": "干涉條紋的暗紋就是這樣來的",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史"
         },
         {
           "id": "m3",
           "wrong": "雙狹縫實驗的條紋證明光是小顆粒",
           "correct": "明暗相間的干涉條紋支持光具有波動性",
           "why": "純粹的顆粒只會在兩條縫後方形成兩道亮紋",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史"
         }
       ],
       "fog": [
@@ -83,7 +83,7 @@
             },
             {
               "id": "s2",
-              "text": "兩道光波重疊時，會因相長或相消而產生明暗相間的條紋。",
+              "text": "同一光源分出的兩道光波重疊時，會因相長或相消而產生明暗相間的條紋。",
               "is_error": false
             },
             {
@@ -187,7 +187,7 @@
           ],
           "answer": 1,
           "explain": "楊格在 19 世紀初進行了著名的雙狹縫實驗。",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史"
         },
         {
           "quiz_id": "q2",
@@ -200,7 +200,7 @@
           ],
           "answer": 0,
           "explain": "波長和門窗大小相近時，繞射明顯。",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史"
         },
         {
           "quiz_id": "q3",
@@ -213,7 +213,7 @@
           ],
           "answer": 1,
           "explain": "薄膜前後表面的反射光互相干涉。",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史"
         }
       ],
       "scenarios": [
@@ -228,7 +228,7 @@
           ],
           "answer": 1,
           "explain": "細密軌道的間距和可見光的波長相近。",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史"
         },
         {
           "scenario_id": "s2",
@@ -241,7 +241,7 @@
           ],
           "answer": 2,
           "explain": "這是相消性干涉的應用。",
-          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-3、PKa-Ⅴc-5、PKa-Ⅴc-6；美國物理學會、聖安德魯斯大學數學史"
         }
       ]
     },
@@ -255,28 +255,28 @@
           "point_id": "p1",
           "name": "電磁波的產生",
           "content": "變動的電場會產生磁場，變動的磁場會產生電場，交互影響而向外傳播",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6",
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述",
           "hint": "手機天線裡的電荷在做什麼？"
         },
         {
           "point_id": "p2",
           "name": "不需介質",
           "content": "電磁波可以在真空中傳播，所有電磁波在真空中的速率都等於光速",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6",
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述",
           "hint": "遠方星星的光怎麼穿過太空？"
         },
         {
           "point_id": "p3",
           "name": "電磁波譜",
           "content": "電磁波依頻率由低到高，大致為無線電波、微波、紅外線、可見光、紫外線、X 射線、伽瑪射線",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6",
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述",
           "hint": "紅外線在紅光的哪一邊？"
         },
         {
           "point_id": "p4",
           "name": "馬克士威與赫茲",
           "content": "馬克士威從理論預測電磁波存在並推論光是電磁波，赫茲用實驗證實",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6",
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述",
           "hint": "理論和實驗，哪一個先出現？"
         }
       ],
@@ -288,21 +288,21 @@
           "wrong": "無線電波是一種聲波",
           "correct": "無線電波是電磁波，能在真空中傳播",
           "why": "收音機把電磁波的訊號轉成聲音，我們才聽得到",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述"
         },
         {
           "id": "m2",
           "wrong": "頻率越高的電磁波在真空中跑得越快",
           "correct": "各種電磁波在真空中的速率都相同",
           "why": "頻率越高則波長越短，兩者乘積不變",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述"
         },
         {
           "id": "m3",
           "wrong": "所有的電磁波輻射都會致癌",
-          "correct": "紫外線、X 射線等高頻電磁波才有足夠能量使原子游離而傷害 DNA",
+          "correct": "紫外線、X 射線等高頻電磁波的光子能量大，才容易傷害 DNA 而致癌",
           "why": "可見光和無線電波的光子能量很小",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述"
         }
       ],
       "fog": [
@@ -386,7 +386,7 @@
           "reason_choices": [
             "電磁波都不會影響人體",
             "所有電磁波的光子能量都一樣大，所以照射越久就一定越容易致癌",
-            "紫外線、X 射線等高頻電磁波才有足夠能量使原子游離而傷害 DNA"
+            "紫外線、X 射線等高頻電磁波的光子能量大，才容易傷害 DNA 而致癌"
           ],
           "correct_choice": 2
         }
@@ -422,7 +422,7 @@
           ],
           "answer": 1,
           "explain": "超聲波是聲波，需要介質。",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述"
         },
         {
           "quiz_id": "q2",
@@ -435,7 +435,7 @@
           ],
           "answer": 1,
           "explain": "頻率越低，波長越長。",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述"
         },
         {
           "quiz_id": "q3",
@@ -448,7 +448,7 @@
           ],
           "answer": 0,
           "explain": "所以電磁波是橫波。",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述"
         }
       ],
       "scenarios": [
@@ -463,7 +463,7 @@
           ],
           "answer": 3,
           "explain": "有溫度的物體會放出熱輻射，體溫附近以紅外線為主。",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述"
         },
         {
           "scenario_id": "s2",
@@ -476,7 +476,7 @@
           ],
           "answer": 0,
           "explain": "金屬中的自由電子使外來電磁波難以進入。",
-          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6"
+          "source": "108 課綱 PKa-Ⅴc-7、PKc-Ⅴc-5、PKc-Ⅴc-6；NASA、深圳大學醫學部綜述"
         }
       ]
     },
@@ -490,28 +490,28 @@
           "point_id": "p1",
           "name": "靠近時",
           "content": "波源和觀察者互相靠近時，觀察者收到的頻率變高",
-          "source": "108 課綱 PKa-Ⅴc-2",
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic",
           "hint": "救護車開過來時，音調聽起來如何？"
         },
         {
           "point_id": "p2",
           "name": "遠離時",
           "content": "波源和觀察者互相遠離時，觀察者收到的頻率變低",
-          "source": "108 課綱 PKa-Ⅴc-2",
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic",
           "hint": "救護車開走後，音調怎麼變？"
         },
         {
           "point_id": "p3",
           "name": "波源頻率不變",
           "content": "都卜勒效應中，改變的是觀察者收到的頻率，波源發出的頻率並沒有改變",
-          "source": "108 課綱 PKa-Ⅴc-2",
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic",
           "hint": "車上的駕駛聽到的警笛有變嗎？"
         },
         {
           "point_id": "p4",
           "name": "光也適用",
           "content": "光也有都卜勒效應，遠離我們的星系，光譜會往紅光端偏移",
-          "source": "108 課綱 PKa-Ⅴc-2",
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic",
           "hint": "天文學家怎麼知道宇宙在膨脹？"
         }
       ],
@@ -523,21 +523,21 @@
           "wrong": "救護車靠近時音調變高，是因為警笛越響越大聲",
           "correct": "音調變高是收到的頻率變高，和音量無關",
           "why": "靠近時音量確實變大，但那是另一件事",
-          "source": "108 課綱 PKa-Ⅴc-2"
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic"
         },
         {
           "id": "m2",
           "wrong": "救護車經過時，是司機調高了警笛的音調",
           "correct": "警笛的頻率不變，是相對運動使聽到的頻率改變",
           "why": "車上的人聽到的音調一直相同",
-          "source": "108 課綱 PKa-Ⅴc-2"
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic"
         },
         {
           "id": "m3",
           "wrong": "只有聲音才有都卜勒效應",
           "correct": "聲波、光波等各種波都有都卜勒效應",
           "why": "星系光譜的紅移就和光源遠離有關",
-          "source": "108 課綱 PKa-Ⅴc-2"
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic"
         }
       ],
       "fog": [
@@ -656,7 +656,7 @@
           ],
           "answer": 3,
           "explain": "遠離時收到的頻率變低。",
-          "source": "108 課綱 PKa-Ⅴc-2"
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic"
         },
         {
           "quiz_id": "q2",
@@ -669,7 +669,7 @@
           ],
           "answer": 1,
           "explain": "紅移支持宇宙膨脹的看法。",
-          "source": "108 課綱 PKa-Ⅴc-2"
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic"
         },
         {
           "quiz_id": "q3",
@@ -682,7 +682,7 @@
           ],
           "answer": 1,
           "explain": "兩者沒有相對運動，就沒有都卜勒效應。",
-          "source": "108 課綱 PKa-Ⅴc-2"
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic"
         }
       ],
       "scenarios": [
@@ -697,7 +697,7 @@
           ],
           "answer": 0,
           "explain": "車子移動使反射波頻率改變，可換算車速。",
-          "source": "108 課綱 PKa-Ⅴc-2"
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic"
         },
         {
           "scenario_id": "s2",
@@ -710,7 +710,7 @@
           ],
           "answer": 0,
           "explain": "流動的血球使反射波頻率改變。",
-          "source": "108 課綱 PKa-Ⅴc-2"
+          "source": "108 課綱 PKa-Ⅴc-2；Mayo Clinic"
         }
       ]
     },

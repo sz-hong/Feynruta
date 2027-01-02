@@ -140,7 +140,7 @@ python -m backend.ai.eval_prompts
 | 高中物理／化學 | `sh-physics-`、`sh-chem-` | 運動與引力、波與量子；物質的組成與結構、反應與環境 |
 | 高中歷史／地理／公民 | `sh-social-` | 臺灣東亞與世界；自然人口與全球化；經濟政府與人權 |
 
-後 20 包各 4 個概念，只收觀念題、不收計算題，對應 108 課綱的學習內容代碼（規則見 [data-model.md](data-model.md) §3.1）。它們的 `status` 是 `draft`：內容由 AI 依課綱編寫並上網查證部分事實，**還沒有經過教師審核**。審核後把 `status` 改成 `reviewed`。
+後 20 包各 4 個概念，只收觀念題、不收計算題，對應 108 課綱的學習內容代碼（規則見 [data-model.md](data-model.md) §3.1）。它們的 `status` 是 `draft`：內容由 AI 依課綱編寫，並以網路搜尋摘要核對主要事實，**還沒有經過教師審核**。審核後把 `status` 改成 `reviewed`。
 
 每個概念包含：
 

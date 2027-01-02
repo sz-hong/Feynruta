@@ -12,7 +12,7 @@
 
 ## 另外查證的概念
 
-這些概念上網查過部分事實（多為搜尋結果的摘要，不是逐頁全文核對）。沒有列出的概念只依課綱範圍與一般學科知識編寫。
+80 個概念都上網查過主要事實。查證方式是比對搜尋結果的摘要，**沒有逐頁讀過原文**；每個概念只查最容易出錯的說法，不是每一題都有來源。
 
 | 概念 | 來源 |
 | --- | --- |
@@ -41,3 +41,65 @@
 | 人口轉型 | [國家發展委員會](https://ebp.ndc.gov.tw/wp-content/uploads/2023/01/議題觀測-我國最新人口趨勢與展望-廖育嶒.pdf) |
 | 倒閣與解散國會 | [數位時代](https://www.bnext.com.tw/article/83001/no-confidence-vote-2025) |
 | 比例原則 | [司法院憲法法庭](https://cons.judicial.gov.tw/download/download.aspx?id=486804) |
+| 靜電 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/110/plans/35480/reviews/課程資料.pdf) |
+| 電流與電阻 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/112/plans/63732/reviews/課程資料.pdf) |
+| 電流磁效應 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/109/plans/23111/reviews/127979) |
+| 電磁感應 | [關鍵評論網（發電與輸電）](https://www.thenewslens.com/article/119785) |
+| 作用力與反作用力 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/111/plans/48736/reviews/課程資料.pdf) |
+| 浮力 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/113/plans/108188/reviews/課程資料.pdf) |
+| 溫度與熱 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/112/plans/72735/reviews/課程資料.pdf) |
+| 比熱、海陸風 | [美國 USGS](https://usgs.gov/special-topics/water-science-school/science/specific-heat-capacity-and-water)、[NOAA](https://www.noaa.gov/jetstream/ocean/sea-breeze) |
+| 熱的傳播 | [食力](https://www.foodnext.net/column/columnist/paper/4111142113) |
+| 能量守恆 | [臺灣師範大學物理系講義](https://phy.ntnu.edu.tw/~chchang/Notes25%20GR/3-3-Energy.pdf) |
+| 物質三態的迷思 | [臺灣師範大學學位論文](https://etds.lib.ntnu.edu.tw/thesis/detail/cc93304742f95dddfb18a6ba437aa0d4)、[英國皇家化學學會](https://edu.rsc.org/changes-of-state/students-ideas-about-changes-of-state-beyond-appearances/4017768.article) |
+| 純物質與混合物 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/109/plans/21978/reviews/reflect-N.pdf) |
+| 原子結構 | [臺灣師範大學物理系講義](https://home.phy.ntnu.edu.tw/~ccchen/phy1/ch2.pdf) |
+| 週期表、氬氣燈泡 | [臺灣大學普通化學實驗](https://teaching.ch.ntu.edu.tw/gclab/wp-content/uploads/A11-週期表.pdf)、[美國 Los Alamos 國家實驗室](https://periodic.lanl.gov/18.shtml) |
+| 質量守恆 | [臺北市教學資源（興福國中理化）](https://tmrc.tiec.tp.edu.tw/resfle/upload/RSR201003041136493HT/FLE20100304120155LIH.doc) |
+| 氧化還原、鎂與二氧化碳 | [Popular Science〈Let Burning Metals Lie〉](https://www.popsci.com/diy/article/2008-06/let-burning-metals-lie/) |
+| 聲音三要素 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/114/plans/119425/reviews/課程資料.pdf) |
+| 視深 | [臺灣師範大學科學教育中心](https://www.sec.ntnu.edu.tw/uploads/asset/data/62564113381784d09345bd8b/04-03%E8%A6%96%E6%B7%B1.pdf) |
+| 遮住一半透鏡 | [美國科羅拉多大學](https://physicslabs.colorado.edu/demos/optics/geometrical-optics/thin-lens/convex-lens/)、[普渡大學物理示範](https://www.physics.purdue.edu/demos/display_page.php?item=7A-34) |
+| 色光與三原色 | [香港天文台](https://www.hko.gov.hk/tc/education/earth-science/optical-phenomena/00355-what-are-primary-colours.html)、[臺灣師範大學物理系](https://phy.ntnu.edu.tw/~wdchen/doc/new/92models/model45-6.doc) |
+| 匯率 | [關鍵評論網](https://www.thenewslens.com/article/255110)、[聯合報](https://udn.com/news/story/7239/9618764) |
+| 聯合行為 | [臺北高等行政法院判決](https://judgment.judicial.gov.tw/FILES/TPBA/112%2c%e8%a8%b4%2c426%2c20251231%2c1.pdf)、[臺北市法規查詢系統（公平交易法）](https://laws.gov.taipei/law/File/0000157750) |
+| 行政院院長任命、監察權 | [司法院憲法法庭](https://cons.judicial.gov.tw/download/download.aspx?id=423631) |
+| 法律名稱、憲法審查 | [《中央法規標準法》](https://laws.gov.taipei/law/LawSearch/LawArticleContent/FL000792)、[《憲法訴訟法》](https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=a0030159) |
+| 北回歸線 | [農業部](https://www.moa.gov.tw/ws.php?id=2507782) |
+| 臺灣海岸 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/112/plans/69530/reviews/課程資料.pdf) |
+| 油棕與霾害 | [關鍵評論網](https://www.thenewslens.com/article/270595) |
+| 穆斯林人口、薩赫爾沙漠化 | [Pew Research Center](https://www.pewresearch.org/religion/2025/06/09/muslim-population-change/)、[EBSCO](https://www.ebsco.com/research-starters/earth-and-atmospheric-sciences/sahel-drought) |
+| 歐元使用國 | [歐盟官方網站](https://european-union.europa.eu/institutions-law-budget/euro/countries-using-euro_en) |
+| 雨林土壤 | [亞馬孫高塔觀測站（ATTO）](https://www.attoproject.org/highly-productive-ecosystems-on-nutrient-depleted-soils/) |
+| 郡縣與科舉 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/111/plans/48669/reviews/課程資料.pdf) |
+| 五四運動 | [風傳媒](https://www.storm.mg/article/1246256)、[中國文化研究院](https://chiculture.org.hk/en/photo-story/1560) |
+| 韓戰與美臺關係 | [美國在台協會年表](https://web-archive-2017.ait.org.tw/zh/uschina-chronology-1950.html)、[政治大學學位論文](https://ah.lib.nccu.edu.tw/bitstream/140.119/59716/1/800401.pdf) |
+| 文藝復興與宗教改革 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/110/plans/31505/reviews/課程資料.pdf) |
+| 法國大革命與啟蒙 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/111/plans/43963/reviews/課程資料.pdf) |
+| 工業革命 | [World History Encyclopedia](https://www.worldhistory.org/trans/zh/2-2226/)、[臺北市教學資源](https://tmrc.tiec.tp.edu.tw/resfle/upload/RSR20180409164509IIA/工業革命%28Industrial%20Revolution%29.pdf) |
+| 一戰起因、納粹掌權 | [美國大屠殺紀念博物館](https://encyclopedia.ushmm.org/content/en/article/the-nazi-rise-to-power) |
+| 鋅銅電池與鹽橋 | [彰化縣公開授課教材](https://www.openclass.chc.edu.tw/years/113/plans/91749/reviews/課程資料.pdf) |
+| 純水 pH 與溫度 | [LibreTexts](https://chem.libretexts.org/Bookshelves/Physical_and_Theoretical_Chemistry_Textbook_Maps/Supplemental_Modules_%28Physical_and_Theoretical_Chemistry%29/Acids_and_Bases/Acids_and_Bases_in_Aqueous_Solutions/The_pH_Scale/Temperature_Dependence_of_the_pH_of_pure_Water) |
+| 原子說、碳十四 | [臺灣大學科學教育發展中心](https://case.ntu.edu.tw/CASTUDIO/Files/speech/Ref/CS0099S1B02_19.pdf)、[香港天文台](https://www.hko.gov.hk/tc/education/radiation/ionizing-radiation/00291-halflife.html) |
+| 固體的鍵結 | [BCcampus〈Introductory Chemistry〉](https://opentextbc.ca/introductorychemistryclone/chapter/solids/) |
+| 淨水流程 | [食力](https://www.foodnext.net/issue/paper/4593787573)、[臺灣大學環安衛中心](https://esh.ntu.edu.tw/epc/doc/team4/%E6%A0%A1%E5%9C%92%E7%94%A8%E6%B0%B4%E7%B6%AD%E8%AD%B7%E7%AE%A1%E7%90%86%E6%89%8B%E5%86%8A.pdf) |
+| 伽利略斜面 | [臺灣師範大學物理系姚珩〈伽利略〉](https://phy.ntnu.edu.tw/~yao/Galileo-1.pdf) |
+| 克卜勒定律、近日點 | [臺灣師範大學物理系姚珩〈克卜勒〉](https://phy.ntnu.edu.tw/~yao/kepler-revisit.pdf)、[EarthSky](https://earthsky.org/astronomy-essentials/earth-comes-closest-to-sun-every-year-in-early-january/) |
+| 四種基本交互作用 | [南臺科技大學通識教材](https://genedu.stust.edu.tw/Sysid/genedu/621GEP/GEP07/gep0761_04.pdf) |
+| 光的波動說、水中光速 | [美國物理學會](https://aps.org/publications/apsnews/200805/physicshistory.cfm)、[聖安德魯斯大學數學史](https://mathshistory.st-andrews.ac.uk/Biographies/Foucault/) |
+| 電磁波譜、紫外線與 DNA | [NASA](https://science.nasa.gov/ems)、[深圳大學醫學部綜述](https://med.szu.edu.cn/kxyj/gjqk/latestarticles/content_4761) |
+| 都卜勒超音波 | [Mayo Clinic](https://www.mayoclinic.org/zh-hans/doppler-ultrasound/expert-answers/faq-20058452) |
+| 價格上限 | [基隆市中山高中公民試題詳解](https://csjh.kl.edu.tw/books/file/193/109-2-1%E9%AB%98%E4%BA%8C%E6%84%9B%E5%85%AC%E6%B0%91_%E6%95%99%E5%B8%AB%E5%8D%B7.doc) |
+| 外部性與公共財 | [臺灣大學高中微課程](https://homepage.ntu.edu.tw/~josephw/HighSchoolMiniCourse_2_week4_Fan_BK-E-externality.pdf) |
+| 中地理論、仕紳化 | [地理種子教師團隊講義](https://resource.learnmode.net/upload/flip/book/71/71b9e36fc8e1d553/07572f07719c.pdf)、[Frontiers 期刊論文](https://www.frontiersin.org/journals/environmental-science/articles/10.3389/fenvs.2022.992092/epub) |
+| 世界體系 | [SAGE〈Encyclopedia of Human Geography〉](https://sk.sagepub.com/ency/edvol/embed/humangeography/chpt/world-systems-theory) |
+| 盧梭、貝佛里奇報告 | [宜蘭大學通識教育中心](https://gec.niu.edu.tw/var/file/51/1051/img/128677702.pdf)、[英國國家檔案館](https://blog.nationalarchives.gov.uk/beveridge-report-foundations-welfare-state) |
+
+## 沒有找到直接來源的細節
+
+下列內容是一般學科知識，搜尋時沒有找到直接寫明的來源，審核時請優先看：
+
+- **理化**：油罐車接地、悠遊卡感應、高山上包裝鼓起、鈉保存在石油中、放射性碘檢查、馬克士威與赫茲的貢獻、接觸力的本質是電磁力
+- **歷史**：魯迅《狂人日記》、大躍進、美援麵粉袋、經濟特區、羅斯福新政、沃斯通克拉夫特、《世界人權宣言》的背景
+- **地理**：山地與丘陵的面積比例、沖積扇、綠色革命、塔爾沙漠、魯爾區、挪威峽灣、印加帝國、非洲國界、時空壓縮、全球在地化、微笑曲線
+- **公民**：貨幣的三種功能、自來水的自然獨占、考試院職權、聲請憲法審查前要用盡救濟途徑

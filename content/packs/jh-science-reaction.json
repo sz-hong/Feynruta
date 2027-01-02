@@ -20,28 +20,28 @@
           "point_id": "p1",
           "name": "化學變化的特徵",
           "content": "化學變化會產生新的物質，常伴隨氣體、沉澱、顏色或溫度的變化",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3",
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）",
           "hint": "鐵生鏽和冰熔化有什麼不一樣？"
         },
         {
           "point_id": "p2",
           "name": "原子重新排列",
           "content": "化學反應中，原子的種類和數目不變，只是重新排列組合",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3",
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）",
           "hint": "積木拆開再組合，積木的數量會變嗎？"
         },
         {
           "point_id": "p3",
           "name": "質量守恆",
           "content": "化學反應前後，反應物的總質量等於生成物的總質量",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3",
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）",
           "hint": "在密封瓶裡燃燒東西，瓶子會變輕嗎？"
         },
         {
           "point_id": "p4",
           "name": "吸熱與放熱",
           "content": "化學反應常伴隨能量變化，放出熱的是放熱反應，吸收熱的是吸熱反應",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3",
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）",
           "hint": "暖暖包裡發生的是哪一種？"
         }
       ],
@@ -53,21 +53,21 @@
           "wrong": "木頭燒完只剩下灰，所以質量減少了一部分不見了",
           "correct": "減少的質量變成氣體跑到空氣中，總質量不變",
           "why": "把產生的二氧化碳和水蒸氣也算進去就相等",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3"
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）"
         },
         {
           "id": "m2",
           "wrong": "化學反應會產生全新種類的原子",
           "correct": "化學反應只改變原子的排列，不改變原子的種類",
           "why": "產生新原子要靠核反應",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3"
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）"
         },
         {
           "id": "m3",
           "wrong": "有氣泡產生就一定是化學變化",
           "correct": "有氣泡不一定是化學變化，例如水沸騰就是物理變化",
           "why": "要看有沒有新的物質產生",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3"
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）"
         }
       ],
       "fog": [
@@ -187,7 +187,7 @@
           ],
           "answer": 2,
           "explain": "牛奶變酸產生了乳酸等新物質。",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3"
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）"
         },
         {
           "quiz_id": "q2",
@@ -200,7 +200,7 @@
           ],
           "answer": 1,
           "explain": "化學反應只是原子重新排列。",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3"
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）"
         },
         {
           "quiz_id": "q3",
@@ -213,7 +213,7 @@
           ],
           "answer": 3,
           "explain": "沒有物質進出，質量守恆。",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3"
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）"
         }
       ],
       "scenarios": [
@@ -228,7 +228,7 @@
           ],
           "answer": 0,
           "explain": "增加的是化合進去的氧的質量。",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3"
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）"
         },
         {
           "scenario_id": "s2",
@@ -241,7 +241,7 @@
           ],
           "answer": 2,
           "explain": "鐵粉和氧氣反應放出熱。",
-          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3"
+          "source": "108 課綱 Ja-Ⅳ-1、Ja-Ⅳ-2、Ja-Ⅳ-3；臺北市教學資源（興福國中理化）"
         }
       ]
     },
@@ -255,28 +255,28 @@
           "point_id": "p1",
           "name": "氧化的定義",
           "content": "狹義的氧化是物質與氧結合的反應",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4",
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉",
           "hint": "鐵生鏽時，鐵和什麼結合？"
         },
         {
           "point_id": "p2",
           "name": "還原的定義",
           "content": "狹義的還原是氧化物失去氧的反應",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4",
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉",
           "hint": "煉鐵時，鐵礦中的氧被誰拿走？"
         },
         {
           "point_id": "p3",
           "name": "同時發生",
           "content": "氧化和還原一定同時發生，一方得到氧，另一方就失去氧",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4",
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉",
           "hint": "有人借出東西，就一定有人怎樣？"
         },
         {
           "point_id": "p4",
           "name": "金屬活性",
           "content": "活性越大的金屬越容易和氧結合",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4",
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉",
           "hint": "金飾放很久為什麼還是亮亮的？"
         }
       ],
@@ -288,21 +288,21 @@
           "wrong": "鐵只要碰到水就會生鏽，和氧氣無關",
           "correct": "鐵生鏽需要水和氧氣同時存在",
           "why": "放在煮沸去氧並隔絕空氣的水中，鐵釘不易生鏽",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4"
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉"
         },
         {
           "id": "m2",
           "wrong": "生鏽只在表面發生，所以鐵永遠不會鏽穿",
           "correct": "鐵鏽疏鬆，水和氧氣能繼續進入，鐵會一直鏽下去",
           "why": "鋁的氧化層緻密，才能保護內部",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4"
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉"
         },
         {
           "id": "m3",
           "wrong": "所有的氧化反應都會起火燃燒",
           "correct": "氧化有快有慢，生鏽就是不會起火的緩慢氧化",
           "why": "燃燒是劇烈而發光發熱的氧化",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4"
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉"
         }
       ],
       "fog": [
@@ -421,7 +421,7 @@
           ],
           "answer": 2,
           "explain": "氧化鐵失去氧，發生還原。",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4"
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉"
         },
         {
           "quiz_id": "q2",
@@ -434,7 +434,7 @@
           ],
           "answer": 0,
           "explain": "隔絕空氣和水，避免劇烈反應。",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4"
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉"
         },
         {
           "quiz_id": "q3",
@@ -447,7 +447,7 @@
           ],
           "answer": 1,
           "explain": "鋅活性比鐵大，能保護鐵。",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4"
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉"
         }
       ],
       "scenarios": [
@@ -462,7 +462,7 @@
           ],
           "answer": 3,
           "explain": "果肉中的成分被氧化才會變色。",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4"
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉"
         },
         {
           "scenario_id": "s2",
@@ -475,7 +475,7 @@
           ],
           "answer": 1,
           "explain": "鎂活性大，能和二氧化碳反應。",
-          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4"
+          "source": "108 課綱 Jc-Ⅳ-1、Jc-Ⅳ-3、Jc-Ⅳ-4；Popular Science〈Let Burning Metals Lie〉"
         }
       ]
     },
