@@ -228,7 +228,7 @@ const CASES = {
     const p2 = await me(page);
     const moved = Math.hypot(p1.x - p0.x, p1.z - p0.z) + Math.hypot(p2.x - p0.x, p2.z - p0.z);
     const labSends = (await sends(page)).filter(s => s.action === "EXP_LAB").map(s => s.payload.action);
-    return [focus && moved < 1e-6 && /你的旗：晨線內，答對/.test(reveal)
+    return [focus && moved < 1e-6 && /✓ 答對你的旗：晨線內/.test(reveal)
       && JSON.stringify(labSends) === JSON.stringify(["predict", "move", "evidence"]), { focus, moved, labSends, reveal: reveal.slice(0, 200) }];
   },
   async leave_restores_walking(page) {
@@ -1004,6 +1004,42 @@ const CASES = {
     }
     const a = out["true"], b = out["undefined"];
     return [a.done === "已跟著說明完成" && !a.gain && a.t.includes("正午太陽最高") && b.done === null && b.gain, out];
+  },
+  async lab_text_and_options_are_readable(page) {                  // SPEC-UI §7.1「盤面的資訊層次」5：真實樣式下的對比與陰影
+    await island(page);
+    await approach(page, await labVillager(page));
+    const look = () => page.evaluate(() => {
+      const rgb = c => (c.match(/[\d.]+/g) || []).map(Number);
+      const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+      const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+      const PAPER = [239, 220, 178];                            // 卡紙最深的一端
+      const over = n => { for (let m = n; m && !m.classList.contains("cardx"); m = m.parentElement) { const c = rgb(getComputedStyle(m).backgroundColor);
+        if (c.length && (c.length === 3 || c[3] === 1)) return c.slice(0, 3); } return PAPER; };
+      const card = document.querySelector(".exp-panel .cardx") || document.querySelector(".cardx");
+      const btns = [...card.querySelectorAll(".btn")];
+      const words = [...card.querySelectorAll(".lab-prompt,.lab-context,.lab-step,.lab-note,.lab-verdict,.lab-delta,.lab-opt,.lab-pick,.btn.ghost")];
+      const m = card.querySelector(".lab-morning");
+      return { n: btns.length, shadow: btns.filter(b => getComputedStyle(b).textShadow !== "none").map(b => b.textContent),
+        low: words.map(w => [w.textContent.slice(0, 12), ratio(rgb(getComputedStyle(w).color).slice(0, 3), over(w))]).filter(x => x[1] < 4.5),
+        morning: m ? ratio(rgb(getComputedStyle(m).stroke).slice(0, 3), PAPER) : null, words: words.length,
+        on: [...card.querySelectorAll(".lab-opt.on")].map(b => getComputedStyle(b).fontWeight), off: [...card.querySelectorAll(".lab-opt.ghost")].map(b => getComputedStyle(b).fontWeight) };
+    });
+    const choice = await look();
+    await page.click(".exp-panel [data-labpath=solo_lab]");
+    await page.waitForSelector(".exp-panel [data-choice]");
+    await page.click(".exp-panel [data-choice]");
+    await page.waitForTimeout(400);
+    const predict = await look();
+    const fold = [];                                              // 6：常見的矮視窗不用捲動就能作答
+    for (const [width, height] of [[1366, 768], [1280, 720]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(200);
+      fold.push(await page.evaluate(() => { const c = document.querySelector(".exp-panel .cardx").getBoundingClientRect();
+        return ["[data-choice]", "[data-level]", "[data-tab=lock]"].every(q => document.querySelector(".exp-panel " + q).getBoundingClientRect().bottom <= c.bottom); }));
+    }
+    const good = x => x.n > 0 && !x.shadow.length && !x.low.length;
+    return [good(choice) && good(predict) && predict.morning >= 3 && predict.on.length === 1 && Number(predict.on[0]) >= 700
+      && predict.off.length > 0 && predict.off.every(w => Number(w) < 700) && fold.every(Boolean), { fold, choice, predict }];
   },
 };
 

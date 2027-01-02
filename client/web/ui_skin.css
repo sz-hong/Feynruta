@@ -159,3 +159,52 @@
 .lantern, .dot, .puffs i, .exp-slot .n, .exp-bet b, .exp-spinner, .cardicon, .seamap::after,
 [style*="border-radius: 50%"] { border-radius: 50% !important; }
 .lm-isle { border-radius: 50% 50% 46% 46% / 60% 60% 40% 40% !important; }
+
+/* ================================================================ 淺色紙面上的按鈕與日影盤（specs/client-ui.md §7.1「盤面的資訊層次」） */
+/* 深色木頭用的文字陰影落在淺底深字上會糊，紙面上一律不用 */
+.cardx .btn, .scroll .btn, .cardx .btn:not(.ghost):not(.blue):not(.orange), .scroll .btn:not(.ghost):not(.blue):not(.orange) { text-shadow: none; }
+.cardx .btn.ghost, .scroll .btn.ghost { background: #fffdf7; color: var(--ink); border: 1.5px solid #a67c42; box-shadow: 0 2px 0 #c9a96b; }
+.cardx .btn.ghost:hover, .scroll .btn.ghost:hover { background: #fff2cc; filter: none; }
+.cardx .btn.ghost:active, .scroll .btn.ghost:active { box-shadow: none; }
+.cardx .btn[disabled], .scroll .btn[disabled], .cardx .btn[disabled]:not(.ghost):not(.blue):not(.orange), .scroll .btn[disabled]:not(.ghost):not(.blue):not(.orange) {
+  background: #e8dfc9; color: #665338; border-color: #c4b28c; box-shadow: none; filter: none; }
+
+.lab-context { margin: 2px 0 6px; font-size: 13px; line-height: 1.5; color: var(--ink-soft); padding-left: 8px; border-left: 3px solid #d4b47a; }
+.cardx .lab-prompt { font-size: 17px; line-height: 1.55; font-weight: 700; color: #4a2a0a; margin: 4px 0; }
+.cardx .lab-note { font-size: 13px; color: var(--ink-soft); }
+.cardx .lab-note.lab-done { font-size: 15px; font-weight: 700; color: #1f6335; }
+.cardx .lab-note.lab-warn { font-weight: 700; color: #9a2b1f; }
+.lab-step { margin: 8px 0 0; font-size: 13px; font-weight: 700; color: #7a4508; }
+.lab-result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0; font-size: 14px; }
+.lab-verdict, .lab-delta { padding: 1px 8px; font-weight: 700; }
+.lab-verdict { color: #fff; }
+.lab-verdict.ok { background: #256b3a; } .lab-verdict.wrong { background: #b0302a; }
+.lab-delta { font-size: 13px; }
+.lab-delta.up { background: #dcefd9; color: #1f5a31; } .lab-delta.down { background: #f9dcd5; color: #8f231b; }
+.lab-free { background: #3f5f86; }
+.cardx .lab-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px; font-size: 14px; color: #5b3a12;
+  background: #fbeecb; border-left: 3px solid #c08a2c; }
+.cardx .btn.ghost.lab-skip { flex: none; padding: 2px 6px; border: 0; background: none; box-shadow: none; font-weight: 400; color: var(--ink-soft); text-decoration: underline; }
+.cardx .lab-correction { font-size: 14px; padding: 6px 10px; background: #fffdf7; border-left: 3px solid #256b3a; }
+.cardx .lab-hint { font-size: 14px; padding: 6px 10px; background: #fff6d6; border-left: 3px solid #c08a2c; }
+.cardx .lab-member { background: rgba(120,80,20,.1); }
+.cardx .lab-dial .lab-morning { stroke: #9a5f0c; stroke-width: 2; }
+.cardx .lab-dial .lab-shadow.alt { stroke: #6b4b8c; }
+.lab-lengths { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 14px; color: #4a2a0a; }
+.lab-lengths i { display: inline-block; width: 14px; height: 5px; margin-right: 5px; vertical-align: middle; }
+
+/* 選項：一般粗細、細框；選中才粗體、黃底、深框 */
+.lab-group { margin: 4px 0; }
+.lab-group:not(.lab-levels) { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.lab-group.lab-obs { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.cardx .btn.lab-opt, .cardx .btn.lab-pick { min-height: 36px; letter-spacing: 0; font-size: 14px; font-weight: 400; line-height: 1.4; }
+.cardx .btn.lab-opt.on:not(.ghost), .cardx .btn.lab-pick.on:not(.ghost) { background: #ffe08a; color: var(--ink); border: 1.5px solid #6b3d0a; box-shadow: inset 0 0 0 1px #6b3d0a; font-weight: 700; }
+.lab-opt.on::before { content: "✓"; }
+.lab-levels { gap: 0; }
+.cardx .lab-levels .btn.lab-opt { flex: 1 1 0; min-height: 30px; padding: 3px 6px; font-size: 13px; box-shadow: none; }
+.cardx .lab-levels .btn.lab-opt + .btn.lab-opt { margin-left: -1.5px; }
+.cardx .lab-levels .btn.lab-opt.on { position: relative; z-index: 1; }
+/* 矮視窗：旗位、信心與「放旗」不用捲動就看得到 */
+@media (max-height: 800px) { .cardx .lab-dial { width: min(170px, 45vw); } .cardx .lab-dialbox { margin: 0; } .cardx .lab-prompt { font-size: 16px; line-height: 1.45; } .lab-step { margin-top: 4px; } }
+@media (max-height: 740px) { .cardx .lab-dial { width: 140px; } }
+@media (max-height: 640px) { .cardx .lab-dial { width: 110px; } .cardx .btn.lab-opt, .cardx .btn.lab-pick { min-height: 30px; } }
