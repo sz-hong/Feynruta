@@ -1,0 +1,953 @@
+{
+  "pack_id": "sh-chem-reaction",
+  "title": "高中化學：反應與環境",
+  "status": "draft",
+  "chapters": [
+    {
+      "chapter_id": "ch1",
+      "title": "化學反應、界面活性劑與環境",
+      "order": 1
+    }
+  ],
+  "concepts": [
+    {
+      "concept_id": "redox-electron",
+      "chapter_id": "ch1",
+      "title": "從電子看氧化還原",
+      "primer": "廣義的氧化還原用電子的得失來定義，所以沒有氧參與的反應也可能是氧化還原。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "廣義的氧化",
+          "content": "氧化是物質失去電子的反應",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材",
+          "hint": "鋅變成鋅離子時，電子跑去哪裡？"
+        },
+        {
+          "point_id": "p2",
+          "name": "廣義的還原",
+          "content": "還原是物質得到電子的反應",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材",
+          "hint": "銅離子變成銅要得到什麼？"
+        },
+        {
+          "point_id": "p3",
+          "name": "氧化劑",
+          "content": "氧化劑使別的物質氧化，自己得到電子而被還原",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材",
+          "hint": "漂白水讓色素褪色時，誰得到電子？"
+        },
+        {
+          "point_id": "p4",
+          "name": "還原劑",
+          "content": "還原劑使別的物質還原，自己失去電子而被氧化",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材",
+          "hint": "維生素 C 常當抗氧化劑，它自己會怎樣？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "沒有氧氣參加的反應就不是氧化還原反應",
+          "correct": "只要有電子轉移就是氧化還原反應",
+          "why": "鋅和銅離子的反應沒有氧，仍是氧化還原",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
+        },
+        {
+          "id": "m2",
+          "wrong": "氧化劑在反應中自己被氧化",
+          "correct": "氧化劑自己被還原，讓對方被氧化",
+          "why": "氧化劑得到電子",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
+        },
+        {
+          "id": "m3",
+          "wrong": "鋅銅電池中，電子從銅極經導線流向鋅極",
+          "correct": "電子從較活潑的鋅極經導線流向銅極",
+          "why": "鋅比較容易失去電子",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "還原是物質得到電子的反應。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "氧化劑使別的物質氧化，自己得到電子而被還原。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "沒有氧氣參加的反應就不是氧化還原反應。",
+              "is_error": true,
+              "misconception": "m1"
+            }
+          ],
+          "reason_choices": [
+            "氧化還原反應一定會產生氧氣",
+            "只要有電子轉移就是氧化還原反應",
+            "氧化還原反應一定要點火"
+          ],
+          "correct_choice": 1
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "還原劑使別的物質還原，自己失去電子而被氧化。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "氧化劑在反應中自己被氧化。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s3",
+              "text": "氧化是物質失去電子的反應。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "氧化劑自己被還原，讓對方被氧化",
+            "氧化劑在反應中不得失電子",
+            "氧化劑在反應中變成還原劑的催化劑"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "還原劑使別的物質還原，自己失去電子而被氧化。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "氧化是物質失去電子的反應。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "鋅銅電池中，電子從銅極經導線流向鋅極。",
+              "is_error": true,
+              "misconception": "m3"
+            }
+          ],
+          "reason_choices": [
+            "鋅銅電池裡沒有電子流動",
+            "電子從鹽橋流出電池",
+            "電子從較活潑的鋅極經導線流向銅極"
+          ],
+          "correct_choice": 2
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "漂白水和雙氧水都能殺菌，和它們是氧化劑有什麼關係？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "鋰電池充電時，發生的反應和放電時有什麼關係？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "鋅片失去電子變成鋅離子",
+          "電子經由導線流向銅片",
+          "溶液中的銅離子在銅片得到電子",
+          "銅離子變成銅附著在銅片上"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "在 Zn + Cu²⁺ → Zn²⁺ + Cu 中，哪一個是還原劑？",
+          "choices": [
+            "Zn²⁺",
+            "Cu²⁺",
+            "Cu",
+            "Zn"
+          ],
+          "answer": 3,
+          "explain": "鋅失去電子被氧化，所以是還原劑。",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "下列何者不是氧化還原反應？",
+          "choices": [
+            "電池放電",
+            "鹽酸和氫氧化鈉中和",
+            "瓦斯燃燒",
+            "鋅片放入硫酸銅溶液"
+          ],
+          "answer": 1,
+          "explain": "中和反應沒有電子轉移。",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "鹽橋在鋅銅電池中的主要功能是？",
+          "choices": [
+            "加熱溶液",
+            "提供電子給導線",
+            "阻止所有離子移動",
+            "維持兩邊溶液的電中性"
+          ],
+          "answer": 3,
+          "explain": "離子移動平衡了兩杯的電荷，電池才能持續放電。",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "食品包裝標示添加維生素 C 當抗氧化劑，它的作用是？",
+          "choices": [
+            "使食品變成酸性才不會壞",
+            "把食品氧化得更快",
+            "自己先被氧化，保護食品",
+            "增加食品中的氧氣"
+          ],
+          "answer": 2,
+          "explain": "維生素 C 是還原劑。",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "把鐵釘放進硫酸銅溶液，鐵釘表面出現紅色固體，這是因為？",
+          "choices": [
+            "鐵釘上的鐵原子直接變成了銅原子",
+            "鐵離子變成銅原子",
+            "硫酸變成紅色",
+            "銅離子得到鐵給的電子，還原成銅"
+          ],
+          "answer": 3,
+          "explain": "鐵的活性比銅大，較易失去電子。",
+          "source": "108 課綱 CJc-Vc-1、CJc-Vc-2；彰化縣公開授課教材"
+        }
+      ]
+    },
+    {
+      "concept_id": "strong-weak-acid",
+      "chapter_id": "ch1",
+      "title": "強酸、弱酸與解離",
+      "primer": "酸的強弱看的是在水中解離的程度，和濃度是兩回事。水本身也會微量解離出氫離子與氫氧根離子。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "阿瑞尼斯酸鹼",
+          "content": "依阿瑞尼斯的學說，在水中解離出氫離子的是酸，解離出氫氧根離子的是鹼",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts",
+          "hint": "鹽酸在水中會放出哪種離子？"
+        },
+        {
+          "point_id": "p2",
+          "name": "強酸與弱酸",
+          "content": "在水中幾乎完全解離的是強酸，只有部分解離的是弱酸",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts",
+          "hint": "醋酸分子在水裡全部都拆開了嗎？"
+        },
+        {
+          "point_id": "p3",
+          "name": "水的自解離",
+          "content": "純水會微量解離出等量的氫離子和氫氧根離子，所以呈中性",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts",
+          "hint": "純水的導電性為什麼很差但不是零？"
+        },
+        {
+          "point_id": "p4",
+          "name": "pH 與濃度",
+          "content": "pH 值每減少 1，氫離子濃度變成原來的 10 倍",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts",
+          "hint": "pH 3 和 pH 4，氫離子濃度差多少倍？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "強酸就是濃度很高的酸",
+          "correct": "強酸是指解離程度高，和濃度無關",
+          "why": "稀鹽酸仍是強酸，濃醋酸仍是弱酸",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
+        },
+        {
+          "id": "m2",
+          "wrong": "pH 6 的酸性是 pH 3 的一半",
+          "correct": "pH 3 的氫離子濃度是 pH 6 的 1000 倍",
+          "why": "pH 每差 1，氫離子濃度差 10 倍",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
+        },
+        {
+          "id": "m3",
+          "wrong": "分子式裡有 OH 的物質溶於水都是鹼",
+          "correct": "乙醇含有 OH，但在水中不解離出氫氧根離子，不是鹼",
+          "why": "要看能不能在水中解離出氫氧根離子",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "在水中幾乎完全解離的是強酸，只有部分解離的是弱酸。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "強酸就是濃度很高的酸。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "純水會微量解離出等量的氫離子和氫氧根離子，所以呈中性。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "強酸是指分子量很大的酸",
+            "強酸是指酸的味道很重",
+            "強酸是指解離程度高，和濃度無關"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "pH 值每減少 1，氫離子濃度變成原來的 10 倍。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "pH 6 的酸性是 pH 3 的一半。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s3",
+              "text": "依阿瑞尼斯的學說，在水中解離出氫離子的是酸，解離出氫氧根離子的是鹼。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "pH 3 的氫離子濃度是 pH 6 的 1000 倍",
+            "pH 3 的氫離子濃度是 pH 6 的兩倍，因為 6 是 3 的兩倍",
+            "pH 6 的酸性比 pH 3 強一倍"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "pH 值每減少 1，氫離子濃度變成原來的 10 倍。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "分子式裡有 OH 的物質溶於水都是鹼。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s3",
+              "text": "依阿瑞尼斯的學說，在水中解離出氫離子的是酸，解離出氫氧根離子的是鹼。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "乙醇含有 OH，但在水中不解離出氫氧根離子，不是鹼",
+            "乙醇含有 OH，所以在水中會完全解離出氫氧根離子而成為強鹼",
+            "分子式裡有 OH 的物質都是酸"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "血液的 pH 值能維持在 7.4 左右，身體靠什麼做到？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "為什麼醋可以吃，同濃度的鹽酸卻很危險？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "醋酸溶於水",
+          "少部分醋酸分子解離出氫離子",
+          "解離和結合的速率相等",
+          "大部分醋酸仍以分子存在",
+          "氫離子濃度低於同濃度的鹽酸"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "相同體積莫耳濃度的鹽酸和醋酸，下列何者正確？",
+          "choices": [
+            "醋酸的導電性較好",
+            "兩者 pH 值相同",
+            "鹽酸的 pH 值較小",
+            "醋酸的 pH 值較小"
+          ],
+          "answer": 2,
+          "explain": "鹽酸幾乎完全解離，氫離子較多。",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "25 度的純水 pH 值為 7。溫度升高時，水的解離程度變大，這時純水？",
+          "choices": [
+            "變成鹼性",
+            "不再含有氫離子",
+            "pH 值小於 7，所以變成酸性",
+            "pH 值小於 7，但仍是中性"
+          ],
+          "answer": 3,
+          "explain": "氫離子和氫氧根離子一樣多，所以仍是中性。",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "下列何者是弱酸？",
+          "choices": [
+            "硫酸",
+            "硝酸",
+            "碳酸",
+            "鹽酸"
+          ],
+          "answer": 2,
+          "explain": "碳酸在水中只有少部分解離。",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "胃酸是鹽酸，胃藥常用氫氧化鎂而不用氫氧化鈉，主要原因是？",
+          "choices": [
+            "氫氧化鈉不能中和酸",
+            "氫氧化鎂是強酸",
+            "氫氧化鈉是強鹼，會灼傷食道",
+            "氫氧化鈉不溶於水"
+          ],
+          "answer": 2,
+          "explain": "氫氧化鎂溶解度小，較溫和。",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "用相同濃度的鹽酸和醋酸跟鎂帶反應，剛開始哪個冒泡比較劇烈？",
+          "choices": [
+            "都不會冒泡",
+            "醋酸，因為分子比較大",
+            "鹽酸，因為氫離子濃度較大",
+            "一樣快，因為濃度相同"
+          ],
+          "answer": 2,
+          "explain": "反應速率和溶液中的氫離子濃度有關。",
+          "source": "108 課綱 CJd-Vc-1、CJd-Vc-2、CJd-Vc-4；LibreTexts"
+        }
+      ]
+    },
+    {
+      "concept_id": "surfactant",
+      "chapter_id": "ch1",
+      "title": "界面活性劑",
+      "primer": "肥皂和清潔劑的分子一端親水、一端親油，能把油汙包起來帶進水裡，還能降低水的表面張力。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "分子構造",
+          "content": "界面活性劑的分子有親水性的一端和親油性的一端",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義",
+          "hint": "一個分子怎麼同時跟水和油做朋友？"
+        },
+        {
+          "point_id": "p2",
+          "name": "去汙原理",
+          "content": "親油端附著油汙、親水端朝向水，把油汙包成微胞帶進水中",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義",
+          "hint": "油滴外面那一層是哪一端？"
+        },
+        {
+          "point_id": "p3",
+          "name": "降低表面張力",
+          "content": "界面活性劑會降低水的表面張力，使水更容易滲入衣物纖維",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義",
+          "hint": "為什麼加了清潔劑，水黽會沉下去？"
+        },
+        {
+          "point_id": "p4",
+          "name": "肥皂與硬水",
+          "content": "肥皂在硬水中會和鈣、鎂離子形成不溶的皂垢，洗淨力變差",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義",
+          "hint": "浴缸邊的白色皂垢從哪裡來？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "肥皂能去油是因為它會把油分解成水",
+          "correct": "肥皂是把油包成微小油滴分散在水中，油並沒有變成水",
+          "why": "這是乳化作用，不是把油分解掉",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義"
+        },
+        {
+          "id": "m2",
+          "wrong": "泡泡越多，清潔力就一定越強",
+          "correct": "清潔力和界面活性劑的乳化能力有關，不等於泡泡多寡",
+          "why": "有些低泡沫的洗劑一樣洗得乾淨",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義"
+        },
+        {
+          "id": "m3",
+          "wrong": "界面活性劑的親水端會鑽進油裡",
+          "correct": "鑽進油裡的是親油端，親水端朝向水",
+          "why": "親油端的結構和油相似",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "親油端附著油汙、親水端朝向水，把油汙包成微胞帶進水中。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "肥皂能去油是因為它會把油分解成水。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "界面活性劑會降低水的表面張力，使水更容易滲入衣物纖維。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "肥皂會讓油變成鹽",
+            "肥皂是把油包成微小油滴分散在水中，油並沒有變成水",
+            "肥皂會和油發生化學反應，把油全部分解成二氧化碳和水"
+          ],
+          "correct_choice": 1
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "肥皂在硬水中會和鈣、鎂離子形成不溶的皂垢，洗淨力變差。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "泡泡越多，清潔力就一定越強。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s3",
+              "text": "界面活性劑的分子有親水性的一端和親油性的一端。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "清潔力和界面活性劑的乳化能力有關，不等於泡泡多寡",
+            "沒有泡泡的水能溶解所有的油",
+            "泡泡能直接把油汙吸進去，所以泡泡越多洗得一定越乾淨"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "肥皂在硬水中會和鈣、鎂離子形成不溶的皂垢，洗淨力變差。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "界面活性劑的親水端會鑽進油裡。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s3",
+              "text": "界面活性劑的分子有親水性的一端和親油性的一端。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "鑽進油裡的是親油端，親水端朝向水",
+            "兩端都只會朝向空氣",
+            "鑽進油裡的是親水端，親油端朝向外面的水"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "細胞膜的磷脂和肥皂的分子構造有什麼相似的地方？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "無患子為什麼可以拿來洗衣服？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "把清潔劑加入沾油的碗盤",
+          "親油端插入油汙",
+          "搓洗使油汙脫離碗盤",
+          "形成外層親水的微胞",
+          "隨水沖走"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "製造肥皂的皂化反應，是用油脂和什麼反應？",
+          "choices": [
+            "強酸",
+            "食鹽水",
+            "強鹼",
+            "酒精"
+          ],
+          "answer": 2,
+          "explain": "油脂和氫氧化鈉等強鹼反應，生成肥皂和甘油。",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "蛋黃能讓油和醋混合成美乃滋，是因為蛋黃含有？",
+          "choices": [
+            "能把油分解成水的消化酵素",
+            "大量的氯化鈉",
+            "酵母菌",
+            "天然的界面活性劑卵磷脂"
+          ],
+          "answer": 3,
+          "explain": "卵磷脂有親水端與親油端，能當乳化劑。",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "早期的硬性（支鏈）清潔劑造成河川大量泡沫，原因是？",
+          "choices": [
+            "含有太多香料",
+            "不容易被微生物分解",
+            "會讓水結冰",
+            "溶解度太小"
+          ],
+          "answer": 1,
+          "explain": "後來改用直鏈結構，較容易被生物分解。",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "用肥皂洗手可以減少流感病毒，原因之一是肥皂能？",
+          "choices": [
+            "讓手的溫度升高到 100 度",
+            "讓病毒長得更大",
+            "破壞病毒外層的脂質套膜",
+            "讓病毒變成細菌"
+          ],
+          "answer": 2,
+          "explain": "界面活性劑的親油端會插入脂質套膜。",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "水面上浮著的針，滴入一滴洗碗精後沉下去，原因是？",
+          "choices": [
+            "水的表面張力變小",
+            "洗碗精把針溶解了",
+            "水的密度變成零",
+            "針的密度變大"
+          ],
+          "answer": 0,
+          "explain": "針原本靠表面張力支撐，不是靠浮力。",
+          "source": "108 課綱 CJf-Vc-2、CJf-Vc-3；臺南一中〈生活化學〉講義"
+        }
+      ]
+    },
+    {
+      "concept_id": "ozone-greenhouse",
+      "chapter_id": "ch1",
+      "title": "臭氧層、溫室效應與酸雨",
+      "primer": "臭氧層破洞、全球暖化與酸雨是三個不同的問題，成因、影響和解決方法都不一樣。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "臭氧層的功能",
+          "content": "平流層的臭氧能吸收大部分有害的紫外線",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料",
+          "hint": "臭氧層變薄，照到地面的什麼會變多？"
+        },
+        {
+          "point_id": "p2",
+          "name": "臭氧層破洞的成因",
+          "content": "氟氯碳化物在平流層受紫外線照射放出氯原子，氯原子催化臭氧分解",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料",
+          "hint": "以前的冷媒和噴霧罐用了什麼？"
+        },
+        {
+          "point_id": "p3",
+          "name": "溫室效應",
+          "content": "溫室氣體吸收並再放出地表的紅外線輻射，使地表保持較高的溫度",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料",
+          "hint": "地球沒有溫室氣體會變得多冷？"
+        },
+        {
+          "point_id": "p4",
+          "name": "酸雨的成因",
+          "content": "硫氧化物和氮氧化物溶於雨水，使雨水的 pH 值低於 5.0 左右，稱為酸雨",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料",
+          "hint": "工廠和汽車排出了哪些氣體？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "全球暖化是因為臭氧層破洞讓太多熱進來",
+          "correct": "全球暖化主要是人類排放的溫室氣體增加",
+          "why": "臭氧層破洞主要使紫外線增加，兩者成因不同",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料"
+        },
+        {
+          "id": "m2",
+          "wrong": "溫室效應完全是壞事，應該讓它消失",
+          "correct": "自然的溫室效應使地球適合生物居住，問題在於增強得太快",
+          "why": "沒有溫室效應，地球平均溫度會低於冰點",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料"
+        },
+        {
+          "id": "m3",
+          "wrong": "正常的雨水是中性的，pH 值等於 7",
+          "correct": "正常雨水因為溶有二氧化碳而呈弱酸性，pH 值約 5.6",
+          "why": "二氧化碳溶於水會形成碳酸",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "全球暖化是因為臭氧層破洞讓太多熱進來。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s2",
+              "text": "氟氯碳化物在平流層受紫外線照射放出氯原子，氯原子催化臭氧分解。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "溫室氣體吸收並再放出地表的紅外線輻射，使地表保持較高的溫度。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "全球暖化主要是因為酸雨",
+            "全球暖化主要是人類排放的溫室氣體增加",
+            "全球暖化主要是因為太陽離地球越來越近"
+          ],
+          "correct_choice": 1
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "硫氧化物和氮氧化物溶於雨水，使雨水的 pH 值低於 5.0 左右，稱為酸雨。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "平流層的臭氧能吸收大部分有害的紫外線。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "溫室效應完全是壞事，應該讓它消失。",
+              "is_error": true,
+              "misconception": "m2"
+            }
+          ],
+          "reason_choices": [
+            "溫室效應完全是人類造成的，工業革命以前地球沒有溫室氣體",
+            "溫室效應只發生在農民的溫室裡",
+            "自然的溫室效應使地球適合生物居住，問題在於增強得太快"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "硫氧化物和氮氧化物溶於雨水，使雨水的 pH 值低於 5.0 左右，稱為酸雨。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "平流層的臭氧能吸收大部分有害的紫外線。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "正常的雨水是中性的，pH 值等於 7。",
+              "is_error": true,
+              "misconception": "m3"
+            }
+          ],
+          "reason_choices": [
+            "正常雨水因為溶有二氧化碳而呈弱酸性，pH 值約 5.6",
+            "沒有受到汙染的雨水只含有水分子，所以 pH 值剛好等於 7",
+            "正常雨水不含任何溶解的物質"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "減緩（減少排放）和調適（適應變化）有什麼不同？各舉一例。"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "為什麼臭氧層的問題有明顯改善，全球暖化卻難處理得多？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "氟氯碳化物飄到平流層",
+          "受紫外線照射放出氯原子",
+          "氯原子催化臭氧分解",
+          "臭氧層變薄",
+          "到達地面的紫外線增加"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "哪一項國際協定成功管制了破壞臭氧層的物質？",
+          "choices": [
+            "蒙特婁議定書",
+            "巴黎協定",
+            "京都議定書",
+            "華盛頓公約"
+          ],
+          "answer": 0,
+          "explain": "1987 年簽訂的蒙特婁議定書逐步禁用氟氯碳化物。",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "下列何者不是溫室氣體？",
+          "choices": [
+            "二氧化碳",
+            "甲烷",
+            "水蒸氣",
+            "氮氣"
+          ],
+          "answer": 3,
+          "explain": "氮氣幾乎不吸收紅外線。",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "在燃煤電廠加裝脫硫設備，主要可以減少？",
+          "choices": [
+            "地震",
+            "酸雨",
+            "海嘯",
+            "臭氧層破洞"
+          ],
+          "answer": 1,
+          "explain": "脫硫減少二氧化硫的排放。",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "南極上空的臭氧層破洞常在當地春天最嚴重，這時最應該注意防範什麼？",
+          "choices": [
+            "酸雨腐蝕",
+            "紫外線造成的傷害",
+            "二氧化碳中毒",
+            "地面上的臭氧臭味"
+          ],
+          "answer": 1,
+          "explain": "臭氧減少使紫外線增加。",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "地面附近的臭氧濃度過高時，學校會提醒減少戶外活動，因為？",
+          "choices": [
+            "地面的臭氧是空氣汙染物，會刺激呼吸道",
+            "地面的臭氧能阻擋所有陽光",
+            "地面的臭氧會飄到平流層，破壞那裡的臭氧層",
+            "臭氧會讓氣溫降到冰點"
+          ],
+          "answer": 0,
+          "explain": "臭氧在平流層能保護生物，在地面則是汙染物。",
+          "source": "108 課綱 CMe-Vc-1、CMe-Vc-2、CMe-Vc-3；聯合國〈國際保護臭氧層日〉背景資料"
+        }
+      ]
+    }
+  ]
+}

@@ -50,7 +50,8 @@
 
 - `schema.py`：pydantic 模型 `Pack`、`Concept`、`Point`、`Misconception`、`FogSegment`、`FogSentence`、`InterleaveItem`，欄位同 data-model §3。驗證規則：每個概念 `points` 3–6 條、`interleave` ≥ 2、每個 `fog` 段落恰有 1 句 `is_error=true`（新手段落）、`chain` 中的 ID 必須存在於 `points`、`correct_choice` 在 `reason_choices` 範圍內。
 - `loader.py`：`load_packs(directory: str) -> dict[str, Pack]`；任何檔案驗證失敗即拋 `PackError`。
-- `content/packs/jh-science-seasons.json`：3 個概念，皆符合上列規則。
+  回傳順序：`status` 為 `reviewed` 的在前，其餘依檔名（第一個是選單的預設值）。
+- `content/packs/`：`jh-science-seasons.json`（3 個概念）與 20 包課綱題庫（各 4 個概念），皆符合上列規則；題庫另守 data-model §3.1。
 
 ### 2.6 `backend/game/scoring.py`（純函式）
 

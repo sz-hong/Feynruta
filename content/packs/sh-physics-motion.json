@@ -1,0 +1,951 @@
+{
+  "pack_id": "sh-physics-motion",
+  "title": "高中物理：運動與引力",
+  "status": "draft",
+  "chapters": [
+    {
+      "chapter_id": "ch1",
+      "title": "牛頓運動定律與萬有引力",
+      "order": 1
+    }
+  ],
+  "concepts": [
+    {
+      "concept_id": "galileo-newton",
+      "chapter_id": "ch1",
+      "title": "從亞里斯多德到牛頓",
+      "primer": "亞里斯多德認為物體要受力才會運動。伽利略用斜面實驗與推論提出不同看法，牛頓再整理成三大運動定律。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "亞里斯多德的看法",
+          "content": "亞里斯多德認為物體運動需要持續施力，而且重物落得比輕物快",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉",
+          "hint": "這個說法和日常經驗像不像？哪裡不對？"
+        },
+        {
+          "point_id": "p2",
+          "name": "伽利略的推論",
+          "content": "伽利略由斜面實驗推論，沒有阻力時，水平運動的物體會一直運動下去",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉",
+          "hint": "第二個斜面越放越平，球會滾多遠？"
+        },
+        {
+          "point_id": "p3",
+          "name": "自由落體",
+          "content": "忽略空氣阻力時，輕重不同的物體從同一高度落下會同時著地",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉",
+          "hint": "月球上的錘子和羽毛誰先落地？"
+        },
+        {
+          "point_id": "p4",
+          "name": "牛頓第二定律",
+          "content": "物體的加速度和所受合力成正比、和質量成反比，方向與合力相同",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉",
+          "hint": "同樣的力推空車和滿車，哪個加速快？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "重的物體在真空中落得比較快",
+          "correct": "真空中輕重物體落下的加速度相同",
+          "why": "重物受的重力大，但質量也大，兩者比值相同",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉"
+        },
+        {
+          "id": "m2",
+          "wrong": "物體受的合力越大，速度一定越大",
+          "correct": "合力決定的是加速度，不是速度",
+          "why": "剛受力的瞬間，速度可以是零而加速度很大",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉"
+        },
+        {
+          "id": "m3",
+          "wrong": "往上拋的球在空中還受到手給的向上的力",
+          "correct": "球離手後（忽略空氣阻力）只受向下的重力",
+          "why": "球能往上是因為原來就有向上的速度",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "伽利略由斜面實驗推論，沒有阻力時，水平運動的物體會一直運動下去。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "重的物體在真空中落得比較快。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "忽略空氣阻力時，輕重不同的物體從同一高度落下會同時著地。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "真空中輕的物體落得比較快",
+            "真空中輕重物體落下的加速度相同",
+            "真空中物體不受重力"
+          ],
+          "correct_choice": 1
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "物體的加速度和所受合力成正比、和質量成反比，方向與合力相同。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "亞里斯多德認為物體運動需要持續施力，而且重物落得比輕物快。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "物體受的合力越大，速度一定越大。",
+              "is_error": true,
+              "misconception": "m2"
+            }
+          ],
+          "reason_choices": [
+            "合力決定的是物體的質量",
+            "合力越大，加速度越小",
+            "合力決定的是加速度，不是速度"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "往上拋的球在空中還受到手給的向上的力。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s2",
+              "text": "物體的加速度和所受合力成正比、和質量成反比，方向與合力相同。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "亞里斯多德認為物體運動需要持續施力，而且重物落得比輕物快。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "球離手後（忽略空氣阻力）只受向下的重力",
+            "球離手後仍受向上的推力，這個力會慢慢用完",
+            "球在最高點不受任何力"
+          ],
+          "correct_choice": 0
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "「理想實驗」在科學上為什麼有用？還有哪些例子？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "下雨時，為什麼雨滴不會越落越快到能打傷人？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "球從斜面滾下再滾上對面斜面",
+          "球幾乎回到原來的高度",
+          "對面斜面越平緩，球滾得越遠",
+          "推論水平面上沒有阻力時會一直滾下去"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "上拋的球到達最高點的瞬間，它的加速度是？",
+          "choices": [
+            "向上的重力加速度",
+            "零",
+            "方向無法判斷",
+            "向下的重力加速度"
+          ],
+          "answer": 3,
+          "explain": "最高點速度為零，但重力仍在作用。",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "伽利略斜面實驗最重要的貢獻是？",
+          "choices": [
+            "證明地球是宇宙中心",
+            "證明重物落得比較快",
+            "以實驗證明物體要一直受力才能維持等速運動",
+            "以實驗加上理想化推論說明運動不需力維持"
+          ],
+          "answer": 3,
+          "explain": "他設想沒有阻力的理想情況。",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "物體作等速圓周運動時，下列何者正確？",
+          "choices": [
+            "速率不變，所以沒有加速度",
+            "速度方向一直改變，所以有加速度",
+            "受到向外的力才不會掉進圓心",
+            "合力為零"
+          ],
+          "answer": 1,
+          "explain": "速度包含方向，方向改變就有加速度。",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "電梯剛開始往上加速時，站在磅秤上的人看到的讀數？",
+          "choices": [
+            "比平常大",
+            "和平常相同",
+            "比平常小",
+            "變成零"
+          ],
+          "answer": 0,
+          "explain": "要向上加速，磅秤的支撐力必須大於重力。",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "跳傘者打開降落傘後以等速度落下，這時他受到的合力是？",
+          "choices": [
+            "一直變大",
+            "向上且大於重力",
+            "向下且等於重力",
+            "零"
+          ],
+          "answer": 3,
+          "explain": "空氣阻力等於重力，合力為零。",
+          "source": "108 課綱 PEb-Ⅴc-1、PEb-Ⅴc-2、PEb-Ⅴc-4；臺灣師範大學物理系姚珩〈伽利略〉"
+        }
+      ]
+    },
+    {
+      "concept_id": "kepler",
+      "chapter_id": "ch1",
+      "title": "克卜勒行星運動定律",
+      "primer": "克卜勒分析第谷留下的觀測資料，歸納出行星運動三大定律。後來牛頓用萬有引力解釋了背後的原因。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "第一定律",
+          "content": "行星繞太陽的軌道是橢圓，太陽位在其中一個焦點",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky",
+          "hint": "太陽是不是在軌道的正中央？"
+        },
+        {
+          "point_id": "p2",
+          "name": "第二定律",
+          "content": "同一行星與太陽的連線，在相同時間內掃過相同的面積",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky",
+          "hint": "靠近太陽時，行星要走快還是走慢？"
+        },
+        {
+          "point_id": "p3",
+          "name": "第三定律",
+          "content": "繞太陽的行星，平均軌道半徑的三次方和公轉週期的平方成正比",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky",
+          "hint": "離太陽越遠的行星，一年會比較長嗎？"
+        },
+        {
+          "point_id": "p4",
+          "name": "牛頓的解釋",
+          "content": "牛頓用萬有引力定律和運動定律，說明了克卜勒定律成立的原因",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky",
+          "hint": "是什麼力讓行星不會飛走？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "行星繞太陽的速率永遠不變",
+          "correct": "行星在近日點較快，在遠日點較慢",
+          "why": "相同時間要掃過相同的面積",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky"
+        },
+        {
+          "id": "m2",
+          "wrong": "克卜勒先知道萬有引力，才推導出行星定律",
+          "correct": "克卜勒是從觀測資料歸納出定律，萬有引力是後來牛頓提出的",
+          "why": "克卜勒的時代還沒有萬有引力定律",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky"
+        },
+        {
+          "id": "m3",
+          "wrong": "太陽位在行星橢圓軌道的正中心",
+          "correct": "太陽位在橢圓的一個焦點上",
+          "why": "所以行星和太陽的距離會改變",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "同一行星與太陽的連線，在相同時間內掃過相同的面積。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "行星繞太陽的速率永遠不變。",
+              "is_error": true,
+              "misconception": "m1"
+            },
+            {
+              "id": "s3",
+              "text": "繞太陽的行星，平均軌道半徑的三次方和公轉週期的平方成正比。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "行星在近日點較快，在遠日點較慢",
+            "行星在近日點會停下來",
+            "行星在遠日點最快"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "牛頓用萬有引力定律和運動定律，說明了克卜勒定律成立的原因。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "克卜勒先知道萬有引力，才推導出行星定律。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s3",
+              "text": "行星繞太陽的軌道是橢圓，太陽位在其中一個焦點。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "克卜勒是從觀測資料歸納出定律，萬有引力是後來牛頓提出的",
+            "克卜勒從來沒有用過觀測資料",
+            "克卜勒先由萬有引力定律計算出軌道，再請人去觀測驗證"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "牛頓用萬有引力定律和運動定律，說明了克卜勒定律成立的原因。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "太陽位在行星橢圓軌道的正中心。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s3",
+              "text": "行星繞太陽的軌道是橢圓，太陽位在其中一個焦點。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "行星軌道根本沒有焦點",
+            "太陽位在橢圓的一個焦點上",
+            "太陽在橢圓軌道的外面"
+          ],
+          "correct_choice": 1
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "歸納（克卜勒）和演繹（牛頓）在科學發展中各扮演什麼角色？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "天文學家怎麼用衛星的運動估計行星的質量？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "第谷長年精密觀測行星位置",
+          "克卜勒分析火星資料，發現圓形軌道不符",
+          "歸納出橢圓軌道等三大定律",
+          "牛頓以萬有引力解釋原因"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "地球在 1 月初接近近日點，這時公轉速率？",
+          "choices": [
+            "比較快",
+            "比較慢",
+            "等於零",
+            "和遠日點一樣"
+          ],
+          "answer": 0,
+          "explain": "依第二定律，離太陽近時走得快。",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "克卜勒第二定律的「等面積」是比較哪些情況？",
+          "choices": [
+            "不同行星在同一時段",
+            "同一行星在不同時段",
+            "所有行星的總面積",
+            "太陽和月球"
+          ],
+          "answer": 1,
+          "explain": "不同行星單位時間掃過的面積不一定相同。",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "木星離太陽比地球遠，所以木星的公轉週期？",
+          "choices": [
+            "等於一天",
+            "比地球短",
+            "比地球長",
+            "和地球相同"
+          ],
+          "answer": 2,
+          "explain": "第三定律：軌道半徑越大，週期越長。",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "哈雷彗星的軌道很扁，它大部分時間待在哪裡？",
+          "choices": [
+            "各處時間都相同",
+            "遠離太陽的區域",
+            "地球旁邊",
+            "靠近太陽的區域"
+          ],
+          "answer": 1,
+          "explain": "離太陽遠時走得慢，停留時間長。",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "同一顆行星旁的兩顆衛星，軌道半徑較大的那顆？",
+          "choices": [
+            "不受引力",
+            "週期一定相同",
+            "公轉週期比較短",
+            "公轉週期比較長"
+          ],
+          "answer": 3,
+          "explain": "克卜勒第三定律也適用於繞同一行星的衛星。",
+          "source": "108 課綱 PEb-Ⅴc-3、PKb-Ⅴc-1；臺灣師範大學物理系姚珩〈克卜勒〉、EarthSky"
+        }
+      ]
+    },
+    {
+      "concept_id": "gravity-orbit",
+      "chapter_id": "ch1",
+      "title": "重力與失重",
+      "primer": "有質量的物體之間都有萬有引力。太空站裡的人看起來飄著，不是沒有重力，而是和太空站一起落下。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "萬有引力",
+          "content": "兩物體間的萬有引力和質量乘積成正比，和距離平方成反比",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉",
+          "hint": "距離變兩倍時，引力會剩一半嗎？"
+        },
+        {
+          "point_id": "p2",
+          "name": "質量與重量",
+          "content": "質量是物體的性質，到哪裡都不變；重量是受到的重力，隨地點改變",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉",
+          "hint": "到月球上，你的哪一個會變？"
+        },
+        {
+          "point_id": "p3",
+          "name": "人造衛星",
+          "content": "人造衛星繞地球運行時，地球的引力提供它轉彎所需的向心力",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉",
+          "hint": "衛星為什麼不會直直飛走？"
+        },
+        {
+          "point_id": "p4",
+          "name": "失重的原因",
+          "content": "太空站內的失重，是因為人和太空站以相同的加速度一起繞地球落下",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉",
+          "hint": "電梯纜繩斷掉時，磅秤讀數會是多少？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "太空站裡的人飄浮是因為那裡沒有重力",
+          "correct": "太空站的高度仍有很強的重力，人是和太空站一起落下",
+          "why": "沒有重力的話，太空站就會直線飛走",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉"
+        },
+        {
+          "id": "m2",
+          "wrong": "人造衛星不會掉下來是因為引擎一直在噴氣",
+          "correct": "衛星靠引力提供向心力繞行，平時不需要噴氣前進",
+          "why": "衛星有足夠的水平速度，落下時剛好繞著地球轉",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉"
+        },
+        {
+          "id": "m3",
+          "wrong": "到了月球，人的質量會變成地球的六分之一",
+          "correct": "變成約六分之一的是重量，質量不變",
+          "why": "月球表面的重力比較小",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "質量是物體的性質，到哪裡都不變；重量是受到的重力，隨地點改變。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "人造衛星繞地球運行時，地球的引力提供它轉彎所需的向心力。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "太空站裡的人飄浮是因為那裡沒有重力。",
+              "is_error": true,
+              "misconception": "m1"
+            }
+          ],
+          "reason_choices": [
+            "太空站的高度仍有很強的重力，人是和太空站一起落下",
+            "太空站裡的空氣把人托住",
+            "太空站離地球太遠，重力在那個高度已經完全消失不見了"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "人造衛星不會掉下來是因為引擎一直在噴氣。",
+              "is_error": true,
+              "misconception": "m2"
+            },
+            {
+              "id": "s2",
+              "text": "太空站內的失重，是因為人和太空站以相同的加速度一起繞地球落下。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "兩物體間的萬有引力和質量乘積成正比，和距離平方成反比。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "衛星靠引力提供向心力繞行，平時不需要噴氣前進",
+            "衛星被月球拉住所以不掉下來",
+            "衛星要靠引擎一直往下噴氣，才能抵抗重力不掉下來"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "到了月球，人的質量會變成地球的六分之一。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s2",
+              "text": "太空站內的失重，是因為人和太空站以相同的加速度一起繞地球落下。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "兩物體間的萬有引力和質量乘積成正比，和距離平方成反比。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "在月球上質量會變成零",
+            "質量變成六分之一，重量則和在地球上相同",
+            "變成約六分之一的是重量，質量不變"
+          ],
+          "correct_choice": 2
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "潮汐和月球的引力有什麼關係？為什麼一天通常有兩次滿潮？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "太空人長期待在太空，骨骼和肌肉為什麼會變弱？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "火箭把衛星送到高空並獲得水平速度",
+          "衛星受地球引力向下加速",
+          "前進的同時往地面落下",
+          "落下的弧度和地球表面的彎曲一致",
+          "衛星持續繞地球運行"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "地球對蘋果有引力，蘋果對地球？",
+          "choices": [
+            "有大小相同的引力",
+            "有排斥力",
+            "引力比較小",
+            "沒有引力"
+          ],
+          "answer": 0,
+          "explain": "萬有引力是相互作用，大小相等、方向相反。",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "在月球上用什麼測得的質量會和地球上相同？",
+          "choices": [
+            "體重計",
+            "彈簧秤",
+            "壓力感測器",
+            "等臂天平"
+          ],
+          "answer": 3,
+          "explain": "天平兩邊受到同樣的重力影響，比較的是質量。",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "同步衛星看起來固定在天空某處，是因為？",
+          "choices": [
+            "它在大氣層內飄浮",
+            "它不受重力",
+            "它的高度剛好讓引力等於零",
+            "公轉週期和地球自轉週期相同"
+          ],
+          "answer": 3,
+          "explain": "它和地球自轉同步，所以相對地面不動。",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "搭自由落體遊樂設施下落時覺得身體變輕，是因為？",
+          "choices": [
+            "身體質量變小",
+            "空氣變成真空",
+            "下落時地球的重力暫時消失",
+            "座椅對身體的支撐力變小"
+          ],
+          "answer": 3,
+          "explain": "人和座椅一起落下，支撐力接近零。",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "在太空站上想量體重，用一般體重計會看到？",
+          "choices": [
+            "讀數一直增加",
+            "比地面大六倍",
+            "和地面一樣",
+            "讀數接近零"
+          ],
+          "answer": 3,
+          "explain": "人和體重計一起落下，互相沒有擠壓。",
+          "source": "108 課綱 PKb-Ⅴc-2、Kb-Ⅳ-1、Kb-Ⅳ-2；Science News Explores〈Gravity and microgravity〉"
+        }
+      ]
+    },
+    {
+      "concept_id": "four-forces",
+      "chapter_id": "ch1",
+      "title": "四種基本交互作用",
+      "primer": "自然界的力看起來很多，但追根究柢只有重力、電磁力、強力、弱力四種基本交互作用。",
+      "points": [
+        {
+          "point_id": "p1",
+          "name": "四種交互作用",
+          "content": "自然界的基本交互作用有重力、電磁力、強力和弱力四種",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材",
+          "hint": "哪兩種你每天都感覺得到？"
+        },
+        {
+          "point_id": "p2",
+          "name": "強力",
+          "content": "強力使質子和中子緊緊束縛在原子核內，作用範圍極短",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材",
+          "hint": "質子都帶正電，為什麼不會散開？"
+        },
+        {
+          "point_id": "p3",
+          "name": "弱力",
+          "content": "弱力和某些放射性衰變有關，例如中子衰變成質子",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材",
+          "hint": "單獨的中子會永遠存在嗎？"
+        },
+        {
+          "point_id": "p4",
+          "name": "日常接觸力的本質",
+          "content": "摩擦力、正向力、彈力等接觸力，本質上都來自原子間的電磁力",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材",
+          "hint": "手推桌子時，是什麼在推什麼？"
+        }
+      ],
+      "chain": [],
+      "acceptable": [],
+      "misconceptions": [
+        {
+          "id": "m1",
+          "wrong": "摩擦力是四種基本交互作用之一",
+          "correct": "摩擦力的本質是原子間的電磁力",
+          "why": "基本交互作用只有重力、電磁力、強力、弱力",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材"
+        },
+        {
+          "id": "m2",
+          "wrong": "原子核內的質子靠重力聚在一起",
+          "correct": "原子核靠強力束縛在一起",
+          "why": "質子之間的重力極小，遠小於它們的靜電斥力",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材"
+        },
+        {
+          "id": "m3",
+          "wrong": "重力是四種基本交互作用中最強的",
+          "correct": "在粒子的尺度，重力是四種中最弱的",
+          "why": "一小塊磁鐵就能抵抗整個地球的引力，吸起迴紋針",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材"
+        }
+      ],
+      "fog": [
+        {
+          "fog_id": "f1",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "強力使質子和中子緊緊束縛在原子核內，作用範圍極短。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "弱力和某些放射性衰變有關，例如中子衰變成質子。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "摩擦力是四種基本交互作用之一。",
+              "is_error": true,
+              "misconception": "m1"
+            }
+          ],
+          "reason_choices": [
+            "摩擦力的本質是原子間的電磁力",
+            "摩擦力的本質是強力",
+            "摩擦力的本質是弱力"
+          ],
+          "correct_choice": 0
+        },
+        {
+          "fog_id": "f2",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "摩擦力、正向力、彈力等接觸力，本質上都來自原子間的電磁力。",
+              "is_error": false
+            },
+            {
+              "id": "s2",
+              "text": "自然界的基本交互作用有重力、電磁力、強力和弱力四種。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "原子核內的質子靠重力聚在一起。",
+              "is_error": true,
+              "misconception": "m2"
+            }
+          ],
+          "reason_choices": [
+            "質子之間沒有任何排斥力",
+            "原子核靠摩擦力聚在一起",
+            "原子核靠強力束縛在一起"
+          ],
+          "correct_choice": 2
+        },
+        {
+          "fog_id": "f3",
+          "stage": "novice",
+          "sentences": [
+            {
+              "id": "s1",
+              "text": "重力是四種基本交互作用中最強的。",
+              "is_error": true,
+              "misconception": "m3"
+            },
+            {
+              "id": "s2",
+              "text": "摩擦力、正向力、彈力等接觸力，本質上都來自原子間的電磁力。",
+              "is_error": false
+            },
+            {
+              "id": "s3",
+              "text": "自然界的基本交互作用有重力、電磁力、強力和弱力四種。",
+              "is_error": false
+            }
+          ],
+          "reason_choices": [
+            "重力只存在原子核內部",
+            "重力能拉住星球，所以在任何尺度都是最強的",
+            "在粒子的尺度，重力是四種中最弱的"
+          ],
+          "correct_choice": 2
+        }
+      ],
+      "interleave": [
+        {
+          "item_id": "i1",
+          "prompt": "科學家為什麼想用一個理論統一各種交互作用？"
+        },
+        {
+          "item_id": "i2",
+          "prompt": "如果強力突然消失，世界會變成什麼樣子？"
+        }
+      ],
+      "causal_steps": [
+        [
+          "質子之間有靜電斥力",
+          "在極短距離內強力大於斥力",
+          "質子和中子束縛成原子核",
+          "原子核吸引電子形成原子"
+        ]
+      ],
+      "quiz": [
+        {
+          "quiz_id": "q1",
+          "prompt": "讓行星繞太陽運行的是哪一種交互作用？",
+          "choices": [
+            "弱力",
+            "重力",
+            "強力",
+            "摩擦力"
+          ],
+          "answer": 1,
+          "explain": "天體的尺度上以重力為主。",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材"
+        },
+        {
+          "quiz_id": "q2",
+          "prompt": "電子被原子核吸引，靠的是？",
+          "choices": [
+            "弱力",
+            "電磁力",
+            "重力",
+            "強力"
+          ],
+          "answer": 1,
+          "explain": "正負電荷之間的靜電力屬於電磁力。",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材"
+        },
+        {
+          "quiz_id": "q3",
+          "prompt": "下列哪兩種交互作用的作用範圍只在原子核的尺度？",
+          "choices": [
+            "重力與強力",
+            "重力與電磁力",
+            "強力與弱力",
+            "電磁力與弱力"
+          ],
+          "answer": 2,
+          "explain": "重力和電磁力的作用範圍可以很遠。",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材"
+        }
+      ],
+      "scenarios": [
+        {
+          "scenario_id": "s1",
+          "prompt": "人站在地板上不會穿過地板，是因為？",
+          "choices": [
+            "鞋底與地板原子間的電磁斥力",
+            "強力把人托住",
+            "地板的重力把人推開",
+            "人和地板之間沒有作用力"
+          ],
+          "answer": 0,
+          "explain": "正向力的本質是電磁力。",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材"
+        },
+        {
+          "scenario_id": "s2",
+          "prompt": "考古用碳十四定年，碳十四的衰變和哪一種交互作用有關？",
+          "choices": [
+            "摩擦力",
+            "弱力",
+            "彈力",
+            "重力"
+          ],
+          "answer": 1,
+          "explain": "碳十四的貝他衰變由弱力造成。",
+          "source": "108 課綱 PKe-Ⅴc-1、PKe-Ⅴc-2、PKe-Ⅴc-3；南臺科技大學通識教材"
+        }
+      ]
+    }
+  ]
+}
